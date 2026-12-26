@@ -4911,7 +4911,7 @@ enum CityPower: String, CaseIterable, Sendable {
         case .rebuild: "Click a building to have it cleared and put up new."
         case .golem: "He wakes and stands guard over his valley."
         case .zombies: "Click a street. They come out of the ground."
-        case .godzilla: "Click a working building. He walks to the nearest he can reach."
+        case .godzilla: "Click anywhere. He goes for the nearest building at work that he can reach."
         case .meteor: "Click a building."
         case .fire: "Click something that burns."
         case .crash: "Click a road."
@@ -4945,8 +4945,8 @@ extension CityWorldSimulation {
     /// Where the power took hold, and what to tell the god. No place: nothing happened.
     func wield(_ power: CityPower, at p: CGPoint, scape: CityScape, paths: CitySceneStaticPaths, date: Date) -> (place: SIMD3<Float>?, words: String) {
         guard decree != nil, worldState != nil else { return (nil, "") }
-        func near(_ fits: (CityPlot) -> Bool) -> CityPlot? { func far(_ r: CGRect) -> CGFloat { hypot(max(r.minX - p.x, 0, p.x - r.maxX), max(r.minY - p.y, 0, p.y - r.maxY)) }
-            return scape.plots.filter { far($0.footprint) < 8 && fits($0) }.min { (far($0.footprint), $0.id) < (far($1.footprint), $1.id) } }
+        func near(within reach: CGFloat = 8, _ fits: (CityPlot) -> Bool) -> CityPlot? { func far(_ r: CGRect) -> CGFloat { hypot(max(r.minX - p.x, 0, p.x - r.maxX), max(r.minY - p.y, 0, p.y - r.maxY)) }
+            return scape.plots.filter { far($0.footprint) < reach && fits($0) }.min { (far($0.footprint), $0.id) < (far($1.footprint), $1.id) } }
         func there(_ q: CGPoint) -> SIMD3<Float> { let z = worldState.field.index(q).map { worldState.field.plotZ[Int(worldState.field.plot[$0])] } ?? 0
             return .init(Float(q.x), Float(q.y), Float(z)) }
         func isWell(_ q: CityPlot) -> Bool { worldState.plots[q.id].map { !$0.locked } ?? false }
@@ -4955,7 +4955,7 @@ extension CityWorldSimulation {
         case .hand: return (nil, "")
         case .heal, .soldiers, .zombies:
             guard let q = worldState.footing(near: p) else { return (nil, "There is nowhere to stand there.") }
-            return (there(q), power == .heal ? "They get up again." : power == .soldiers ? "A squad is on its way." : "Zombies come out of the ground.")
+            return (there(q), power == .heal ? "Whoever lay there gets up again." : power == .soldiers ? "A squad is on its way." : "Zombies come out of the ground.")
         case .rebuild: guard let q = near(isWell), worldState.rebuild(q.id) else { return (nil, "Nothing there to rebuild now.") }
             return (there(court(q)), "\(q.node.name) is cleared and goes up again.")
         case .golem: decree!.golem.toggle(); return (.zero, decree!.golem ? "The Moss Golem wakes and stands guard." : "The Moss Golem rests.")
@@ -4965,7 +4965,7 @@ extension CityWorldSimulation {
             return (there(q), "It burns.")
         case .crash: guard let cell = worldState.road(near: p) else { return (nil, "There is no road there.") }
             wrecksOrdered += 1; order(crash: .init(cell: cell, id: "god-box-\(wrecksOrdered)", ignites: true)); return (there(worldState.field.center(cell)), "Crash.")
-        case .godzilla: guard let q = near({ !$0.isCivic && isWell($0) && canBurn($0.id) }) else { return (nil, "Godzilla only comes for a building at work.") }
+        case .godzilla: guard let q = near(within: .infinity, { !$0.isCivic && isWell($0) && canBurn($0.id) }) else { return (nil, "Godzilla only comes for a building at work, and none is.") }
             decree!.shut = []; decree!.godzilla = .init(plotID: q.id, host: q.node.name, until: date + 180); return (there(court(q)), "Godzilla is on his way.")
         case .saucer: guard let q = near({ !$0.isCivic }) else { return (nil, "No building there to visit.") }
             decree!.saucer = .init(plotID: q.id, host: q.node.name, until: date + 60); return (there(q.leaseCourt), "A saucer heads for \(q.node.name).")
@@ -4974,7 +4974,8 @@ extension CityWorldSimulation {
             let courts = fantasyLayout(scape: scape, staticPaths: paths).carcosaCourts
             guard let q = near({ courts[$0.id] != nil }) else { return (nil, "He needs a building with an open court.") }
             decree!.king = .init(plotID: q.id, host: q.node.name, until: .distantFuture); return (there(court(q)), "The Yellow King holds court at \(q.node.name).")
-        case .cthulhu: decree!.cthulhu.toggle(); return (.zero, decree!.cthulhu ? "Cthulhu rises from the bay." : "Cthulhu sinks back.")
+        case .cthulhu: decree!.cthulhu.toggle(); guard decree!.cthulhu else { return (.zero, "Cthulhu sinks back.") }
+            return (fantasyLayout(scape: scape, staticPaths: paths).abyss.map(there) ?? .zero, "Cthulhu climbs over the edge of the world.")
         case .dragon: decree!.dragon = date; return (.zero, "A dragon flies over.")
         case .rain: decree!.weather = .rain; return (.zero, "It rains.")
         case .snow: decree!.weather = .snow; return (.zero, "It snows.")

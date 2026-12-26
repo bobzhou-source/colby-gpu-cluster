@@ -484,6 +484,8 @@ private struct CitySceneWorld: View { let store: ClusterStore, palette: AppPalet
     @State private var openSide: Bool?
     @State private var omen: String?
     @State private var toll = (fallen: 0, healed: 0)
+    /// The count when the god first did something. What befell people before is not his doing.
+    @State private var tollBefore: (fallen: Int, healed: Int)?
     private var isGodBox: Bool { preview?.choice == .godBox }
 
     private var worldBounds: CGRect { layout?.paths.projectedGroundBounds ?? .null }
@@ -662,11 +664,11 @@ private struct CitySceneWorld: View { let store: ClusterStore, palette: AppPalet
                       let blocker = world.frame.directives.telemetry.ledger.fullNodeBlocker(for: plot) {
                 QueueBlockerReadout(blocker: blocker, palette: palette).padding(6)
                     .cityTab(palette).cityChrome(at: .topLeading) }
-            if live, let preview, selectedPlotID == nil { previewNotice(preview.choice).cityChrome(at: .bottomLeading) }
-            if live, isGodBox { godTray.cityChrome(at: .topLeading) }
+            if live, let preview, selectedPlotID == nil || isGodBox {
+                VStack(alignment: .leading, spacing: 4) { if isGodBox { godTray }; previewNotice(preview.choice) }.cityChrome(at: .bottomLeading) }
             controls.opacity(cityHovered || controlFocused || readingGuide || voiceOver ? 1 : 0)
                 .animation(reduceMotion ? nil : .easeOut(duration: 0.15), value: cityHovered)
-                .cityChrome(at: .bottomTrailing) }
+                .cityChrome(at: isGodBox ? .topTrailing : .bottomTrailing) }
         .onHover { cityHovered = $0 }
         .onAppear { isSceneFocused = live }
         .onChange(of: demand, initial: true) { _, demand in
@@ -705,7 +707,7 @@ private struct CitySceneWorld: View { let store: ClusterStore, palette: AppPalet
             .gesture(DragGesture(minimumDistance: 2).onChanged { value in
                 if isGodBox, power == .hand {
                     if navigation.drag == nil, navigation.grip == nil { navigation.grip = navigation.surface?.person(at: value.startLocation, in: listener) }
-                    if let grip = navigation.grip { hover.point = nil; carry(grip, to: value.location); return }
+                    if let grip = navigation.grip { hover.point = nil; beginReign(); carry(grip, to: value.location); return }
                 }
                 let prev = navigation.drag ?? .zero
                 hover.point = nil
@@ -895,24 +897,36 @@ private struct CitySceneWorld: View { let store: ClusterStore, palette: AppPalet
                     HStack(spacing: 0) { ForEach(powers[k..<min(k + 3, powers.count)], id: \.self) { powerButton($0) } } } }
             palette.rule
             VStack(alignment: .leading, spacing: 2) {
-                palette.caption(reduceMotion ? "Turn off Reduce Motion to see your powers at work." : omen ?? power.hint, palette.primary)
-                if toll != (0, 0) { palette.caption("\(toll.fallen) struck down, \(toll.healed) healed. \(toll.fallen > toll.healed ? "They fear you." : "They love you.")") }
+                palette.caption(reduceMotion ? "Turn off Reduce Motion to see your powers at work." : omen ?? "\(power.rawValue): \(power.hint)", palette.primary)
+                if let before = tollBefore { let fallen = max(0, toll.fallen - before.fallen), healed = max(0, toll.healed - before.healed)
+                    if fallen + healed > 0 { palette.caption("\(fallen) dead, \(healed) healed. \(fallen > healed ? "They fear you." : "They love you.")") } }
             }.padding(.horizontal, 8).padding(.vertical, 5)
         }.frame(width: 252, alignment: .leading).cityTab(palette) }
     private func sideButton(_ title: String, _ kind: Bool) -> some View {
         Button { openSide = openSide == kind ? nil : kind } label: { palette.body(title, openSide == kind ? .semibold : .regular).frame(width: 84, height: 26) }
             .shellButton(palette).accessibilityAddTraits(openSide == kind ? .isSelected : []) }
     private func powerButton(_ choice: CityPower) -> some View {
-        Button { omen = nil; if choice.isAimed { power = choice; bubble = nil; selectedPlotID = nil } else { cast(choice, at: nil) } } label: {
+        Button { (omen, openSide) = (nil, nil); if choice.isAimed { power = choice; bubble = nil; selectedPlotID = nil } else { cast(choice, at: nil) } } label: {
             palette.body(choice.rawValue, power == choice ? .semibold : .regular, power == choice ? palette.tint(.wait) : nil).frame(width: 84, height: 26) }
             .shellButton(palette).help(choice.hint).accessibilityAddTraits(power == choice ? .isSelected : []) }
     /// Does it to the copy in the box. `point`: where on screen; nil for what happens to the whole city.
     private func cast(_ power: CityPower, at point: CGPoint?) { guard isGodBox, let layout else { return }
+        beginReign()
         let target = point.map { p -> CGPoint in navigation.surface?.ground(at: p, in: listener) ?? { let q = IsoProjection.unproject(listener.invert(p)); return CGPoint(x: q.x, y: q.y) }() } ?? .zero
         director.enqueue { [life = navigation.feeder.life, scape = layout.scape, paths = layout.paths] world in
             let deed = world.wield(power, at: target, scape: scape, paths: paths, date: .now)
             if let place = deed.place, let cue = power.cue(at: place) { life.play(cue) }
-            Task { @MainActor in omen = deed.words } } }
+            Task { @MainActor in omen = deed.words
+                switch power {
+                case .cthulhu: if let p = deed.place, p != .zero { visit(CGPoint(x: CGFloat(p.x), y: CGFloat(p.y)), height: 10) }
+                case .golem: if let golem = publication?.frame.fantasy.golem { visit(golem.location ?? golem.center, height: 5) }
+                default: break } } } }
+    /// Some live too far out to be seen from the streets. The view flies to them.
+    private func visit(_ p: CGPoint, height: CGFloat) { guard let fit = fittedCamera else { return }
+        var next = CityCamera.centered(on: IsoProjection.project(p.x, p.y, height), scale: max(fit.scale, min(1.5, viewportSize.width / 360)), in: viewportSize)
+        next.clampTranslation(worldScreenBounds: worldBounds, viewport: viewportSize)
+        moveCamera(to: next, animated: !reduceMotion) }
+    private func beginReign() { if tollBefore == nil { tollBefore = navigation.feeder.life.toll } }
     private func carry(_ grip: (row: Int, generation: UInt8, position: SIMD3<Float>), to point: CGPoint) {
         let z = grip.position.z + 2.5, p = IsoProjection.unproject(listener.invert(point), z: CGFloat(z))
         navigation.feeder.life.hold(.init(row: grip.row, generation: grip.generation, at: .init(Float(p.x), Float(p.y), z))) }

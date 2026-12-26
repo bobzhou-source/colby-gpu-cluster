@@ -102,7 +102,8 @@ import simd
         XCTAssertEqual(b.world.life.tally.horde, 0); XCTAssertEqual(fires(b), 0); XCTAssertEqual(b.old.decree?.king == nil, true) }
 
     func testPowersThatHitNothingSayWhy() { let b = Box(); b.run(1); let far = CGPoint(x: 5_000, y: 5_000)
-        for power in CityPower.allCases where power.isAimed && power != .hand { let deed = b.wield(power, far); XCTAssertNil(deed.place, power.rawValue); XCTAssertFalse(deed.words.isEmpty, power.rawValue) }
+        for power in CityPower.allCases where power.isAimed && power != .hand && power != .godzilla { let deed = b.wield(power, far); XCTAssertNil(deed.place, power.rawValue); XCTAssertFalse(deed.words.isEmpty, power.rawValue) }
+        XCTAssertNotNil(b.wield(.godzilla, far).place, "he finds a working building from anywhere"); b.wield(.peace)
         // On a roof, whoever has to stand somewhere is sent to the street beside it.
         let roof = b.atWork[0].footprint.cityCenter; if let place = b.wield(.zombies, roof).place { let i = b.state.field.index(CGPoint(x: CGFloat(place.x), y: CGFloat(place.y)))!; XCTAssertEqual(b.state.field.flags[i] & WorldField.building, 0) }
         if let water = b.state.field.flags.indices.first(where: { b.state.field.flags[$0] & WorldField.riverWater != 0 }), let deed = Optional(b.old.wield(.fire, at: b.state.field.center(water), scape: b.scape, paths: b.paths, date: b.now)), let place = deed.place {
