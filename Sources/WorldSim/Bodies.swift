@@ -164,7 +164,7 @@ extension Life {
     }
 
     /// The last doll takes the place of one that is done.
-    private func drop(_ d: Int) {
+    func drop(_ d: Int) {
         let i = Int(dolls[d].row); if minds[i].doll == UInt16(d) { minds[i].doll = Store.none }
         dollCount -= 1; guard d != dollCount else { return }
         dolls[d] = dolls[dollCount]

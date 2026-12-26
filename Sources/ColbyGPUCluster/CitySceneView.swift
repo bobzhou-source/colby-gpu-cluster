@@ -210,7 +210,7 @@ private struct CitySceneDataIngress: View {
                     onSignals() } } } }
 
 enum CitySceneChoice: String, CaseIterable {
-    case live = "Live", demoCycle = "Demo Cycle", carcosa = "Carcosa & Yellow King", cthulhu = "Cthulhu Abyss"
+    case live = "Live", godBox = "God Box", demoCycle = "Demo Cycle", carcosa = "Carcosa & Yellow King", cthulhu = "Cthulhu Abyss"
     case zombies = "Zombies / Outbreak", godzilla = "Godzilla Thermal", golem = "Moss Golem Rebirth", meteor = "Meteor Handoff & Outbreak"
     case decay = "Vacant Decay", shroud = "Disconnected Shroud", queue = "Targeted 4g Queue & Skybridge"
 
@@ -219,7 +219,7 @@ enum CitySceneChoice: String, CaseIterable {
         case .godzilla: .kaijuBeam; case .zombies: .zombies
         default: nil } }
     var dayFraction: Double? { switch self {
-        case .live, .demoCycle: nil
+        case .live, .godBox, .demoCycle: nil
         case .carcosa, .shroud: 0.84
         case .cthulhu, .godzilla: 0.76
         default: 0.53 } } }
@@ -307,12 +307,15 @@ enum CitySceneChoice: String, CaseIterable {
     private(set) var latest: WorldObservation?
     private var promoted = false
     var pollingInterval: TimeInterval { timeline?.pollingInterval ?? (choice == .meteor && !promoted ? 1 : 15) }
-    init(_ choice: CitySceneChoice, date: Date = .now) {
+    /// `copying`: the city a God Box starts from. It is copied once and never looked at again.
+    init(_ choice: CitySceneChoice, date: Date = .now, copying: ClusterSnapshot? = nil) {
         self.choice = choice
         let world = CityWorldSimulation()
         var prior: ClusterSnapshot?
         switch choice {
         case .live: preconditionFailure("Live is not a preview")
+        case .godBox: world.decree = CityDecree()
+            if let copying, !copying.nodes.isEmpty { snapshot = copying } else { snapshot = CityScenario.healthySnapshot(CityScenario.fixture(.colby, date: date)) }
         case .demoCycle:
             let cycle = Timeline(date: date)
             (timeline, snapshot) = (cycle, cycle.snapshot)
@@ -348,7 +351,9 @@ enum CitySceneChoice: String, CaseIterable {
     init(liveDirector: CitySceneDriver, initialScene: CitySceneChoice = .live) {
         self.liveDirector = liveDirector
         select(initialScene) }
-    func select(_ choice: CitySceneChoice) { if self.choice != choice { preview = choice == .live ? nil : CityScenePreview(choice) } } }
+    /// Choosing the God Box again starts it over.
+    func select(_ choice: CitySceneChoice, copying snapshot: ClusterSnapshot? = nil) {
+        if self.choice != choice || choice == .godBox { preview = choice == .live ? nil : CityScenePreview(choice, copying: snapshot) } } }
 
 struct CitySceneView: View {
     @StateObject private var selection: CitySceneSelection
@@ -372,7 +377,7 @@ struct CitySceneView: View {
         let obscured = live.isObscured, previewing = selection.preview != nil
         live.isObscured = obscured || previewing
         live.tooltipHUD = tooltipHUD
-        live.scene = Binding(get: { selection.choice }, set: selectScene)
+        live.scene = Binding(get: { selection.choice }, set: { [store = live.store] in selectScene($0, copying: store.snapshot) })
         return ZStack(alignment: .bottomTrailing) {
             live.opacity(selection.preview == nil ? 1 : 0)
                 .allowsHitTesting(selection.preview == nil).accessibilityHidden(selection.preview != nil)
@@ -381,13 +386,13 @@ struct CitySceneView: View {
                 CitySceneWorld(store: live.store, palette: live.palette, isObscured: obscured, director: selection.director,
                                selectedPlotID: $previewPlotID, focusPlotID: .constant(nil),
                                identity: ClusterIdentity(clusterUsername: "qzhou29", localUsername: ""), preview: preview, tooltipHUD: tooltipHUD, scene: live.scene)
-                    .background(live.palette.background).id(preview.choice) }
+                    .background(live.palette.background).id(ObjectIdentifier(preview)) }
             }
         .coordinateSpace(.named(TooltipObstacles.space))
         .onPreferenceChange(TooltipObstacles.self) { [hud = $tooltipHUD] in hud.wrappedValue = $0 } }
-    private func selectScene(_ choice: CitySceneChoice) { guard choice != selection.choice else { return }
+    private func selectScene(_ choice: CitySceneChoice, copying snapshot: ClusterSnapshot) { guard choice != selection.choice || choice == .godBox else { return }
         previewPlotID = nil
-        selection.select(choice) }
+        selection.select(choice, copying: snapshot) }
     nonisolated static func fitCamera(to bounds: CGRect, in viewport: CGSize) -> CityCamera {
         CityCamera.fitting(worldScreenBounds: bounds, in: viewport, margin: 24, labelInset: 30)
     }
@@ -474,6 +479,12 @@ private struct CitySceneWorld: View { let store: ClusterStore, palette: AppPalet
     @FocusState private var controlFocused: Bool
     @Environment(\.accessibilityVoiceOverEnabled) private var voiceOver
     @State private var readingGuide = false
+    // The God Box: what a click does, which list is open, what the last act did, and how the people fared.
+    @State private var power = CityPower.hand
+    @State private var openSide: Bool?
+    @State private var omen: String?
+    @State private var toll = (fallen: 0, healed: 0)
+    private var isGodBox: Bool { preview?.choice == .godBox }
 
     private var worldBounds: CGRect { layout?.paths.projectedGroundBounds ?? .null }
     private var fitBounds: CGRect { layout?.paths.framedWorldBounds ?? .null }
@@ -652,6 +663,7 @@ private struct CitySceneWorld: View { let store: ClusterStore, palette: AppPalet
                 QueueBlockerReadout(blocker: blocker, palette: palette).padding(6)
                     .cityTab(palette).cityChrome(at: .topLeading) }
             if live, let preview, selectedPlotID == nil { previewNotice(preview.choice).cityChrome(at: .bottomLeading) }
+            if live, isGodBox { godTray.cityChrome(at: .topLeading) }
             controls.opacity(cityHovered || controlFocused || readingGuide || voiceOver ? 1 : 0)
                 .animation(reduceMotion ? nil : .easeOut(duration: 0.15), value: cityHovered)
                 .cityChrome(at: .bottomTrailing) }
@@ -669,6 +681,8 @@ private struct CitySceneWorld: View { let store: ClusterStore, palette: AppPalet
         var latest: CityScenePublication?
         let feeder = EngineFeeder()
         var drag: CGSize?, magnification: CGFloat?
+        /// Somebody held up by the god of a God Box.
+        var grip: (row: Int, generation: UInt8, position: SIMD3<Float>)?
         override var isBusy: Bool { target != nil || drag != nil || magnification != nil || wheelQuiet != nil }
         // Quiet *presentations*, not elapsed milliseconds. A busy compositor
         // cannot accidentally finish a wheel gesture between two queued events.
@@ -689,11 +703,17 @@ private struct CitySceneWorld: View { let store: ClusterStore, palette: AppPalet
                 if case let .active(point) = phase, navigation.target == nil { hover.point = point }
                 else { hover.point = nil } }
             .gesture(DragGesture(minimumDistance: 2).onChanged { value in
+                if isGodBox, power == .hand {
+                    if navigation.drag == nil, navigation.grip == nil { navigation.grip = navigation.surface?.person(at: value.startLocation, in: listener) }
+                    if let grip = navigation.grip { hover.point = nil; carry(grip, to: value.location); return }
+                }
                 let prev = navigation.drag ?? .zero
                 hover.point = nil
                 navigation.drag = value.translation
                 pan(by: CGSize(width: value.translation.width - prev.width, height: value.translation.height - prev.height))
-            }.onEnded { _ in navigation.drag = nil; settleCamera() })
+            }.onEnded { _ in
+                if navigation.grip != nil { navigation.grip = nil; navigation.feeder.life.hold(nil); return }
+                navigation.drag = nil; settleCamera() })
             .simultaneousGesture(MagnifyGesture().onChanged { value in
                 let anchor = CGPoint(x: value.startAnchor.x * viewport.width, y: value.startAnchor.y * viewport.height)
                 let factor = value.magnification / (navigation.magnification ?? 1)
@@ -701,6 +721,7 @@ private struct CitySceneWorld: View { let store: ClusterStore, palette: AppPalet
                 zoom(by: factor, anchor: anchor, viewport: viewport)
             }.onEnded { _ in navigation.magnification = nil; settleCamera() })
             .simultaneousGesture(SpatialTapGesture(count: 2).exclusively(before: SpatialTapGesture()).onEnded { tap in
+                if isGodBox, power != .hand { switch tap { case let .first(value), let .second(value): cast(power, at: value.location) }; return }
                 switch tap {
                 case let .first(value):
                     switch navigation.surface?.pick(value.location, in: listener)?.target {
@@ -752,6 +773,7 @@ private struct CitySceneWorld: View { let store: ClusterStore, palette: AppPalet
                     refresh: preview == nil ? store.refreshState(at: result.date) : nil) == true
             navigation.latest = result
             if !direct { layoutStamp = result.date }
+            if isGodBox { let now = navigation.feeder.life.toll; if now != toll { toll = now } }
             if opening < 8, camera == fittedCamera, result.frame.directives.world.step != opening { focusPreview(in: layout.scape) }
             publishSound(cameraOnly: false)
         }
@@ -779,6 +801,7 @@ private struct CitySceneWorld: View { let store: ClusterStore, palette: AppPalet
         navigation.preparation = nil
         (navigation.wheelQuiet, navigation.target) = (nil, nil)
         navigation.prefetched = nil
+        if navigation.grip != nil { navigation.grip = nil; navigation.feeder.life.hold(nil) }
         (navigation.drag, navigation.magnification, navigation.deferredIngress) = (nil, nil, false)
         (isSceneFocused, hover.point, bubble, cameraFlight) = (focused, nil, nil, nil)
         if !focused { readingGuide = false } }
@@ -855,15 +878,50 @@ private struct CitySceneWorld: View { let store: ClusterStore, palette: AppPalet
             .cityTab(palette).help(warning?.help ?? "") }
     private func previewNotice(_ choice: CitySceneChoice) -> some View {
         HStack(spacing: 4) {
-            palette.caption("\(choice.rawValue): sample data, not the cluster.", palette.tint(.wait)).padding(.leading, 8)
+            palette.caption(choice == .godBox ? "God Box: a pretend copy, not the cluster." : "\(choice.rawValue): sample data, not the cluster.", palette.tint(.wait)).padding(.leading, 8)
+            if choice == .godBox { Button { scene.wrappedValue = .godBox } label: { palette.caption("Start over", palette.primary).padding(.horizontal, 8).frame(height: 24) }.shellButton(palette) }
             Button { scene.wrappedValue = .live } label: { palette.caption("Show live", palette.primary).padding(.horizontal, 8).frame(height: 24) }
                 .shellButton(palette) }
         .fixedSize().cityTab(palette) }
+    private var godTray: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            HStack(spacing: 0) {
+                powerButton(.hand)
+                sideButton("Kind", true)
+                sideButton("Cruel", false) }
+            if let openSide { let powers = openSide ? CityPower.kind : CityPower.cruel
+                palette.rule
+                ForEach(Array(stride(from: 0, to: powers.count, by: 3)), id: \.self) { k in
+                    HStack(spacing: 0) { ForEach(powers[k..<min(k + 3, powers.count)], id: \.self) { powerButton($0) } } } }
+            palette.rule
+            VStack(alignment: .leading, spacing: 2) {
+                palette.caption(reduceMotion ? "Turn off Reduce Motion to see your powers at work." : omen ?? power.hint, palette.primary)
+                if toll != (0, 0) { palette.caption("\(toll.fallen) struck down, \(toll.healed) healed. \(toll.fallen > toll.healed ? "They fear you." : "They love you.")") }
+            }.padding(.horizontal, 8).padding(.vertical, 5)
+        }.frame(width: 252, alignment: .leading).cityTab(palette) }
+    private func sideButton(_ title: String, _ kind: Bool) -> some View {
+        Button { openSide = openSide == kind ? nil : kind } label: { palette.body(title, openSide == kind ? .semibold : .regular).frame(width: 84, height: 26) }
+            .shellButton(palette).accessibilityAddTraits(openSide == kind ? .isSelected : []) }
+    private func powerButton(_ choice: CityPower) -> some View {
+        Button { omen = nil; if choice.isAimed { power = choice; bubble = nil; selectedPlotID = nil } else { cast(choice, at: nil) } } label: {
+            palette.body(choice.rawValue, power == choice ? .semibold : .regular, power == choice ? palette.tint(.wait) : nil).frame(width: 84, height: 26) }
+            .shellButton(palette).help(choice.hint).accessibilityAddTraits(power == choice ? .isSelected : []) }
+    /// Does it to the copy in the box. `point`: where on screen; nil for what happens to the whole city.
+    private func cast(_ power: CityPower, at point: CGPoint?) { guard isGodBox, let layout else { return }
+        let target = point.map { p -> CGPoint in navigation.surface?.ground(at: p, in: listener) ?? { let q = IsoProjection.unproject(listener.invert(p)); return CGPoint(x: q.x, y: q.y) }() } ?? .zero
+        director.enqueue { [life = navigation.feeder.life, scape = layout.scape, paths = layout.paths] world in
+            let deed = world.wield(power, at: target, scape: scape, paths: paths, date: .now)
+            if let place = deed.place, let cue = power.cue(at: place) { life.play(cue) }
+            Task { @MainActor in omen = deed.words } } }
+    private func carry(_ grip: (row: Int, generation: UInt8, position: SIMD3<Float>), to point: CGPoint) {
+        let z = grip.position.z + 2.5, p = IsoProjection.unproject(listener.invert(point), z: CGFloat(z))
+        navigation.feeder.life.hold(.init(row: grip.row, generation: grip.generation, at: .init(Float(p.x), Float(p.y), z))) }
     private var controls: some View {
         HStack(spacing: 0) {
             control("+", "Zoom in") { zoomFromControl(by: 1.4) }
             control("−", "Zoom out") { zoomFromControl(by: 1 / 1.4) }
             control("Fit", "Fit the whole city", action: resetFromControl)
+            if preview == nil { control("God Box", "Play god with a pretend copy of this city") { scene.wrappedValue = .godBox } }
             Rectangle().fill(palette.divider).frame(width: 1, height: 14)
             more }
         .focused($controlFocused).cityTab(palette) }
@@ -1447,6 +1505,10 @@ extension EngineScene {
     func advance(_ next: CityScenePublication, selection: UUID, refresh: SnapshotRefreshState?) -> Bool
     /// What is painted at a point on screen, and the id of the thing it belongs to.
     func pick(_ location: CGPoint, in view: CityCamera) -> (target: CityHitTarget, id: String)?
+    /// Whoever is there, if people can be told apart.
+    func person(at location: CGPoint, in view: CityCamera) -> (row: Int, generation: UInt8, position: SIMD3<Float>)?
+    /// The spot in the world that is painted there.
+    func ground(at location: CGPoint, in view: CityCamera) -> CGPoint?
 }
 private struct EngineCity: NSViewRepresentable {
     let scene: EngineScene, feeder: EngineFeeder, boundary: Date?, live: Bool, gliding: Bool, cadence: TimeInterval, rig: CitySurfaceRig, pulse: (Bool, FrameTime) -> Void
@@ -1530,6 +1592,14 @@ private struct EngineCity: NSViewRepresentable {
                 feeder?.touch(hit.tag, at: hit.position)
                 return feeder?.target(hit.tag).map { ($0, String(hit.tag)) } }
         }
+        func person(at location: CGPoint, in view: CityCamera) -> (row: Int, generation: UInt8, position: SIMD3<Float>)? {
+            guard var scene, let stage else { return nil }
+            scene.camera = view
+            return scene.closeUp == nil ? nil : (stage.world as? EngineRenderer)?.pickCrowd(location, camera: scene.lens) }
+        func ground(at location: CGPoint, in view: CityCamera) -> CGPoint? {
+            guard var scene, let stage else { return nil }
+            scene.camera = view
+            return stage.world.query.pick(location, camera: scene.lens).map { CGPoint(x: CGFloat($0.position.x), y: CGFloat($0.position.y)) } }
         func advance(_ next: CityScenePublication, selection: UUID, refresh: SnapshotRefreshState?) -> Bool {
             guard let old = scene, old.scape.observationID == selection, refresh == nil || refresh == old.refresh, old.tip == nil,
                   boundary == next.nextWorldBoundary, old.frame.roadCondition?.id == next.frame.roadCondition?.id else { return false }

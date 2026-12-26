@@ -374,6 +374,8 @@ public final class CrowdWorld: Simulation {
     private(set) var truth = Truth()
     var settled = false, groundMoved = false, moving: Opening?
     private var sieges: [Siege] = []
+    /// Whom somebody outside the city holds up.
+    var hand: Hand?
     /// An outbreak still pouring out of its source.
     private struct Siege { var at: SIMD3<Float>, left: Int }
 
@@ -459,6 +461,7 @@ public final class CrowdWorld: Simulation {
         paths.refresh(solids, work: Self.pathWork)
         lap(\.paths); if timed { phases.cells = paths.surface.sampledCells }
         take(input)
+        life.carry(frame, self, hand)
         movers.advance()
         lap(\.homes)
         grid.build(store.columns, rows: store.rows)
@@ -598,6 +601,7 @@ public final class CrowdWorld: Simulation {
                 guard let id = spawn(k % 9 == 4 ? .heavy : .rifle, near: [q.x, q.y, at.z], spread: 0.3) else { continue }
                 store.columns.yaw[Int(id.index)] = UInt16(truncatingIfNeeded: Int(atan2(front.y, front.x) * (32768 / .pi)))
             }
+        case let .heal(at, reach): life.heal(frame, self, at: [at.x, at.y], reach: reach)
         case .calm:
             windows.release(frame, self); movers.release(frame, self); life.calm(frame, self); windows.mend(self)
             sieges.removeAll(keepingCapacity: true)

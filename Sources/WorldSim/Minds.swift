@@ -55,6 +55,11 @@ final class Life {
     var giants: [Giant] = []
     let map: FoeMap
     var tally = Tally()
+    /// Whom the hand holds, and who still falls from it. `top`: the highest they have been.
+    private struct Held { let row: Int, generation: UInt32; var top: Float }
+    private var held: Held?, falling: [Held] = []
+    /// How fast a hand can carry anybody, in units per second.
+    private static let haste: Float = 14
     /// One shared goal at the thickest crowds of the living, renewed every few seconds. Two lists take turns, so nothing is copied.
     private(set) var prey: GoalID?
     private var crowds: [SIMD3<Float>] = [], others: [SIMD3<Float>] = []
@@ -64,6 +69,8 @@ final class Life {
         var healthy = 0, bitten = 0, horde = 0, fallen = 0
         var shots = 0, hits = 0, above = 0, friendly = 0, bites = 0, turned = 0, removed = 0, recovered = 0, held = 0
         var heads = 0, severed = 0, pulled = 0, dragged = 0
+        /// The city's own people struck down, and whoever a kind god raised or cured.
+        var lost = 0, healed = 0
     }
 
     init(capacity: Int, low: SIMD2<Float>, high: SIMD2<Float>, revision: UInt64) {
@@ -231,6 +238,7 @@ final class Life {
         letGo(f, i); c.health[i] = 0; c.posture[i] = .dead; c.wish[i] = .zero; c.velocity[i] = .zero
         c.flags[i].remove([.fighting, .lingering, .airborne, .stray]); c.flags[i].insert([.limp, .ordered])
         minds[i].act = .dead; minds[i].clock = 0; minds[i].grip = 0; minds[i].heat = 0; minds[i].burst = 0; minds[i].target = -1; minds[i].squad = Store.none; minds[i].marks &= Mind.shown
+        if c.home[i] != Store.none, !f.traits[Int(c.kind[i].rawValue)].infected { tally.lost += 1 }
         // The bitten do not lie for long.
         minds[i].rest = UInt16((c.infection[i] > 0 && !f.traits[Int(c.kind[i].rawValue)].infected ? 200 : 600) + draw(f, i, 1) % 300)
         // Those who stand for a gigabyte are back within half a minute.
@@ -290,6 +298,49 @@ final class Life {
             // Back at the machine they belong to; the day lets them out again.
             if w.hasDoor(i) { w.goIn(i) } else { f.settle(i) }
         }
+    }
+
+    /// Everyone within `reach` who lies hurt or dead gets up well, and the sick who live here are themselves again.
+    func heal(_ f: Frame, _ w: CrowdWorld, at p: SIMD2<Float>, reach: Float) {
+        let c = f.c
+        for i in 0..<f.rows where c.flags[i].contains(.alive) && Self.isPerson(c.kind[i]) && c.posture[i] != .working && simd_distance_squared(c.place[i], p) < reach * reach {
+            let sick = f.traits[Int(c.kind[i].rawValue)].infected, lies = c.posture[i] == .dead
+            guard sick || lies || c.infection[i] > 0 || c.health[i] < 255 || minds[i].marks != 0 else { continue }
+            if sick, c.home[i] == Store.none { letGo(f, i); w.remove(f.id(i)); continue }
+            tally.healed += 1; letGo(f, i)
+            if sick { c.kind[i] = .civilian }
+            c.health[i] = 255; c.infection[i] = 0; c.fear[i] = 0; minds[i].marks = 0
+            if minds[i].doll != Store.none { drop(Int(minds[i].doll)) }
+            guard sick || lies || c.flags[i].contains(.limp) else { continue }
+            c.flags[i].remove([.limp, .ordered, .holding, .airborne]); c.posture[i] = .rising; c.timer[i] = 18; c.velocity[i] = .zero; c.lift[i] = 0
+            let g = c.generation[i], side = minds[i].side, post = minds[i].post; minds[i] = Mind()
+            minds[i].generation = g; minds[i].side = side; minds[i].post = post; minds[i].magazine = Arm.of(c.kind[i]).magazine; f.settle(i)
+        }
+    }
+
+    /// Keeps whom the hand holds under it. Once let go they fly as they were moved, and a deep fall hurts.
+    func carry(_ f: Frame, _ w: CrowdWorld, _ hand: Hand?) {
+        let c = f.c
+        func still(_ h: Held) -> Bool { h.row < f.rows && c.flags[h.row].contains(.alive) && c.generation[h.row] == h.generation && c.posture[h.row] != .dead }
+        if let h = held, hand.map({ $0.row != h.row || $0.generation != UInt8(truncatingIfNeeded: h.generation) }) ?? true {
+            held = nil; if still(h) { c.posture[h.row] = .down; falling.append(h) } }
+        if let hand, hand.row >= 0, hand.row < f.rows { let i = hand.row
+            if held == nil, UInt8(truncatingIfNeeded: c.generation[i]) == hand.generation, c.flags[i].contains(.alive), !c.flags[i].contains(.limp), Self.isPerson(c.kind[i]),
+               [.none, .stagger, .grabbing, .windup, .recover].contains(minds[i].act), c.posture[i] != .working, c.posture[i] != .dead {
+                letGo(f, i); minds[i].act = .none; held = Held(row: i, generation: c.generation[i], top: c.height[i]) }
+            if let h = held, still(h), !c.flags[i].contains(.limp) {
+                let way = (hand.at - SIMD3(c.place[i].x, c.place[i].y, c.height[i])) * 8, l = simd_length(way), v = l > Self.haste ? way * (Self.haste / l) : way
+                c.velocity[i] = [v.x, v.y]; c.lift[i] = v.z + Frame.gravity * Frame.dt
+                c.flags[i].remove([.lingering, .fighting, .stray]); c.flags[i].insert(.airborne); c.posture[i] = .grabbed; c.fear[i] = 255
+                held!.top = max(h.top, c.height[i])
+            } else { held = nil }
+        }
+        falling.removeAll { !still($0) }
+        for k in falling.indices.reversed() { let i = falling[k].row, at = SIMD3(c.place[i].x, c.place[i].y, c.height[i] + 0.3)
+            falling[k].top = max(falling[k].top, c.height[i])
+            guard c.height[i] - f.solids.support(at).z < 0.35, c.lift[i] <= 0 else { continue }
+            let fall = falling[k].top - c.height[i]; falling.remove(at: k)
+            if fall > 2.5 { hurt(f, w, i, Int(min(400, (fall - 2.5) * 70)), push: .zero, .crush) } }
     }
 
     /// The theatre is over: nobody holds, aims or lies about.

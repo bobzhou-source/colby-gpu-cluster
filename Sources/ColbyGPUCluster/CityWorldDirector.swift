@@ -145,7 +145,12 @@ struct CitySkyOmens: Equatable, Sendable { var dread = 0.0, carcosaLevel = 0.0, 
         return max(0, 1 - abs(p - 0.16) * 6, 0.57 - abs(p - 0.48) * 4) }
     static func lightning(_ time: TimeInterval) -> Double { CitySkyOmens().lightning(time) } }
 enum CityWorldDirector {
-    struct Sky { let policy: CityWorldPolicy, signals: CityMythicSignals, omens: CitySkyOmens, stars: [CityFantasyFrame.ShootingStar], staged: Bool
+    struct Sky { let policy: CityWorldPolicy, signals: CityMythicSignals, stars: [CityFantasyFrame.ShootingStar], staged: Bool
+        var omens: CitySkyOmens
+        /// Seconds into a flight nobody's job called for.
+        /// The Moss Golem was told to stand guard.
+        var isGuarded = false
+        var dragon: Double?
         func court(_ layout: CityFantasyLayout) -> CityCarcosaCourt? { audience(layout)?.court }
         func audience(_ layout: CityFantasyLayout) -> (court: CityCarcosaCourt, fault: CityMythicSignals.Fault)? {
             guard omens.carcosa else { return nil }
@@ -243,7 +248,7 @@ enum CityWorldDirector {
                 if impact.handoff, (handoffDelay..<(handoffDelay + dragonFlight)).contains(t),
                    next.map({ (t, id) < ($0.age, $0.key) }) ?? true { next = (id, impact, t) }
                 guard live, (0..<handoffDelay).contains(t), s.ruinTiers[id] == nil, world.plots[id]?.fortified != true, let site = center(id) else { continue }
-                let text = t < a ? "job \(impact.job) finished · incoming" : world.impactText(id)
+                let text = t < a ? impact.job.isEmpty ? "a meteor · your doing" : "job \(impact.job) finished · incoming" : world.impactText(id)
                 guard let text, t < a || world.craters[id] != nil else { continue }
                 f.meteors.append(.init(site: site, fall: t < a ? t / a : nil, impact: (a..<(a + 2.4)).contains(t) ? (t - a) / 2.4 : nil,
                     elapsed: t, grand: impact.grand, reasonText: text, plotID: id, handoff: impact.handoff)) }
@@ -266,7 +271,7 @@ enum CityWorldDirector {
         let threat = f.yellowKing.map { CGPoint(x: $0.x, y: $0.y) } ?? f.cthulhu?.edge ?? f.kaiju.target
             ?? world.containments.lazy.filter { $0.value.strength > 0 && world.phase($0.key).map { $0 == .spreading || $0 == .holding } == true }.map(\.key).min().flatMap(center)
         let golem = world.crews.first { $0.role == .golem }, working = golem?.phase == .working
-        let ward = threat != nil || s.thermal != nil || show == .golemWard || working, runes = CityWorldSimulation.titanWakeTarget(cpuFraction: s.cpuLoad)
+        let ward = threat != nil || s.thermal != nil || show == .golemWard || sky.isGuarded || working, runes = CityWorldSimulation.titanWakeTarget(cpuFraction: s.cpuLoad)
         let bloom = world.wardSince.map { still ? 1 : window(world.beat - $0, 0, 1.15) } ?? 0
         f.golem = .init(runes: runes, birds: !ward && runes == 0 && p.golemBirds ? 2 : 0,
             ward: ward ? 1 : 0, center: l.wardCenter, radius: l.wardRadius,
@@ -285,7 +290,7 @@ enum CityWorldDirector {
                 f.golem.recoverySite = plot.footprint.cityCenter
                 f.golem.reasonText = "Moss Golem · restoring \(plot.node.name)"
                 f.golem.restoration = working ? window(world.beat - golem.since, 0, 2) : 0 } }
-        let flight = show == .dragon ? dragonFlight * 0.807 : next.map { $0.age - handoffDelay }, path = l.dragonPath
+        let flight = show == .dragon ? dragonFlight * 0.807 : next.map { $0.age - handoffDelay } ?? sky.dragon, path = l.dragonPath
         if let t = flight, path.length > 0 {
             let u = t / dragonFlight, (point, tangent) = path.sampleTangent(distance: path.length * u)
             var position = point, heading = atan2(tangent.dy, tangent.dx)

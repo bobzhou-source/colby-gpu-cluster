@@ -64,7 +64,13 @@ public struct Truth: Sendable, Equatable {
 public enum Cue: Sendable, Equatable {
     case outbreak(at: SIMD3<Float>, count: Int), kaiju(target: UInt32), fire(at: SIMD3<Float>), crash(at: SIMD3<Float>)
     case saucer(at: SIMD3<Float>), soldiers(at: SIMD3<Float>, facing: SIMD2<Float>, count: Int), calm
+    /// Whoever lies hurt or dead within `reach` gets up well again, and the city's own sick are cured. Visitors among the sick leave.
+    case heal(at: SIMD3<Float>, reach: Float)
 }
+
+/// Somebody held up by a hand, and where the hand is. Letting go lets them fly on as the hand moved them.
+public struct Hand: Sendable, Equatable { public var row: Int, generation: UInt8, at: SIMD3<Float>
+    public init(row: Int, generation: UInt8, at: SIMD3<Float>) { (self.row, self.generation, self.at) = (row, generation, at) } }
 
 public struct SimInput: Sendable { public var truth: Truth, cues: [Cue]
     public init(truth: Truth, cues: [Cue] = []) { (self.truth, self.cues) = (truth, cues) } }

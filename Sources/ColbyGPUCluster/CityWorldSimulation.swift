@@ -259,6 +259,9 @@ struct WorldSky: Sendable {
     static func hour(at date: Date) -> Double { Motion.cycle(localSeconds(at: date), period: 86_400) / 3600 }
     private var queueStorm = 0.0
     var tier: WeatherTier { WeatherTier(storm: queueStorm) }
+    /// The weather is what a god says, at once.
+    mutating func command(_ weather: CityDecree.Weather) { queueTarget = weather.storm; queueStorm = weather.storm
+        atmosphere.overcast = Curve.ss(0.25, 0.9, CityAtmosphere.cloud(storm: weather.storm)); atmosphere.tempC = weather.tempC }
     mutating func advance(queue: Double, at date: Date, dt: Double, demo: Bool = false, dayFraction: Double? = nil,
                           stormOverride: Double? = nil, airOverride: Double? = nil, dread: Double = 0, fire: Double = 0, wind: Double = 0) {
         queueTarget = queue
@@ -1335,7 +1338,7 @@ struct WorldState: Sendable { var clock = WorldClock(), field: WorldField, plots
         cthulhuStage = cthulhuRise > 0 ? omenTarget.abyss ?? .stirring : nil
         abyssSince = cthulhuRise > 0.001 ? abyssSince ?? now : nil
         wardRadius = layout.wardRadius
-        let ward = cthulhuStage != nil || carcosa != nil || show == .golemWard || thermal != nil || crews.contains { $0.role == .golem && $0.phase == .working } ||
+        let ward = cthulhuStage != nil || carcosa != nil || show == .golemWard || sky.isGuarded || thermal != nil || crews.contains { $0.role == .golem && $0.phase == .working } ||
             containments.contains { $0.value.strength > 0 && phase($0.key).map { $0 == .spreading || $0 == .holding } == true }
         if !ward { wardRadius = 0 }
         wardSince = ward || CityWorldSimulation.titanWakeTarget(cpuFraction: sky.signals.cpuLoad) > 0 ? wardSince ?? now : nil }
@@ -2533,6 +2536,9 @@ final class CityWorldSimulation {
     private var takeoff: CityWildlife.Takeoff?
     var benchmarkInputs: ((inout WorldState, inout WorldInputs) -> Void)?
     var airOverride: Double?
+    /// Set only in a God Box. The city of the real cluster has none, and then `wield` does nothing.
+    var decree: CityDecree?
+    private var commanded: CityDecree.Weather?, wrecksOrdered = 0
     private func syncPlans(_ state: inout WorldState, _ scape: CityScape, reconciled: Bool = false) {
         guard reconciled || state.structureRevision != planRevision || !deferredPlans.isEmpty ||
             state.motion.boxRange.count != scape.plots.count + 1 else { return }
@@ -3093,6 +3099,13 @@ final class CityWorldSimulation {
                 entry.plotID != nil && entry.row.expiresAt.map { $0 > date } != false
         }).min(by: { ($0.warning(at: date) == nil ? 1 : 0, $0.row.id) < ($1.warning(at: date) == nil ? 1 : 0, $1.row.id) }),
             let plot = plots.first(where: { $0.id == lease.plotID }) else { return nil }
+        let warning = lease.warning(at: date) != nil || lease.row.state?.lowercased() == "expiring"
+        let state = warning ? "expiring" : lease.isAcquiring ? "acquiring" : "active"
+        return beamDown(on: plot, plots, layout: layout, revision: revision, tint: warning ? .amber : .marigold,
+                        reason: "Tractor beam · \(state) lease · \(plot.node.name)", boost: Self.eventProgress(since: visitor, duration: 4, at: date) != nil) }
+    /// Where a saucer hangs over a plot: clear of every roof about its court.
+    private func beamDown(on plot: CityPlot, _ plots: [CityPlot], layout: UUID, revision: Int, tint: CityWorldDirector.UFOBeamTint,
+                          reason: String, boost: Bool) -> WorldState.UFOLease {
         let p = plot.leaseCourt, hover: CGFloat
         if let cached = leaseRoof, (cached.layout, cached.revision, cached.court) == (layout, revision, p) { hover = cached.hover }
         else {
@@ -3104,11 +3117,7 @@ final class CityWorldSimulation {
                     if box.footprint.intersects(hull) { roof = max(roof, box.maxZ) }
                     if let actual = buildingPlans[.init(plotID: q.id, slot: slot)]?.physicalBounds, actual.footprint.intersects(hull) { roof = max(roof, actual.maxZ) } } }
             hover = max(15, roof + 3.85); leaseRoof = (layout, revision, p, hover) }
-        let warning = lease.warning(at: date) != nil || lease.row.state?.lowercased() == "expiring"
-        let boost = Self.eventProgress(since: visitor, duration: 4, at: date) != nil
-        let state = warning ? "expiring" : lease.isAcquiring ? "acquiring" : "active"
-        return .init(plotID: plot.id, court: p, hover: hover, tint: warning ? .amber : .marigold,
-                     reason: "Tractor beam · \(state) lease · \(plot.node.name)", boost: boost) }
+        return .init(plotID: plot.id, court: p, hover: hover, tint: tint, reason: reason, boost: boost) }
     private func ripple(_ k: Director.KaijuPose, _ agents: CityAgentSystem, _ date: Date) {
         guard k.state == .roarSalute, let start = salute?.start, lastRipple != start else { return }
         lastRipple = start
@@ -3235,11 +3244,16 @@ final class CityWorldSimulation {
             if started != 0 { CityFrameProfiler.stop(.world, started) }; started = CityFrameProfiler.start()
             if started != 0 { if state.combatTiming == nil { state.combatTiming = .init() }; state.combatTiming?.reset() }
             if let sample = skySample, tick >= sample.date { skySample = nil; state.sky.queueTarget = sample.queue }
+            if let weather = decree?.weather { state.sky.queueTarget = weather.storm }
             let previous = state.sky.tier
             let dread = 0.6 * state.cthulhuRise + 0.4 * state.dread
             state.sky.advance(queue: state.sky.queueTarget, at: tick, dt: state.clock.tickDuration, demo: demo, dayFraction: demo ? sample?.t : nil,
-                stormOverride: override.map { CityAtmosphere.storm(tier: $0.tier) }, airOverride: airOverride, dread: dread,
+                stormOverride: override.map { CityAtmosphere.storm(tier: $0.tier) }, airOverride: decree?.weather?.tempC ?? airOverride, dread: dread,
                 fire: state.fireMass, wind: m.wind)
+            // He stays with a building while it runs hot.
+            if let hot = decree?.godzilla, tick < hot.until { state.plots[hot.plotID]?.thermal = 1 }
+            if let weather = decree?.weather, weather != commanded { state.sky.command(weather) }
+            commanded = decree?.weather
             if state.sky.tier != previous {
                 drift = (tick, cloudTravel(at: tick))
                 mood = mood.withWeatherTier(state.sky.tier)
@@ -3265,12 +3279,16 @@ final class CityWorldSimulation {
             // start certifies a shortcut through a not-yet-indexed garage.
             let lure = accept && !showcase ? state.thermalOrder(state.clock.step > 1 ? proposed : nil) : proposed
             let staged = accept && (showcase || lure?.plotID != state.kaijuStrike?.strike?.plotID) ? strike(p, scape.plots, lure?.plotID, showcase, state: state) : nil
+            if staged == nil, accept, let id = decree?.godzilla?.plotID, state.isKaijuShut(from: id) || strikeCache.map({ $0.key.plot == id && $0.selection == nil }) == true { redirectGodzilla(scape, state) }
+            state.urgeKaiju(decree?.godzilla != nil)
             let pose = state.stepKaiju(toward: staged?.pose, approach: staged?.route, lure: lure, showcase: showcase,
                 applySignals: accept, salute: salute, date: tick, still: still, flash: light)
             state.latch(pose: pose, plots: scape.plots, showcase: showcase ? .kaijuBeam : show, crater: crater,
                 abyss: sitesLayout.abyssEdge, drill: drill, applySignals: accept)
             state.omens(sky, sitesLayout, show, applySignals: accept, cold: step == 0 && state.clock.step == 1 && show == nil)
-            let lease = accept ? leaseDestination(ingress?.leases, scape.plots, tick, ufoVisit, layout: layout, revision: state.structureRevision) : nil
+            let lease = accept ? decree?.saucer(at: tick).flatMap { id in scape.plots.first { $0.id == id } }.map {
+                beamDown(on: $0, scape.plots, layout: layout, revision: state.structureRevision, tint: .cyan, reason: "Flying saucer · your doing", boost: true)
+            } ?? leaseDestination(ingress?.leases, scape.plots, tick, ufoVisit, layout: layout, revision: state.structureRevision) : nil
             state.stepUFO(lease, applySignals: accept)
             var inputs = WorldInputs(crashes: vehicles.takeCrushed(state.motion.planted, field: state.field))
             if let crash = vehicles.takeCrash() { inputs.crashes.append(crash) }
@@ -3419,9 +3437,14 @@ final class CityWorldSimulation {
             $0.snapshot.hasMissingHubSchedulerData || date.timeIntervalSince($0.snapshot.generatedAt) > 150
         } == true
         s.cpuLoad = titanLoad
-        return .init(policy: .init(sample: sample, weatherTier: m.tier, storm: m.tier == .storm, wind: m.wind),
+        decree?.order(&s, at: date)
+        var sky = Director.Sky(policy: .init(sample: sample, weatherTier: m.tier, storm: m.tier == .storm, wind: m.wind),
               signals: mythicEvents.isEmpty ? s : s.applying(events: mythicEvents, date: date),
-              date: date, beat: beat, showcase: showcase, reduceMotion: reduceMotion) } }
+              date: date, beat: beat, showcase: showcase, reduceMotion: reduceMotion)
+        if decree?.cthulhu == true { sky.omens.abyssLevel = CitySkyOmens.phi(9) }
+        sky.isGuarded = decree?.golem == true
+        sky.dragon = decree?.dragon.map { date.timeIntervalSince($0) }.flatMap { (0..<Director.dragonFlight).contains($0) ? $0 : nil }
+        return sky } }
 extension CityPlot { var hasStartingJob: Bool { facts.jobs.contains { $0.state == "CONFIGURING" || $0.state == "STARTING" } } }
 struct CityWorldAnchor: Equatable, Sendable { let x, y, z: CGFloat }
 /// The compact published transform for a walking, driving, flying or swimming rig.
@@ -4871,3 +4894,128 @@ extension WorldState {
         } else if staged != nil || kaijuLure != nil {
             (pose.state, pose.reasonText) = (.heatPatrol, kaijuLure?.reasonText ?? "Thermal beast · plasma torrent") }
         return pose } }
+
+/// What a god can do in a God Box. Each one starts something the city already has; nothing here is measured.
+enum CityPower: String, CaseIterable, Sendable {
+    case hand = "Hand"
+    case heal = "Heal", soldiers = "Soldiers", rebuild = "Rebuild", golem = "Moss Golem", dragon = "Dragon", rain = "Rain", snow = "Snow", sun = "Sunshine", peace = "Peace"
+    case zombies = "Zombies", godzilla = "Godzilla", meteor = "Meteor", fire = "Fire", crash = "Car crash", saucer = "Saucer", cthulhu = "Cthulhu", king = "Yellow King", storm = "Storm"
+    static let kind: [Self] = [.heal, .soldiers, .rebuild, .golem, .dragon, .rain, .snow, .sun, .peace]
+    static let cruel: [Self] = [.zombies, .godzilla, .meteor, .fire, .crash, .saucer, .cthulhu, .king, .storm]
+    /// It needs a place. The others happen to the whole city as soon as they are chosen.
+    var isAimed: Bool { switch self { case .golem, .dragon, .rain, .snow, .sun, .peace, .cthulhu, .storm: false; default: true } }
+    var hint: String { switch self {
+        case .hand: "Zoom in, then drag somebody to pick them up."
+        case .heal: "Click where people lie hurt or dead."
+        case .soldiers: "Click a street to send a squad."
+        case .rebuild: "Click a building to have it cleared and put up new."
+        case .golem: "He wakes and stands guard over his valley."
+        case .zombies: "Click a street. They come out of the ground."
+        case .godzilla: "Click a working building. He walks to the nearest he can reach."
+        case .meteor: "Click a building."
+        case .fire: "Click something that burns."
+        case .crash: "Click a road."
+        case .saucer: "Click a building."
+        case .king: "Click a building with an open court."
+        default: "" } }
+    /// What the people of the city are told, if this is theirs to live through.
+    func cue(at p: SIMD3<Float>) -> Cue? { switch self {
+        case .zombies: .outbreak(at: p, count: 40)
+        case .soldiers: .soldiers(at: p, facing: [0, 1], count: 24)
+        case .heal: .heal(at: p, reach: 10)
+        case .peace: .calm
+        default: nil } }
+}
+/// What the god of a God Box has ordered and still wants. It goes in where measurements do, so everything answers it as it answers them.
+struct CityDecree: Sendable {
+    enum Weather: Sendable { case rain, snow, sun, storm
+        var storm: Double { switch self { case .sun: 0; case .rain, .snow: CityAtmosphere.storm(tier: .surge); case .storm: CityAtmosphere.storm(tier: .storm) } }
+        var tempC: Double { switch self { case .snow: -8; case .sun: 22; case .rain, .storm: 14 } } }
+    struct Order: Sendable { let plotID, host: String, until: Date }
+    var godzilla: Order?, saucer: Order?, king: Order?, cthulhu = false, golem = false,
+        /// Buildings Godzilla found no way to.
+        shut = Set<String>(), dragon: Date?, weather: Weather?
+    func saucer(at date: Date) -> String? { saucer.flatMap { date < $0.until ? $0.plotID : nil } }
+    func order(_ s: inout CityMythicSignals, at date: Date) {
+        if let godzilla, date < godzilla.until { s.thermal = .init(plotID: godzilla.plotID, reasonText: "Godzilla · your orders") }
+        // The King holds court at the longest outage. This one outlasts any in the copy.
+        if let king { s.faults.append(.init(plotID: king.plotID, host: king.host, downFor: 2 * max(CityMythicSignals.Fault.silence, s.faults.map(\.downFor).max() ?? 0))) } }
+}
+extension CityWorldSimulation {
+    /// Where the power took hold, and what to tell the god. No place: nothing happened.
+    func wield(_ power: CityPower, at p: CGPoint, scape: CityScape, paths: CitySceneStaticPaths, date: Date) -> (place: SIMD3<Float>?, words: String) {
+        guard decree != nil, worldState != nil else { return (nil, "") }
+        func near(_ fits: (CityPlot) -> Bool) -> CityPlot? { func far(_ r: CGRect) -> CGFloat { hypot(max(r.minX - p.x, 0, p.x - r.maxX), max(r.minY - p.y, 0, p.y - r.maxY)) }
+            return scape.plots.filter { far($0.footprint) < 8 && fits($0) }.min { (far($0.footprint), $0.id) < (far($1.footprint), $1.id) } }
+        func there(_ q: CGPoint) -> SIMD3<Float> { let z = worldState.field.index(q).map { worldState.field.plotZ[Int(worldState.field.plot[$0])] } ?? 0
+            return .init(Float(q.x), Float(q.y), Float(z)) }
+        func isWell(_ q: CityPlot) -> Bool { worldState.plots[q.id].map { !$0.locked } ?? false }
+        func court(_ q: CityPlot) -> CGPoint { q.footprint.cityCenter }
+        switch power {
+        case .hand: return (nil, "")
+        case .heal, .soldiers, .zombies:
+            guard let q = worldState.footing(near: p) else { return (nil, "There is nowhere to stand there.") }
+            return (there(q), power == .heal ? "They get up again." : power == .soldiers ? "A squad is on its way." : "Zombies come out of the ground.")
+        case .rebuild: guard let q = near(isWell), worldState.rebuild(q.id) else { return (nil, "Nothing there to rebuild now.") }
+            return (there(court(q)), "\(q.node.name) is cleared and goes up again.")
+        case .golem: decree!.golem.toggle(); return (.zero, decree!.golem ? "The Moss Golem wakes and stands guard." : "The Moss Golem rests.")
+        case .meteor: guard let q = near(isWell) else { return (nil, "No building there to hit.") }
+            worldState.schedule(q.id, .init(job: "", grand: true, handoff: false)); return (there(court(q)), "Incoming at \(q.node.name).")
+        case .fire: guard let q = worldState.kindle(near: p) else { return (nil, "Nothing there will burn.") }
+            return (there(q), "It burns.")
+        case .crash: guard let cell = worldState.road(near: p) else { return (nil, "There is no road there.") }
+            wrecksOrdered += 1; order(crash: .init(cell: cell, id: "god-box-\(wrecksOrdered)", ignites: true)); return (there(worldState.field.center(cell)), "Crash.")
+        case .godzilla: guard let q = near({ !$0.isCivic && isWell($0) && canBurn($0.id) }) else { return (nil, "Godzilla only comes for a building at work.") }
+            decree!.shut = []; decree!.godzilla = .init(plotID: q.id, host: q.node.name, until: date + 180); return (there(court(q)), "Godzilla is on his way.")
+        case .saucer: guard let q = near({ !$0.isCivic }) else { return (nil, "No building there to visit.") }
+            decree!.saucer = .init(plotID: q.id, host: q.node.name, until: date + 60); return (there(q.leaseCourt), "A saucer heads for \(q.node.name).")
+        case .king:
+            if decree!.king != nil { decree!.king = nil; return (.zero, "The Yellow King leaves.") }
+            let courts = fantasyLayout(scape: scape, staticPaths: paths).carcosaCourts
+            guard let q = near({ courts[$0.id] != nil }) else { return (nil, "He needs a building with an open court.") }
+            decree!.king = .init(plotID: q.id, host: q.node.name, until: .distantFuture); return (there(court(q)), "The Yellow King holds court at \(q.node.name).")
+        case .cthulhu: decree!.cthulhu.toggle(); return (.zero, decree!.cthulhu ? "Cthulhu rises from the bay." : "Cthulhu sinks back.")
+        case .dragon: decree!.dragon = date; return (.zero, "A dragon flies over.")
+        case .rain: decree!.weather = .rain; return (.zero, "It rains.")
+        case .snow: decree!.weather = .snow; return (.zero, "It snows.")
+        case .sun: decree!.weather = .sun; return (.zero, "The sky clears.")
+        case .storm: decree!.weather = .storm; return (.zero, "A storm breaks.")
+        case .peace: decree = CityDecree(weather: decree!.weather == .storm ? .sun : decree!.weather); worldState.pacify(); return (.zero, "All is forgiven.") }
+    }
+    private func canBurn(_ id: String) -> Bool { !planBlocked.contains(id) && buildingPlans.contains { $0.key.plotID == id && $0.value.operational && $0.value.pavilion != nil } }
+    /// Some buildings stand too close for him, and some streets are blocked. He turns to the next one, and tries them all again after the last.
+    private func redirectGodzilla(_ scape: CityScape, _ state: WorldState) {
+        guard let order = decree?.godzilla, let from = scape.plots.first(where: { $0.id == order.plotID })?.footprint.cityCenter else { return }
+        if decree!.shut.count + 1 >= scape.plots.count(where: { !$0.isCivic && canBurn($0.id) }) { decree!.shut = [] }
+        decree!.shut.insert(order.plotID)
+        let next = scape.plots.filter { !$0.isCivic && !decree!.shut.contains($0.id) && state.plots[$0.id]?.locked == false && canBurn($0.id) }
+            .min { ($0.footprint.cityCenter.cityDistance(from), $0.id) < ($1.footprint.cityCenter.cityDistance(from), $1.id) }
+        decree!.godzilla = next.map { .init(plotID: $0.id, host: $0.node.name, until: order.until) } }
+    private func order(crash: Crash) { pendingCrashes.append(crash) }
+}
+extension WorldState {
+    private func nearest(_ p: CGPoint, within r: CGFloat, _ fits: (Int) -> Bool) -> Int? {
+        field.cells(in: p.citySquare(r)).filter { field.center($0).cityDistance(p) <= r * 1.5 && fits($0) }.min { (field.center($0).cityDistance(p), $0) < (field.center($1).cityDistance(p), $1) } }
+    /// Open ground somebody can stand on.
+    fileprivate func footing(near p: CGPoint) -> CGPoint? {
+        nearest(p, within: 9) { let flags = field.flags[$0]; return flags & WorldField.walkable != 0 && flags & (WorldField.building | WorldField.riverWater) == 0 && field.water[$0] < 77 }.map(field.center) }
+    fileprivate mutating func urgeKaiju(_ on: Bool) { if motion.isUnyielding != on { motion.isUnyielding = on } }
+    /// Something stood in his way there, and he gave it up.
+    fileprivate func isKaijuShut(from id: String) -> Bool { patrol.obstructed?.plotID == id }
+    fileprivate func road(near p: CGPoint) -> Int? { nearest(p, within: 6) { field.flags[$0] & WorldField.road != 0 && !field.blocksDriving($0) && wrecks[$0] == nil } }
+    /// Sets fire to whatever is there, unless it is water.
+    fileprivate mutating func kindle(near p: CGPoint) -> CGPoint? {
+        guard let i = nearest(p, within: 3, { max(field.water[$0], field.waterLevel[$0]) < 77 && field.flags[$0] & WorldField.riverWater == 0 }) else { return nil }
+        field.fuel[i] = max(field.fuel[i], 180); ignite(i); return field.center(i) }
+    /// The block is swept, and the golem or a crew puts it up again as after a meteor.
+    fileprivate mutating func rebuild(_ id: String) -> Bool {
+        guard plots[id].map({ !$0.locked && ![.swept, .surveyed, .foundations].contains($0.life) }) == true else { return false }
+        if containments[id] != nil { quiet(id) }
+        plots[id]!.enter(.swept, clock.simTime); changing.insert(id); revise(id); updateUtility(id); return true }
+    private mutating func quiet(_ id: String) { if containments[id]!.strength > 0 { seedZone(id, strength: 0) }; containments[id]!.recovered = true }
+    /// Every fire is out, every outbreak over, and what still falls never lands.
+    fileprivate mutating func pacify() {
+        for i in field.active { field.setFire(Int(i), 0); field.heat[Int(i)] = 0 }
+        for id in containments.keys.sorted() where plots[id]?.fortified != true { quiet(id) }
+        for (id, land) in pendingImpacts where land > clock.step { pendingImpacts[id] = nil; impacts[id] = nil } }
+}

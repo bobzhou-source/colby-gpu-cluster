@@ -1429,6 +1429,8 @@ struct Locomotion: Sendable {
     return clear }
   // Both actors must reserve the same clearance, including during a dwell.
   static let giantClearance: CGFloat = 0.6
+  /// In the God Box Godzilla was sent. He waits for nobody in the street, and what he steps on is crushed.
+  var isUnyielding = false
   func slideGiant(_ b: inout Body, to q: SIMD3<Float>, _ f: WorldField) -> SIMD3<Float> {
     let r = CGFloat(b.kind.trait.radius), start = CGPoint(city: b.p)
     let candidate: SIMD3<Float>
@@ -1438,6 +1440,7 @@ struct Locomotion: Sendable {
     } else { candidate = slide(&b, to: q, f) }
     let end = CGPoint(city: candidate)
     guard end != start else { return candidate }
+    if isUnyielding && b.kind == .kaiju { return candidate }
     // A giant cannot rely on pushing the crowd clear: the next pose may already
     // be reserved for a full LOD interval. Yield to the whole interpolated segment.
     func blocks(_ actor: borrowing Body) -> Bool {

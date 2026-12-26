@@ -45,9 +45,9 @@ public final class SimDriver: @unchecked Sendable { // `inbox` is behind its loc
         /// `own`: the damage the app itself shows, by thing. Things it once damaged stay listed, with nothing.
         var truth: Truth?, cues: [Cue] = [], ground: SimGround?, focus: (low: SIMD2<Float>, high: SIMD2<Float>)?, visible = false, left: Double?, report = Report()
         /// Everything the app moves, by number, how long it takes to get there, and what drivers must know in return.
-        var movers: (list: [Mover], over: Float)?, road = RoadNews(), perils: [Peril]?
+        var movers: (list: [Mover], over: Float)?, road = RoadNews(), perils: [Peril]?, hand: Hand?
         /// By row: home machine << 8 | generation. Renewed twice a second.
-        var homes: [UInt32] = []
+        var homes: [UInt32] = [], toll = (fallen: 0, healed: 0)
         /// What hangs at windows now, for a reader that begins again.
         var panes: [InstanceID: [SceneChange]] = [:]
         /// By row: place in `sides` << 8 | generation, and what each side's groups stand for. Empty while there are none.
@@ -109,6 +109,10 @@ public final class SimDriver: @unchecked Sendable { // `inbox` is behind its loc
     /// Who stands in the way of cars, and how the cars look that were fought over.
     public var road: RoadNews { inbox.withLockUnchecked { $0.road } }
     public func play(_ cue: Cue) { inbox.withLockUnchecked { $0.cues.append(cue) } }
+    /// Holds somebody up, until told otherwise. Nil lets go.
+    public func hold(_ hand: Hand?) { inbox.withLockUnchecked { $0.hand = hand } }
+    /// How many of the people fell and how many were healed since the city came alive.
+    public var toll: (fallen: Int, healed: Int) { inbox.withLockUnchecked { $0.toll } }
     /// Another ground is another city: its people start afresh.
     public func settle(on ground: SimGround) { inbox.withLockUnchecked { $0.ground = ground } }
     /// The part of the ground in view. It changes what is drawn, never what happens.
@@ -174,6 +178,7 @@ public final class SimDriver: @unchecked Sendable { // `inbox` is behind its loc
             inbox.withLockUnchecked { b in b.cues = mail.cues + b.cues; b.movers = b.movers ?? mail.movers; b.perils = b.perils ?? mail.perils; b.left = b.left ?? mail.left }; return }
         if let w = world as? CrowdWorld { glaze(w); if let m = mail.movers { w.drive(m.list, over: m.over) }; if let p = mail.perils { w.warn(p) } }
         world.focus = mail.focus
+        if let w = world as? CrowdWorld { w.hand = inbox.withLockUnchecked { $0.hand } }
         var input = SimInput(truth: truth, cues: mail.cues)
         if let left = mail.left { cut = true
             let away = hooks.calendar() - left; if away > 0.5 { world.wake(after: away, input: input); input.cues = []; finish(world) } }
@@ -192,7 +197,7 @@ public final class SimDriver: @unchecked Sendable { // `inbox` is behind its loc
         if beats & 1 == 0, let w = world as? CrowdWorld { let road = w.road; inbox.withLockUnchecked { $0.road = road } }
         if beats % 15 == 0, let w = world as? CrowdWorld { let c = w.store.columns, homes = (0..<w.store.rows).map { c.flags[$0].contains(.alive) ? UInt32(c.home[$0]) << 8 | c.generation[$0] & 255 : UInt32(Store.none) << 8 }; let sides = w.sides.isAwake ? w.claims() : []
             let claims = sides.isEmpty ? [] : (0..<w.store.rows).map { i in UInt32(c.flags[i].contains(.alive) ? w.sides.group(i, c.generation[i]) ?? Int(Sides.none) : Int(Sides.none)) << 8 | c.generation[i] & 255 }
-            inbox.withLockUnchecked { ($0.homes, $0.claims, $0.sides) = (homes, claims, sides) } }
+            inbox.withLockUnchecked { ($0.homes, $0.claims, $0.sides, $0.toll) = (homes, claims, sides, (w.life.tally.lost, w.life.tally.healed)) } }
         beats += 1; if beats == 150, unsaved, kept.isEmpty { keep() } // Nothing on disk yet: do not wait for the popover to close.
         if beats % 300 == 1, let w = world as? CrowdWorld { let n = (w.bytes, solids.bytes, w.population); inbox.withLockUnchecked { ($0.report.bytes, $0.report.solidBytes, $0.report.population) = n } }
     }
@@ -225,7 +230,7 @@ public final class SimDriver: @unchecked Sendable { // `inbox` is behind its loc
         func add(_ low: SIMD3<Float>, _ high: SIMD3<Float>) { at.append((SIMD2(low.x, low.y) - Self.fight, SIMD2(high.x, high.y) + Self.fight)) }
         func machine(_ id: UInt32) { if let m = truth.machines.first(where: { $0.id == id }) { add(m.low, m.high) } }
         for h in truth.held { machine(h.machine) }
-        for c in cues { switch c { case let .outbreak(p, _), let .fire(p), let .crash(p), let .saucer(p), let .soldiers(p, _, _): add(p, p); case let .kaiju(id): machine(id); case .calm: break } }
+        for c in cues { switch c { case let .outbreak(p, _), let .fire(p), let .crash(p), let .saucer(p), let .soldiers(p, _, _): add(p, p); case let .kaiju(id): machine(id); case .calm, .heal: break } }
         let done = cutFirst { solids.uncut(near: at) }; isFightWaiting = !done; return done }
     /// Look for the windows again when the buildings changed and somebody is about who breaks them; every ten seconds at most.
     private func glaze(_ w: CrowdWorld) {
