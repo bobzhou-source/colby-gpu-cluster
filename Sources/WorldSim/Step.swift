@@ -779,6 +779,8 @@ public final class CrowdWorld: Simulation {
                 if Keyed.unit(draw >> 3) < 0.45 { c.flags[i].insert(.lingering); c.timer[i] = UInt16(draw % 700) } else { c.flags[i].remove(.lingering); f.wander(i, c.place[i], g) }
                 c.posture[i] = .standing; continue
             }
+            // Whoever came down against a wall is not inside it afterwards.
+            if f.ground.clearance(c.place[i], c.height[i]).d < Frame.bare { f.settle(i); if c.flags[i].contains(.stray) { continue } }
             // A short absence: as far along the way as the time allowed.
             guard !c.flags[i].contains(.lingering), c.posture[i] != .down else { continue }
             var left = away * traits[Int(c.kind[i].rawValue)].pace
