@@ -1,0 +1,48 @@
+name: Cloud
+on: { push: { branches: ['run/**'] } }
+permissions: { contents: read }
+concurrency: { group: '${{ github.ref }}', cancel-in-progress: true }
+jobs:
+  build:
+    if: endsWith(github.ref, '/build')
+    runs-on: xcode-27
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v5
+      - run: |
+          sudo xcode-select -s /Applications/Xcode_27.2.app; swift --version; sysctl -n hw.ncpu hw.memsize; system_profiler SPDisplaysDataType || true
+      - run: |
+          swift build --build-system native -c release --product ColbyGPUCluster --scratch-path /tmp/b 2>&1 | grep -E 'error:|warning: unre|Compiling|Build' | tail -40; test ${PIPESTATUS[0]} -eq 0
+      - run: |
+          cd /tmp/b/release && mkdir /tmp/out && cp -R ColbyGPUCluster *.bundle /tmp/out/ && tar czf /tmp/app.tgz -C /tmp/out .
+      - uses: actions/upload-artifact@v4
+        with: { name: app, path: /tmp/app.tgz, retention-days: 2, compression-level: 0 }
+  run:
+    if: endsWith(github.ref, '/run')
+    runs-on: xcode-27
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v5
+      - run: |
+          sudo xcode-select -s /Applications/Xcode_27.2.app; mkdir -p /tmp/out; export OUT=/tmp/out APP=/tmp/b/release/ColbyGPUCluster
+
+          bash -x .cloud-run.sh
+      - if: always()
+        uses: actions/upload-artifact@v4
+        with: { name: app, path: /tmp/out, retention-days: 2 }
+  test:
+    if: endsWith(github.ref, '/test')
+    runs-on: xcode-27
+    timeout-minutes: 60
+    strategy: { fail-fast: false, matrix: { filter: ["-"] } }
+    steps:
+      - uses: actions/checkout@v5
+      - run: |
+          sudo xcode-select -s /Applications/Xcode_27.2.app; swift --version; sysctl -n hw.ncpu hw.memsize; system_profiler SPDisplaysDataType || true
+      - run: |
+          swift test --build-system native -c release -Xswiftc -enable-testing --scratch-path /tmp/b --filter '${{ matrix.filter }}' > /tmp/log.txt 2>&1; c=$?; grep -E 'error:|Executed|skipped' /tmp/log.txt | sort -u | cut -c1-300 | head -60; exit $c
+        shell: bash {0}
+      - if: always()
+        uses: actions/upload-artifact@v4
+        with: { name: 'log-${{ strategy.job-index }}', path: /tmp/log.txt, retention-days: 2 }
+
