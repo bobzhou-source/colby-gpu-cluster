@@ -134,7 +134,7 @@ final class CrowdPass {
         let e = entries[Int(o) - 1], f = builds[Int(e.x) + Int(b.look >> 8) % Int(e.y)]; return Int(runs[Int(f.x) + (phase * Int(f.y)) >> 8]) }
     private static let tornOff = UInt16.max
     /// Bodies that lack something, and the parts themselves, are traced on the spot and need their bricks as long as they are seen.
-    private func isCarved(_ b: CrowdBody) -> Bool { b.flags & 63 != 0 || outfit[Int(b.kind) * 32] == Self.tornOff }
+    private func isCarved(_ b: CrowdBody) -> Bool { b.flags & 63 != 0 || b.stands != 0 || outfit[Int(b.kind) * 32] == Self.tornOff }
     private static func place(_ b: CrowdBody) -> SIMD3<Float> { SIMD3(Float(b.x), Float(b.y), Float(b.z)) * (texels / 64) }
 
     /// Trace the poses this frame needs and does not have. Returns whether any is still missing.

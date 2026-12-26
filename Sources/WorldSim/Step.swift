@@ -55,8 +55,8 @@ extension Frame {
         // The crowd: what is around, and what lies ahead to the left and right.
         let near = density.around(p, without: SIMD4(1, shown.x, shown.y, trait.infected ? 1 : 0))
         let hull = movers.out(p, z, trait.radius, ground)
-        // Four legs, and whoever is on the ground, get along without steps.
-        let upright = c.kind[i] != .dog && posture != .crawling && posture != .down && posture != .rising && posture != .seated
+        // Four legs, and whoever kneels, lies, sits or is held, get along without steps.
+        let upright: Bool = switch posture { case .standing, .walking, .running, .aiming, .striking, .staggered: c.kind[i] != .dog; default: false }
         if upright, c.gait[i].seen != UInt32(truncatingIfNeeded: step &- 1) || simd_distance(p, c.gait[i][c.gait[i].stance]) > 1.2 { c.gait[i].stand(at: p, facing: facing(i)) }
         if upright { c.gait[i].seen = UInt32(truncatingIfNeeded: step) }
         if speed == 0, near.value.x < 0.15, simd_length_squared(v) < 1e-4, hull == nil, !upright || !c.gait[i].walking {       // Standing about with room to spare.
@@ -722,8 +722,17 @@ public final class CrowdWorld: Simulation {
                     if f.movers.count > 0, c.flags[i].isDisjoint(with: [.limp, .airborne, .stray]), let q = f.movers.out(p, c.height[i], f.traits[Int(c.kind[i].rawValue)].radius, f.ground) { p = q } }
             }
             @inline(__always) func fixed(_ v: Float) -> Int16 { Int16(truncatingIfNeeded: Int32(max(-32768, min(32767, v * 64)))) }
-            put(i, CrowdBody(x: fixed(p.x), y: fixed(p.y), z: fixed(c.height[i]), yaw: UInt8(c.yaw[i] >> 8), phase: UInt8(c.stride[i] >> 8), kind: c.kind[i].rawValue,
-                             posture: c.posture[i].rawValue, look: c.look[i], health: c.health[i], generation: UInt8(truncatingIfNeeded: c.generation[i]), flags: minds[i].generation == c.generation[i] ? minds[i].marks & Mind.shown : 0))
+            var body = CrowdBody(x: fixed(p.x), y: fixed(p.y), z: fixed(c.height[i]), yaw: UInt8(c.yaw[i] >> 8), phase: UInt8(c.stride[i] >> 8), kind: c.kind[i].rawValue,
+                                 posture: c.posture[i].rawValue, look: c.look[i], health: c.health[i], generation: UInt8(truncatingIfNeeded: c.generation[i]), flags: minds[i].generation == c.generation[i] ? minds[i].marks & Mind.shown : 0)
+            let g = c.gait[i], onFeet: Bool = switch c.posture[i] { case .standing, .walking, .running, .aiming: true; case .striking: f.traits[Int(c.kind[i].rawValue)].infected; default: false }
+            if onFeet, c.kind[i] != .dog, c.flags[i].isDisjoint(with: [.limp, .airborne, .stray]), f.step &- UInt64(g.seen) <= 2 {
+                // Counted from the rounded place, so that a planted sole is drawn on one spot to the last digit.
+                let shift = p - c.place[i], l = g.left + shift, r = g.right + shift, lift = UInt8(min(255, g.lift * 64))
+                @inline(__always) func off(_ v: Float, _ from: Int16) -> Int8 { Int8(clamping: Int(fixed(v)) - Int(from)) }
+                (body.leftX, body.leftY, body.rightX, body.rightY) = (off(l.x, body.x), off(l.y, body.y), off(r.x, body.x), off(r.y, body.y))
+                (body.leftLift, body.rightLift, body.stands) = (g.stance == 0 ? 0 : lift, g.stance == 0 ? lift : 0, 1)
+            }
+            put(i, body)
         } }
         if timed { phases.poses = Self.ms(clock.now - start) }
     }

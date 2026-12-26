@@ -13,12 +13,15 @@ struct Gait {
     /// The foot that carries, 0 left, 1 right.
     var stance: UInt8 = 0, walking = false
 
-    static let hip: Float = 0.42, gravity: Float = 4.2, tip = (gravity / hip).squareRoot(), width: Float = 0.11, reach: Float = 0.62
+    static let hip: Float = 0.42, gravity: Float = 4.2, tip = (gravity / hip).squareRoot(), width: Float = 0.11, reach: Float = 0.62, leg: Float = 0.31
     private static let over = cosh(tip * Frame.dt), rush = sinh(tip * Frame.dt)
 
     subscript(_ k: UInt8) -> SIMD2<Float> { get { k == 0 ? left : right } set { if k == 0 { left = newValue } else { right = newValue } } }
     /// 0...1 over two steps; the first half is spent on the left foot.
     var phase: Float { walking ? (Float(stance) + min(0.999, t / lasts)) / 2 : 0 }
+
+    /// How far the swinging sole is off the ground: higher the longer the step.
+    var lift: Float { guard walking else { return 0 }; let u = min(1, t / lasts); return 4 * u * (1 - u) * min(0.16, 0.05 + 0.14 * simd_distance(from, self[stance])) }
 
     static func time(_ speed: Float) -> Float { min(0.46, max(0.2, 0.36 * pow(0.8 / max(speed, 0.3), 0.45))) }
 
@@ -51,6 +54,8 @@ struct Gait {
         // Exact over a step, so nothing creeps in however long one walks.
         let foot = self[stance], a = p - foot
         p = foot + a * Self.over + v * (Self.rush / Self.tip); v = a * (Self.tip * Self.rush) + v * Self.over; t += dt
+        // Faster than it means to go, the leg braces against it, as hard as a shoe grips.
+        let pace = simd_length(v), spare = pace - (speed * 1.3 + 0.2); if spare > 0 { v *= 1 - min(spare, Self.gravity * 0.8 * dt) / pace }
 
         // Falling faster than the stride allows, the foot comes down sooner.
         let whole = Self.time(speed), e = exp(Self.tip * whole), lean = p + v / Self.tip - foot, far = simd_length(lean)
@@ -60,10 +65,13 @@ struct Gait {
         // Set down where the weight will be, behind it by what keeps the wished speed and to its own side.
         let out: Float = stance == 0 ? 1 : -1
         var to = foot + lean * exp(Self.tip * max(0, lasts - t)) - want * (whole / (e - 1)) + side * (out * Self.width / (1 + e))
-        let d = to - foot, l = simd_length(d); if l > Self.reach { to = foot + d / l * Self.reach }
+        // No further from under the body than a leg is long: a hard push is caught in several short steps, not one lunge.
+        let rest = Self.tip * max(0, lasts - t), under = foot + (p - foot) * cosh(rest) + v * (sinh(rest) / Self.tip)
+        let d = to - under, l = simd_length(d); if l > Self.leg { to = under + d / l * Self.leg }
         let u = min(1, t / lasts); self[1 - stance] = from + (to - from) * (u * u * (3 - 2 * u))
         guard t >= lasts else { return }
         self[1 - stance] = to; stance = 1 - stance; from = self[1 - stance]; t = 0; lasts = whole
-        if speed < 0.05 { let falls = p + v / Self.tip; if simd_distance(falls, nearest(falls)) < 0.1 { walking = false } }
+        // Nobody stands in the splits: the last step brings the feet together.
+        if speed < 0.05, case let apart = simd_distance(left, right), apart > 0.06, apart < 0.2 { let falls = p + v / Self.tip; if simd_distance(falls, nearest(falls)) < 0.1 { walking = false } }
     }
 }

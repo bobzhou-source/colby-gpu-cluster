@@ -3,7 +3,7 @@ import simd
 @testable import WorldSim
 
 final class GaitTests: XCTestCase {
-    private struct Trial { var slip: Float = 0, stretch: Float = 0, steps = 0, p = SIMD2<Float>.zero, v = SIMD2<Float>.zero, standing = true }
+    private struct Trial { var slip: Float = 0, stretch: Float = 0, steps = 0, p = SIMD2<Float>.zero, v = SIMD2<Float>.zero, standing = true, apart: Float = 0 }
     private func walk(_ seconds: Float, shove: (at: Int, by: SIMD2<Float>)? = nil, _ want: (Float) -> SIMD2<Float>) -> Trial {
         var g = Gait(), r = Trial(); g.stand(at: .zero, facing: [1, 0])
         for n in 0..<Int(seconds / Frame.dt) {
@@ -14,7 +14,7 @@ final class GaitTests: XCTestCase {
             if g.stance != stance { r.steps += 1 }
             r.stretch = max(r.stretch, simd_distance(r.p, g[g.stance]))
         }
-        r.standing = !g.walking
+        r.standing = !g.walking; r.apart = simd_distance(g.left, g.right)
         return r
     }
 
@@ -29,7 +29,7 @@ final class GaitTests: XCTestCase {
     func testAStopTakesAStepAndThenStands() {
         for speed in [0.4, 0.8, 2.2, 3] as [Float] {
             let r = walk(7) { $0 < 3 ? [speed, 0] : .zero }
-            XCTAssertTrue(r.standing, "\(speed)"); XCTAssertLessThan(simd_length(r.v), 0.03); XCTAssertEqual(r.slip, 0)
+            XCTAssertTrue(r.standing, "\(speed)"); XCTAssertLessThan(simd_length(r.v), 0.03); XCTAssertEqual(r.slip, 0); XCTAssertLessThan(r.apart, 0.2, "in the splits")
         }
     }
 
@@ -37,6 +37,6 @@ final class GaitTests: XCTestCase {
         let light = walk(5, shove: (30, [0, 0.5])) { _ in .zero }, hard = walk(5, shove: (30, [0, 2.5])) { _ in .zero }
         XCTAssertEqual(light.steps, 0); XCTAssertGreaterThan(hard.steps, 1)
         for r in [light, hard] { XCTAssertTrue(r.standing); XCTAssertLessThan(simd_length(r.v), 0.05); XCTAssertEqual(r.slip, 0) }
-        XCTAssertLessThan(abs(light.p.y), 0.15); XCTAssertGreaterThan(hard.p.y, 0.5)
+        XCTAssertLessThan(abs(light.p.y), 0.15); XCTAssertGreaterThan(hard.p.y, 0.5); XCTAssertLessThan(hard.p.y, 1.5); XCTAssertLessThan(hard.apart, 0.2)
     }
 }
