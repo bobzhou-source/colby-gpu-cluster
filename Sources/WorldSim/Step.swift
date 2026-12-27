@@ -118,7 +118,7 @@ extension Frame {
         if upright {
             // The crowd's pressure is something to step away from; only the feet move the body.
             if carried { aim += (flow - aim) * min(0.5, 0.08 * (near.value.x - 3)) }
-            var at = p; u = v; c.gait[i].step(&at, &u, want: aim, facing: facing(i), ease: trait.ease); moved = at - p
+            var at = p; u = v; c.gait[i].step(&at, &u, want: aim, facing: facing(i), ease: trait.ease, shoved: trait.infected || flags.contains(.fighting)); moved = at - p
         } else {
             if carried { u += (flow - u) * min(0.12, 0.02 * (near.value.x - 3)) }
             moved = (u + give) * dt; aim = u

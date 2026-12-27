@@ -35,9 +35,10 @@ extension Frame {
 
     /// The highest thing at `q` that is no higher than `most` over the ground at `base`, and whose body it is.
     /// The living carry only whoever stands at least as high as they do, `level`: so no two ever lift each other.
-    func footing(_ near: UnsafeBufferPointer<Int32>, _ q: SIMD2<Float>, base: Float, most: Float, level: Float, climbing: Bool) -> (z: Float, row: Int32) {
+    @inline(__always) private func carries(_ j: Int, _ i: Int, _ over: Float) -> Bool { over > 0.01 || over > -0.01 && (j < i || c.gait[j].raise < 0.05) }
+    func footing(_ i: Int, _ near: UnsafeBufferPointer<Int32>, _ q: SIMD2<Float>, base: Float, most: Float, level: Float, climbing: Bool) -> (z: Float, row: Int32) {
         var best: (z: Float, row: Int32) = (0, -1)
-        for k in near { let j = Int(k), high = top(j, q, climbing: climbing && c.height[j] - base < level + 0.1); guard high > 0.01 else { continue }
+        for k in near { let j = Int(k), high = top(j, q, climbing: climbing && carries(j, i, level - (c.height[j] - base))); guard high > 0.01 else { continue }
             var z = c.height[j] - base + high
             // Not up to the shoulders from the ground, but to the back.
             if z > most, high > Self.back { z += Self.back - high }
@@ -86,9 +87,10 @@ extension Frame {
     @inline(__always) func feel(_ i: Int) {
         guard c.flags[i].contains(.alive), c.flags[i].isDisjoint(with: [.airborne, .stray]) else { return }
         let g = c.gait + i, held = g.pointee.top == c.height[i]
-        if !held { if g.pointee.isRaised { g.pointee.level() } }
+        // Something else moved it: `move` puts it back on level feet. Not here, where the others are looking at how high it is.
+        if !held { if g.pointee.isRaised { return } }
         else if g.pointee.raise > 0, c.flags[i].contains(.limp) || !g.pointee.isFresh(step) {      // Lies there, or kneels: on whatever is beneath.
-            g.pointee.aimZ = rest(i, base: c.height[i] - g.pointee.raise); return }
+            g.pointee.on = SIMD2(-1, -1); g.pointee.aimZ = rest(i, base: c.height[i] - g.pointee.raise); return }
         let fresh = g.pointee.isFresh(step), climbing = fresh && clambers(i), treads = climbing || fresh && (g.pointee.isRaised || grid.isRough(c.place[i], 1))
         g.pointee.load = 0
         guard treads || traits[Int(c.kind[i].rawValue)].infected && density.cells[density.locate(c.place[i]).0].x > 3 else { return }
@@ -102,7 +104,7 @@ extension Frame {
             // Whoever it stands on may have moved.
             let on = Int(g.pointee.on[Int(k)])
             if on >= 0 { let d = c.place[on] - g.pointee.was(k); if c.flags[on].contains(.alive), simd_length_squared(d) < 0.04 { g.pointee[k] += d; ride += d; riders += 1 } }
-            let under = footing(about, g.pointee[k], base: base, most: g.pointee.z[Int(k)] + 0.1, level: g.pointee.raise, climbing: !g.pointee.loose && (climbing || g.pointee.z[Int(k)] > 0.2))
+            let under = footing(i, about, g.pointee[k], base: base, most: g.pointee.z[Int(k)] + 0.1, level: g.pointee.raise, climbing: !g.pointee.loose && (climbing || g.pointee.z[Int(k)] > 0.2))
             g.pointee.z[Int(k)] += max(-0.12, min(0.04, under.z - g.pointee.z[Int(k)])); if g.pointee.z[Int(k)] < 0.005 { g.pointee.z[Int(k)] = 0 }
             g.pointee.hold(k, under.row, under.row >= 0 ? c.place[Int(under.row)] : .zero)
         }
@@ -127,10 +129,10 @@ extension Frame {
             // Up there he comes down where the way is open, not into the gap before a wall or between two others.
             let ahead = q + way * 0.35
             let shut = aloft && ground.clearance(ahead, base).d < 0.3
-            if aloft, on >= 0, footing(about, q, base: base, most: most, level: low, climbing: true).z < low - 0.15, shut || density.glance(ahead).x > 2 { g.pointee.nudge = c.place[on] - g.pointee.aim; q = g.pointee.bound }
+            if aloft, on >= 0, footing(i, about, q, base: base, most: most, level: low, climbing: true).z < low - 0.15, shut || density.glance(ahead).x > 2 { g.pointee.nudge = c.place[on] - g.pointee.aim; q = g.pointee.bound }
             walled = shut; bound = most
         }
-        let next = footing(about, q, base: base, most: bound, level: g.pointee.z[Int(g.pointee.stance)], climbing: climbing && !g.pointee.loose); g.pointee.aimZ += max(-0.1, min(0.1, next.z - g.pointee.aimZ)); g.pointee.aimOn = next.row
+        let next = footing(i, about, q, base: base, most: bound, level: g.pointee.z[Int(g.pointee.stance)], climbing: climbing && !g.pointee.loose); g.pointee.aimZ += max(-0.1, min(0.1, next.z - g.pointee.aimZ)); g.pointee.aimOn = next.row
         g.pointee.aimWas = next.row >= 0 ? c.place[Int(next.row)] : .zero
         // Up on others, or on the way there, with the hands as well; and against a wall they reach up it.
         g.pointee.climbs = climbing && walled; g.pointee.scrambles = climbing && (g.pointee.raise > 0.1 || g.pointee.aimZ > 0.1)

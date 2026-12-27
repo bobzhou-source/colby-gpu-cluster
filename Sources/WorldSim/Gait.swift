@@ -79,8 +79,8 @@ struct Gait {
         return left + d * min(1, max(0, simd_dot(q - left, d) / max(simd_length_squared(d), 1e-5)))
     }
 
-    /// Moves the weight for one step of the simulation. `want` is the velocity it is trying for, `ease` how many seconds it takes over getting there.
-    mutating func step(_ p: inout SIMD2<Float>, _ v: inout SIMD2<Float>, want: SIMD2<Float>, facing: SIMD2<Float>, ease: Float = 0.3) {
+    /// Moves the weight for one step of the simulation. `want` is the velocity it is trying for, `ease` how many seconds it takes over getting there, `shoved` whether others push it about.
+    mutating func step(_ p: inout SIMD2<Float>, _ v: inout SIMD2<Float>, want: SIMD2<Float>, facing: SIMD2<Float>, ease: Float = 0.3, shoved: Bool = false) {
         let dt = Frame.dt, speed = simd_length(want), side = SIMD2(-facing.y, facing.x)
         defer { ascend() }
         if ride != .zero { p += ride; from += ride; ride = .zero }
@@ -109,7 +109,8 @@ struct Gait {
         let limit = max(Self.reach * 0.8, 1.15 * speed * whole * e / (e - 1))
         lasts = max(0.13, min(lasts, min(whole, max(t + dt, t + log(max(1, limit / max(far, 1e-3))) / Self.tip))))
 
-        if t > 0.06, simd_distance(p, foot) > (z[Int(stance)] > 0.12 ? 0.21 : Self.tether(speed)) { lasts = min(lasts, max(t, 0.1)) }
+        // Among those who shove, or up on others, a leg that is left behind lets go.
+        if shoved || z[Int(stance)] > 0.12, t > 0.06, simd_distance(p, foot) > (z[Int(stance)] > 0.12 ? 0.21 : Self.tether(speed)) { lasts = min(lasts, max(t, 0.1)) }
 
         // Set down where the weight will be, behind it by what keeps the wished speed and to its own side.
         let out: Float = stance == 0 ? 1 : -1
