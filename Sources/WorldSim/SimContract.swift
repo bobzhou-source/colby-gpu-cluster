@@ -23,7 +23,9 @@ public enum Posture: UInt8, Sendable { case standing, walking, running, aiming, 
     case crawling, pinned
     /// One of the horde on its knees over a fallen soldier, facing the body: `phase` runs while it tears and chews, and stands
     /// still while it looks up.
-    case feeding }
+    case feeding
+    /// One of the horde going up over the others, bent forward with its hands on whoever is in front.
+    case scrambling }
 
 /// What did the hurting.
 public enum Wound: UInt8, Sendable { case bullet, bite, claw, blast, crush }

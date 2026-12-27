@@ -22,6 +22,14 @@ struct Gait {
     /// Whose body each foot is on, -1 for the ground, and where that was; how far it has carried whoever stands on it.
     var on = SIMD2<Int32>(-1, -1), aimOn: Int32 = -1, wasLeft = SIMD2<Float>.zero, wasRight = SIMD2<Float>.zero, aimWas = SIMD2<Float>.zero, ride = SIMD2<Float>.zero
 
+    /// Where the hips will be when the swinging foot comes down, and the spot it reaches from there on its way to something better.
+    var hips = SIMD2<Float>.zero
+    @inline(__always) var bound: SIMD2<Float> { guard nudge != .zero else { return aim }; let to = aim + nudge, d = to - hips, l = simd_length(d); return l > 0.24 ? hips + d / l * 0.24 : to }
+    /// Reaches up a wall; goes over others on hands and feet; is higher than those below can hold. How many stand on it, and how far that bends its knees.
+    var climbs = false, scrambles = false, loose = false, load: Float = 0, sag: Float = 0
+    /// How far from under the hips a planted foot can be: shoved further, a body has to take a step.
+    @inline(__always) static func tether(_ speed: Float) -> Float { max(0.21, min(leg, speed * 0.2)) }
+
     /// How fast a body goes up or down on its feet at most, a step of time: a foothold that is gone lets it down, not through.
     static let sinking: Float = 0.06
 
@@ -29,12 +37,13 @@ struct Gait {
     @inline(__always) func isFresh(_ step: UInt64) -> Bool { seen == UInt32(truncatingIfNeeded: step &- 1) }
     @inline(__always) func was(_ k: UInt8) -> SIMD2<Float> { k == 0 ? wasLeft : wasRight }
     @inline(__always) mutating func hold(_ k: UInt8, _ row: Int32, _ at: SIMD2<Float>) { on[Int(k)] = row; if k == 0 { wasLeft = at } else { wasRight = at } }
-    mutating func level() { z = .zero; fromZ = 0; raise = 0; raiseFrom = 0; aimZ = 0; on = SIMD2(-1, -1); aimOn = -1; ride = .zero; nudge = .zero; top = -.infinity }
+    mutating func level() { z = .zero; fromZ = 0; raise = 0; raiseFrom = 0; aimZ = 0; on = SIMD2(-1, -1); aimOn = -1; ride = .zero; nudge = .zero; climbs = false; scrambles = false; loose = false; top = -.infinity }
 
     /// The body rises over the foot that has it now, and comes down with the one that is set lower.
     private mutating func ascend() {
         guard isRaised || raiseFrom > 0 || fromZ > 0 else { return }
-        let last = raise; defer { raise = max(last - Self.sinking, min(last + Self.sinking, raise)) }
+        // A foothold that is gone holds nobody up until the next step.
+        let last = raise; defer { raise = min(raise, z.max() + 0.08); raise = max(last - Self.sinking, min(last + Self.sinking, raise)) }
         if walking {
             @inline(__always) func ease(_ u: Float) -> Float { let u = max(0, min(1, u)); return u * u * (3 - 2 * u) }
             let u = t / lasts, low = z[Int(stance)]
@@ -42,7 +51,7 @@ struct Gait {
         else { let low = z.min(); raise += (low + (z.max() - low) * 0.3 - raise) * 0.25; if raise < 0.003, z == .zero { raise = 0 }; raiseFrom = raise }
     }
     /// No longer on its feet: down onto what is beneath, `aimZ`.
-    mutating func sink() { raise = max(aimZ, raise - 0.12); if raise < 0.005 { level() } }
+    mutating func sink() { raise += max(-Self.sinking, min(Self.sinking, aimZ - raise)); if raise < 0.005 { level() } }
     /// How high the swinging sole is: over the higher of its two ends, and over what the other foot stands on as it passes.
     var swing: Float { guard walking else { return z[Int(1 - stance)] }; let u = min(1, t / lasts), s = u * u * (3 - 2 * u); let path = fromZ + (aimZ - fromZ) * (aimZ > fromZ ? min(1, s * 1.6) : max(0, s * 1.6 - 0.6)); return path + max(0, z[Int(stance)] - path) * min(1, 6 * u * (1 - u)) + lift }
 
@@ -85,7 +94,7 @@ struct Gait {
             }
             walking = true; t = 0; lasts = Self.time(speed)
             // The foot on the side it falls to is the one that has to go.
-            stance = simd_dot(want + v, side) > 0 ? 0 : 1; from = self[1 - stance]; aim = from; aimZ = z[Int(1 - stance)]; fromZ = aimZ; raiseFrom = raise
+            stance = simd_dot(want + v, side) > 0 ? 0 : 1; from = self[1 - stance]; aim = from; hips = p; aimZ = z[Int(1 - stance)]; fromZ = aimZ; raiseFrom = raise
         }
         // Exact over a step, so nothing creeps in however long one walks.
         let foot = self[stance], a = p - foot
@@ -100,17 +109,19 @@ struct Gait {
         let limit = max(Self.reach * 0.8, 1.15 * speed * whole * e / (e - 1))
         lasts = max(0.13, min(lasts, min(whole, max(t + dt, t + log(max(1, limit / max(far, 1e-3))) / Self.tip))))
 
+        if t > 0.06, simd_distance(p, foot) > (z[Int(stance)] > 0.12 ? 0.21 : Self.tether(speed)) { lasts = min(lasts, max(t, 0.1)) }
+
         // Set down where the weight will be, behind it by what keeps the wished speed and to its own side.
         let out: Float = stance == 0 ? 1 : -1
         var to = foot + lean * exp(Self.tip * max(0, lasts - t)) - want * (whole / (e - 1)) + side * (out * Self.width / (1 + e))
         // No further from under the body than a leg is long: a hard push is caught in several short steps, not one lunge.
         let rest = Self.tip * max(0, lasts - t), under = foot + (p - foot) * cosh(rest) + v * (sinh(rest) / Self.tip)
         let d = to - under, l = simd_length(d); if l > Self.leg { to = under + d / l * Self.leg }
-        aim = to; to += nudge
+        aim = to; hips = under; to = bound
         let u = min(1, t / lasts); self[1 - stance] = from + (to - from) * (u * u * (3 - 2 * u))
         guard t >= lasts else { return }
         self[1 - stance] = to; z[Int(1 - stance)] = aimZ; hold(1 - stance, aimOn, aimWas)
-        stance = 1 - stance; from = self[1 - stance]; fromZ = z[Int(1 - stance)]; raiseFrom = raise; aim = from; aimZ = fromZ; nudge = .zero; t = 0; lasts = whole
+        stance = 1 - stance; from = self[1 - stance]; fromZ = z[Int(1 - stance)]; raiseFrom = raise; aim = from; hips = p; aimZ = fromZ; nudge = .zero; t = 0; lasts = whole
         // Nobody stands in the splits: the last step brings the feet together.
         if speed < 0.05, case let apart = simd_distance(left, right), apart > 0.06, apart < 0.2 { let falls = p + v / Self.tip; if simd_distance(falls, nearest(falls)) < 0.1 { walking = false } }
     }

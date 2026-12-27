@@ -75,6 +75,17 @@ public enum Mangle {
             c.add(3, y, 2 + lift, 3, 2, 4, d.coat); c.add(5, y + k * 0.5, 1, out, 2, 2, d.coat); c.add(5 + out, y + k * 0.5, 0, 3, 2, 1.5, dried) }
         let w: Float = b % 2 == 0 ? 0 : 1; c.rope([(-8, -1), (-11, -1 + w), (-11, 2), (-15, 2 - w)]); c.add(-9, 1, 0, 3, 1, 1, gutDark); return c.boxes }
 
+    /// Over the others on hands and feet: bent low, one hand reaching, the other pulling.
+    public static func scrambler(look: Int, beat: Int, dress d: Dress, scale: Float = 1) -> [Box] { var c = Carver([], scale: scale, mirrored: look % 2 == 1); let b = beat & 3, bob: Float = [0, 0.5, 0, 0.5][b]
+        for y: Float in [-3, 1] { c.add(-4, y, 0, 3, 2, 9, d.trousers); c.add(-4, y, 0, 4, 2, 2, ink) }
+        c.add(-4, -3, 8, 5, 6, 4, d.trousers); c.add(-2, -3, 10, 5, 6, 4, d.coat); c.add(1, -3, 11 + bob, 5, 6, 4, d.coat); c.add(4, -3, 12 + bob, 3, 6, 4, d.coat)
+        if look % 3 == 0 { c.tint(-2...7, -1.5...1.5, 13...20, flesh); for x: Float in [-1, 1.5, 4] { c.add(x, -2, 15 + bob - (x < 0 ? 1.5 : 0), 1, 4, 1, bone) } } else if look % 3 == 1 { c.cut(-1...5, 1.2...4, 8...20); c.add(-1, 0.6, 10, 6, 0.8, 4, deep) }
+        let hx: Float = 6, hz = 13 + bob; c.add(hx, -3, hz, 5, 6, 6, d.skin, glow: 40); c.add(hx - 1, -3, hz + 3, 2, 6, 4, d.hair); for y: Float in [-2, 1] { c.add(hx + 5, y, hz + 3, 0.6, 1, 2, 0xFF5C38, glow: 210) }
+        c.add(hx + 4, -2, hz, 1.6, 4, 2, dried); c.add(hx + 5, -1, hz + 0.5, 1, 2, 1, ink)
+        for k: Float in [-1, 1] { let y = k > 0 ? Float(3) : -5, far = [2, 1, 0, 1][(b + (k > 0 ? 0 : 2)) & 3] as Float; if look % 4 == 2 && k > 0 { c.add(4, 3, 13, 2, 1, 2, flesh); c.add(4, 4, 13.5, 1, 1, 1, bone); continue }
+            c.add(4, y, 11 + bob, 3, 2, 4, d.coat); c.add(6, y, 9 + far * 2, 3, 2, 3, d.coat); c.add(8, y, 8 + far * 3, 2 + far, 2, 2, d.skin); c.add(10 + far, y, 7.5 + far * 3, 3, 2, 2, dried) }
+        return c.boxes }
+
     /// On its knees with its hands in somebody: digs, tears, chews, digs with the other hand.
     public static func feeding(look: Int, beat: Int, dress d: Dress, scale: Float = 1) -> [Box] { var c = Carver([], scale: scale, mirrored: look % 2 == 1); let b = beat & 3, dip: Float = [3, 0, 1, 3][b]
         for y: Float in [-3, 1] { c.add(-8, y, 0, 8, 2, 2, d.trousers); c.add(-10, y, 0, 3, 2, 2, ink); c.add(-2, y, 1, 3, 2, 5, d.trousers) }

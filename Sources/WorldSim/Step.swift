@@ -27,7 +27,8 @@ extension Frame {
         if c.infection[i] > 0, !trait.infected { posture = sicken(i, posture); trait = traits[Int(c.kind[i].rawValue)] }
         if posture == .down || posture == .rising {
             if c.infection[i] == 0 || trait.infected {
-                if c.timer[i] > 0 { c.timer[i] -= 1 } else if posture == .down { posture = .rising; c.timer[i] = 18 } else { posture = .standing }
+                if c.timer[i] > 0 { c.timer[i] -= 1 } else if posture == .down, c.gait[i].load > 0 {      // Nobody gets up with others on his back.
+                } else if posture == .down { posture = .rising; c.timer[i] = 18 } else { posture = .standing }
             }
         } else if flags.contains(.ordered) || (step &+ UInt64(i)) & (Self.think - 1) != 0 {      // Not its turn to think.
             let w = c.wish[i]
@@ -59,6 +60,9 @@ extension Frame {
         let near = density.around(p, without: SIMD4(1, shown.x, shown.y, trait.infected ? 1 : 0))
         let hull = movers.out(p, z, trait.radius, ground)
         // Four legs, and whoever kneels, lies, sits or is held, get along without steps.
+        // Under the weight of others the knees bend, and now and then they give.
+        if c.gait[i].load > 0 || c.gait[i].sag > 0 { c.gait[i].sag += (min(2, c.gait[i].load) * 0.055 - c.gait[i].sag) * 0.2; if c.gait[i].sag < 0.004 { c.gait[i].sag = 0 }
+            if c.gait[i].load > 0, posture == .walking || posture == .standing, keyed.unit(i, g, step, .stumble) < 0.0015 * c.gait[i].load { posture = .down; c.timer[i] = 45 } }
         let upright: Bool = switch posture { case .standing, .walking, .running, .aiming, .striking, .staggered: c.kind[i] != .dog; default: false }
         if upright, c.gait[i].seen != UInt32(truncatingIfNeeded: step &- 1) || simd_distance(p, c.gait[i][c.gait[i].stance]) > 1.2 { c.gait[i].stand(at: p, facing: facing(i)) }
         if upright { c.gait[i].seen = UInt32(truncatingIfNeeded: step) }
@@ -95,7 +99,9 @@ extension Frame {
             // Over the others nobody is in the way, but every step up costs.
             let g = c.gait[i], aloft = g.raise > Self.over / 2
             if !aloft { speed *= max(0.12 + 0.33 * sidling, 1 - min(ta, tb) * (1 / Self.packed)) }
-            if g.isRaised { speed *= 1 - min(0.5, abs(g.aimZ - g.z[Int(g.stance)]) * 1.5) }
+            speed *= 1 - 0.3 * min(2, g.load)
+            // A horde goes over its own faster than it walks.
+            if g.scrambles { speed *= Self.scramble } else if g.isRaised { speed *= 1 - min(0.5, abs(g.aimZ - g.z[Int(g.stance)]) * 1.5) }
             want = l > 1e-3 ? turned / l * speed : .zero
         }
         var u = v + (want - v) * (dt / trait.ease)
@@ -117,7 +123,12 @@ extension Frame {
             if carried { u += (flow - u) * min(0.12, 0.02 * (near.value.x - 3)) }
             moved = (u + give) * dt; aim = u
         }
-        if sick || flags.contains(.fighting) { moved += SIMD2(Float(c.push[i].x), Float(c.push[i].y)) }
+        if sick || flags.contains(.fighting) {
+            // Shoved, nobody leaves his planted foot behind: he is held there until the next one is down.
+            let push = SIMD2(Float(c.push[i].x), Float(c.push[i].y)); var to = p + moved + push
+            if upright { let foot = c.gait[i][c.gait[i].stance], d = to - foot, l = simd_length(d), most = max(c.gait[i].raise > 0.12 ? 0.23 : Gait.tether(speed), simd_distance(p + moved, foot)); if l > most { to = foot + d * (most / l) } }
+            moved = to - p
+        }
         let m2 = simd_length_squared(moved); if m2 > 0.0196 { moved *= 0.14 / m2.squareRoot() }
 
         // Walls: slide along, never in.
@@ -558,7 +569,8 @@ public final class CrowdWorld: Simulation {
                 if !flags.isDisjoint(with: .airborne | .limp) { continue }
                 let p = c.place[i], v = Frame.bearing(c, i), t = traits[Int(c.kind[i].rawValue)]
                 if t.mass > 100 { continue }
-                d.add(p, SIMD4(1, v.x, v.y, t.infected ? 1 : 0))
+                // Whoever is up on others presses on nobody beside them.
+                if c.gait[i].raise < 0.3 { d.add(p, SIMD4(1, v.x, v.y, t.infected ? 1 : 0)) }
                 if feeding {
                     let m = mood.cellOf(p), w = SIMD2(Float(c.wish[i].x), Float(c.wish[i].y)) * (1 / 4096)
                     coming[m] += SIMD4(max(0, w.x), max(0, -w.x), max(0, w.y), max(0, -w.y))
@@ -746,6 +758,7 @@ public final class CrowdWorld: Simulation {
                 @inline(__always) func off(_ v: Float, _ from: Int16) -> Int8 { Int8(clamping: Int(fixed(v)) - Int(from)) }
                 (body.leftX, body.leftY, body.rightX, body.rightY) = (off(l.x, body.x), off(l.y, body.y), off(r.x, body.x), off(r.y, body.y))
                 (body.leftLift, body.rightLift, body.stands) = (high(0), high(1), g.walking ? 1 | 2 << g.stance : 7)
+                body.sag = UInt8(g.sag * 64); if g.climbs { body.posture = Posture.climbing.rawValue } else if g.scrambles { body.posture = Posture.scrambling.rawValue; body.sag += 4 }
             }
             put(i, body)
         } }

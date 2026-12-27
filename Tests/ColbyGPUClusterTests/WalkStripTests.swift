@@ -97,26 +97,58 @@ import simd
         func dirty(since revision: UInt64) -> [(low: SIMD3<Float>, high: SIMD3<Float>)] { [] }
         func struck(since revision: UInt64) -> [(low: SIMD3<Float>, high: SIMD3<Float>)] { [] } }
 
+    /// A mob bound for one spot of a wall: where they stand and which way each of them pushes.
+    private func mob(_ w: CrowdWorld, _ n: Int) -> [Int] { let on = (0..<n).map { Int(w.store.spawn(.zombie, at: [51.4 - Float($0 / 14) * 0.45, 47 + Float($0 % 14) * 0.45], height: 0)!.index) }; for i in on { w.life.greet(w.frame, i); w.life.minds[i].marks = 0 }; return on }
+    private func push(_ w: CrowdWorld, _ on: [Int]) { let c = w.store.columns
+        for i in on where c.posture[i] != .dead { let d = SIMD2<Float>(52.5, 50) - c.place[i], u = simd_normalize(SIMD2(max(d.x, 0.6), d.y)); c.flags[i].insert(.ordered); c.wish[i] = SIMD2(Int16(u.x * 3686), Int16(u.y * 3686)); w.frame.turn(i, u, 0.2)
+            if c.posture[i] != .down, c.posture[i] != .rising { c.posture[i] = .walking } } }
+    /// A body about `home`; a mob from the side it comes from, or the wall would hide it: half a turn about (1.5, 0).
+    private func seen(_ body: CrowdBody, from home: SIMD2<Float>, turned: Bool) -> CrowdBody { var o = body; guard o.generation != 0 else { return o }; o.x -= Int16(home.x * 64); o.y -= Int16(home.y * 64)
+        if turned { o.x = 192 - o.x; o.y = -o.y; o.yaw &+= 128; (o.leftX, o.leftY, o.rightX, o.rightY) = (0 &- o.leftX, 0 &- o.leftY, 0 &- o.rightX, 0 &- o.rightY) }; return o }
+    /// The wall itself.
+    private func wall(_ r: Stage, _ x: Float) { r.engine.apply([.define("strip.wall", [Box(low: SIMD3(0, -5, 0) * texels, high: SIMD3(1, 5, 4) * texels, color: 0xB9AFA4, material: .stone)]), .put(1, Instance(model: "strip.wall", position: SIMD3(x, 0, 0)))]) }
+
     /// The simulation itself, drawn: one who walks over the fallen, and a horde that is stuck.
     func testOverEachOther() throws {
         let home = SIMD2<Float>(50, 50), folder = URL(fileURLWithPath: ProcessInfo.processInfo.environment["CGC_STRIP"] ?? NSTemporaryDirectory()).appendingPathComponent("over-strip"); try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-        for horde in [false, true] { let r = try Stage(scale: 9, size: CGSize(width: 700, height: 460))
+        for horde in [false, true] { let r = try Stage(scale: horde ? 6 : 9, size: CGSize(width: 700, height: 460)); if horde { wall(r, 0) }
             let w = CrowdWorld(solids: Yard(wall: horde ? 52 : 90), low: [0, 0], high: [100, 100], streets: [[4, 4, 0]], seed: 41, capacity: 800, threads: 1), c = w.store.columns; var on: [Int] = [], most = 0
             func put(_ kind: BodyKind, _ x: Float, _ y: Float) -> Int { Int(w.store.spawn(kind, at: home + [x, y], height: 0)!.index) }
-            if horde { on = (0..<45).map { put(.zombie, 1.6 - Float($0 / 5) * 0.35, -0.7 + Float($0 % 5) * 0.35) }; for i in on { w.life.greet(w.frame, i); w.life.minds[i].marks = 0 } }
+            if horde { on = mob(w, 260) }
             else { for k in 0..<5 { w.life.fell(w.frame, w, put(.civilian, 0.9 + Float(k) * 0.5, Float(k % 3 - 1) * 0.12), push: .zero) }; on = [put(.civilian, -0.6, 0)]; w.frame.turn(on[0], [1, 0], 1) }
             let rows = UnsafeMutableBufferPointer<CrowdBody>.allocate(capacity: 800); defer { rows.deallocate() }
-            for n in 0..<(horde ? 420 : 180) {
-                for i in on where c.posture[i] != .dead { c.flags[i].insert(.ordered); c.wish[i] = SIMD2(horde ? 3072 : 3277, 0); c.posture[i] = .walking }
+            for n in 0..<(horde ? 600 : 180) {
+                if horde { push(w, on) } else { c.flags[on[0]].insert(.ordered); c.wish[on[0]] = SIMD2(3277, 0); c.posture[on[0]] = .walking }
                 if !horde, n < 30 { c.wish[on[0]] = .zero }
-                w.step(SimInput(truth: Truth(), cues: [])); most = max(most, on.filter { c.gait[$0].raise > (horde ? 0.4 : 0.1) }.count)
-                guard horde ? n >= 60 && n % 30 == 0 : n >= 60 && n % 5 == 0 else { continue }
+                w.step(SimInput(truth: Truth(), cues: [])); most = max(most, on.filter { c.gait[$0].raise > (horde ? 0.8 : 0.1) }.count)
+                guard horde ? n % 60 == 59 : n >= 60 && n % 5 == 0 else { continue }
                 let count = w.writeCrowd(into: rows); FightMarks.dress(rows, count)
-                XCTAssertTrue(r.engine.crowd.step(capacity: count, at: r.time, duration: 0) { b in for i in 0..<count { var o = rows[i]; if o.generation != 0 { if horde, c.gait[i].raise > 0.2 { o.kind = BodyKind.worker.rawValue; o.look = 0 }      // In other clothes, to tell who is up there.
-                    o.x -= Int16(home.x * 64); o.y -= Int16(home.y * 64) }; b[i] = o }; return count })
+                XCTAssertTrue(r.engine.crowd.step(capacity: count, at: r.time, duration: 0) { b in for i in 0..<count { b[i] = seen(rows[i], from: home, turned: horde) }; return count })
                 for _ in 0..<400 { let f = r.frame(); if !f.refining, !f.dressing, r.engine.isSettled { break }; usleep(2000) }; _ = r.frame()
                 try r.save(folder.appendingPathComponent(String(format: "%@-%03d.png", horde ? "horde" : "fallen", n))) }
-            XCTAssertGreaterThan(most, horde ? 3 : 0) }
+            XCTAssertGreaterThan(most, horde ? 10 : 0) }
         print("STRIP \(folder.path)")
+    }
+
+    /// One of a stuck horde from before he goes up, close by, every other step.
+    func testOneClimberUpClose() throws {
+        let folder = URL(fileURLWithPath: ProcessInfo.processInfo.environment["CGC_STRIP"] ?? NSTemporaryDirectory()).appendingPathComponent("climb-strip"); try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        var subject = -1, start = 0
+        for draw in [false, true] { let r = try Stage(scale: 13, size: CGSize(width: 330, height: 300))
+            let w = CrowdWorld(solids: Yard(wall: 52), low: [0, 0], high: [100, 100], streets: [[4, 4, 0]], seed: 41, capacity: 800, threads: 1), c = w.store.columns
+            let on = mob(w, 260)
+            let rows = UnsafeMutableBufferPointer<CrowdBody>.allocate(capacity: 800); defer { rows.deallocate() }; var home = SIMD2<Float>.zero, up = [Int](repeating: 0, count: 800)
+            for n in 0..<420 {
+                push(w, on)
+                w.step(SimInput(truth: Truth(), cues: []))
+                if !draw { for i in on { up[i] = c.gait[i].raise > 0.7 ? up[i] + 1 : 0; if subject < 0, up[i] == 10 { subject = i; start = max(0, n - 90) } }; if subject >= 0 { break }; continue }
+                guard subject >= 0, n >= start, n < start + 120, (n - start) % 2 == 0 else { continue }
+                if n == start { home = c.place[subject] + [0.2, 0]; wall(r, home.x - 50) }
+                let g = c.gait[subject], under = max(g.on.x, g.on.y); print(String(format: "CLIMB %d raise %.2f z %.2f %.2f swing %.2f speed %.2f on %d %d walking %d", n, g.raise, g.z.x, g.z.y, g.swing, simd_length(c.velocity[subject]), g.on.x, g.on.y, g.walking ? 1 : 0)); _ = under
+                let count = w.writeCrowd(into: rows); FightMarks.dress(rows, count)
+                XCTAssertTrue(r.engine.crowd.step(capacity: count, at: r.time, duration: 0) { b in for i in 0..<count { var o = rows[i]; if i == subject { o.look = 3 << 8; o.flags |= 12 << 8 }; b[i] = seen(o, from: home, turned: true) }; return count })
+                for _ in 0..<400 { let f = r.frame(); if !f.refining, !f.dressing, r.engine.isSettled { break }; usleep(2000) }; _ = r.frame()
+                try r.save(folder.appendingPathComponent(String(format: "%03d.png", n))) } }
+        XCTAssertGreaterThanOrEqual(subject, 0)
     }
 }

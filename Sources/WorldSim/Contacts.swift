@@ -72,7 +72,7 @@ extension Frame {
             guard d2 < reach * reach, abs(c.height[j] - z) < 0.6, c.posture[j] != .dead else { return true }
             let theirs = traits[Int(c.kind[j].rawValue)]
             if theirs.infected != mine.infected { foes += 1 }
-            let kin = mine.infected && theirs.infected, room = kin && reaches(i) && reaches(j) ? Self.arms : mine.radius + theirs.radius
+            let kin = mine.infected && theirs.infected, room = kin && reaches(i) && reaches(j) ? min(c.gait[i].raise, c.gait[j].raise) > 0.1 ? Self.heaped : Self.arms : mine.radius + theirs.radius
             if d2 < room * room, abs(c.height[j] - z) < Self.over {
                 let d = d2.squareRoot()
                 // Softly among themselves: in a pack everyone is pushed from all sides at once.
@@ -88,6 +88,8 @@ extension Frame {
 
     /// How far apart two of the horde stand, whose arms reach out before them. Over a meal or up a wall they stay shoulder to shoulder.
     static let arms: Float = 0.4
+    /// And how close they lie to each other up on a heap.
+    static let heaped: Float = 0.3
     /// Shoulder to shoulder up a wall, and all through a meal: from the invitation until they leave it, which includes the walk there.
     @inline(__always) func reaches(_ i: Int) -> Bool {
         c.posture[i] != .climbing && !(minds[i].generation == c.generation[i] && minds[i].act == .feeding)
@@ -190,7 +192,7 @@ extension Frame {
         var push = SIMD2<Float>.zero
         grid.near(p, sick ? Self.arms : 0.28) { j in
             guard j != i, abs(c.height[j] - z) < Self.over else { return true }
-            let away = p - c.place[j], d2 = simd_length_squared(away), theirs = traits[Int(c.kind[j].rawValue)], room = sick && theirs.infected && theirs.mass < 100 && reaches(j) ? Self.arms : r + min(0.14, theirs.radius)
+            let away = p - c.place[j], d2 = simd_length_squared(away), theirs = traits[Int(c.kind[j].rawValue)], room = sick && theirs.infected && theirs.mass < 100 && reaches(j) ? min(c.gait[i].raise, c.gait[j].raise) > 0.1 ? Self.heaped : Self.arms : r + min(0.14, theirs.radius)
             if d2 < room * room { let d = d2.squareRoot(); push += (d > 1e-4 ? away / d : apart(i, j)) * ((room - d) * 0.5) }
             return true
         }

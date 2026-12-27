@@ -5,7 +5,7 @@ import VoxelEngine
 
 /// Over the fallen and over each other, on nothing but their own feet.
 final class UnderfootTests: XCTestCase {
-    private func send(_ a: Arena, _ i: Int, _ way: SIMD2<Float>) { a.c.flags[i].insert(.ordered); a.c.wish[i] = SIMD2(Int16(way.x * 4096), Int16(way.y * 4096)); a.c.posture[i] = .walking }
+    private func send(_ a: Arena, _ i: Int, _ way: SIMD2<Float>) { a.c.flags[i].insert(.ordered); a.c.wish[i] = SIMD2(Int16(way.x * 4096), Int16(way.y * 4096)); if a.c.posture[i] != .down, a.c.posture[i] != .rising { a.c.posture[i] = .walking } }
     private func lay(_ a: Arena, _ x: Float, _ y: Float) -> Int { let j = a.put(.civilian, x, y); a.life.fell(a.w.frame, a.w, j, push: .zero); return j }
 
     private struct Watch { var slip: Float = 0, jump: Float = 0, highest: Float = 0, adrift = 0, aloft = 0 }
@@ -14,7 +14,7 @@ final class UnderfootTests: XCTestCase {
         let c = a.c, was = who.map { c.gait[$0] }, h = who.map { c.height[$0] }; a.step()
         for (k, i) in who.enumerated() where c.posture[i] != .dead { let g = c.gait[i], b = was[k], s = Int(g.stance)
             w.jump = max(w.jump, abs(c.height[i] - h[k])); w.highest = max(w.highest, g.raise)
-            if g.walking, b.walking, g.stance == b.stance, g.on[s] == b.on[s] { let ride = g.on[s] >= 0 ? g.was(g.stance) - b.was(g.stance) : .zero; w.slip = max(w.slip, simd_distance(g[g.stance] - b[g.stance], ride)) }
+            if c.posture[i] == .walking, g.walking, b.walking, g.stance == b.stance, g.on[s] == b.on[s] { let ride = g.on[s] >= 0 ? g.was(g.stance) - b.was(g.stance) : .zero; w.slip = max(w.slip, simd_distance(g[g.stance] - b[g.stance], ride)) }
             if g.raise > 0.15 { w.aloft += 1; if g.z.max() < g.raise - 0.12 { w.adrift += 1 } } }
     }
 
@@ -35,6 +35,13 @@ final class UnderfootTests: XCTestCase {
         let z = (0..<160).map { a.put(.zombie, 57.5 - Float($0 / 10) * 0.35, 49 + Float($0 % 10) * 0.35) }
         for _ in 0..<steps { for i in z where a.c.posture[i] != .dead { send(a, i, [0.75, 0]) }; each(a, z) }
         return a
+    }
+
+    /// The living hold up only whoever is higher than they are: down from body to body, everybody ends on the ground, whatever the heap.
+    func testNobodyHoldsHimselfUp() {
+        _ = press(steps: 420) { a, z in a.step(); let c = a.c
+            for i in z where c.gait[i].raise > 0.15 { var j = i, n = 0
+                while c.gait[j].raise > 0.15, case let g = c.gait[j], let next = [Int(g.on.x), Int(g.on.y)].filter({ $0 >= 0 }).min(by: { c.height[$0] < c.height[$1] }) { j = next; n += 1; if n > 40 { XCTFail("held up by himself"); return } } } }
     }
 
     func testAStuckHordeClimbsOverItself() {
