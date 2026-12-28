@@ -1295,6 +1295,16 @@ struct Locomotion: Sendable {
       let z = a.z + (b.z - a.z) * Float(lo), end = a.z + (b.z - a.z) * Float(hi)
       hit = max(z, end) >= Float(box.minZ) && min(z, end) <= Float(box.maxZ) }
     return hit }
+  /// The share of the way from `a` to `b` that is clear of buildings. What `a` stands on or in does not count.
+  func open(_ a: SIMD3<Float>, _ b: SIMD3<Float>) -> Float { let p = CGPoint(city: a), q = CGPoint(city: b), rise = b.z - a.z
+    var best: Float = 1
+    nearby(.citySpan(p, q)) { _, box in
+      guard let (near, far) = citySegmentInterval(p, q, box.footprint) else { return }
+      var lo = Float(near), hi = Float(far)
+      if abs(rise) > 1e-4 { let u = (Float(box.minZ) - a.z) / rise, v = (Float(box.maxZ) - a.z) / rise; lo = max(lo, min(u, v)); hi = min(hi, max(u, v)) }
+      else if a.z < Float(box.minZ) || a.z > Float(box.maxZ) { return }
+      if lo <= hi, lo > 0.02 { best = min(best, lo) } }
+    return best }
   func climb(_ b: inout Body, _ step: Int, _ f: WorldField) -> Bool { let p = CGPoint(city: b.p)
     var best: (SIMD3<Float>, Int32, UInt8)?, distance: Float = 3
     nearby(p.citySquare(3)) { i, q in
@@ -4414,6 +4424,11 @@ final class CityEngineFeed {
     plume(name, .glow, p, reach, size, 0, strength: strength, rate: rate, color: color) }
   private func beam(_ name: String, _ a: SIMD3<Float>, _ b: SIMD3<Float>, _ r0: Double, _ r1: Double, _ color: UInt32, _ strength: Double) {
     plume(name, .glow, a, b - a, r0, r1, strength: strength, rate: 0, color: color) }
+  /// A lamp's cone from `a`. `r1` is its half width at `b`: where it lands, or where it has faded out if it only sweeps the air.
+  private func light(_ name: String, _ a: SIMD3<Float>, _ b: SIMD3<Float>, _ r0: Double, _ r1: Double, _ color: UInt32, _ strength: Double, index: Int = 0, lands: Bool = true, stop: Float = 1) {
+    guard strength > 0.015 else { return }
+    let far: Float = lands ? 2 : 1 // a cone that lands still has light left there
+    plumes.append(.init(id: Self.id(name, index), kind: .light, base: a, reach: (b - a) * far, radius: .init(Float(r0), Float(r0) + Float(r1 - r0) * far), strength: Float((min(1, strength) * 32).rounded() / 32), rate: 0, color: color, stop: stop / far)) }
 }
 
 // MARK: What each part depends on
@@ -4907,7 +4922,7 @@ extension CityEngineFeed {
     let glow = dark ? 0 : SiteState.beacon(status, night: s.night > 0.5), towers = form.sockets.count, turning = economy.powered && active, load = min(1, p.facts.cpuFraction ?? 0)
     let m = model("landmark.\(kind.rawValue).\(color).\(glow).\(bands).\(towers)") { CityVoxelCivic.signal(kind, color, glow, towers: towers, bands: bands) }
     motion.append { [unowned self] s in place(.telemetry, "signal." + p.id, m, q, yaw: kind == .crag ? 2 * (turning && !s.still ? Int(s.time / (6 - 4 * load)) & 7 : 1) : 0, tilt: pose.tilt, hit: .civicIsland(p.id))
-      if kind == .pier, active, !s.still { let a = Double(Int(s.time) & 7) * .pi / 4, z = Float(CityScale.world(CityScale.PierLens.beam)); beam("lens." + p.id, q + .init(0, 0, z), q + .init(Float(3.6 * cos(a)), Float(3.6 * sin(a)), z), 0.08, 0.4, 0xFFE9A8, 0.35) } } }
+      if kind == .pier, active, !s.still { let a = Double(Int(s.time) & 7) * .pi / 4, z = Float(CityScale.world(CityScale.PierLens.beam)); light("lens." + p.id, q + .init(0, 0, z), q + .init(Float(3.6 * cos(a)), Float(3.6 * sin(a)), z), 0.08, 0.5, 0xFFE9A8, 0.6, lands: false) } } }
   private func rotor(_ name: String, _ i: Int, _ q: SIMD3<Float>, _ tilt: SIMD2<Float>, _ scale: CGFloat, on: Bool) { motion.append { [unowned self] s in
     let run = on && !s.still, phase = run ? (CityVoxelBuildings.fanPhase(time: s.time, utilization: 1, running: true) + i) & 3 : 0
     place(.islandGear, name, i, model("roof.cooler.rotors.\(phase)") { CityVoxelBuildings.coolerRotors(phase: phase) }, q, scale: scale, tilt: tilt, casts: false) } }
@@ -4991,8 +5006,9 @@ extension CityEngineFeed {
       fire(s, "fire.cell", i, at(w.anchor(i)), size: Self.flame(w.field, i), strength: Double(w.field.fire[i]) / 255) }
     telemetry(s)
     if !shroud { for (i, crew) in w.crews.enumerated() where crew.deployed && crew.air == nil && s.frame.kaiju.strike != nil { if let t = crew.thermal { let a = at(crew.position(1), 1.25), b = at(t)
-      if hypot(a.x - b.x, a.y - b.y) <= 24 { beam("spot", i, a, b, s) } } } } }
-  private func beam(_ name: String, _ i: Int, _ a: SIMD3<Float>, _ b: SIMD3<Float>, _ s: Step) { plume(name, i, .glow, a, b - a, 0.05, 0.8, strength: 0.31 * (0.35 + 0.65 * s.night), rate: 0, color: 0x4FE3C2) }
+      if hypot(a.x - b.x, a.y - b.y) <= 24 { light("spot", a, b, 0.05, 0.8, Self.searchlight, Self.glare(s), index: i) } } } } }
+  private static let searchlight: UInt32 = 0xBFF5E6
+  private static func glare(_ s: Step) -> Double { 0.6 * (0.35 + 0.65 * s.night) }
 
   private func hospital(_ s: Step, _ site: CityHospitalSite, _ h: CityMedicine.Hospital) { typealias Civic = CityVoxelCivic; typealias Props = CityVoxelProps
     let yaw = site.angle, c = site.buildingCenter, load = Double(h.ward.count) / Double(h.site.beds), door = 1 - Curve.ss(0.15, 0.65, s.world.beat - h.lastTransfer), powered = !s.r.power.lampOut(site.center, publicSafety: true)
@@ -5032,7 +5048,8 @@ extension CityEngineFeed {
     let roof = at(r.engineRoofAnchor(p, tower))
     if s.frame.kaiju.strike != nil || !s.field.policy.wet && GPUTier(rawValue: p.node.profile) == .h200, p.mode == .lit, !s.frame.directives.shroud, !r.power.brownout(id), reading?.isStalled != true, r.eraHost(for: p) != nil {
       let k = s.frame.kaiju, lock = k.strike != nil && p.footprint.cityCenter.cityDistance(.init(x: k.x, y: k.y)) < 31, a = CityWorldDirector.searchlightAngle(plotID: id, beat: time).radians
-      if lock || !s.field.policy.wet && GPUTier(rawValue: p.node.profile) == .h200 { beam("searchlight." + id, 0, roof, lock ? Self.at(k.x, k.y, CityScale.kaijuAimZ) : roof + .init(Float(cos(a) * 14), Float(sin(a) * 14), 6), s) } }
+      if lock || !s.field.policy.wet && GPUTier(rawValue: p.node.profile) == .h200 { let to = lock ? Self.at(k.x, k.y, CityScale.kaijuAimZ) : roof + .init(Float(cos(a) * 14), Float(sin(a) * 14), 6)
+        light("searchlight." + id, roof, to, 0.06, 1.1, Self.searchlight, Self.glare(s), lands: lock, stop: s.world.motion.open(roof, to)) } }
     guard !r.power.brownout(id), let node = s.field.mood.nodesByPlotID[id] else { return }
     let failure = r.power.failure(id); _ = node
     if let failure { place(.telemetry, "roof.service." + id, model("roof.service.\(failure.arc)") { CityVoxelRuins.serviceBeacon(arc: failure.arc) }, roof, opacity: failure.strength, casts: false) } }
@@ -5063,7 +5080,7 @@ extension CityEngineFeed {
       vapor(s, n, 0, a, rise: e.rise, strength: e.strength * (1 - e.warmMix), rate: e.rate); vapor(s, n, 1, a, rise: e.rise, strength: e.strength * (e.warmMix - e.emberMix), rate: e.rate, .smoke, color: 0xC49279); vapor(s, n, 2, a, rise: e.rise, strength: e.strength * e.emberMix, rate: e.rate, .fire) } }
     guard tier == nil, !r.power.brownout(id), r.power.failure(id) == nil, let node = s.field.mood.nodesByPlotID[id], node.isHot else { return }
     place(.roofGear, "roof.event." + id, model("roof.cooler", CityRenderer.coolingStack), roof, casts: false)
-    if node.hasDome { plume("dome." + id, .glow, roof, .init(0, 0, 2), 1.6, 0.6, strength: 0.4, rate: 2, color: 0x9FD8FF) } }
+    if node.hasDome { motes("dome." + id, roof, size: 0.05, over: .init(0.7, 0.7, 1.8), strength: 0.5, rate: 0.25, color: 0x9FD8FF) } }
   private func exhaust(_ s: Step, _ name: String, _ i: Int, _ p: SIMD3<Float>, _ size: Double, _ strength: Double) { let lean = (s.wind * 16).rounded() / 16, z = (size * 32).rounded() / 32
     plume(name, i, .smoke, p + .init(0, 0, Float(0.74 * z)), Self.at(1.7 * lean * z, -0.94 * lean * z, 5.1 * z), 0.55 * z, 1.07 * z, strength: strength, rate: 0.18, color: 0x555967) }
 
@@ -5220,7 +5237,7 @@ extension CityEngineFeed {
     if let c = f.cropCircle, c.opacity > 0.02 { place(.creature, "crop", model("fantasy.crop-circle", CityRenderer.cropCircle), at(c.center), opacity: c.opacity, casts: false) }
     for (i, a) in (f.alien?.scouts ?? []).enumerated() where a.opacity > 0.02 { let beat = Int((a.phase * 4).rounded(.down)) & 3, scan = a.emote != nil
       place(.creature, "scout", i, model(F.scoutKey(beat: beat, walking: a.walking, scanning: scan)) { F.scout(beat: beat, walking: a.walking, scanning: scan) }, Self.at(a.x, a.y, a.z), yaw: CityVoxelStack.angleStep(heading: a.heading), opacity: a.opacity, hit: .fantasy(.alien))
-      if scan, i == 0, !frame.policy.wet, let t = f.alien?.landing.target { beam("scout.beam", Self.at(a.x, a.y, a.z + 0.28), at(t, 0.2), 0.1, 0.2, 0x39D9AB, 0.75) } }
+      if scan, i == 0, !frame.policy.wet, let t = f.alien?.landing.target { light("scout.beam", Self.at(a.x, a.y, a.z + 0.28), at(t, 0.2), 0.1, 0.2, 0x39D9AB, 1) } }
     if let c = f.cthulhu { let pose = c.pose(still: s.still), seen = CitySkyOmens.phi(c.abyss / 0.1), beat = pose.phase, surge = CitySkyOmens.phi(log1p(c.abyss / 0.2)), hit = CityHitTarget.fantasy(.cthulhu)
       let body = E.cthulhuModel(beat); place(.giant, "cthulhu", model(E.cthulhuKey(beat, stirring: false)) { body.stack }, at(pose.foot), yaw: body.angle, scale: body.scale, opacity: seen, casts: false, hit: hit)
       for (i, limb) in c.tentacles.enumerated() where limb.rise > 0.02 { let p = limb.point, v = (i * 2 + 1) % 3, b = (beat + i) & 3; place(.giant, "tendril", i, model("abyss.river.\(v).\(b)") { E.riverTendril(variant: v, beat: b) }, at(p, limb.z), scale: CGFloat(2.1 + 5.3 * surge - 0.6 * CitySkyOmens.phi(c.flinch)) * limb.rise, opacity: seen, casts: false, hit: hit) }
@@ -5263,14 +5280,14 @@ extension CityEngineFeed {
       let spin = c.phase == .idle ? Curve.ss(0.15, 0.55, c.commit) : 1, m = CityVoxelHelicopter(fire: c.role == .fire, beat: beat * spin, still: s.still, hover: c.deployed)
       place(.aircraft, c.id, pose(m.key, m.sculpt), p, yaw: yaw, scale: CityVoxelHelicopter.scale)
       craft(c.id, p, h, landed: c.phase == .idle)
-      if c.role == .military, c.deployed, let aim = air.gunAim ?? c.thermal { let lens = m.socket(13, 0, 4, at: c.position(w.alpha).cityAnchor(c.height(w.alpha)), angle: yaw); beam("cone." + c.id, at(lens), at(aim), 0.05, 1.1, 0xFCFFD1, 0.39 * (0.35 + 0.65 * s.night)) } }
+      if c.role == .military, c.deployed, let aim = air.gunAim ?? c.thermal { let lens = m.socket(13, 0, 4, at: c.position(w.alpha).cityAnchor(c.height(w.alpha)), angle: yaw); light("cone." + c.id, at(lens), at(aim), 0.05, 1.1, 0xFCFFD1, Self.glare(s)) } }
     for (i, base) in field.barrierBases { let c = field.center(i), mask = field.barrierMask(i), ring = field.perimeterRects[Int(field.barrierOwner[i] ?? 0)]
       for axis in 0..<2 { guard let (lo, hi) = field.barrierStrip(mask, axis: axis) else { continue }
         place(.cordon, "cordon", i * 2 + axis, model(CityRenderer.Model.wall(field, i, field.barrierBox(i, lo: lo, hi: hi, axis: axis), axis: axis, lo: lo, hi: hi, checkpoint: !ring.contains(c))), at(c, base), solid: true) }
       guard field.barrierTower(i) else { continue }
       let box = field.barrierPoleBox(i), h = CityScale.texels(box.maxZ - box.minZ), width = CityScale.texels(box.maxX - box.minX), top = at(c, box.maxZ), dir = c.cityUnit(to: ring.cityCenter)
       place(.cordon, "cordon.pole", i, model("cordon.pole") { CityRenderer.cordonPole(height: h, width: width) }, at(c, base), solid: true)
-      beam("cordon.light.\(i)", top, at(c.cityShift(dir, 7), base + 0.14), 0.05, 1.2, CityVoxelFrame.floodlightColor, 0.3 * s.night) }
+      light("cordon.light.\(i)", top, at(c.cityShift(dir, 7), base + 0.14), 0.05, 1.2, CityVoxelFrame.floodlightColor, 0.5 * s.night) }
     // A wreck keeps its authored bite: it is towed and turned, and an engine box edit cannot turn with it.
     for (i, crash) in w.wrecks { let (hitch, heading) = CityRenderer.wreckPose(crash, in: w), towed = crash.tow >= 0, nose = CityVehicle.roadStyle(forHash: cityStableByteHash(crash.id)).lengthTexels / 2
       let q = towed ? hitch.cityShift(heading, -CityScale.world(nose) * CityScale.Vehicle.scale) : hitch, c = CityVehicle(id: crash.id, x: q.x, y: q.y, kind: .ambient(direction: heading, forward: true, brightness: 0)), look = CityVoxelVehicles.appearance(for: c)

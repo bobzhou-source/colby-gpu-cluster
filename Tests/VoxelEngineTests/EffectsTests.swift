@@ -70,6 +70,16 @@ final class EffectsTests: XCTestCase {
         XCTAssertEqual(try draw(.walled, plumes: [left]), bare)
         XCTAssertEqual(changed(bare, try draw(.walled, plumes: [right])), changed(try draw(.land), try draw(.land, plumes: [right]))) }
 
+    func testALampsConeIsSmoothFadesAndIsHiddenByAWall() throws {
+        // Across the view, clear of the ground: brightest near the lamp, no beads along it, nothing left at the end.
+        func lamp(_ stop: Float = 1) -> Plume { let a = centre(-5) + SIMD3(0.8, 0.8, 1), b = centre(5) + SIMD3(0.8, 0.8, 1); return Plume(id: 3, kind: .light, base: a, reach: b - a, radius: SIMD2(0.1, 0.8), strength: 1, rate: 0, color: 0xFFFFFF, stop: stop) }
+        let n = Self.side, bare = try draw(), lit = try draw(plumes: [lamp()]), hit = changed(bare, lit); XCTAssertGreaterThan(hit.count, 200)
+        func peak(_ picture: [UInt32], _ x: Int) -> Int { (0..<n).map { Int(picture[$0 * n + x] >> 16 & 255) }.max()! }
+        let along = stride(from: 8, to: n - 8, by: 8).map { x in (0..<8).map { peak(lit, x + $0) }.max()! }
+        for (a, b) in zip(along, along.dropFirst()) { XCTAssertLessThanOrEqual(b, a + 6, "a bead: \(along)") }; XCTAssertGreaterThan(along.first!, along.last! + 60)
+        XCTAssertTrue(changed(bare, try draw(plumes: [lamp(0.3)])).allSatisfy { $0 % n < n * 2 / 3 }, "light behind the wall that stopped it")
+        XCTAssertTrue(changed(try draw(.walled), try draw(.walled, plumes: [lamp()])).allSatisfy { $0 % n >= n / 2 }, "a wall in front hides it") }
+
     func testAMoverIsMirroredInTheWaterBelowIt() throws {
         // The kept mirror was made before anything moved, so a boat's reflection has to follow the boat every frame.
         func red(_ p: UInt32) -> Int { Int(p >> 16 & 255) }

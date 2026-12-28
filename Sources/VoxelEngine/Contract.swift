@@ -86,14 +86,17 @@ public enum Edit: Sendable, Equatable {
 
 /// A translucent volume: smoke, steam, spray, dust, fire, magic.
 public struct Plume: Sendable, Equatable {
-    public enum Kind: UInt8, Sendable { case smoke, steam, spray, dust, fire, glow }
+    /// `light` is a lamp's cone: `reach` is where it has faded out, `radius` its half width at the lamp and there.
+    public enum Kind: UInt8, Sendable { case smoke, steam, spray, dust, fire, glow, light }
     public var id: UInt64, kind: Kind, base: SIMD3<Float>, reach: SIMD3<Float>, radius: SIMD2<Float>, strength: Float, rate: Float
     /// 0 takes the kind's own colours.
     public var color: UInt32 = 0
     /// 0...1 is a single burst at that age, such as an impact; negative loops at `rate`.
     public var age: Float = -1
-    public init(id: UInt64, kind: Kind, base: SIMD3<Float>, reach: SIMD3<Float>, radius: SIMD2<Float>, strength: Float, rate: Float, color: UInt32 = 0, age: Float = -1) {
-        (self.id, self.kind, self.base, self.reach, self.radius, self.strength, self.rate, self.color, self.age) = (id, kind, base, reach, radius, strength, rate, color, age) }
+    /// The share of a light's `reach` after which something solid stands in its way.
+    public var stop: Float = 1
+    public init(id: UInt64, kind: Kind, base: SIMD3<Float>, reach: SIMD3<Float>, radius: SIMD2<Float>, strength: Float, rate: Float, color: UInt32 = 0, age: Float = -1, stop: Float = 1) {
+        (self.id, self.kind, self.base, self.reach, self.radius, self.strength, self.rate, self.color, self.age, self.stop) = (id, kind, base, reach, radius, strength, rate, color, age, stop) }
 }
 
 /// One person, animal or zombie of a crowd: 16 bytes, written by the simulation once per step and read by the GPU as is.

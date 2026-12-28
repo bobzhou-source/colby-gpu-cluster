@@ -43,7 +43,8 @@ struct Puff { var at, heat: SIMD4<Float> }
 ///
 /// What the fields of a `Plume` mean here: `reach` is where a puff ends up relative to `base`, `radius` its size at birth and at the end, `rate` lives per second.
 /// Spray with a downward reach is a waterfall: `radius.x` is half its width at the lip, `radius.y` the size of the splash.
-/// Glow with `radius.y` = 0 is loose motes of size `radius.x` spread over `reach`; otherwise it is a beam along `reach`.
+/// Glow with `radius.y` = 0 is loose motes of size `radius.x` spread over `reach`; otherwise it is a jet of energy along `reach`.
+/// Light is no puffs at all: its one entry holds the cone itself.
 final class VolumesPass: EnginePass {
     var plumes: [Plume] = []
     var isMoving: Bool { !plumes.isEmpty }
@@ -80,6 +81,9 @@ final class VolumesPass: EnginePass {
             return at.x + r > low.x && at.x - r < high.x && at.y + r > low.y && at.y - r < high.y }
         for p in shown.sorted(by: { ($0.base.x + $0.base.y + $0.base.z, $0.id) < ($1.base.x + $1.base.y + $1.base.z, $1.id) }) {
             var quad = Quad(ramp: ramp(p)); quad.run = SIMD4(UInt32(puffs.count), 0, 0, 0); quad.body = SIMD4(min(1, p.strength), 1, 0.25, 0)
+            if p.kind == .light { let a = project(p.base), b = project(p.base + p.reach), wide = SIMD2<Float>(repeating: max(p.radius.x, p.radius.y) * 7.8), low = simd_min(a, b) - wide, high = simd_max(a, b) + wide
+                quad.box = SIMD4(low.x, low.y, high.x, high.y); quad.run.y = 1; quad.run.z = 2; quad.body.w = p.stop; quads.append(quad)
+                puffs.append(Puff(at: SIMD4(p.base, p.radius.x) * 36, heat: SIMD4(p.reach, p.radius.y) * 36)); continue }
             emit(p, time, wind, &quad, &puffs); quad.run.y = UInt32(puffs.count) - quad.run.x
             guard quad.run.y > 0 else { continue }
             for f in puffs[Int(quad.run.x)...] { quad.box = SIMD4(min(quad.box.x, f.at.x - f.at.w), min(quad.box.y, f.at.y - f.at.w), max(quad.box.z == .infinity ? -.infinity : quad.box.z, f.at.x + f.at.w), max(quad.box.w == .infinity ? -.infinity : quad.box.w, f.at.y + f.at.w)) }
@@ -96,6 +100,7 @@ final class VolumesPass: EnginePass {
             let s = project(q); out.append(Puff(at: SIMD4(s.x, s.y, q.z * 36 / (2 * 3.4 / 5.5), r * 7.5), heat: SIMD4(density, tone, 0, 0))) }
         func gust(_ u: Float) -> SIMD3<Float> { SIMD3(wind.x, wind.y, 0) * (u * u) } // heavier the higher it gets
         switch p.kind {
+        case .light: break // drawn as one cone, see build
         case .steam, .smoke:
             let smoke = p.kind == .smoke, count = smoke ? 24 : 12, rise = max(0.5, abs(p.reach.z))
             quad.run.z = 1; quad.body.y = smoke ? 5 : 4; quad.body.z = 0.22
@@ -154,5 +159,5 @@ final class VolumesPass: EnginePass {
         case .fire: return six(0xB71D18, 0xE33B10, 0xFF6B12, 0xFFAD28, 0xFFDD58, 0xFFFBD0)
         case .spray: return six(0x759AB5, 0x92B5CE, 0xACCCE3, 0xD4EBFA, 0xF3FBFF, 0xFFFFFF)
         case .dust: return six(0x57493E, 0x786552, 0x978168, 0xB39B79, 0xD5BE9A, 0xE8D8BC)
-        case .glow: return six(0x194F49, 0x29AF84, 0x39D9AB, 0x65F3CC, 0x98FFD6, 0xFFFDD7) } }
+        case .glow, .light: return six(0x194F49, 0x29AF84, 0x39D9AB, 0x65F3CC, 0x98FFD6, 0xFFFDD7) } }
 }
