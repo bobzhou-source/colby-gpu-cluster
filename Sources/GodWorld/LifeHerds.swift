@@ -17,7 +17,7 @@ extension LifeDomain {
         if let g = c.leaves, t.growth == .none, t.cover == .none, !t.isBuilt, !t.soil.isSea, s[.food] > 0.5, r.dice.roll() < 0.006 { r.land.edit(i) { $0.growth = g; $0.stage = 60 }; r.tell(Tiding(.discovered, by: id, at: p, word: "\(g)")) }
         if c.s.isHerd, r.isLaw("life.herds"), (r.steps / 60 + UInt64(id.index)) % 3 == 0 { gather(id, s, p, r) }
         if s.species == "rat", r.isLaw("life.plague"), r.dice.roll() < 0.02 { var n = 0; r.people.near(p, 5) { if r.souls[$0.id]?.species == "rat" { n += 1 }; return n < 13 }; if n >= 12 { r.afflict(id, "sick", for: 60) } }
-        if s.species == "assembler" || s.species == "fleshbeast", t.cover == .none, !t.isBuilt, !t.soil.isSea, s.maker != 0, r.dice.roll() < 0.04 { r.land.edit(i) { $0.cover = s.species == "assembler" ? .tracks : .tangle; $0.growth = .none } } }
+        if s.species == "assembler" || s.species == "fleshbeast", t.cover == .none, s.maker != 0, r.dice.roll() < 0.04 { r.part(RuinDomain.self).extend(s.maker, onto: i, r) } }
 
     private func gather(_ id: BodyID, _ s: Soul, _ p: SIMD2<Float>, _ r: Realm) { let g = s[.family]
         if g == 0 { var alone: BodyID?, into: Ref = 0; r.people.near(p, 10) { b in guard b.id != id, !b.isDead, let o = r.souls[b.id], o.species == s.species else { return true }; let f = o[.family]; if f == 0 { alone = alone ?? b.id } else if r.members[f]?.count ?? 0 < Self.herdMost { into = f; return false }; return true }
@@ -62,7 +62,7 @@ extension LifeDomain {
 
         case .ruined: if case let .structure(x)? = t.subject, Self.ownMarks.contains(t.word) {
             guard let mark = r.structures[x], mark.health <= 0 else { return }
-            for b in mark.residents where r.souls[b]?.maker == x { r.souls[b]?.maker = 0 }
+            for b in r.souls.keys where r.souls[b]?.maker == x { r.souls[b]?.maker = 0 }
             r.structures[x] = nil; return
         }
             // A house fallen in gives up its rats.

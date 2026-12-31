@@ -19,8 +19,12 @@ final class RuinTests: XCTestCase {
         // A plank fence falls.
         for y in 17...24 { t.r.land.edit(t.r.land.index([19.5, Float(y) + 0.5])!) { $0.cover = .wallPlank; $0.depth = 80 } }; d.detonate("thumper", at: [20.5, 20.5], t.r); t.run(0.1); XCTAssertLessThan(count(t, .wallPlank), 8) }
 
-    func testFireRunsAlongAFuseIntoAParcel() { let (t, _) = green(); for x in 10...16 { t.wield("ruin.wick", Float(x) + 0.5, 10.5) }; t.wield("ruin.parcel", 17.5, 10.5, radius: 0); let far = still(t, 18.5, 10.5); t.run(2); XCTAssertTrue(t.r.isAlive(far)); t.r.land.edit(t.r.land.index([10.5, 10.5])!) { $0.fire = 200 }; t.run(3)
-        XCTAssertEqual(count(t, .wick) + count(t, .parcel), 0); XCTAssertFalse(t.r.isAlive(far)) }
+    func testFireRunsAlongAFuseIntoAParcel() { let (t, _) = green(); for x in 10...16 { t.wield("ruin.wick", Float(x) + 0.5, 10.5) }; t.wield("ruin.parcel", 17.5, 10.5, radius: 0)
+        // The blast one tile away deals 114 points before armour. A random adult can survive it.
+        let far = still(t, 18.5, 10.5); t.r.gain(far, "fragile"); t.run(2)
+        XCTAssertTrue(t.r.isAlive(far)); XCTAssertEqual(count(t, .wick), 7); XCTAssertEqual(count(t, .parcel), 1)
+        t.r.land.edit(t.r.land.index([10.5, 10.5])!) { $0.fire = 200 }; t.run(3)
+        XCTAssertEqual(count(t, .wick) + count(t, .parcel), 0); XCTAssertFalse(t.r.isAlive(far)); XCTAssertEqual(t.r.counts["died.blast"], 1) }
     func testWhatLiesInWaitKnowsWhatItWaitsFor() { let (t, _) = green(); t.wield("ruin.clock", 8.5, 8.5, radius: 0); t.wield("ruin.bath", 20.5, 8.5, radius: 0); t.wield("ruin.squeaker", 30.5, 8.5, radius: 0); t.run(4); XCTAssertEqual(count(t, .clock) + count(t, .bath) + count(t, .squeaker), 3)
         let foot = still(t, 30.5, 8.5); t.r.land.edit(t.r.land.index([20.5, 8.5])!) { $0.water = 90 }; t.run(6); XCTAssertEqual(count(t, .squeaker), 0); XCTAssertEqual(count(t, .bath), 0); XCTAssertLessThan(t.hamlet.being(foot)?.health ?? 0, 0.5); XCTAssertEqual(count(t, .clock), 1); t.run(26); XCTAssertEqual(count(t, .clock), 0) }
 
