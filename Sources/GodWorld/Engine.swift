@@ -26,7 +26,8 @@ extension Realm {
     func build(_ id: BodyID) -> Build? { if let b = builds[id] { return b }; guard let s = souls[id] else { return nil }; let b = Build(); builds[id] = b
         // Always in the same order: float sums depend on it.
         let from = sources(id); var add = SIMD32<Float>.zero, times = SIMD32<Float>(repeating: 1), likes: [Tag: Float] = [:]
-        if let m = groups[s[.make]]?.make { for (k, v) in m.add { add[k.rawValue] += v }; for (k, v) in m.times { times[k.rawValue] *= v } }
+        if let m = groups[s[.make]]?.make { for (k, v) in m.add { add[k.rawValue] += v }; for (k, v) in m.times { times[k.rawValue] *= v }; for (k, v) in s.sex == .male ? m.his : s.sex == .female ? m.hers : [:] { add[k.rawValue] += v } }
+        for (i, k) in BodyDomain.skills.enumerated() { add[k.rawValue] += s.skills[i] }
         for (e, much) in from { for (k, v) in e.add { add[k.rawValue] += v * much }; for (k, v) in e.times { times[k.rawValue] *= much == 1 ? v : 1 + (v - 1) * much }; b.tags.formUnion(e.tags)
             for r in e.rules { if let v = r.when.event { b.on[v, default: []].append((e.key, r)) } else { b.always.append((e.key, r)) } }
             for (u, v) in e.urges { b.urges[u] = (b.urges[u] ?? 1) * v }; for (t, v) in e.regard { likes[t, default: 0] += v } }
