@@ -38,7 +38,7 @@ struct Terrain {
         wet = .init(repeating: false, count: (columns / 8 + 1) * (rows / 8 + 1))
         for y in 0..<rows { for x in 0..<columns { let s = surface[y * columns + x]; if s.y >= s.x { wet[y / 8 * (columns / 8 + 1) + x / 8] = true; sea = min(sea, s.y) } } } }
     /// What a patch did: the cells whose shape changed and those that only look different, with everything that stood there before or stands there now.
-    struct Patched { var shape: Extent?, looks: Extent?, rows: ClosedRange<Int>, shores = false }
+    struct Patched { let shape: Extent?, looks: Extent?, rows: ClosedRange<Int>, shores: Bool }
     /// A rectangle of cells anew, in place. A height that is not a number keeps that cell's shape, and without a pattern also its paint.
     mutating func patch(_ low: SIMD2<Int32>, _ size: SIMD2<Int32>, _ heights: [Float], _ p: [UInt32], _ water: [Float], _ skin: [GroundSkin]) -> Patched? {
         let w = Int(size.x), h = Int(size.y), x0 = Int(low.x), y0 = Int(low.y)
