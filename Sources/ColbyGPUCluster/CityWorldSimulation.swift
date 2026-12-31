@@ -3251,7 +3251,9 @@ final class CityWorldSimulation {
                 stormOverride: override.map { CityAtmosphere.storm(tier: $0.tier) }, airOverride: decree?.weather?.tempC ?? airOverride, dread: dread,
                 fire: state.fireMass, wind: m.wind)
             // He stays with a building while it runs hot.
-            if let hot = decree?.godzilla, tick < hot.until { state.plots[hot.plotID]?.thermal = 1 }
+            if let hot = decree?.godzilla {
+                if tick < hot.until { state.plots[hot.plotID]?.thermal = 1 } else { decree?.godzilla = nil }
+            }
             if let weather = decree?.weather, weather != commanded { state.sky.command(weather) }
             commanded = decree?.weather
             if state.sky.tier != previous {

@@ -116,7 +116,7 @@ final class CrowdPass {
 
     /// Cloth is dyed by its key colour, and coarser levels hold only averages of that: such a figure waits for the finest.
     private var dyed: Set<ModelID> = []
-    private func lay() { closeUps.empty(); dyed = Set(costumes.lazy.filter { !$0.cloth.isEmpty }.flatMap { $0.frames.joined() }); poses = []; runs = []; entries = []; builds = []; cloth = []; outfit = .init(repeating: 0, count: 256 * 32); var known: [ModelID: UInt32] = [:]; clear()
+    private func lay() { closeUps.empty(); dyed = Set(costumes.lazy.filter { !$0.cloth.isEmpty }.flatMap { $0.frames.joined() }); poses = []; entries = []; builds = []; cloth = []; outfit = .init(repeating: 0, count: 256 * 32); var known: [ModelID: UInt32] = [:], runs: [UInt32] = []; clear()
         for c in costumes where c.frames.isEmpty { for p in 0..<32 { outfit[Int(c.kind) * 32 + p] = Self.tornOff } }
         for c in costumes where c.posture < 32 && c.frames.contains(where: { !$0.isEmpty }) {
             entries.append(SIMD4(UInt32(builds.count), 0, UInt32(cloth.count), UInt32(min(255, max(1, c.cloth.count))) | c.blood << 8)); cloth += (c.cloth.isEmpty ? [SIMD2(0x7A7F8A, 0x4A4E5A)] : c.cloth).map { SIMD2($0.x | (c.edged ? 1 << 24 : 0) | (c.fallen ? 1 << 25 : 0) | (c.clings ? 1 << 26 : 0) | (c.cloth.count > 1 ? 1 << 27 : 0) | (c.ownLegs ? 1 << 28 : 0) | (c.shines ? 1 << 29 : 0), $0.y) }
@@ -124,20 +124,31 @@ final class CrowdPass {
                 builds.append(SIMD2(UInt32(runs.count), UInt32(run.count))); runs += run; entries[entries.count - 1].y += 1 }
             outfit[Int(c.kind) * 32 + Int(c.posture)] = UInt16(entries.count) }
         for k in 0..<256 where outfit[k * 32] != 0 { for p in 1..<32 where outfit[k * 32 + p] == 0 { outfit[k * 32 + p] = outfit[k * 32] } }
+        // The tail of the immutable build table maps frames to unique poses.
+        // Walk cycles and outfits share both the sheet and all sixteen fine offsets.
+        let base = UInt32(builds.count)
+        for i in builds.indices { builds[i].x += base }
+        builds.append(contentsOf: runs.lazy.map { SIMD2($0, 0) })
+        buildTable = builds.isEmpty ? nil : device.buffer(builds)
+        hasLargeFigures = costumes.contains { $0.ownLegs }
         clear() }
-    private var runs: [UInt32] = []
+    private var buildTable: MTLBuffer?, active: [Int] = []
+    private var hasLargeFigures = false
     private func clear() { used = 0; seen = -1; ways = [UInt32](repeating: .max, count: poses.count * 16); wantedWays = [UInt16](repeating: 0, count: poses.count); wayDirty = true
-        for i in poses.indices { poses[i].sheet = Sheet(); poses[i].level = -1; poses[i].fineSize = 0; poses[i].fineFoot = 0; poses[i].fineRecord = 0 } }
+        active.removeAll(keepingCapacity: true)
+        for i in poses.indices { poses[i].sheet = Sheet(); poses[i].level = -1; poses[i].fineSize = 0; poses[i].fineFoot = 0; poses[i].fineRecord = 0; poses[i].wantedAt = -1; poses[i].carvedAt = -1 } }
     func sleep() { steps.sleep(); sheets = nil; room = Self.share; depth = nil; lay() }
     var bytes: Int { steps.bytes + (sheets?.length ?? 0) }
     /// The models of all poses on screen, traced or not.
-    var worn: [Int] { poses.filter { $0.wantedAt >= 0 && $0.wantedAt == latest && $0.number >= 0 }.map(\.number) }
+    var worn: [Int] { active.compactMap { poses[$0].number >= 0 ? poses[$0].number : nil } }
     /// Models the brick store must keep at full detail for the poses on screen.
-    var needed: [(number: Int, level: Int)] { poses.filter { $0.wantedAt >= 0 && $0.wantedAt == latest && $0.number >= 0 && ($0.level != 0 || $0.carvedAt == latest) }.map { ($0.number, 0) } + closeUps.wanted }
+    var needed: [(number: Int, level: Int)] { active.compactMap { i -> (Int, Int)? in
+        let p = poses[i]; return p.number >= 0 && (p.level != 0 || p.carvedAt == latest) ? (p.number, 0) : nil
+    } + closeUps.wanted }
 
     /// Which model a body wears now. The shader picks by the same arithmetic.
     func pose(_ b: CrowdBody) -> Int? { var o = outfit[Int(b.kind) * 32 + Int(min(b.posture, 31))], phase = Int(b.phase); if o == Self.tornOff { o = b.health & 7 < 6 ? outfit[Int(b.spare > 0 ? b.spare : b.health >> 4) * 32] : 0; phase = 0 }; guard o > 0, o != Self.tornOff, b.generation != 0 else { return nil }
-        let e = entries[Int(o) - 1], f = builds[Int(e.x) + Int(b.look >> 8) % Int(e.y)]; return Int(runs[Int(f.x) + (phase * Int(f.y)) >> 8]) }
+        let e = entries[Int(o) - 1], f = builds[Int(e.x) + Int(b.look >> 8) % Int(e.y)]; return Int(builds[Int(f.x) + ((phase * Int(f.y)) >> 8)].x) }
     private static let tornOff = UInt16.max
     /// Bodies that lack something, and the parts themselves, are traced on the spot and need their bricks as long as they are seen.
     private func isCarved(_ b: CrowdBody) -> Bool { b.flags & 63 != 0 || outfit[Int(b.kind) * 32] == Self.tornOff }
@@ -148,15 +159,17 @@ final class CrowdPass {
         let texel = Float(5.5 / 36), pixel = v.sample * Float(v.side), size = v.lattice > 0 ? v.lattice : texel * exp2(max(0, (log2(pixel / texel)).rounded(.down)))
         if size != cell { cell = size; clear() }
         // Below five pixels nobody can tell a pose.
-        let close = 40 * texel / pixel >= 5, shows = CloseFigures.shows(v); guard close, !poses.isEmpty else { return false }
-        if seen != step.serial || seenView != v { (seen, seenView) = (step.serial, v); let pad = SIMD2<Float>(repeating: 12), low = v.low - pad, high = v.high + pad
-            wantedWays = [UInt16](repeating: 0, count: poses.count)
-            for b in step.rows { guard let p = pose(b) else { continue }; let laid = poses[p].isLaid, carved = laid || isCarved(b), at = Extent(low: Self.place(b), high: Self.place(b)).projected.low
+        let close = 40 * texel / pixel >= 5, shows = CloseFigures.shows(v); guard close || hasLargeFigures, !poses.isEmpty else { return false }
+        if seen != step.serial || seenView != v { (seen, seenView) = (step.serial, v); let pad = SIMD2<Float>(repeating: hasLargeFigures ? 64 : 12), low = v.low - pad, high = v.high + pad
+            for i in active { wantedWays[i] = 0; poses[i].sheet.close = .zero; poses[i].wantedAt = -1; poses[i].carvedAt = -1 }
+            active.removeAll(keepingCapacity: true)
+            for b in step.rows { guard close || b.size > 32 || b.kind >= 32, let p = pose(b) else { continue }; let laid = poses[p].isLaid, carved = laid || isCarved(b), at = Extent(low: Self.place(b), high: Self.place(b)).projected.low
                 if all(at .> low) && all(at .< high) { if shows, !laid { wantedWays[p] |= 1 << ((UInt16(b.yaw) + 8) >> 4 & 15) }
-                    if poses[p].wantedAt != frame || carved && poses[p].carvedAt != frame { poses[p].wantedAt = frame; if carved { poses[p].carvedAt = frame } } } }
-            latest = frame }
+                    if poses[p].wantedAt != frame { poses[p].wantedAt = frame; active.append(p) }
+                    if carved { poses[p].carvedAt = frame } } }
+            active.sort(); latest = frame }
         var orders: [Order] = [], missing = false
-        for i in poses.indices where poses[i].wantedAt == latest {
+        for i in active {
             guard let n = world.modelNumber(poses[i].id) else { continue }; if n != poses[i].number { poses[i].number = n; poses[i].level = -1; poses[i].sheet.offset = .max }
             if poses[i].carvedAt == latest { let r = world.store.resolve(n, 0); poses[i].sheet.record = r.level == 0 ? UInt32(r.record) : 0; if r.level != 0, !world.store.hasGivenUp(n, 0) { missing = true } } else { poses[i].sheet.record = 0 }
             if poses[i].isLaid { poses[i].sheet.body = SIMD4(8, poses[i].joints!.x, poses[i].joints!.y, 0); let b = world.store.bounds(n)
@@ -179,9 +192,9 @@ final class CrowdPass {
         // Close up: the finer figure traced at half the cell, one direction at a time, only where a body in view is turned that way.
         // Until its direction is traced the coarse figure stands.
         var fineOrders: [Order] = []
-        if shows { let asked = poses.indices.filter { poses[$0].wantedAt == latest && poses[$0].recipe != nil }, ready = closeUps.serve(asked.map { (poses[$0].id, poses[$0].recipe!) }, world.store, frame: frame)
+        if shows { let asked = active.filter { poses[$0].recipe != nil }, ready = closeUps.serve(asked.map { (poses[$0].id, poses[$0].recipe!) }, world.store, frame: frame)
             missing = missing || ready.missing
-            for i in poses.indices { poses[i].sheet.close = .zero }
+            for i in asked { poses[i].sheet.close = .zero }
             let fineCell = cell * 0.5, grain = 1 / Float(FineFigure.grain)
             for (k, i) in asked.enumerated() { let n = ready.numbers[k]; guard n != 0 else { continue }
                 if poses[i].fineNumber != n { poses[i].fineNumber = n; poses[i].fineSize = 0; poses[i].fineFoot = 0; poses[i].fineRecord = 0; for way in 0..<16 { ways[i * 16 + way] = .max }; wayDirty = true }
@@ -232,13 +245,11 @@ final class CrowdPass {
     private func drawBodies(_ e: MTLRenderCommandEncoder, _ c: PassContext, _ v: View, _ table: SkyTable, _ block: FrameArena.Block, _ now: (from: CrowdSteps.Step?, to: CrowdSteps.Step, u: Float)) {
         let (from, to, u) = now, blank = sheets ?? c.rays; c.use(e); tally.drawn = to.count
         var F = c.frame, V = View2(step: SIMD4(u, cell, v.sample * Float(v.side), Self.calm(v.zoom)), target: SIMD4(Float(c.viewport.x), Float(c.viewport.y), 0, 0), counts: SIMD4(UInt32(from?.count ?? 0), UInt32(to.count), 0, 0))
-        let tables = [block.put(outfit), block.put(entries), block.put(builds), block.put(runs.map { poses[Int($0)].sheet }), block.put(cloth)], old = from ?? to
+        guard let buildTable else { return }
+        let tables = [block.put(outfit), block.put(entries), (buildTable, 0), block.put(poses.map(\.sheet)), block.put(cloth)], old = from ?? to
         e.setVertexBytes(&F, length: MemoryLayout<FrameConstants>.stride, index: 0); e.setFragmentBytes(&F, length: MemoryLayout<FrameConstants>.stride, index: 0); e.setVertexBytes(&V, length: MemoryLayout<View2>.stride, index: 4); e.setFragmentBytes(&V, length: MemoryLayout<View2>.stride, index: 4)
         if wayDirty || wayTable == nil {
-            // The shader numbers poses by `runs`, while the ways are kept by costume pose: hand it the table in its own order.
-            var table: [UInt32] = []; table.reserveCapacity(runs.count * 16)
-            for i in runs { let p = Int(i) * 16; table += ways[p..<(p + 16)] }
-            wayTable = table.withUnsafeBytes { device.makeBuffer(bytes: $0.baseAddress!, length: $0.count, options: .storageModeShared) }; wayDirty = false
+            wayTable = device.buffer(ways); wayDirty = false
         }
         for (i, b) in [(c.scene, c.sceneOffset), (old.buffer, 0), (to.buffer, 0)].enumerated() { e.setVertexBuffer(b.0, offset: b.1, index: i + 1) }
         for (i, b) in ([(c.rays, 0), (c.layer, 0), (c.tiles, c.tilesOffset)] + tables).enumerated() { e.setVertexBuffer(b.0, offset: b.1, index: i + 5) }

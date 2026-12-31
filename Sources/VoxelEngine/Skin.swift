@@ -28,13 +28,14 @@ final class GroundCopies {
     final class Copy { let surface, paint, skin: MTLBuffer; fileprivate var busy = 0, stale: ClosedRange<Int>?
         fileprivate init(_ s: MTLBuffer, _ p: MTLBuffer, _ k: MTLBuffer) { (surface, paint, skin) = (s, p, k) } }
     private var copies: [Copy] = []; private(set) var now: Copy?; private let device: MTLDevice, lock = NSLock()
+    private var hasSkin = false
     init(_ d: MTLDevice) { device = d }
     var bytes: Int { copies.reduce(0) { $0 + $1.surface.length + $1.paint.length + $1.skin.length } }
     func clear() { copies = []; now = nil }
     private func make(_ t: Terrain) -> Copy { let c = Copy(device.buffer(t.surface), device.buffer(t.told), t.skins.isEmpty ? device.buffer([SIMD4<UInt32>.zero]) : device.buffer(t.skins)); copies.append(c); return c }
     /// The copy to draw with. `rows` changed since the last call.
     func take(_ t: Terrain, whole: Bool, rows: ClosedRange<Int>?) -> Copy {
-        if whole || now == nil || (now!.skin.length > 64) != !t.skins.isEmpty { copies = []; now = make(t); return now! }
+        if whole || now == nil || hasSkin != !t.skins.isEmpty { copies = []; hasSkin = !t.skins.isEmpty; now = make(t); return now! }
         guard let rows else { return now! }
         for c in copies { c.stale = c.stale.map { min($0.lowerBound, rows.lowerBound)...max($0.upperBound, rows.upperBound) } ?? rows }
         guard let c = lock.withLock({ copies.first { $0.busy == 0 } }) else { now = make(t); return now! }

@@ -1426,7 +1426,7 @@ final class EngineFeeder: @unchecked Sendable { // `feed` belongs to the lane th
     let life: SimDriver
     private var dressed = false, layout: UUID?
     /// Also the peoples, animals and monsters of a God Box.
-    private let figures: Bool
+    fileprivate let figures: Bool
     /// Where the surveyed ground is kept.
     static let ground = CityEngine.cache?.deletingLastPathComponent().appendingPathComponent("ground")
     /// A clock of one's own keeps time by hand, for captures.
@@ -1438,10 +1438,10 @@ final class EngineFeeder: @unchecked Sendable { // `feed` belongs to the lane th
                 if let sim = world as? CrowdWorld { let cars = box.withLockUnchecked { b in b.cars }; sim.hold(rows, n, cars) }
                 box.withLockUnchecked { b in b.walls.dress(rows, n, events)
                     // No duration: a cut or a still city, and neither bleeds.
-                    if duration > 0, let gore = b.world?.gore { gore.add(b.fight.bursts(events, rows, n), at: time, over: duration) }; FightMarks.dress(rows, n) }
+                    if duration > 0, let gore = b.world?.gore { gore.add(b.fight.bursts(events, rows, n), at: time, over: duration) }; FightMarks.dress(rows, n, figures: figures) }
                 return n }
         }
-        hooks.cache = Self.ground; hooks.dress = CityWindowWear.model
+        if !figures { hooks.cache = Self.ground }; hooks.dress = CityWindowWear.model
         life = SimDriver(hooks, automatic: clock == nil) }
     /// Whose land is whose, over the ground of a God Box.
     var veil: GroundVeil? { get { box.withLockUnchecked { $0.veil } } set { box.withLockUnchecked { $0.veil = newValue } } }
@@ -1829,7 +1829,7 @@ private struct EngineCity: NSViewRepresentable {
             if !changes.isEmpty { log?.count(changes); let begun = CACurrentMediaTime()
                 stage.apply(changes); dirty = true
                 costs.apply = (CACurrentMediaTime() - begun) * 1000; costs.changes = changes.count }
-            if stage.lay(feeder?.veil) { dirty = true }
+            if feeder?.figures == true, stage.lay(feeder?.veil) { dirty = true }
             guard dirty && stage.isStale(scene) || tick < moving else { dirty = false; return }
             let asked = CACurrentMediaTime(), drawable = revealed ? metal.nextDrawable() : nil
             costs.drawable = (CACurrentMediaTime() - asked) * 1000

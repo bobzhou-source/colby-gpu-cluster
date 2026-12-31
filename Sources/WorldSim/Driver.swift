@@ -53,7 +53,7 @@ public final class SimDriver: @unchecked Sendable { // `inbox` is behind its loc
         /// By row: place in `sides` << 8 | generation, and what each side's groups stand for. Empty while there are none.
         var claims: [UInt32] = [], sides: [Claim] = []
         /// Who lives beside the crowd, what it has put into the scene, and the app's own lamps and smoke, which are drawn with its.
-        var companion: (any Companion)?, guest = Guest(), lights: [Light] = [], plumes: [Plume] = [] }
+        var companion: (any Companion)?, guest = Guest(), terrain: SceneChange?, lights: [Light] = [], plumes: [Plume] = [] }
     private let inbox = OSAllocatedUnfairLock(uncheckedState: Inbox()), queue = DispatchQueue(label: "world.sim", qos: .userInitiated), hooks: Hooks, automatic: Bool; private var burst: Int
 
     // Only on `queue`.
@@ -96,6 +96,7 @@ public final class SimDriver: @unchecked Sendable { // `inbox` is behind its loc
             case let .remove(id): b.alive.remove(id); b.own[id] = nil
             case let .edit(id, .restore(f)) where f >= 1: b.own[id] = []
             case let .edit(id, e): b.own[id, default: []].append(e)
+            case .terrain: b.terrain = c
             case let .lights(l): b.lights = l
             case let .plumes(p): b.plumes = p
             default: break } }
@@ -106,7 +107,9 @@ public final class SimDriver: @unchecked Sendable { // `inbox` is behind its loc
         b.solid += before; for c in changes { switch c { case .lights, .sky, .plumes: break; default: b.solid.append(c) } }; b.solid += again } }
     /// What a companion wants shown, for both readers.
     private func post(_ news: CompanionNews) { guard !news.scene.isEmpty || !news.cues.isEmpty || news.plumes != nil || news.lights != nil else { return }
-        inbox.withLockUnchecked { b in for c in news.scene { b.guest.note(c); b.drawn.append(c); switch c { case .lights, .sky, .plumes: break; default: b.solid.append(c) } }
+        inbox.withLockUnchecked { b in
+            guard b.companion === joined else { return }
+            for c in news.scene { b.guest.note(c); b.drawn.append(c); switch c { case .lights, .sky, .plumes: break; default: b.solid.append(c) } }
             if let l = news.lights, l != b.guest.lights { b.guest.lights = l; b.drawn.append(.lights(b.lights + l)) }
             if let p = news.plumes, p != b.guest.plumes { b.guest.plumes = p; b.drawn.append(.plumes(b.plumes + p)) }
             b.cues += news.cues } }
@@ -120,6 +123,7 @@ public final class SimDriver: @unchecked Sendable { // `inbox` is behind its loc
     public func join(_ companion: (any Companion)?) { inbox.withLockUnchecked { b in
         if let old = b.companion, let new = companion, old === new { return }
         let gone = b.guest.leave(); b.drawn += gone; b.solid += gone
+        if b.guest.changedGround, let original = b.terrain { b.drawn.append(original); b.solid.append(original) }
         if !b.guest.isBare { b.drawn += [.lights(b.lights), .plumes(b.plumes)] }
         b.guest = Guest(); b.companion = companion } }
 
@@ -179,18 +183,18 @@ public final class SimDriver: @unchecked Sendable { // `inbox` is behind its loc
     public func stepOnce() { queue.sync { let all = burst; burst = 1; beat(); burst = all } }
     /// Take the steps that are due: normally one. Behind by more than two, the rest is dropped, so a slow moment is not followed by a rush.
     func beat() {
-        typealias Mail = (changes: [SceneChange], truth: Truth?, cues: [Cue], ground: SimGround?, focus: (low: SIMD2<Float>, high: SIMD2<Float>)?, left: Double?, movers: (list: [Mover], over: Float)?, perils: [Peril]?)
+        typealias Mail = (changes: [SceneChange], truth: Truth?, cues: [Cue], ground: SimGround?, focus: (low: SIMD2<Float>, high: SIMD2<Float>)?, left: Double?, movers: (list: [Mover], over: Float)?, perils: [Peril]?, companion: (any Companion)?)
         guard var mail = inbox.withLockUnchecked({ b -> Mail? in guard b.visible else { return nil }
             // Until there is a world to act in, cues wait.
             defer { b.solid = []; b.truth = nil; b.left = nil; if world != nil { b.cues = []; b.movers = nil; b.perils = nil } }
-            return (b.solid, b.truth, world == nil ? [] : b.cues, b.ground, b.focus, b.left, world == nil ? nil : b.movers, world == nil ? nil : b.perils) }) else { return }
+            return (b.solid, b.truth, world == nil ? [] : b.cues, b.ground, b.focus, b.left, world == nil ? nil : b.movers, world == nil ? nil : b.perils, b.companion) }) else { return }
         let begun = hooks.now(), moving = mail.ground != nil && mail.ground != ground; take(mail.changes, atOnce: world == nil || moving); if world == nil, !mail.changes.isEmpty { let ms = (hooks.now() - begun) * 1000; inbox.withLockUnchecked { $0.report.told = ms } }
         // Nobody is told of a fight before the bricks around it are there; everything else goes on meanwhile.
         if !fresh, !moving, mail.truth.map({ $0.held != truth.held }) ?? false || !mail.cues.isEmpty, !isCut(mail.truth ?? truth, mail.cues) {
             inbox.withLockUnchecked { b in b.truth = b.truth ?? mail.truth; b.cues = mail.cues + b.cues }; (mail.truth, mail.cues) = (nil, []) }
         let told = mail.truth != nil && mail.truth != truth; if let t = mail.truth { truth = t }
-        let companion = inbox.withLockUnchecked { $0.companion }
-        if companion !== joined { joined = companion; owing = 0; if companion == nil { (world as? CrowdWorld)?.disband() } }
+        let companion = mail.companion
+        if companion !== joined { if joined != nil { (world as? CrowdWorld)?.disband() }; joined = companion; owing = 0 }
         if let g = mail.ground, g != ground, !solids.isEmpty || companion != nil { let start = hooks.now()
             // Without streets there is nothing to survey.
             let cache = g.streets.isEmpty ? nil : hooks.cache
@@ -210,7 +214,7 @@ public final class SimDriver: @unchecked Sendable { // `inbox` is behind its loc
         if let w = world as? CrowdWorld { w.hand = inbox.withLockUnchecked { $0.hand } }
         var input = SimInput(truth: truth, cues: mail.cues)
         if let left = mail.left { cut = true
-            let away = hooks.calendar() - left; if away > 0.5 { world.wake(after: away, input: input); input.cues = []; finish(world) } }
+            let away = hooks.calendar() - left; if companion == nil, away > 0.5 { world.wake(after: away, input: input); input.cues = []; finish(world) } }
         // With reduced motion everyone stands still; only news moves them.
         if truth.reduceMotion, companion == nil, !cut, !told, mail.cues.isEmpty { return }
         let now = hooks.now(); if cut || truth.reduceMotion { due = now }
@@ -311,7 +315,24 @@ public final class SimDriver: @unchecked Sendable { // `inbox` is behind its loc
 
 /// Everything a companion has in the scene now, for a reader that begins again and for the day it leaves.
 struct Guest {
-    private var models: [ModelID: [Box]] = [:], things: [InstanceID: Instance] = [:], edits: [InstanceID: [Edit]] = [:], land: SceneChange?, patches: [SIMD4<Int32>: (turn: Int, change: SceneChange)] = [:], turn = 0
+    private var models: [ModelID: [Box]] = [:], things: [InstanceID: Instance] = [:], edits: [InstanceID: [Edit]] = [:], land: SceneChange?
+    // Runs coalesce differently on every stroke. Keep only the last value of each
+    // touched cell; otherwise a busy world saves a growing history of rectangles.
+    private struct Cell { var height, water: Float; var paint: UInt32; var skin: GroundSkin }
+    private var patches: [SIMD2<Int32>: Cell] = [:]
+    var changedGround: Bool { land != nil || !patches.isEmpty }
+    private func replay() -> [SceneChange] {
+        let keys = patches.keys.sorted { $0.y == $1.y ? $0.x < $1.x : $0.y < $1.y }
+        var out: [SceneChange] = [], i = 0
+        while i < keys.count {
+            let low = keys[i]; var j = i + 1
+            while j < keys.count, keys[j].y == low.y, keys[j].x == keys[j - 1].x + 1 { j += 1 }
+            let row = keys[i..<j].map { patches[$0]! }
+            out.append(.patch(low: low, size: SIMD2(Int32(j - i), 1), heights: row.map(\.height), paint: row.map(\.paint), water: row.map(\.water), skin: row.map(\.skin)))
+            i = j
+        }
+        return out
+    }
     var lights: [Light] = [], plumes: [Plume] = []
     var isBare: Bool { lights.isEmpty && plumes.isEmpty }
 
@@ -322,11 +343,15 @@ struct Guest {
         case let .remove(id): things[id] = nil; edits[id] = nil
         case let .edit(id, e): guard things[id] != nil else { return }; if case .restore(let f) = e, f >= 1 { edits[id] = nil } else { edits[id, default: []].append(e) }
         case .terrain: land = c; patches = [:]
-        // Even NaN replaces the previous shape with the native terrain. Replay only the
-        // last write per rectangle, in issue order because neighbouring runs can overlap.
-        case let .patch(low, size, _, _, _, _): turn += 1; patches[SIMD4(low.x, low.y, size.x, size.y)] = (turn, c)
+        case let .patch(low, size, h, paint, water, skin):
+            let w = Int(size.x), d = Int(size.y)
+            guard w > 0, d > 0, low.x >= 0, low.y >= 0, low.x <= Int32.max - size.x, low.y <= Int32.max - size.y,
+                  h.count == w * d, paint.count == h.count, water.count == h.count, skin.count == h.count else { return }
+            for y in 0..<d { for x in 0..<w { let i = y * w + x
+                patches[low &+ SIMD2(Int32(x), Int32(y))] = Cell(height: h[i], water: water[i], paint: paint[i], skin: skin[i])
+            } }
         case .lights, .sky, .plumes: break } }
-    var scene: [SceneChange] { (land.map { [$0] } ?? []) + patches.values.sorted { $0.turn < $1.turn }.map(\.change) + models.keys.sorted().map { .define($0, models[$0]!) }
+    var scene: [SceneChange] { (land.map { [$0] } ?? []) + replay() + models.keys.sorted().map { .define($0, models[$0]!) }
         + things.keys.sorted().flatMap { id in [SceneChange.put(id, things[id]!)] + (edits[id] ?? []).map { .edit(id, $0) } } }
     func leave() -> [SceneChange] { things.keys.sorted().map { .remove($0) } + models.keys.sorted().map { .define($0, []) } }
 }

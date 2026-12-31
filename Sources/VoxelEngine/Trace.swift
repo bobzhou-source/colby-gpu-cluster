@@ -308,7 +308,9 @@ public final class EngineRenderer: VoxelRenderer {
         phase("tiles")
         // 6. Encode.
         // Clouds are told of a few times a second and glide in between.
-        let glide = Float(min(0.6, max(0, time - world.plumesAt))); volumes.plumes = world.plumes.map { p in guard p.kind == .cloud else { return p }; var q = p; q.base += p.reach * glide; return q }; veiling.look(volumes.plumes)
+        volumes.hasClouds = world.hasClouds
+        if world.hasClouds { let glide = Float(min(0.6, max(0, time - world.plumesAt))); volumes.plumes = world.plumes.map { p in guard p.kind == .cloud else { return p }; var q = p; q.base += p.reach * glide; return q }; veiling.look(volumes.plumes) }
+        else { volumes.plumes = world.plumes; veiling.look([]) }
         var F = FrameConstants(); F.cam = SIMD4(View.base.x, View.base.y, v.sample, v.lattice); F.bins = SIMD4(bins.low.x, bins.low.y, 1 / bins.size, bakeLightning ? 0 : world.drawn.flash); F.sunRay = SIMD4(-cells.lean.x, -cells.lean.y, 1, casts ? 1 : 0); F.sunCells = SIMD4(cells.origin.x, cells.origin.y, cells.cell, Float(DirectionCells.side))
         F.origin = SIMD4(Int32(v.origin.x), Int32(v.origin.y), Int32(v.side), Int32(torus.x / 16)); F.size = SIMD4(UInt32(torus.x), UInt32(torus.y), UInt32(bins.columns), UInt32(bins.rows)); let stamp = stampTexels(v)
         F.look = SIMD4(world.drawn.shadowsOnBuildings ? 1 : 0, min(1, stamp / v.texelsPerSample), v.lattice > 0 ? 1 : v.texelsPerSample / stamp, Float(time)); F.ink = SIMD4(16, 17, 38, world.drawn.shadowOpacity)
