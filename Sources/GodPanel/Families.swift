@@ -19,21 +19,27 @@ enum Families {
     }
 
     static func short(_ power: Power) -> String {
-        var words = (labels[power.id] ?? power.name).split(separator: " ")
-        while words.count > 1, words.joined(separator: " ").count > 12 { words.removeLast() }
-        return String(words.joined(separator: " ").prefix(12))
+        if let label = labels[power.id] { return label }
+        let name = power.name
+        if name.count <= 12 { return name }
+        let start = name.prefix(13)
+        if let space = start.lastIndex(of: " ") { return String(start[..<space]) }
+        return String(start.prefix(12))
     }
 
     /// Order is place in the strip. A family's id is that of its first listed power, even if a catalogue lacks that one.
     static func all(_ powers: [Power]) -> [PowerFamily] {
-        var remaining = Dictionary(uniqueKeysWithValues: powers.map { ($0.id, $0) })
+        var remaining = Dictionary(uniqueKeysWithValues: powers.lazy.map { ($0.id, $0) })
         var result: [PowerFamily] = []
-        func put(_ tab: PowerTab, _ ids: [String], _ name: String? = nil, _ line: String? = nil) {
-            let members = ids.compactMap { remaining.removeValue(forKey: $0) }
-            guard let first = members.first else { return }
-            result.append(PowerFamily(id: ids[0], tab: tab, name: name ?? short(first), line: line ?? first.hint, members: members.map(\.id)))
+        func put(_ tab: PowerTab, _ ids: [String], _ name: String, _ line: String) {
+            let members = ids.filter { remaining.removeValue(forKey: $0) != nil }
+            guard !members.isEmpty else { return }
+            result.append(PowerFamily(id: ids[0], tab: tab, name: name, line: line, members: members))
         }
-        func one(_ tab: PowerTab, _ id: String) { put(tab, [id]) }
+        func one(_ tab: PowerTab, _ id: String) {
+            guard let p = remaining.removeValue(forKey: id) else { return }
+            result.append(PowerFamily(id: id, tab: tab, name: short(p), line: p.hint, members: [id]))
+        }
         put(.land, ["land.soil", "land.sand", "land.shallows", "land.ocean", "land.deep", "land.hills", "land.mountain", "land.summit"], "Ground", "Paint a beach, a mountain or the bottom of the sea.")
         put(.land, ["land.raise", "land.lower", "land.level"], "Height", "Lift, dig or flatten the ground.")
         one(.land, "land.road")
@@ -49,7 +55,7 @@ enum Families {
         put(.nature, ["tree", "grass", "bush", "fruit", "flower", "mushroom", "wheat"].map { "land.plant." + $0 }, "Plants", "Plant a field or a forest.")
         put(.nature, ["land.compost", "land.treefeed"], "Fertilize", "A year's growth before lunch.")
         put(.nature, ["stone", "copper", "gold", "silicon", "cobalt", "moonstone", "bones"].map { "land.plant." + $0 }, "Deposits", "Scatter rocks, ore or old bones.")
-        put(.nature, ["sky.rain", "sky.snow"], "Rain or snow", "Paint a shower that stays where you put it.")
+        put(.nature, ["sky.rain", "sky.snow"], "Showers", "Paint rain or snow that stays where you put it.")
         put(.nature, ["sky.raincloud", "sky.thundercloud", "sky.snowcloud", "sky.seedcloud", "sky.sootcloud", "sky.straycloud", "sky.tempercloud", "sky.embercloud", "sky.etchcloud", "sky.soldercloud"], "Clouds", "Send a cloud drifting across the world.")
         put(.nature, ["sky.lightning", "sky.great"], "Lightning", "Strike once or bring a storm along.")
         one(.nature, "sky.clear")
@@ -62,7 +68,8 @@ enum Families {
         one(.nature, "life.coral")
         one(.nature, "horror.bloodmoon")
 
-        put(.life, ["hand.made", "hand.kept"], "Custom being", "Set somebody up first, or put down the one you kept.")
+        one(.life, "hand.made")
+        one(.life, "hand.kept")
         one(.life, "life.stock")
         put(.life, ["hand.magnet", "hand.pack", "hand.unpack"], "Pick up", "Lift a crowd, or pack it away for a better place.")
         one(.life, "hand.flick")
@@ -70,19 +77,20 @@ enum Families {
         one(.life, "hand.clone")
         one(.life, "hand.possess")
         one(.life, "hand.favourite")
-        put(.life, ["hand.befriend", "hand.love", "hand.fight", "hand.follow", "hand.join", "hand.convert"], "Between two", "Pick one being, then the other. They take it from there.")
+        put(.life, ["hand.befriend", "hand.love", "hand.fight", "hand.follow", "hand.convert"], "Between two", "Pick one being, then the other. They take it from there.")
         put(.life, ["hand.send", "hand.gather"], "Call here", "Point to the meeting place for your selection or favourites.")
-        one(.life, "hand.home")
         put(.life, ["hand.revive", "gore.raise", "gore.bury"], "The dead", "Bring them back or lay them to rest.")
         put(.life, ["horror.bite", "horror.moonbite", "horror.hollow", "horror.cure"], "Night curses", "Give or cure a taste for midnight snacks.")
         one(.life, "horror.reveal")
         one(.life, "life.rise")
-        put(.life, ["beehive", "anthill", "cabinet", "freezer", "kiln", "sundial", "hummingLamp", "mutteringLamp"].map { "life.place." + $0 }, "Odd places", "Put up a hive, a guarded tower or a lamp with opinions.")
+        put(.life, ["beehive", "anthill", "cabinet", "freezer", "kiln", "sundial", "hummingLamp", "mutteringLamp"].map { "life.place." + $0 }, "Landmarks", "Put up a hive, a guarded tower or a lamp with opinions.")
         let creatures = Dictionary(grouping: powers.filter { $0.id.hasPrefix("hand.spawn.") }, by: \.group)
         for g in chips + creatures.keys.filter({ !chips.contains($0) }).sorted() { for p in creatures[g] ?? [] { one(.life, p.id) } }
 
         put(.peoples, ["hand.village", "hand.kingdom", "hand.family", "hand.army"], "Spawn group", "Choose who comes. They already know each other.")
         one(.peoples, "towns.found")
+        one(.peoples, "hand.join")
+        one(.peoples, "hand.home")
         put(.peoples, ["house", "hall", "fire", "well", "store", "mill", "bakery", "apiary", "market", "mine", "smithy", "dock", "infirmary", "barracks", "tower", "dummy", "temple", "library", "statue", "graveyard"].map { "towns.raise." + $0 }, "Build", "Pick a building and a spot in the village.")
         put(.peoples, ["towns.improve", "towns.wake", "towns.burn"], "Change house", "Click a building to improve, wake or burn it.")
         put(.peoples, ["towns.repair", "towns.raze"], "House brush", "Sweep over buildings to repair or remove them.")
@@ -97,7 +105,8 @@ enum Families {
 
         for id in ["thumper", "popper", "hermit", "shower", "eraser", "button", "bigbutton", "parcel", "clock", "squeaker", "bath", "wick", "rockets"] { one(.ruin, "ruin." + id) }
         put(.ruin, ["ruin.quake", "ruin.whirl", "ruin.meteor", "ruin.heatwave"], "Calamities", "Point to where the trouble starts.")
-        put(.ruin, ["ruin.bandits", "ruin.dragon", "ruin.hexer", "ruin.interns", "ruin.frost", "ruin.necromancer", "ruin.snowmen", "ruin.saucers", "ruin.embers", "ruin.ratking"], "Invasions", "Call in uninvited guests.")
+        put(.ruin, ["ruin.bandits", "ruin.dragon", "ruin.hexer", "ruin.interns", "ruin.frost", "ruin.necromancer", "ruin.snowmen", "ruin.saucers", "ruin.embers"], "Invasions", "Call in uninvited guests.")
+        one(.ruin, "ruin.ratking")
         one(.ruin, "ruin.madthoughts")
         one(.ruin, "ruin.fate")
         put(.ruin, ["ruin.tangle", "ruin.slumber", "ruin.gourd", "ruin.foundry"], "Nests", "Plant a nest that wants the whole valley.")
@@ -108,7 +117,7 @@ enum Families {
 
         put(.gifts, ["hand.heal", "gifts.cure", "gifts.rain", "gifts.light", "gifts.dispel", "gifts.vaccinate"], "Heal", "Put everything right or choose one remedy.")
         put(.gifts, ["gore.mend", "gore.brass"], "Limbs", "Grow back a limb or fit a brass one.")
-        put(.gifts, ["hand.traits", "hand.statuses", "hand.items", "hand.turn", "hand.groups"], "Edit crowd", "Fill a basket, then paint changes onto a crowd.")
+        put(.gifts, ["hand.traits", "hand.statuses", "hand.items", "gifts.teach", "hand.turn", "hand.groups"], "Edit crowd", "Fill a basket, then paint changes onto a crowd.")
         put(.gifts, ["bless", "shield", "coffee", "enlarge", "enchant", "sparks", "hide"].map { "gifts." + $0 }, "Blessings", "Give somebody an unfair advantage.")
         put(.gifts, ["gifts.nudge", "gifts.inspire", "gifts.feast", "gifts.love"], "Cheer up", "A better day, by brushfuls.")
         put(.gifts, ["gifts.feed", "gifts.coins"], "Supplies", "Fill their bellies or their pockets.")
@@ -118,10 +127,12 @@ enum Families {
         put(.gifts, ["gifts.arm", "gifts.mend", "gifts.disarm"], "Gear", "Arm, repair or disarm a crowd.")
         one(.gifts, "gifts.drop")
         one(.gifts, "gifts.legend")
-        put(.gifts, ["gifts.teach", "gifts.drill", "gifts.forget"], "Training", "Choose lessons first, or brush on a move or erase spells.")
+        one(.gifts, "gifts.drill")
+        one(.gifts, "gifts.forget")
         one(.gifts, "gifts.cast")
         put(.gifts, ["gifts.coin", "gifts.callback"], "The coin", "Send half the living elsewhere, or call them back.")
 
+        for id in ["heal", "rebuild", "soldiers", "peace", "golem", "dragon"] { one(.world, "city." + id) }
         put(.world, ["city.rain", "city.snow", "city.sun", "city.storm"], "City weather", "Change the weather across the whole city.")
         for p in powers where remaining[p.id] != nil && elsewhere[p.id] == nil { one(p.tab, p.id) }
         return result
@@ -131,8 +142,8 @@ enum Families {
     static let chips = ["Animals", "Water animals", "Small things", "Peoples", "Monsters", "Undead", "Giants", "Characters", "Machines", "Boats"]
 
     /// Plain words where a power's own name is a joke, a riddle or too long for a button.
-    static let labels: [String: String] = [
-        "hand.made": "New being", "hand.kept": "Kept being", "hand.magnet": "Magnet", "hand.pack": "Pack", "hand.unpack": "Unpack", "hand.clone": "Clone", "hand.flick": "Sling", "hand.kill": "Kill",
+    private static let labels: [String: String] = [
+        "hand.made": "Custom spawn", "hand.kept": "Saved setup", "hand.magnet": "Magnet", "hand.pack": "Pack", "hand.unpack": "Unpack", "hand.clone": "Clone", "hand.flick": "Sling", "hand.kill": "Kill",
         "hand.erase": "Erase", "hand.heal": "Everything", "hand.revive": "Revive", "hand.favourite": "Favourite", "hand.traits": "Traits", "hand.statuses": "Statuses", "hand.items": "Gear", "hand.groups": "Membership",
         "hand.turn": "Change kind", "hand.befriend": "Friends", "hand.love": "Love", "hand.fight": "Fight", "hand.follow": "Follow", "hand.join": "Join village", "hand.send": "Selection", "hand.gather": "Favourites",
         "hand.copy": "Copy", "hand.stamp": "Stamp", "hand.spawn.headlessRider": "Headless", "hand.spawn.hoppingVampire": "Hop vampire", "hand.spawn.mosquito": "Mosquito", "hand.spawn.plagueDoctor": "Plague doc", "hand.spawn.heavy": "Heavy guard", "hand.spawn.hazmat": "Hazmat crew",
@@ -152,14 +163,14 @@ enum Families {
         "states.dust.faith": "Faith",
         "towns.found": "New village", "towns.claim": "To nearest", "towns.cut": "No owner", "towns.wake": "Bring alive", "towns.burn": "Set alight", "towns.raze": "Take down", "towns.raise.fire": "Campfire", "towns.raise.dummy": "Dummy",
         "life.stock": "Add wildlife", "life.rise": "Make smart", "life.place.cabinet": "Mind cabinet", "life.place.freezer": "Ice tower", "life.place.kiln": "Fire tower", "life.place.sundial": "Sleep tower", "life.place.hummingLamp": "Bug lamp", "life.place.mutteringLamp": "Daze lamp",
-        "horror.bite": "Vampire", "horror.moonbite": "Werewolf", "horror.hollow": "Wendigo", "horror.cure": "Cure", "horror.reveal": "Reveal",
+        "horror.bite": "Vampire", "horror.moonbite": "Werewolf", "horror.hollow": "Hunger", "horror.cure": "Cure", "horror.reveal": "Unmask",
         "gore.raise": "Raise dead", "gore.mend": "Regrow", "gore.limb": "Remove limb",
         "ruin.popper": "Small bomb", "ruin.eraser": "Erase bomb", "ruin.hermit": "Crab bomb", "ruin.shower": "Solder rain", "ruin.button": "Red button", "ruin.bigbutton": "Huge button", "ruin.clock": "Time bomb", "ruin.squeaker": "Land mine",
         "ruin.rockets": "Fireworks", "ruin.dragon": "Dragon", "ruin.hexer": "Wild mage", "ruin.frost": "Frostlings", "ruin.madthoughts": "Mad thoughts", "ruin.snowmen": "Snowmen", "ruin.foundry": "Foundry", "ruin.backup": "Memory stone",
-        "ruin.fate": "Random", "ruin.glass": "Magnifier", "ruin.sleigh": "Gift sleigh", "ruin.wake": "Wake trees",
-        "gifts.coin": "Banish half", "gifts.callback": "Bring back", "gifts.cast": "Cast spell", "gifts.drop": "Drop items", "gifts.legend": "Rare item", "gifts.teach": "Teach", "gifts.drill": "Learn move", "gifts.forget": "Lose spells",
+        "ruin.fate": "Random ruin", "ruin.glass": "Magnifier", "ruin.sleigh": "Gift sleigh", "ruin.wake": "Animate",
+        "gifts.coin": "Banish half", "gifts.callback": "Bring back", "gifts.cast": "Cast spell", "gifts.drop": "Drop items", "gifts.legend": "Rare item", "gifts.teach": "Teach magic", "gifts.drill": "Learn move", "gifts.forget": "Lose spells",
         "gifts.bless": "Blessing", "gifts.shield": "Shield", "gifts.coffee": "Speed", "gifts.enlarge": "Grow", "gifts.enchant": "Enchant", "gifts.sparks": "More magic", "gifts.hide": "Invisible", "gifts.nudge": "Work harder",
-        "gifts.inspire": "Inspire", "gifts.feast": "Party", "gifts.love": "Fall in love", "gifts.feed": "Feed", "gifts.coins": "Money", "gifts.curse": "Weaken", "gifts.mad": "Madness", "gifts.anger": "Anger",
+        "gifts.inspire": "Inspire", "gifts.feast": "Party", "gifts.love": "Love", "gifts.feed": "Feed", "gifts.coins": "Money", "gifts.curse": "Weaken", "gifts.mad": "Madness", "gifts.anger": "Anger",
         "gifts.fear": "Fear", "gifts.sleep": "Sleep", "gifts.silence": "Silence", "gifts.slow": "Slow", "gifts.stun": "Stun", "gifts.confuse": "Confuse", "gifts.ignite": "Ignite", "gifts.freeze": "Freeze",
         "gifts.charge": "Charge", "gifts.poison": "Poison", "gifts.cure": "Illness", "gifts.rain": "Healing rain", "gifts.light": "Purify", "gifts.dispel": "Remove magic", "gifts.vaccinate": "Vaccinate", "gifts.arm": "Arm",
         "gifts.mend": "Repair", "gifts.disarm": "Disarm", "gifts.give-rust": "Rust"
