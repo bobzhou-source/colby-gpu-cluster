@@ -30,7 +30,9 @@ extension Realm {
         var arts = s.spells; for (e, _) in from { if e.kind == .trait, Lore.find(.move, e.id) != nil { arts.insert(e.id) }; for k in e.affects { if k.hasPrefix("spell.") { arts.insert(String(k.dropFirst(6))) } else if k.hasPrefix("move.") { arts.insert(String(k.dropFirst(5))) } } }
         for p in parts { arts.formUnion(p.arts(of: id, self)) }; for a in arts.sorted() { take(Lore.find(.spell, a) != nil ? .spell : .move, a) }
         return from }
-    func build(_ id: BodyID) -> Build? { if let b = builds[id] { return b }; guard let s = souls[id] else { return nil }; let b = Build(); builds[id] = b
+    func build(_ id: BodyID) -> Build? { if let b = builds[id] { return b }; guard let s = souls[id] else { return nil }; let start = profileMind == nil ? 0 : DispatchTime.now().uptimeNanoseconds
+        defer { profileMind?("build", DispatchTime.now().uptimeNanoseconds - start) }
+        let b = Build(); builds[id] = b
         // Always in the same order: float sums depend on it.
         let from = sources(id); b.arts = from.filter { $0.0.kind == .spell || $0.0.kind == .move }.map(\.0.id); var add = SIMD32<Float>.zero, times = SIMD32<Float>(repeating: 1), likes: [Tag: Float] = [:]
         if let m = groups[s[.make]]?.make { for (k, v) in m.add { add[k.rawValue] += v }; for (k, v) in m.times { times[k.rawValue] *= v }; for (k, v) in s.sex == .male ? m.his : s.sex == .female ? m.hers : [:] { add[k.rawValue] += v } }
@@ -95,7 +97,9 @@ extension Realm {
         people.near(p, sound) { b in if b.id != t.who, b.id != t.other, isAlive(b.id) { saw.append(b.id); n += 1 }; return n < 12 }
         for id in saw { run(t.event, .seen(t.event), id, t.event == .hurt ? t.who : t.other ?? t.who, t); if let o = t.other ?? t.who, Self.remembered.contains(t.event) { remember(id, Memory(event: t.event, other: o, name: souls[o]?.name ?? "", year: years, weight: 0.5 + abs(regard(id, t.who ?? o)))) } } } }
     private func run(_ e: Event, _ way: Rule.When, _ id: BodyID, _ other: BodyID?, _ t: Tiding) { guard souls[id] != nil, let rules = build(id)?.on[e] else { return }; for (key, r) in rules where r.when == way { follow(r, Moment(me: id, other: other, at: t.at ?? place(id), key: key, reactingToHurt: e == .hurt)) } }
-    func follow(_ r: Rule, _ m: Moment) { for c in r.ifs where !holds(c, m) { return }; note(m.key); for t in r.thens { act(t, m) } }
+    func follow(_ r: Rule, _ m: Moment) { let start = profileMind == nil ? 0 : DispatchTime.now().uptimeNanoseconds
+        defer { profileMind?("rule." + m.key, DispatchTime.now().uptimeNanoseconds - start) }
+        for c in r.ifs where !holds(c, m) { return }; note(m.key); for t in r.thens { act(t, m) } }
 
     /// Once a second for each: what it is, where it stands, and what runs out.
     private static let biomeRules = Biome.allCases.map { terrainRules(.biome, "\($0)") }
@@ -147,15 +151,22 @@ extension Realm {
         let turn = slot == Int(steps % 30)
         let calm = s.statuses.isEmpty && s[.safety] > 0.5 && s[.food] > 0.4 && s[.sleep] > 0.3 && s[.blood] > 0.6 && s[.current] > 0.4 && s[.warmth] > 0.3 && s.mood > -0.3
         if s.urge.isEmpty, !turn, calm, !s.rests.isEmpty { continue }
-        if !s.urge.isEmpty { let part = pursuing[s.urge]; switch part?.pursue(s.urge, id, self) ?? .failed { case .going: if turn, !calm || (UInt64(id.index / 30) + steps / 30) % 2 == 0, let u = choose(id, above: Lore.urge[s.urge]?.layer) { begin(u, id) }; continue
+        if !s.urge.isEmpty { switch pursue(s.urge, id) { case .going: if turn, !calm || (UInt64(id.index / 30) + steps / 30) % 2 == 0, let u = choose(id, above: Lore.urge[s.urge]?.layer) { begin(u, id) }; continue
             case .done, .failed: if souls[id] != nil { souls[id]!.rests[s.urge] = time + Double(Lore.urge[s.urge]?.rest ?? 5) }; souls[id]?.urge = ""; if !turn, calm { people.order(id, nil); continue } } }
         if let u = choose(id, above: nil) { begin(u, id) } else { people.order(id, nil) } } } }
-    private func begin(_ u: Urge, _ id: BodyID) { souls[id]?.urge = u.id; souls[id]?.task = u.name; if pursuing[u.id]?.pursue(u.id, id, self) != .going { if souls[id] != nil { souls[id]!.rests[u.id] = time + Double(u.rest) }; souls[id]?.urge = "" } else { note("urge." + u.id) } }
+    private func pursue(_ urge: UrgeID, _ id: BodyID) -> Pursuit {
+        let start = profileMind == nil ? 0 : DispatchTime.now().uptimeNanoseconds
+        defer { profileMind?("pursue." + urge, DispatchTime.now().uptimeNanoseconds - start) }
+        return pursuing[urge]?.pursue(urge, id, self) ?? .failed
+    }
+    private func begin(_ u: Urge, _ id: BodyID) { souls[id]?.urge = u.id; souls[id]?.task = u.name; if pursue(u.id, id) != .going { if souls[id] != nil { souls[id]!.rests[u.id] = time + Double(u.rest) }; souls[id]?.urge = "" } else { note("urge." + u.id) } }
 
     private static let ladder: [[Wish]] = Urge.Layer.allCases.reversed().map { l in Lore.urges.filter { $0.layer == l }.map { Wish($0, $0.weight) } }
     private func ladder(_ b: Build) -> [[Wish]] { if let l = b.ladder { return l }; let l = Self.ladder.map { $0.compactMap { x -> Wish? in guard let w = b.urges[x.urge.id] else { return x.urge.isCommon ? x : nil }; return w > 0 ? Wish(x.urge, x.weight * w) : nil } }.filter { !$0.isEmpty }; b.ladder = l; return l }
     /// The most pressing layer with something to do wins; within it chance decides by weight. `above`: only what is more pressing than that.
-    private func choose(_ id: BodyID, above: Urge.Layer?) -> Urge? { guard let b = build(id), let s = souls[id] else { return nil }
+    private func choose(_ id: BodyID, above: Urge.Layer?) -> Urge? { let start = profileMind == nil ? 0 : DispatchTime.now().uptimeNanoseconds
+        defer { profileMind?("choose", DispatchTime.now().uptimeNanoseconds - start) }
+        guard let b = build(id), let s = souls[id] else { return nil }
         func fitsWish(_ c: Rule.If) -> Bool {
             switch c {
             case let .me(t): b.tags.contains(t)
