@@ -39,6 +39,7 @@ extension HorrorDomain {
     public static let entries: [Entry] = [
         Entry(.urge, "horror.dead", "The night shift", "Some still remember where they worked.") { $0.affects = ["event.bitten", "event.ate", "status.infected"]; $0.affectedBy = ["status.bleeding", "event.blast"] },
         Entry(.urge, "horror.watch", "Guard the larder", "The court shares a village, but not with the hungry dead.") { $0.affects = ["event.hurt", "status.afraid"]; $0.affectedBy = ["trait.vampirism", "status.nightwatch"] },
+        Entry(.status, "mindless", "No off switch", "Full or empty, it goes on biting.") { $0.times = [.hunger: 0]; $0.urges = ["gifts.flee": 0, "body.flee": 0, "life.mad": 0]; $0.affectedBy = ["species.zombie", "species.runner", "species.glitched"]; $0.affects = ["urge.horror.dead", "status.starving"] },
         Entry(.status, "hushedhouse", "Quiet house", "No singing until the footsteps pass.") { $0.add = [.stealth: 3]; $0.urges = ["body.sing": 0, "body.parade": 0, "body.laugh": 0]; $0.affectedBy = ["event.hunted", "species.zombie"]; $0.affects = ["urge.horror.dead", "status.singing"] },
         Entry(.species, "vampire", "Vampire", "Impeccable manners, no reflection, and a standing order for curtains.") { $0.tags = [.undead, .monster, .person, .dark]; $0.add = [.health: 40, .damage: 8, .charm: 4, .wits: 4]; $0.times = [.pace: 1.35, .lifespan: 20]; $0.regard = [.garlic: -0.6, .holy: -0.6, .wolfish: -0.5, .royal: 0.2]; $0.affects = ["species.vampire", "status.held"]
             $0.rules = [Rule(.to(.born), .gain("vampirism")), Rule(.by(.drained), .health(12, .hand), .mood(0.3, "Lovely. A little young, perhaps."))] },
@@ -132,8 +133,8 @@ extension HorrorDomain {
         Entry(.event, "bloodmoon", "Blood moon", "Wounds run faster, wolves forget their one exception, and somebody brings candles.") { $0.tags = [.dark, .magic]; $0.affects = ["trait.lycanthropy", "status.gathering", "status.bleeding", "trait.vampirism"]; $0.affectedBy = ["status.gathering", "trait.vampirism"] }]
 
     public static let urges: [Urge] = [
-        Urge("horror.dead", "On the night shift", "The hungry follow the noise. The bones stand guard.", .wish, weight: 8, rest: 0, common: false),
-        Urge("horror.watch", "Protecting the larder", "No teeth in the village without an invitation.", .pressing, weight: 8, rest: 0, common: false, if: [.night, .status("nightwatch")]),
+        Urge("horror.dead", "On the night shift", "The dull follow every heartbeat. The bones stand guard.", .pressing, weight: 8, rest: 0, common: false),
+        Urge("horror.watch", "Protecting the larder", "No teeth in the village without an invitation.", .now, weight: 8, rest: 0, common: false, if: [.night, .status("nightwatch")]),
         Urge("horror.stalk", "Out for a walk", "Looks for a sleeper away from witnesses, or livestock when villagers grow scarce. Lets old victims recover.", .wish, weight: 6, rest: 12, common: false, if: [.night, .need(.blood, below: 0.6)]),
         Urge("horror.frenzy", "Beyond manners", "Anybody. Now.", .pressing, weight: 4, rest: 6, common: false, if: [.night, .need(.blood, below: 0.12)]),
         Urge("horror.shelter", "Out of the light", "Down, in, under, anywhere.", .now, weight: 9, rest: 1, common: false, if: [.not(.night)]),

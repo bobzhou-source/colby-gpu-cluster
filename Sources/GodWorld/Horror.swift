@@ -241,7 +241,7 @@ public final class HorrorDomain: Domain {
 
     // MARK: Showing
     public func dress(_ id: BodyID, _ t: inout Tuning, _ r: Realm) { guard let s = r.souls[id] else { return }
-        if Self.eaters.contains(s.species), s[.food] < 0.12 { t.pace *= 0.6 }
+        if Self.eaters.contains(s.species), s[.food] < 0.12, s.statuses["mindless"] == nil { t.pace *= 0.6 }
         switch s.species { case "wendigo", "fleshGolem": t.size *= min(1.7, 1 + 0.1 * Float(s.level)); case "foxSpirit": t.size *= 1 + 0.03 * Float(min(9, s.level)); default: break }
         if r.has(status: "petrified", id) { t.tint = 0x9A9A92; t.tinted = 1 } else if r.has(status: "pale", id) { t.tint = 0xEDEBE4; t.tinted = max(t.tinted, 0.35) } else if s.traits.contains("vampirism") { t.tint = 0xDAD6E6; t.tinted = max(t.tinted, 0.2) } }
     public func plumes(_ r: Realm) -> (plumes: [Plume], lights: [Light]) { var out: [Plume] = []; if !r.isNight { for id in veins.keys.sorted() where r.has(status: "smouldering", id) { guard let b = r.people.being(id), out.count < 16 else { continue }; var p = Plume(id: 0x61_0000 + UInt64(id.index), kind: .smoke, base: b.place + [0, 0, 0.5], reach: [0, 0, 1], radius: [0.1, 0.35], strength: 0.6, rate: 1); p.color = 0x4A4048; out.append(p) } }; return (out, []) }

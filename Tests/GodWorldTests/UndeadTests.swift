@@ -13,14 +13,54 @@ final class UndeadTests: XCTestCase {
     private func walker(_ r: Realm, _ p: SIMD2<Float>, veteran: Bool = false) -> BodyID {
         r.create("zombie", at: p) { s in s[.food] = 0.32; if veteran { s.born -= 12; s.kills = 16 } }!
     }
-    func testMeatAndNotMetalThenEnough() {
+    func testMeatAndNotMetalThenOnToTheNext() {
         let t = field(), r = t.r, z = walker(r, [20, 20]), machine = r.create("assembler", at: [20.1, 20])!, cow = r.create("cow", at: [20.7, 20])!
         r.driven = [machine, cow]; r.harm(cow, r.stats(cow)[.health] * 0.96, .hand)
         var eating = false
         for _ in 0..<60 { t.run(0.1); if case .feed(cow)? = t.hamlet.bodies[Int(z.index)].errand { eating = true } }
         XCTAssertTrue(eating); XCTAssertFalse(r.isAlive(cow)); XCTAssertGreaterThan(r.souls[z]![.food], 0.65); XCTAssertEqual(r.people.being(machine)?.health, 1)
         let next = r.create("cow", at: r.place(z)!)!; r.driven.append(next); t.run(3)
-        XCTAssertEqual(r.people.being(next)?.health, 1); XCTAssertNil(r.part(HorrorDomain.self).aim[z])
+        XCTAssertLessThan(r.people.being(next)!.health, 1)
+    }
+    func testFullWoundedAndAloneAgainstTenStillBitesAnOldFriend() {
+        let t = field(), r = t.r, z = walker(r, [20, 20]), h = r.part(HorrorDomain.self)
+        r.souls[z]![.food] = 1; r.harm(z, r.stats(z)[.health] * 0.82, .hand)
+        var people: [BodyID] = []
+        for j in 0..<10 {
+            let x = r.create("human", at: [21 + Float(j % 5), 20 + Float(j / 5)])!
+            h.arm(x, "stake", .weapon, "wood", r); people.append(x)
+        }
+        r.driven = people; r.souls[z]?.friend = people[0]; r.feel(z, for: people[0], 1)
+        t.run(3)
+        XCTAssertLessThan(r.people.being(people[0])!.health, 1)
+        XCTAssertEqual(h.aim[z], people[0]); XCTAssertEqual(h.risen[z]?.stage, 0)
+    }
+    func testStoneHidesASilentPersonButNoiseGivesThemAway() {
+        let t = field(), r = t.r, z = walker(r, [20.5, 20.5]), human = r.create("human", at: [24.5, 20.5])!
+        r.driven = [human]
+        for y in 16...24 { r.land.edit(r.land.index([22.5, Float(y)])!) { $0.cover = .wallStone } }
+        t.run(2); XCTAssertNil(r.part(HorrorDomain.self).aim[z]); XCTAssertEqual(r.people.being(human)?.health, 1)
+        r.afflict(human, "singing", for: Realm.month); t.run(2)
+        XCTAssertEqual(r.part(HorrorDomain.self).aim[z], human); XCTAssertLessThan(r.place(z)!.x, 22)
+    }
+    func testPlankFenceAndDitchHoldOnlyTheDull() {
+        for fence in [true, false] {
+            for veteran in [true, false] {
+                let t = field(), r = t.r; r.setAge(.blackout)
+                let z = walker(r, [18.5, 20.5], veteran: veteran), cow = r.create("cow", at: [24.5, 20.5])!
+                r.driven = [cow]
+                r.land.edit(r.land.index([21.5, 20.5])!) { if fence { $0.cover = .wallPlank } else { $0.rise = -6; $0.water = 210 } }
+                t.run(9)
+                if veteran { XCTAssertLessThan(r.people.being(cow)!.health, 1) }
+                else { XCTAssertGreaterThan(r.place(z)!.x, 20); XCTAssertLessThan(r.place(z)!.x, 21); XCTAssertEqual(r.people.being(cow)?.health, 1) }
+            }
+        }
+    }
+    func testThinkingWalkerCanDeclineAMeal() {
+        let t = field(), r = t.r; r.setAge(.blackout)
+        let z = walker(r, [20, 20], veteran: true), cow = r.create("cow", at: [20.5, 20])!
+        r.driven = [cow]; r.souls[z]![.food] = 1; t.run(2)
+        XCTAssertEqual(r.people.being(cow)?.health, 1)
     }
     func testTheHerdRuns() {
         let t = field(), r = t.r, z = walker(r, [20, 20]), cow = r.create("cow", at: [24, 20])!
@@ -31,7 +71,7 @@ final class UndeadTests: XCTestCase {
     func testOneSupperTwoClaims() {
         let t = field(), r = t.r; r.setAge(.blackout)
         let cow = r.create("cow", at: [20, 20])!; r.harm(cow, 9999, .hand); t.run(0.5)
-        let z = walker(r, [20, 20]), g = r.create("ghoul", at: [20.5, 20])!
+        let z = walker(r, [20, 20], veteran: true), g = r.create("ghoul", at: [20.5, 20])!
         t.run(2); XCTAssertLessThan(r.regard(g, z), 0); XCTAssertLessThan(r.regard(z, g), 0)
         XCTAssertTrue((r.people.being(g)?.health ?? 0) < 1 || (r.people.being(z)?.health ?? 0) < 1)
     }
