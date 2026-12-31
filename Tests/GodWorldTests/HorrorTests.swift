@@ -24,6 +24,36 @@ final class HorrorTests: XCTestCase {
     func testDawnBurnsWhoeverStaysOutAndSparesWhoeverDigs() { let t = Trial(), r = t.r; let out = person(t, 20, 20, "Late"), down = person(t, 40, 40, "Early"); for id in [out, down] { r.gain(id, "vampirism") }; dial(t, to: 5.8); t.run(0.5); r.afflict(out, "snared", for: 200); t.run(3)
         XCTAssertTrue(r.isNight || r.people.being(out)!.health < 1 || r.has(status: "smouldering", out)); XCTAssertTrue(until(t, 60) { !r.isAlive(out) }, "the sun kills"); XCTAssertTrue(r.isAlive(down), "digger died"); XCTAssertTrue(horror(t).buried.contains(down), "not buried: \(r.souls[down]?.urge ?? "gone")"); XCTAssertTrue(r.people.being(down)!.isIndoors, "still exposed")
         dial(t, to: 20.1); r.souls[down]![.blood] = 0.9; XCTAssertTrue(until(t, 6) { r.people.being(down)?.isIndoors == false }, "and it gets up at night") }
+    func testAnOldVampireLivesOffTheVillageForFiftyYears() throws {
+        let t = Trial(seed: 91), r = t.r, h = horror(t)
+        for law in Realm.lawBook { r.setLaw(law.id, ["hand.run.horror", "body.hunger", "horror.spread"].contains(law.id)) }
+        r.setAge(.blackout); r.ages.isHeld = true
+        let town = r.found(.village, "Quiet Vale") { $0.middle = [30, 30] }
+        let v = person(t, 30, 30, "Old Rose"); h.makeVampire(v, by: nil, r); h.veins[v]?.made = -80
+        var folk: [BodyID] = []
+        for k in 0..<18 {
+            let a = person(t, 26 + Float(k % 6) * 1.5, 28 + Float(k / 6) * 2)
+            r.join(a, .village, town); folk.append(a)
+        }
+        // Isolate the hunt: a meal for the village at the start of each year.
+        for _ in 0..<50 {
+            for id in folk + [v] where r.isAlive(id) { r.souls[id]?[.food] = 1 }
+            t.run(Realm.year)
+        }
+        let old = try XCTUnwrap(h.veins[v]); XCTAssertTrue(r.isAlive(v)); XCTAssertGreaterThan(old.meals, 1)
+        XCTAssertTrue(folk.contains { r.isAlive($0) && h.veins[$0] == nil })
+        XCTAssertFalse(r.history.contains { $0.text.contains("was found in the morning, very white") })
+    }
+    func testAStarvingYoungVampireRisksWitnesses() {
+        let t = Trial(), r = t.r, h = horror(t), v = person(t, 24, 20, "Young Rose")
+        h.makeVampire(v, by: nil, r); dial(t, to: 21); r.souls[v]![.blood] = 0.01
+        let a = person(t, 24.5, 20), b = person(t, 25, 21), c = person(t, 26, 21)
+        r.harm(a, r.stats(a)[.health] * 0.9, .claw)
+        for _ in 0..<10 where r.isAlive(a) { _ = h.pursue("horror.frenzy", v, r) }
+        XCTAssertFalse(r.isAlive(a)); XCTAssertGreaterThan(h.suspects[v] ?? 0, 0)
+        XCTAssertTrue(r.isAlive(b) && r.isAlive(c))
+    }
+
     func testBlackoutLetsVampiresWalkByDay() { let t = Trial(), r = t.r, v = person(t, 20, 20); r.gain(v, "vampirism"); r.setAge(.blackout); dial(t, to: 12); t.run(12); XCTAssertEqual(r.people.being(v)!.health, 1, accuracy: 0.01) }
     func testCureGivesThePersonBack() { let t = Trial(), r = t.r, v = person(t, 20, 20, "Vera"); t.wield("horror.bite", 20, 20, hit: .being(v)); t.run(2); r.turn(v, into: "vampire"); t.wield("horror.cure", 20, 20, hit: .being(v)); let cured = r.people.being(v)!.health; XCTAssertFalse(r.has(status: "smouldering", v)); t.run(3); XCTAssertEqual(r.souls[v]!.species, "human"); XCTAssertEqual(r.souls[v]!.name, "Vera"); XCTAssertFalse(r.has(v, "vampirism"))
         t.run(5); XCTAssertGreaterThanOrEqual(r.people.being(v)!.health, cured, "daylight is harmless again") }
