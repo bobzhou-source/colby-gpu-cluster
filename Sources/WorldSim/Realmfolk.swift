@@ -236,6 +236,9 @@ extension CrowdWorld: Populace {
             if let part = loosePart(Int(life.limbs[k].row)), part.id.generation == life.limbs[k].generation { visit(part) }
         }
     }
+    public func isHeldPart(_ id: BodyID) -> Bool {
+        (0..<life.limbCount).contains { life.limbs[$0].row == Int32(id.index) && life.limbs[$0].generation == id.generation && life.limbs[$0].held }
+    }
     public func movePart(_ id: BodyID, to p: SIMD3<Float>, held: Bool, hidden: Bool = false) {
         let i = Int(id.index)
         guard store.contains(id), c.kind[i] == .limb,

@@ -119,7 +119,7 @@ extension HandDomain {
         func include(_ id: BodyID) {
             guard !r.held.contains(id) else { return }
             if r.souls[id] != nil, r.people.being(id)?.isIndoors == false { out.append(.body(id)) }
-            else if let x = crowd?.loosePart(Int(id.index)), x.id == id { out.append(.part(x)) }
+            else if let x = crowd?.loosePart(Int(id.index)), x.id == id, crowd?.isHeldPart(id) == false { out.append(.part(x)) }
         }
         if single || !s.chosen.isEmpty {
             for id in s.beings { include(id) }
@@ -173,6 +173,11 @@ extension HandDomain {
                 self?.falling.removeAll { $0.lift === token }
             }
             hung = found.map { x in
+                switch x {
+                case let .part(part): token.parts.append(part.id)
+                case let .gear(item): token.gear.append(item.id)
+                default: break
+                }
                 let p = take(x, packed: false, r)
                 return Load(cargo: x, offset: found.count == 1 ? .zero : p - s.at)
             }
@@ -214,7 +219,9 @@ extension HandDomain {
             // Another edit may have been made while the load was falling.
             let stroke = Stroke("hand.lift", at: p)
             r.beforehand(stroke)
-            for x in d.load { put(x.cargo, at: p + x.offset, thrown: simd_length(d.velocity) > 2, r) }
+            r.before?.lift = f.lift
+            let thrown = simd_length_squared(d.velocity) > 4
+            for x in d.load { put(x.cargo, at: p + x.offset, thrown: thrown, r) }
             r.afterwards(stroke, landing: f.lift)
         }
     }
@@ -232,6 +239,7 @@ extension HandDomain {
                 !r.land[j].isBuilt && [.none, .flower, .grass].contains(r.land[j].growth)
             } ?? origin
             r.land.edit(target) { $0.growth = .bones; $0.stage = 0; $0.strain = $0.biome }
+            r.before?.lift?.bones.append(target)
         case let .body(id):
             r.held.remove(id); guard r.souls[id] != nil else { return }
             r.heed(.being(id)); r.people.place(id, at: q); r.people.order(id, nil); r.cure(id, "carried")
