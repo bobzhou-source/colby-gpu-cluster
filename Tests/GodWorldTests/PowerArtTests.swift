@@ -1,5 +1,6 @@
 import AppKit
 import SwiftUI
+import WorldSim
 import XCTest
 @testable import GodPanel
 import GodWorld
@@ -30,9 +31,10 @@ import GodWorld
     private func inventory(_ powers: [Power]) {
         var groups: [String: [String]] = [:]
         for power in powers {
-            let picture = PowerPicture(power)
             let key: String
-            if power.icon.isEmpty || power.tab == .life || power.tab == .peoples, let kind = picture.kind {
+            if power.icon.isEmpty || power.tab == .life || power.tab == .peoples,
+               let suffix = power.id.split(separator: ".").last, let kind = Lore.species[String(suffix)]?.kind,
+               Pictures.costumes[kind.rawValue] != nil {
                 key = "figure \(kind)"
             } else if power.icon.isEmpty || power.icon == Art.tab(power.tab) {
                 key = "tab \(power.tab.rawValue)"
@@ -49,11 +51,17 @@ import GodWorld
     func testPowerPictures() throws {
         let powers = Realm.powers + Self.city
         inventory(powers)
+        let ids = Set(powers.map(\.id))
+        for (id, rows) in PowerArt.art {
+            XCTAssertTrue(ids.contains(id), "Unknown power: \(id)")
+            XCTAssertEqual(rows.count, 16, id)
+            XCTAssertTrue(rows.allSatisfy { $0.count == 16 && $0.allSatisfy { Icon.palette[$0] != nil } }, id)
+        }
         var seen: [Data: String] = [:]
         for power in powers {
             let picture = PowerPicture(power)
-            if !(power.icon.isEmpty || power.tab == .life || power.tab == .peoples) || picture.kind == nil {
-                let rows = power.icon.isEmpty ? Art.tab(power.tab) : power.icon
+            if picture.kind == nil {
+                let rows = picture.rows
                 XCTAssertNotEqual(rows, Art.tab(power.tab), power.id)
                 XCTAssertTrue(rows.allSatisfy { $0.count == rows.first?.count && $0.allSatisfy { Icon.palette[$0] != nil } }, power.id)
             }
