@@ -139,7 +139,7 @@ extension GiftsDomain {
             let all = Things.known.filter { $0.group == slot.rawValue }, plain = all.filter { e in !(Things.handling[e.id]?.isSpecial ?? !Things.items.contains(where: { i in i.id == e.id })) }
             var wanted = plain.filter { custom.ways.contains(Things.handling[$0.id]?.way ?? "") }; if wanted.isEmpty { wanted = plain }
             // Half the time a village with a secret tries the secret.
-            let secret = all.filter { e in !plain.contains { $0.id == e.id } && (custom.ways.contains(Things.handling[e.id]?.way ?? "forge.odd") || r.has(id, tag: .mage) && Things.handling[e.id]?.way == "forge.staves") }; if !secret.isEmpty, r.dice.roll() < 0.5 { wanted = secret }
+            let secret = all.filter { e in !plain.contains { $0.id == e.id } && (custom.ways.contains("forge." + e.id) || custom.ways.contains(Things.handling[e.id]?.way ?? "forge.odd") || r.has(id, tag: .mage) && Things.handling[e.id]?.way == "forge.staves") }; if !secret.isEmpty, r.dice.roll() < 0.5 { wanted = secret }
             guard let kind = r.dice.pick(wanted) else { continue }
             for m in Things.materials.reversed() where Things.isMade(kind, of: m.id) { var cost = kind.takes; for (g, n) in m.takes { cost[g, default: 0] += slot == .armour ? n * 3 : slot == .ring || slot == .amulet ? n : n * 2 }
                 if slot == .ring || slot == .amulet { cost[.glass, default: 0] += 1 }; guard cost.allSatisfy({ v.goods[$0.key] ?? 0 >= $0.value }) else { continue }
