@@ -40,7 +40,7 @@ extension GiftsDomain {
     /// Every blow struck in the realm passes here first: the victim may be elsewhere by then, and the striker may have hit very well.
     func met(_ id: BodyID, _ amount: Float, _ cause: Wound, by foe: BodyID, _ r: Realm) -> Float { guard amount > 0, id != foe, Moves.hostileBlows.contains(cause), r.isAlive(foe) else { return amount }; judged[id] = r.time
         let a = r.stats(foe); if r.dice.roll() > a[.accuracy] { return 0 }
-        if let m = evades(id, cause, from: foe, r) { did(m, id, foe, at: nil, r); r.tell(Tiding(.touched, id, by: foe, word: "missed")); engage(id, foe, r); return 0 }
+        if let m = evades(id, cause, from: foe, r) { did(m, id, foe, at: nil, r); engage(id, foe, r); return 0 }
         guard r.dice.roll() < a[.critical] else { return amount }; r.counts["critical", default: 0] += 1; return amount * max(1, a[.criticalHit]) }
     /// Blows the crowd strikes by itself are only heard of afterwards. Then the move undoes the harm.
     func react(_ t: Tiding, _ r: Realm) { guard let id = t.who, let foe = t.other, r.isAlive(id), r.isAlive(foe), id != foe, let c = t.cause, Moves.hostileBlows.contains(c) else { return }; engage(id, foe, r); engage(foe, id, r)
@@ -48,7 +48,7 @@ extension GiftsDomain {
     func engage(_ id: BodyID, _ foe: BodyID, _ r: Realm) { if fights[id] == nil { r.afflict(id, "fighting", for: 6) }; fights[id] = (foe, r.time + 5) }
 
     /// While two are at each other, each looks for an opening three times a second. The hitting itself is the crowd's.
-    func brawl(_ r: Realm) { guard r.steps % 10 == 0 else { return }; for id in fights.keys.sorted() { let (foe, until) = fights[id]!; guard until > r.time, r.isAlive(id), r.isAlive(foe), let p = r.place(id), let q = r.place(foe) else { fights[id] = nil; continue }
+    func brawl(_ r: Realm) { guard r.steps % 10 == 0 else { return }; for id in fights.keys.sorted() { guard let (foe, until) = fights[id], until > r.time, r.isAlive(id), r.isAlive(foe), let p = r.place(id), let q = r.place(foe) else { fights[id] = nil; continue }
         r.afflict(id, "fighting", for: 2); let d = simd_distance(p, q); guard d < 10, let arts = r.build(id)?.arts, !arts.isEmpty else { continue }
         if r.dice.roll() < 0.12, castInAnger(id, foe, d, arts, r) { continue }
         guard canMove(id, r), r.dice.roll() < skill(id, r) * 1.5 else { continue }; let w = apart(id, foe, r); let onSnow = r.land.index(p).map { r.land[$0].frost > 60 } ?? false

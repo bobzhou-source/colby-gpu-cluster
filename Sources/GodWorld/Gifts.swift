@@ -15,7 +15,7 @@ public final class GiftsDomain: Domain {
     var outbreaks: [String: Outbreak] = [:], ill: [StatusID: Int] = [:], counting: [StatusID: Int] = [:]
     var puffs: [(Plume, Double)] = [], plumeCount: UInt64 = 0, shown: [BodyID] = [], showing: [BodyID] = []
     var away: [Away] = [], tossed = 0
-    struct Job { var goal: SIMD2<Float>, until: Double, who: BodyID? = nil, item: Ref? = nil, spell = "" }
+    struct Job { var goal: SIMD2<Float>, until: Double, who: BodyID? = nil, item: Ref? = nil, spell = "", urge = "" }
     var jobs: [BodyID: Job] = [:]
     public init() {}
     public func begin(_ r: Realm) { tidy(r) }
@@ -96,7 +96,7 @@ public final class GiftsDomain: Domain {
     private func hasHerbs(_ v: Ref, _ r: Realm) -> Good? { [Good.herbs, .garlic, .tea, .honey].first { r.groups[v]?.goods[$0] ?? 0 > 0 } }
     private func workplace(_ id: BodyID, _ s: Soul, _ r: Realm) -> SIMD2<Float>? { let v = s[.village]; guard v != 0, let g = r.groups[v], g.ended == nil else { return nil }; return r.structures[s.home]?.middle ?? g.middle }
 
-    public func pursue(_ urge: UrgeID, _ id: BodyID, _ r: Realm) -> Pursuit { guard let s = r.souls[id], let p = r.place(id) else { return .failed }; let isNew = s.urge != urge || jobs[id] == nil, job = jobs[id]
+    public func pursue(_ urge: UrgeID, _ id: BodyID, _ r: Realm) -> Pursuit { guard let s = r.souls[id], let p = r.place(id) else { return .failed }; let job = jobs[id].flatMap { $0.urge == urge && $0.until + 5 > r.time ? $0 : nil }, isNew = job == nil; defer { jobs[id]?.urge = urge }
         switch urge {
         case "gifts.helpless": if s.statuses["asleep"] != nil { r.people.order(id, .sleep); return .going }; guard ["stunned", "frozen", "rooting"].contains(where: { s.statuses[$0] != nil }) else { return .done }; r.people.order(id, .stay); return .going
         case "gifts.douse": guard s.statuses["burning"] != nil else { return end(id, .done) }; if let j = job, r.time < j.until, simd_distance(j.goal, p) > 0.4 { return .going }
@@ -105,7 +105,7 @@ public final class GiftsDomain: Domain {
             let a = r.dice.roll() * 6.28, to = p + SIMD2(cos(a), sin(a)) * 3; jobs[id] = Job(goal: to, until: r.time + 1); go(id, to, run: true, r); return .going
         case "gifts.flee": guard s.statuses["afraid"] != nil else { return .done }; if let f = r.lastBlow[id]?.by ?? fights[id]?.foe, let q = r.people.being(f), r.isAlive(f) { r.people.order(id, .flee(q.place)) } else if isNew || r.time > job!.until { let a = r.dice.roll() * 6.28; jobs[id] = Job(goal: p, until: r.time + 2); go(id, p + SIMD2(cos(a), sin(a)) * 6, run: true, r) }; fights[id] = nil; return .going
         case "gifts.stagger": guard s.statuses["confused"] != nil else { return .done }; if isNew || r.time > job!.until { let a = r.dice.roll() * 6.28; jobs[id] = Job(goal: p, until: r.time + 0.8); go(id, p + SIMD2(cos(a), sin(a)) * 1.5, r) }; return .going
-        case "gifts.fight": guard ["angry", "mad", "raging", "tantrum"].contains(where: { s.statuses[$0] != nil }) else { return .done }; if let f = s.urge == urge ? job?.who : nil, r.isAlive(f), let q = r.place(f), simd_distance(p, q) < 14 { r.people.order(id, .attack(f)); if simd_distance(p, q) < 2 { engage(id, f, r) }; return .going }
+        case "gifts.fight": guard ["angry", "mad", "raging", "tantrum"].contains(where: { s.statuses[$0] != nil }) else { return .done }; if let f = job?.who, r.isAlive(f), let q = r.place(f), simd_distance(p, q) < 14 { r.people.order(id, .attack(f)); if simd_distance(p, q) < 2 { engage(id, f, r) }; return .going }
             guard let f = enemy(id, r) else { return end(id, .failed) }; jobs[id] = Job(goal: p, until: r.time + 20, who: f); r.people.order(id, .attack(f)); return .going
         case "gifts.cast": if isNew { guard let e = errand(for: id, r) else { return .failed }; let d = simd_distance(p, e.at), range = Spells.all[e.spell]!.range; if d <= range { cast(e.spell, by: id, on: e.on, at: e.at, r); return .done }; return set(id, e.at, 10, who: e.on, spell: e.spell, r) }
             let at = job!.who.flatMap(r.place) ?? job!.goal; if simd_distance(p, at) <= Spells.all[job!.spell]!.range { cast(job!.spell, by: id, on: job!.who, at: at, r); return end(id, .done) }; if r.time > job!.until { return end(id, .failed) }; go(id, at, r); return .going
@@ -125,7 +125,7 @@ public final class GiftsDomain: Domain {
             return end(id, craft(by: id, village: s[.village], r) == nil ? .failed : .done)
         case "gifts.pinch": if isNew { var who: BodyID?, best: Float = 6; r.people.near(p, 9) { b in guard b.id != id, !b.isDead, let o = r.souls[b.id], r.regard(id, b.id) < 0.5 else { return true }; let w = max(Float(o.money), o.items.values.map { value($0, r) }.max() ?? 0); if w > best { (who, best) = (b.id, w) }; return true }; guard let who else { return .failed }; return set(id, r.place(who)!, 15, who: who, r) }
             guard let w = job!.who, r.isAlive(w), let q = r.place(w), r.time < job!.until else { return end(id, .failed) }; if simd_distance(p, q) > 1 { go(id, q, r); return .going }; pinch(id, w, r); return end(id, .done)
-        case "gifts.give": if isNew { var who: BodyID?; r.people.near(p, 9) { b in guard b.id != id, !b.isDead, r.isAlive(b.id) else { return true }; if b.id == s.lover || b.id == s.friend || r.regard(id, b.id) > 0.6 { who = b.id }; return who == nil }; guard let who, s.money >= 5 || spare(for: who, s, r) != nil else { return .failed }; return set(id, r.place(who)!, 15, who: who, r) }
+        case "gifts.give": if isNew { guard s.money >= 5 || shelves[s[.village]] != nil else { return .failed }; var who: BodyID?; r.people.near(p, 9) { b in guard b.id != id, !b.isDead, r.isAlive(b.id) else { return true }; if b.id == s.lover || b.id == s.friend || r.regard(id, b.id) > 0.6 { who = b.id }; return who == nil }; guard let who, s.money >= 5 || spare(for: who, s, r) != nil else { return .failed }; return set(id, r.place(who)!, 15, who: who, r) }
             guard let w = job!.who, r.isAlive(w), let q = r.place(w), r.time < job!.until else { return end(id, .failed) }; if simd_distance(p, q) > 1.1 { go(id, q, r); return .going }
             if let k = spare(for: w, s, r) { swap(w, k, r) } else if r.souls[id]!.money >= 5 { r.souls[id]!.money -= 5; r.souls[w]!.money += 5 } else { return end(id, .failed) }; r.tell(Tiding(.gave, w, by: id, at: q)); r.feel(w, for: id, 0.25); r.cheer(w, 0.15, "For me? You shouldn't have. Give it here."); r.cheer(id, 0.08, "The face when it was unwrapped!"); r.counts["presents", default: 0] += 1; return end(id, .done)
         case "gifts.train": if isNew { guard let w = r.structures.values.filter({ $0.group == s[.village] && $0.group != 0 && $0.done >= 1 && $0.kind.contains("barracks") }).min(by: { $0.id < $1.id })?.middle ?? workplace(id, s, r) else { return .failed }; return set(id, w, 30, r) }
