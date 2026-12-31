@@ -136,7 +136,7 @@ public struct Key: Equatable, Sendable { public enum Code: Equatable, Sendable {
     /// How much was done in all worlds before this one.
     @ObservationIgnored private var usedBefore = 0
     @ObservationIgnored private var waited = 0.0
-    private enum Gesture { case none, press(CGPoint, Spot?), pan(CGPoint), carry(Usher.Seat), paint, loop, sling(Spot), pair(CGPoint), rightPress(CGPoint), rightPan(CGPoint) }
+    private enum Gesture { case none, press(CGPoint, Spot?), pan(CGPoint), carry(Usher.Seat), paint, loop, sling(Spot), pair(CGPoint), rightPress(CGPoint, Spot?), rightPan(CGPoint) }
     private enum Move { case left, right, up, down }
 
     public init(desk: Desk, host: GodHost = .init(), powers: [Power] = Realm.powers, shelf: Shelf = .usual, store: UserDefaults? = .standard, kept: UUID? = nil) {
@@ -244,7 +244,9 @@ public struct Key: Equatable, Sendable { public enum Code: Equatable, Sendable {
         case .brush, .basket: gesture = .paint; painter = Painter(stride: max(1, brush.radius / 2)); painting = (spot, clock, clock + (shift ? 0.1 : 0.45)); _ = painter.press(spot.ground); send(p, spot, at: at)
         case .click: gesture = .paint; painting = (spot, clock, clock + (shift ? 0.1 : 0.45)); send(p, spot, at: at)
         case .instant, .toggle: break } }
-    private func finishPair(_ p: Power, _ spot: Spot) { usher.hand(stroke(p, spot, last: true), seat: spot.seat, reach: spot.reach, part: .second); first = nil; life.used += 1 }
+    private func finishPair(_ p: Power, _ spot: Spot) {
+        if p.requiresPerson(second: true), spot.seat == nil { return }
+        usher.hand(stroke(p, spot, last: true), seat: spot.seat, reach: 0, part: .second); first = nil; life.used += 1 }
     public func drag(_ at: CGPoint) { pointerAt = at; let spot = pointed(at); pointer = spot?.ground
         switch gesture {
         case let .press(from, was): guard hypot(at.x - from.x, at.y - from.y) > 3 else { return }
@@ -261,7 +263,7 @@ public struct Key: Equatable, Sendable { public enum Code: Equatable, Sendable {
             } else {
                 for q in painter.drag(to: spot.ground, origin: usher.land.origin) { send(p, Spot(ground: q), at: at, first: false) }
             }
-        case let .rightPress(from): if hypot(at.x - from.x, at.y - from.y) > 3 { gesture = .rightPan(at); following = false }
+        case let .rightPress(from,_): if hypot(at.x - from.x, at.y - from.y) > 3 { gesture = .rightPan(at); following = false }
         case let .rightPan(from): gesture = .rightPan(at); host.pan(CGSize(width: at.x - from.x, height: at.y - from.y))
         case .pair, .none: break } }
     public func up(_ at: CGPoint, shift: Bool = false) { defer { gesture = .none; painting = nil; held = 0 }; let spot = pointed(at)
@@ -274,9 +276,9 @@ public struct Key: Equatable, Sendable { public enum Code: Equatable, Sendable {
         case .paint: if let p = power, let s = painting { if p.use == .hold { var x = stroke(p, spot ?? s.spot, first: false, last: true); x.held = held; usher.hand(x) } else if p.use == .brush || p.use == .basket { send(p, spot ?? s.spot, at: at, first: false, last: true) } }
         // Dragged from one to the other in one go.
         case let .pair(from): if let p = power, first != nil, let spot, hypot(at.x - from.x, at.y - from.y) > 12 { finishPair(p, spot) }
-        case .rightPress: orders(spot)
+        case let .rightPress(_,origin): orders(origin)
         case .pan, .rightPan, .none: break } }
-    public func rightDown(_ at: CGPoint) { pointerAt = at; pointer = pointed(at)?.ground; if !view.driven.isEmpty { act(.shoot); return }; gesture = .rightPress(at) }
+    public func rightDown(_ at: CGPoint) { let spot = pointed(at); pointerAt = at; pointer = spot?.ground; if !view.driven.isEmpty { act(.shoot); return }; gesture = .rightPress(at,spot) }
     /// A right click sends the chosen there, or lays down what is in the hand.
     private func orders(_ spot: Spot?) { if power != nil || first != nil { drop(); return }
         guard let spot, isAnybodyChosen else { return }

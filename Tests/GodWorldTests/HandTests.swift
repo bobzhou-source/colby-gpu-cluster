@@ -1,10 +1,176 @@
+import AppKit
+import SwiftUI
+@testable import GodPanel
 import XCTest
 import simd
 import VoxelEngine
 import WorldSim
 @testable import GodWorld
 
+/// The actual flipped tracking view, with an offscreen window and a controllable isometric camera.
+@MainActor private final class HandPicture {
+    let people = Hamlet(), session: GodSession, pad = GodPad.Surface()
+    let window: NSWindow
+    var centre = SIMD2<Float>(31.25, 31.75), unit: CGFloat = 54
+    var rows: [(Int, CrowdBody, SIMD3<Float>)] = []
+    let size = CGSize(width: 480, height: 360)
+    init() {
+        _ = NSApplication.shared
+        var plan = WorldPlan(); plan.shape = .blank; plan.seed = 220
+        let desk = Desk(map: Land(origin: .zero, width: 64, depth: 64), plan: plan)
+        session = GodSession(desk: desk, store: nil)
+        window = NSWindow(contentRect: CGRect(origin: .zero, size: size), styleMask: .borderless, backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false; pad.session = session; window.contentView = pad
+        session.host.project = { [unowned self] in project($0) }
+        session.host.spot = { [unowned self] p in
+            let x = Float((p.x - 240) / unit), y = Float((p.y - 202) / unit * 5.5 / 3.4)
+            return Spot(ground: centre + SIMD2(y + x, y - x) * 0.5)
+        }
+        session.host.crowd = { [unowned self] visit in for (i,b,p) in rows { visit(i,b,p) } }
+        session.brush = Brush(radius: 0)
+        step()
+    }
+    func project(_ p: SIMD3<Float>) -> CGPoint {
+        let d = SIMD2(p.x,p.y) - centre
+        return CGPoint(x: 240 + CGFloat(d.x-d.y)*unit, y: 202 + (CGFloat(d.x+d.y)*3.4/5.5 - CGFloat(p.z))*unit)
+    }
+    func step() { _ = session.usher.step(people, truth: Truth(), events: [], dt: 0); session.refresh() }
+    func take(_ id: String) throws { session.drop(); session.take(try XCTUnwrap(session.power(named: id))) }
+    func send(_ type: NSEvent.EventType, _ p: CGPoint, shift: Bool = false) {
+        let event = NSEvent.mouseEvent(with: type, location: pad.convert(p, to: nil), modifierFlags: shift ? .shift : [], timestamp: 1, windowNumber: window.windowNumber, context: nil, eventNumber: 1, clickCount: 1, pressure: 1)!
+        switch type {
+        case .leftMouseDown: pad.mouseDown(with: event)
+        case .leftMouseUp: pad.mouseUp(with: event)
+        case .leftMouseDragged: pad.mouseDragged(with: event)
+        default: pad.mouseMoved(with: event)
+        }
+    }
+    func click(_ p: CGPoint) { send(.leftMouseDown,p); send(.leftMouseUp,p); step() }
+    func picture(_ name: String, _ frame: AimFrame) throws {
+        guard let folder = ProcessInfo.processInfo.environment["CGC_STRIP"] else { return }
+        let host = session.host, size = size, unit = unit, x0 = Int(centre.x), y0 = Int(centre.y)
+        let view = Canvas { c, size in
+            c.fill(Path(CGRect(origin: .zero, size: size)), with: .color(Color(red: 0.27, green: 0.42, blue: 0.29)))
+            for y in (y0-15)...(y0+15) { for x in (x0-15)...(x0+15) {
+                let q = SIMD3(Float(x), Float(y), 0)
+                var path = Path(); path.addLines([q, q + [1,0,0], q + [1,1,0], q + [0,1,0]].compactMap(host.project)); path.closeSubpath()
+                c.fill(path, with: .color(.white.opacity(Double(Dice.hash(UInt64(y*64+x),99) % 9)/100)))
+            } }
+            if let target = frame.target, let feet = frame.spot.feet, let p = host.project(feet) {
+                let s = unit / 36
+                let rect = CGRect(x: p.x + target.offset.x*s, y: p.y + target.offset.y*s, width: CGFloat(target.image.width)*s, height: CGFloat(target.image.height)*s)
+                c.draw(Image(decorative: target.image, scale: 1).interpolation(.none), in: rect)
+            }
+            GodOverlay.drawAim(frame, &c, size, host)
+        }.frame(width: size.width, height: size.height)
+        let renderer = ImageRenderer(content: view); renderer.scale = 2
+        let rep = NSBitmapImageRep(cgImage: try XCTUnwrap(renderer.cgImage))
+        let data = try XCTUnwrap(rep.representation(using: .png, properties: [:]))
+        try data.write(to: URL(filePath: folder).appending(path: "aim-\(name).png"))
+    }
+}
+
 final class HandTests: XCTestCase {
+    @MainActor func testPointerAndLandingShareTheDrawnCamera() throws {
+        let h = HandPicture(), s = h.session, p = CGPoint(x: 247.75, y: 199.25)
+        try h.take("hand.spawn.sheep"); h.send(.mouseMoved, p)
+        let still = try XCTUnwrap(s.aimFrame()); try h.picture("sheep", still)
+        var miss: Float = 0, old: Float = 0
+        for k in 0..<3 {
+            // The same mouse location, without a new event, through pan, follow and zoom.
+            h.centre += SIMD2(Float(k)*2.25, -Float(k)*1.7); h.unit += CGFloat(k)*9
+            let frame = try XCTUnwrap(s.aimFrame()), ghost = try XCTUnwrap(frame.footprint.ghosts.first)
+            XCTAssertNil(ghost.failure); XCTAssertEqual(frame.at, p)
+            let feet = h.project(ghost.place)
+            XCTAssertEqual(feet.x, p.x, accuracy: 0.05); XCTAssertEqual(feet.y, p.y, accuracy: 0.05)
+            old = max(old, simd_distance(floor(frame.spot.ground) + 0.5, frame.spot.ground))
+            h.send(.leftMouseDown, p); h.centre.x += 0.75; h.send(.leftMouseUp, p); h.step()
+            let landed = try XCTUnwrap(h.people.bodies.last?.b)
+            miss = max(miss, simd_distance(landed.place, ghost.place))
+            XCTAssertEqual(landed.look, ghost.look); XCTAssertEqual(landed.kind, ghost.kind)
+        }
+        XCTAssertLessThan(miss, 0.05); print("AIM max tile-centre offset \(old), preview/landing error \(miss)")
+        s.amount = 17; s.brush.radius = 5; h.centre = [18,18]
+        let many = try XCTUnwrap(s.aimFrame())
+        XCTAssertEqual(many.footprint.number, 17); XCTAssertEqual(many.footprint.ghosts.count, 12)
+        let n = h.people.rows; h.click(p)
+        XCTAssertEqual(h.people.rows, n + 17)
+        for (k,g) in many.footprint.ghosts.enumerated() {
+            let b = try XCTUnwrap(h.people.being(n+k)); XCTAssertLessThan(simd_distance(g.place, b.place), 0.05); XCTAssertEqual(g.look,b.look)
+        }
+    }
+
+    @MainActor func testPointerHitsTheHeadNotTheTileBehindIt() async throws {
+        let h = HandPicture(), s = h.session, r = try XCTUnwrap(s.desk.realm)
+        let a = try XCTUnwrap(r.create("human", at: h.centre) { $0.name = "Ada" })
+        let b = try XCTUnwrap(h.people.being(a)), row = CrowdBody(kind: b.kind.rawValue, look: b.look, generation: 1)
+        let pose = try XCTUnwrap(Silhouette.pose(row))
+        let head = try XCTUnwrap(pose.boxes.max { $0.high.z < $1.high.z })
+        let tip = h.project(b.place + (head.low + head.high) / 72)
+        let tile = try XCTUnwrap(s.host.spot(tip)).ground
+        let other = try XCTUnwrap(r.create("human", at: tile) { $0.name = "Bo" })
+        h.rows = [(Int(other.index), row, SIMD3(tile,0)), (Int(a.index), row, b.place)]
+        for _ in 0..<8 { h.step() }
+        h.send(.mouseMoved, tip)
+        let frame = try XCTUnwrap(s.aimFrame())
+        XCTAssertEqual(frame.spot.seat?.row, Int(a.index)); XCTAssertEqual(frame.label, "Ada"); XCTAssertNotNil(frame.target)
+        h.click(tip)
+        await withCheckedContinuation { continuation in DispatchQueue.main.async { continuation.resume() } }
+        XCTAssertEqual(s.subject, .being(a))
+        s.close(); try h.take("hand.kill"); h.send(.mouseMoved, tip)
+        try h.picture("target", try XCTUnwrap(s.aimFrame()))
+        h.send(.mouseMoved, CGPoint(x: 10,y: 20))
+        let empty = try XCTUnwrap(s.aimFrame()); XCTAssertNil(empty.target); XCTAssertEqual(empty.label, "Point at somebody")
+        h.click(tip); XCTAssertFalse(r.isAlive(a)); XCTAssertTrue(r.isAlive(other))
+    }
+
+    @MainActor func testPointerBrushGhostImpactAndCost() throws {
+        let h = HandPicture(), s = h.session, p = CGPoint(x: 240, y: 202)
+        try h.take("towns.raise.house"); h.send(.mouseMoved,p)
+        let house = try XCTUnwrap(s.aimFrame()), g = try XCTUnwrap(house.footprint.ghosts.first)
+        XCTAssertNil(g.failure); try h.picture("house", house); h.click(p)
+        let building = try XCTUnwrap(s.desk.realm?.structures.values.first { $0.kind == "house" })
+        XCTAssertEqual(building.middle, SIMD2(g.place.x,g.place.y))
+        h.centre = [17.25,17.5]; try h.take("land.water")
+        let small = try XCTUnwrap(s.aimFrame()); XCTAssertTrue(small.small); XCTAssertEqual(small.footprint.cells.count, 1)
+        try h.picture("brush1", small)
+        s.brush.radius = 4; h.unit = 23
+        let wide = try XCTUnwrap(s.aimFrame()); XCTAssertFalse(wide.small)
+        XCTAssertEqual(wide.footprint.cells.map(\.0), wide.world.land.under(wide.spot.ground, s.brush))
+        try h.picture("brush9", wide)
+        s.brush.shape = .spray
+        let spray = try XCTUnwrap(s.aimFrame()); h.click(p)
+        let changed = try XCTUnwrap(s.desk.realm).land.tiles.indices.filter { s.desk.realm!.land[$0].water != spray.world.land[$0].water }
+        XCTAssertEqual(changed, spray.footprint.cells.map(\.0))
+        s.brush = Brush(radius: 0); try h.take("ruin.thumper")
+        let bomb = try XCTUnwrap(s.aimFrame()); XCTAssertEqual(bomb.footprint.impacts.first?.1, Bomb.all["thumper"]?.radius)
+        try h.picture("bomb", bomb)
+        try h.take("towns.raise.dock"); h.unit = 44
+        let blocked = try XCTUnwrap(s.aimFrame()); XCTAssertNotNil(blocked.footprint.why); XCTAssertNotNil(blocked.footprint.ghosts.first?.failure)
+        try h.picture("impossible", blocked)
+        try h.take("hand.spawn.sheep")
+        var rendered = 0
+        let start = DispatchTime.now().uptimeNanoseconds
+        for i in 0..<300 {
+            h.send(.mouseMoved, CGPoint(x: 180 + i % 120, y: 200 + i % 8))
+            if let model = s.aimFrame()?.footprint.ghosts.first, Silhouette.sprite(model) != nil { rendered += 1 }
+        }
+        let ms = Double(DispatchTime.now().uptimeNanoseconds - start) / 300e6
+        XCTAssertEqual(rendered,300); XCTAssertLessThan(ms,2); print("AIM mouse event + preview + sprite ms/frame \(ms)")
+    }
+
+    func testEveryPowerHasAnAim() throws {
+        let list = Dictionary(grouping: Realm.powers, by: \.aim)
+        let report = AimStyle.allCases.map { style in "\(style.rawValue): " + (list[style] ?? []).map(\.id).sorted().joined(separator: ", ") }.joined(separator: "\n")
+        for p in Realm.powers {
+            if p.id.hasPrefix("hand.spawn.") || p.id.hasPrefix("towns.raise.") { XCTAssertEqual(p.aim,.ghost,p.id) }
+            if p.use == .pair { XCTAssertEqual(p.aim,.pair,p.id) }
+            if p.use == .instant || p.use == .toggle { XCTAssertEqual(p.aim,.none,p.id) }
+            else { XCTAssertNotEqual(p.aim,.none,p.id) }
+        }
+        print(report)
+        if let folder = ProcessInfo.processInfo.environment["CGC_STRIP"] { try report.write(to: URL(filePath: folder).appending(path: "aim-powers.txt"), atomically: true, encoding: .utf8) }
+    }
     /// As one stroke, whatever it does.
     func stroke(_ t: Trial, _ s: Stroke = Stroke("land.none"), _ f: () -> Void) { t.r.beforehand(s); f(); t.r.afterwards(s) }
 

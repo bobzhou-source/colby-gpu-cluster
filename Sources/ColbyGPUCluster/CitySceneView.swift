@@ -839,7 +839,7 @@ private struct CitySceneWorld: View { let store: ClusterStore, palette: AppPalet
         var latest: CityScenePublication?
         lazy var feeder = EngineFeeder()
         var drag: CGSize?, magnification: CGFloat?
-        /// Who was last under the pointer of a God Box, and who is held up.
+        /// Who is held up in the God Box.
         var grip: (row: Int, generation: UInt8, position: SIMD3<Float>)?
         var panQuiet: UInt8?
         override var isBusy: Bool { target != nil || drag != nil || magnification != nil || wheelQuiet != nil }
@@ -1790,9 +1790,21 @@ private struct EngineCity: NSViewRepresentable {
         func painted(at location: CGPoint) -> SIMD3<Float>? {
             guard var scene, let paintedCamera, let stage else { return nil }
             scene.camera = paintedCamera
-            if let hit = stage.world.query.pick(location, camera: scene.lens) { return hit.position }
-            let p = IsoProjection.unproject(paintedCamera.invert(location))
-            return [Float(p.x), Float(p.y), 0]
+            // Depth comes from the painted pixel; XY from the actual pointer, not the pixel centre.
+            let query = stage.world.query, screen = paintedCamera.invert(location)
+            var z: Float
+            if let hit = query.pick(location, camera: scene.lens) { z = hit.position.z }
+            else {
+                // The GPU can still be publishing the new depth buffer during a pan.
+                z = 0
+                for _ in 0..<3 {
+                    let p = IsoProjection.unproject(screen, z: CGFloat(z))
+                    let height = query.support([Float(p.x), Float(p.y), 4]).z
+                    guard height.isFinite, height != z else { break }; z = height
+                }
+            }
+            let p = IsoProjection.unproject(screen, z: CGFloat(z))
+            return [Float(p.x), Float(p.y), z]
         }
         func visitPicture(_ visit: (Int, CrowdBody, SIMD3<Float>) -> Void) {
             (stage?.world as? EngineRenderer)?.crowd.visitPicture(at: paintedTime, visit)

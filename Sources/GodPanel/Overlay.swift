@@ -74,7 +74,7 @@ import WorldSim
         let unit = abs(a.x-b.x) / 36
         var seats: [Usher.Seat] = []
         crowd { row, body, feet in
-            let scale = unit * CGFloat(scale(body))
+            let scale = unit * CGFloat(Self.scale(body))
             guard let p = host.project(feet), bounds.insetBy(dx: -180*scale, dy: -288*scale).contains(p), let model = pose(body) else { return }
             let ray = Ray(model.way)
             for box in model.boxes {

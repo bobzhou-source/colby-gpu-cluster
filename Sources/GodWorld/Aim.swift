@@ -12,7 +12,8 @@ public extension Power {
         case "hand.made", "hand.kept", "hand.army", "hand.village", "hand.kingdom", "hand.family", "hand.unpack", "hand.stamp", "land.stamp",
              "ruin.tangle", "ruin.slumber", "ruin.gourd", "ruin.foundry", "ruin.backup", "ruin.egg", "ruin.harp", "ruin.mould", "ruin.screen": return .ghost
         case "hand.copy", "land.copy", "gore.blood", "gore.wash", "states.paint", "states.scissors": return .paint
-        case "hand.send", "hand.gather", "gifts.drop", "gifts.rain", "horror.reveal", "sky.lightning", "sky.great": return .impact
+        case "gifts.rain": return .paint
+        case "hand.send", "hand.gather", "gifts.drop", "horror.reveal", "sky.lightning", "sky.great": return .impact
         case "gore.limb", "gore.brass", "gore.mend", "states.crown", "states.scheme", "states.hush", "life.rise": return .person
         default: break
         }
@@ -73,7 +74,7 @@ extension Stroke {
 
 /// A small value description. The boxes are made only on a sprite cache miss, not on every motion.
 public struct Ghost: Sendable {
-    public var place: SIMD3<Float>, yaw: Float = 0, size: Float = 1, failure: String?
+    public var place: SIMD3<Float>, yaw: Float = 0, size: Float = 1, failure: String? = nil
     public var kind: BodyKind?, look: UInt16 = 0
     var house: Houses.Look?, plant: (Growth, Biome, Int, Int)?
     public var key: String {
@@ -170,6 +171,7 @@ public struct AimWorld: Sendable {
             case "ruin.marble": Bomb.all["thumper"]!.radius
             case "sky.lightning": 2
             case "sky.great": 3
+            case "horror.reveal": Float(s.brush.radius) + 1
             default: Bomb.all[kind]?.radius ?? 0
             }
             if ["ruin.popper", "ruin.thumper", "ruin.hermit", "ruin.shower"].contains(id) {
@@ -191,7 +193,7 @@ public struct AimWorld: Sendable {
         case "land.saltsand": return !t.isBuilt && !t.soil.isSea && t.water < 40
         case "land.coolant", "land.heat", "land.cold", "land.sponge", "land.copy": return true
         case "states.paint": return !t.soil.isSea
-        case "life.coral": return (t.soil == .shallows || t.soil == .ocean) && !t.isBuilt
+        case "life.coral": return (t.soil == .shallows || t.soil == .ocean) && !t.isBuilt && t.growth != .coral
         default: break
         }
         if id.hasPrefix("land.seed.") { return !t.isBuilt && (t.soil.isFertile || t.soil == .sand) }
@@ -201,8 +203,8 @@ public struct AimWorld: Sendable {
     }
     private func plant(_ g: Growth, at i: Int, stage: UInt8, tile t: Tile) -> Ghost {
         let v = Int(Dice.hash(UInt64(i), 77) % 3), turn = g == .wheat ? 0 : Int(Dice.hash(UInt64(i), 91) >> 16 & 3)
-        let b: Biome = g == .stone ? t.biome : g.isRocky || g == .wheat || g == .bones || g == .coral ? .none : t.biome
-        let n = g.isRocky || g == .bones ? 2 : stage < 70 ? 0 : stage < 150 ? 1 : 2
+        let b: Biome = g == .stone ? t.biome : g.isOre || g == .wheat || g == .bones || g == .coral ? .none : t.biome
+        let n = g.isOre || g == .bones ? 2 : stage < 70 ? 0 : stage < 150 ? 1 : 2
         let p = land.middle(i) + Picture.plantOffset(g, i)
         return Ghost(place: SIMD3(p, heights(i).sum() / 4), yaw: Float(turn) * .pi / 2, size: Picture.plantScale(g, n), plant: (g,b,v,n))
     }
@@ -233,7 +235,10 @@ public struct AimWorld: Sendable {
                 z = max(z, Float(l[i].rise) / 4)
             } }; if z < -8 { z = 0 }
         } else {
-            if s.power.hasPrefix("life."), kind != "beehive", !kind.hasSuffix("Lamp") { low = p - 1; high = p + 1 }
+            if s.power.hasPrefix("life.") {
+                if kind != "beehive", !kind.hasSuffix("Lamp") { low = p - 1; high = p + 1 }
+                if l[here].water > 90 || l[here].isBarred || !ground.isFree(low,high) { why = "Needs free dry ground" }
+            }
             if l[here].isBuilt || l[here].soil.isSea { why = "Needs free dry ground" }
         }
         var x = Structure(id: next, kind: kind, low: low, high: high); x.numbers["sea"] = Double(side); x.numbers["people"] = people
