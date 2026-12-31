@@ -48,7 +48,10 @@ enum BodyMakes {
 
     private static func tables(_ p: inout Pen) {
         for c in caps { p(.make, c.id, c.name, c.line, "How many", urges: ["body.mate": 1], against: caps.map(\.id).filter { $0 != c.id }, affects: ["urge.body.solo"]) }
-        for d in diets { p(.make, d.id, d.name, d.line, "Diet", tags: d.tag.map { [$0] } ?? [], urges: [d.urge: 1], [Rule(.to(.ate), .need(.safety, 0.02))], affectedBy: ["make.stomach"]) }
+        for d in diets { var urges = [d.urge: Float(1)]
+            if d.diet == .meat || d.diet == .ownKind { urges["life.hunt"] = 1 }
+            if d.diet == .carrion { urges["life.scavenge"] = 1 }
+            p(.make, d.id, d.name, d.line, "Diet", tags: d.tag.map { [$0] } ?? [], urges: urges, [Rule(.to(.ate), .need(.safety, 0.02))], affectedBy: ["make.stomach"]) }
         for c in carrying { p(.make, c.id, c.name, c.line, "Waiting", against: carrying.map(\.id).filter { $0 != c.id }, affects: ["make.carries", "make.budding"], affectedBy: ["make.pairs"]) }
         for e in eggs { p(.make, e.id, e.name, e.line, "Eggs", e.months > 4.5 ? .rare : .common, tags: [], against: eggs.map(\.id).filter { $0 != e.id }, affectedBy: ["make.lays"]) }
         for h in homely { p(.make, h.id, h.name, h.line, "Ground", .rare, tags: h.tags, urges: ["body.stroll": 1.1], [Rule(.always, if: [.biome(h.biome)], .health(1, .hand), .need(.warmth, 0.05), .need(.safety, 0.02))], affectedBy: ["biome.\(h.biome)"]) }
@@ -63,7 +66,7 @@ enum BodyMakes {
         p(.make, "feeling", "Feelings", "Cries at adverts, laughs at chairs.", b, .epic, urges: ["body.sulk": 1, "body.cry": 1, "body.swear": 1, "body.tantrum": 1, "body.sing": 1, "body.laugh": 1, "body.comfort": 1, "body.parade": 1, "body.throwhat": 1], [Rule(.seen(.died), if: [.likesOther], .mood(-0.05, "Poor thing."))])
         p(.make, "speech", "Speech", "Has a word for everything and three for soup.", b, .epic, add: [.diplomacy: 1], urges: ["body.chat": 1], [Rule(.by(.talked), .need(.company, 0.1))])
         p(.make, "jumpy", "Jumpy", "Was startled by its own hat.", g, tags: [], add: [.sight: 2], urges: ["body.flee": 2, "body.look": 0.5], [Rule(.seen(.hurt), .need(.safety, -0.2)), Rule(.to(.touched), .afflict("startled", 2), .need(.safety, -0.5))])
-        p(.make, "dreamwalkers", "Dreamwalkers", "Were in your dream. Moved the furniture.", g, .epic, tags: [.magic], add: [.spark: 20], urges: ["body.dreamwalk": 3], [Rule(.by(.slept), .need(.belief, 0.05))])
+        p(.make, "dreamwalkers", "Dreamwalkers", "Were in your dream. Moved the furniture.", g, .epic, tags: [.magic], add: [.spark: 20], urges: ["body.dreamwalk": 3], [Rule(.to(.slept), .need(.belief, 0.05))])
         p(.make, "quickbuilders", "Quick builders", "The roof is on before the walls agree.", g, add: [.stewardship: 2], urges: ["body.potter": 1.2], [Rule(.by(.built), .mood(0.08, "Done. What is next?"))], against: ["slowbuilders"])
         p(.make, "slowbuilders", "Slow builders", "The scaffolding has been listed as historic.", g, add: [.stewardship: -1], urges: ["body.nap": 1.3], [Rule(.by(.built), .mood(0.15, "Finished! Grandmother would be proud."))])
         p(.make, "cracks", "Cracks with age", "At sixty it starts to talk to the lift.", g, .rare, urges: ["body.sulk": 1.2], [Rule(.to(.aged), if: [.me(.elder), .chance(0.1)], .afflict("mad", 30))], against: ["sunnyside"], affects: ["status.mad"])
@@ -137,7 +140,7 @@ enum BodyMakes {
         p(.make, "dreamsaver", "Burns nothing asleep", "Switches to standby. Has a small red light.", g, .rare, tags: [], times: [.hunger: 0.95], urges: ["body.sleep": 1.2], [Rule(.to(.woke), .need(.food, 0.05))], affects: ["status.asleep"])
         p(.make, "naps", "Sleeps in slices", "Forty winks, ten at a time.", g, urges: ["body.nap": 5, "body.sleep": 0.5], [Rule(.to(.woke), .mood(0.02, "Did I miss anything?"))], against: ["onelongsleep"])
         p(.make, "onelongsleep", "One long night", "Do not ring before noon.", g, urges: ["body.nap": 0, "body.sleep": 1.5], [Rule(.to(.woke), .health(5, .hand))], affects: ["status.asleep"])
-        p(.make, "deepsleepers", "Sleeps twice as long", "The house burnt down. It heard about it later.", g, add: [.healing: 0.2], urges: ["body.sleep": 1.4], [Rule(.by(.slept), .need(.warmth, 0.2))], affects: ["status.asleep"])
+        p(.make, "deepsleepers", "Sleeps twice as long", "The house burnt down. It heard about it later.", g, add: [.healing: 0.2], urges: ["body.sleep": 1.4], [Rule(.to(.slept), .need(.warmth, 0.2))], affects: ["status.asleep"])
         for (id, name, line) in [("sleepsdark", "Sleeps through the dark ages", "Wake me when somebody finds the switch."), ("sleepslight", "Sleeps through the bright ages", "Hangs a towel over the sun."), ("sleepswinter", "Sleeps through the freeze", "Leaves a note on the fridge until spring."), ("sleepsunlesschaos", "Wakes only for trouble", "Finally, something worth getting up for.")] {
             p(.make, id, name, line, h, .rare, urges: ["body.hibernate": 1], [Rule(.to(.aged), .need(.sleep, -0.3))], against: slumbers.keys.filter { $0 != id }.sorted(), affects: ["status.asleep"]) } }
 }

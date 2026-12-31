@@ -86,7 +86,7 @@ public final class Realm {
     /// Its body is gone: so is the soul. Groups remain, even without anybody.
     func forget(_ id: BodyID) { guard let s = souls.removeValue(forKey: id) else { return }; lostBodies = true
         for k in GroupKind.allCases where s[k] != 0 { members[s[k]]?.removeAll { $0 == id } }
-        for i in s.items.values { if items[i]?.isLasting == true, let t = s.lastTile { items[i]?.holder = .ground(t) } else if case .being(id)? = items[i]?.holder { items[i] = nil } }
+        for i in s.items.values { if items[i]?.isLasting == true, let t = s.lastTile { if items[i] != nil { items[i]!.holder = .ground(t) } } else if case .being(id)? = items[i]?.holder { items[i] = nil } }
         rota[Int(id.index) % 30].removeAll { $0 == id }; builds[id] = nil; dead.remove(id); lastBlow[id] = nil; nextWitness[id] = nil; held.remove(id); driven.removeAll { $0 == id } }
     // A founder can lead several groups without belonging to them. Sweep once per
     // batch, not once per casualty, after undo has had a chance to remap bodies.
@@ -157,7 +157,7 @@ public final class Realm {
     /// Pairs of kingdoms at war. The states part keeps it.
     public internal(set) var wars: Set<SIMD2<Ref>> = []
     public func setWar(_ a: Ref, _ b: Ref, _ on: Bool) { if before != nil, before!.wars == nil { before!.wars = wars }; let k = SIMD2(min(a, b), max(a, b)); if on { wars.insert(k) } else { wars.remove(k) }; people.setWar(UInt16(truncatingIfNeeded: a), UInt16(truncatingIfNeeded: b), on) }
-    public func give(_ item: Ref, to id: BodyID) { guard var i = items[item], souls[id] != nil else { return }; heed(.item(item)); heed(.being(id)); if case let .being(o) = i.holder { heed(.being(o)) }; if case let .being(o) = i.holder { souls[o]?.items[i.slot] = nil; renew(o) }; if let old = souls[id]!.items[i.slot], let t = place(id).flatMap(land.index) { items[old]?.holder = .ground(t) }
+    public func give(_ item: Ref, to id: BodyID) { guard var i = items[item], souls[id] != nil else { return }; heed(.item(item)); heed(.being(id)); if case let .being(o) = i.holder { heed(.being(o)) }; if case let .being(o) = i.holder { souls[o]?.items[i.slot] = nil; renew(o) }; if let old = souls[id]!.items[i.slot], let t = place(id).flatMap(land.index) { if items[old] != nil { items[old]!.holder = .ground(t) } }
         i.holder = .being(id); i.past.append(souls[id]!.name); if i.past.count > 12 { i.past.removeFirst() }; items[item] = i; souls[id]!.items[i.slot] = item; renew(id) }
     public func owner(at p: SIMD2<Float>) -> Ref { land.index(p).map { land.owner[$0] } ?? 0 }
     /// Harm to a house, nest or tower; at nothing it falls and is told as `ruined`.

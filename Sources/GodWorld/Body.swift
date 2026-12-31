@@ -56,9 +56,9 @@ public final class BodyDomain: Domain {
         let isBorn = Lore.species[s.species].map { $0.birth != .made && $0.birth != .none } ?? false, isPerson = r.has(id, tag: .person), hasHunger = r.isLaw("body.hunger"); var m = more[id] ?? More(birthday: Int(r.years - s.born))
         // Food, blood and current: whoever lives on one of them alone does without the others.
         let drain = r.has(status: "asleep", id) ? (r.isMade(id, "dreamsaver") ? 0 : 0.4) : Float(1), was = s.needs
-        if hasHunger, !diet.subtracting([.blood, .current, .souls]).isEmpty { s[.food] -= b / 120 * st[.hunger] * drain }
-        if hasHunger, diet.contains(.blood) || s.traits.contains("vampirism") { s[.blood] -= b / 240 * drain }
-        if hasHunger, diet.contains(.current) || s.traits.contains("currentfed") { s[.current] -= b / 200 * drain }
+        if hasHunger, !diet.subtracting([.blood, .current, .souls]).isEmpty { s[.food] -= b / 120 * st[.hunger] * drain } else { s[.food] = 1 }
+        if hasHunger, diet.contains(.blood) || s.traits.contains("vampirism") { s[.blood] -= b / 240 * drain } else { s[.blood] = 1 }
+        if hasHunger, diet.contains(.current) || s.traits.contains("currentfed") { s[.current] -= b / 200 * drain } else { s[.current] = 1 }
         if isBorn { s[.sleep] += asleep ? b / 30 : -b / 150 }
         if isPerson, r.can(id, .feeling) { s[.company] -= b / 240 }
         if let t { let h = Float(t.heat) / 100 - Float(t.frost) / 255; s[.warmth] += isIn || h > -0.15 || r.has(id, tag: .cold) ? 0.05 * b : h * b / 15 }
@@ -67,9 +67,8 @@ public final class BodyDomain: Domain {
         if isPerson { let worst = min(s[.food], s[.sleep], s[.company] + 0.2, s[.warmth]), base = worst < 0.25 ? -0.4 : (s[.food] + s[.sleep] + s[.company]) / 3 - 0.55; s.mood += (base - s.mood) * min(1, 0.012 * b) }
         if let t { m.dirt = min(1, m.dirt + b * (0.002 + (t.taint > 25 || t.blood > 40 ? 0.05 : 0))) }
         r.souls[id]!.needs = s.needs; r.souls[id]!.mood = s.mood
-        let dry = [Need.food, .blood, .current].filter { s[$0] <= 0 }
-        if !dry.isEmpty { if was[Need.food.rawValue] > 0, s[.food] <= 0 { r.tell(Tiding(.starved, id, at: p)); muse(id, "starving", r) }; r.afflict(id, "starving", for: 3); r.harm(id, full / 60 * b, .hunger); guard r.isAlive(id) else { more[id] = m; return } }
-        if s[.warmth] <= 0 { r.harm(id, full / 80 * b, .frost); if r.dice.roll() < 0.05 { muse(id, "cold", r) }; guard r.isAlive(id) else { more[id] = m; return } }
+        if s[.food] <= 0 || s[.blood] <= 0 || s[.current] <= 0 { if was[Need.food.rawValue] > 0, s[.food] <= 0 { r.tell(Tiding(.starved, id, at: p)); muse(id, "starving", r) }; r.afflict(id, "starving", for: 3); r.harm(id, full / 60 * b, .hunger); guard r.isAlive(id) else { more[id] = m; return } }
+        if s[.warmth] <= 0, !r.has(id, "frostproof") { r.harm(id, full / 80 * b, .frost); if r.dice.roll() < 0.05 { muse(id, "cold", r) }; guard r.isAlive(id) else { more[id] = m; return } }
         if s[.sleep] <= 0, !asleep { r.afflict(id, "asleep", for: 8); muse(id, "dropped", r) }
         // Asleep and awake again.
         if asleep { m.isAsleep = true } else if m.isAsleep { m.isAsleep = false; wake(id, r) }
