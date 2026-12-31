@@ -40,13 +40,17 @@ public struct Shelf: Sendable {
         try out.write(to: file(w.id), options: .atomic)
         if w.autosaveOf != nil { for old in there.filter({ $0.autosaveOf != nil }).dropFirst(Self.autosaves - 1) { try? delete(old) } } }
     public func open(_ w: KeptWorld) throws -> (city: Data?, world: Data) {
-        let d = try Data(contentsOf: file(w.id)); var at = d.startIndex
+        let parts = try Self.read(file(w.id))
+        return (parts.city, parts.world) }
+    /// Read a copy outside the shelf, without assuming its filename still matches its id.
+    public static func read(_ url: URL) throws -> (header: Data, city: Data?, world: Data) {
+        let d = try Data(contentsOf: url); var at = d.startIndex
         func take(_ n: Int) throws -> Data { guard n >= 0, at + n <= d.endIndex else { throw Trouble.notAWorld }; defer { at += n }; return Data(d[at..<at + n]) }
         func piece() throws -> Data { guard let n = Self.length(try take(4)) else { throw Trouble.notAWorld }; return try take(n) }
         guard try take(Self.mark.count) == Self.mark else { throw Trouble.notAWorld }
-        _ = try piece(); let city = try piece(), world = try take(d.endIndex - at)
+        let header = try piece(), city = try piece(), world = try take(d.endIndex - at)
         guard !world.isEmpty else { throw Trouble.notAWorld }
-        return (city.isEmpty ? nil : city, world) }
+        return (header, city.isEmpty ? nil : city, world) }
     public func rename(_ w: KeptWorld, _ name: String) throws { let (city, world) = try open(w); var w = w; w.name = name; try save(w, city: city, world: world) }
     public func delete(_ w: KeptWorld) throws { try FileManager.default.removeItem(at: file(w.id)) }
     private static func bytes(_ n: Int) -> Data { withUnsafeBytes(of: UInt32(n).littleEndian) { Data($0) } }

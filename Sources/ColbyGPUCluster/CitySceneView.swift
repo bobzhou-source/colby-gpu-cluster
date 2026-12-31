@@ -316,7 +316,7 @@ enum CitySceneChoice: String, CaseIterable {
     func prepareCapture(on paths: CitySceneStaticPaths, clock: @escaping @Sendable () -> Double,
                         events: @escaping @Sendable ([SimEvent]) -> Void) {
         feeder = EngineFeeder(clock: clock, figures: true, capture: events)
-        settle(on: groundwork(paths))
+        settle(on: groundwork(paths), shelf: Shelf(folder: URL.temporaryDirectory.appending(path: UUID().uuidString)), store: nil)
     }
     @ObservationIgnored fileprivate var layout: RetainedCity?
     /// Where the camera was when it was last on screen.
@@ -338,10 +338,10 @@ enum CitySceneChoice: String, CaseIterable {
             let g = GodGround(around: paths)
             // A later version of the app may lay the same city out differently. Then its land stands alone.
             if let land, !g.fits(land) { return GodGround(under: land) }; return g } }
-    fileprivate func settle(on g: GodGround) { guard session == nil else { return }
+    fileprivate func settle(on g: GodGround, shelf: Shelf = .usual, store: UserDefaults? = .standard) { guard session == nil else { return }
         lendFigures(CityWardrobe.shared.models, CityWardrobe.shared.costumes)
         var host = GodHost(); if !g.isWild { host.cityPowers = CityPower.kind.map { $0.power("Kindness to the city") } + CityPower.cruel.map { $0.power("Trouble for the city") } }
-        let s = GodSession(desk: opened ?? Desk(map: g.land, plan: plan), host: host, kept: kept)
+        let s = GodSession(desk: opened ?? Desk(map: g.land, plan: plan), host: host, shelf: shelf, store: store, kept: kept)
         if opened != nil, !isWild, g.isWild { s.say("This version of the app lays your city out differently, so the land stands without it.") }
         (ground, session) = (g, s); feeder.join(s.desk); feeder.life.join(s.usher); if greets { s.visit(.start) } else if opened == nil, isMade { s.createdWorld() } }
     /// The city's own time. It stops with the world and never runs faster than the clock on the wall.
