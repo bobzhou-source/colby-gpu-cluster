@@ -36,7 +36,7 @@ enum EffectPipes {
         e.setVertexBytes(&air, length: MemoryLayout<EffectAir>.stride, index: 5); e.setFragmentBytes(&air, length: MemoryLayout<EffectAir>.stride, index: 5) }
 }
 
-/// One round puff of a plume. Mirrors FxPuff in Volumes.metal.
+/// One round puff, or the two ends of a flowing plume. Mirrors FxPuff in Volumes.metal.
 struct Puff { var at, heat: SIMD4<Float> }
 
 /// Steam, smoke, fire, spray, dust and magic, one quad each, from the list the app sends. Puffs are a function of the clock, so nothing is stored between frames.
@@ -46,6 +46,10 @@ struct Puff { var at, heat: SIMD4<Float> }
 /// Glow with `radius.y` = 0 is loose motes of size `radius.x` spread over `reach`; otherwise it is a jet of energy along `reach`.
 /// Light is no puffs at all: its one entry holds the cone itself.
 final class VolumesPass: EnginePass {
+    /// For comparing renders of the same city without changing any of its emitters.
+    private static let preview = ProcessInfo.processInfo.environment["CGC_FLOWING_PLUMES"] == "1"
+    static func flowing(_ p: Plume) -> Bool { p.style != .classic || preview }
+    static func seed(_ p: Plume) -> UInt32 { UInt32(truncatingIfNeeded: p.id ^ (p.id >> 32)) }
     var plumes: [Plume] = []
     var hasClouds = false
     var isMoving: Bool { !plumes.isEmpty }
@@ -64,8 +68,7 @@ final class VolumesPass: EnginePass {
         guard !plumes.isEmpty else { return }
         let pixel = c.frame.cam.z * Float(max(1, c.frame.origin.z)), low = SIMD2(c.frame.cam.x, c.frame.cam.y) + SIMD2(Float(c.frame.origin.x), Float(c.frame.origin.y)) * c.frame.cam.z, high = low + SIMD2(Float(c.viewport.x), Float(c.viewport.y)) * pixel
         // Up close a cloud must not hide what lies under it.
-        let visible = hasClouds && pixel < 0.3 ? plumes.map { p in guard p.kind == .cloud else { return p }; var q = p; q.strength *= max(0.35, pixel / 0.3); return q } : plumes
-        let (quads, puffs) = Self.build(visible, time: c.time, wind: c.sky.wind, low: low, high: high)
+        let (quads, puffs) = Self.build(plumes, time: c.time, wind: c.sky.wind, low: low, high: high, pixel: hasClouds ? pixel : 1)
         guard !quads.isEmpty else { return }
         turn = (turn + 1) % 3; let q = quads.count * MemoryLayout<Quad>.stride, p = puffs.count * MemoryLayout<Puff>.stride
         if rings[turn].plumes.length < q { guard let b = try? EffectPipes.buffer(device, q * 2) else { return }; rings[turn].plumes = b }
@@ -76,17 +79,35 @@ final class VolumesPass: EnginePass {
         encoder.drawPrimitives(type: .triangleStrip, vertexStart: 0, vertexCount: 4, instanceCount: quads.count) }
 
     /// Plumes inside the projected window, farthest first, with their puffs.
-    static func build(_ plumes: [Plume], time: Double, wind: SIMD2<Float>, low: SIMD2<Float>, high: SIMD2<Float>) -> ([Quad], [Puff]) {
+    static func build(_ plumes: [Plume], time: Double, wind: SIMD2<Float>, low: SIMD2<Float>, high: SIMD2<Float>, pixel: Float = 1) -> ([Quad], [Puff]) {
         var quads: [Quad] = [], puffs: [Puff] = []; puffs.reserveCapacity(plumes.count * 24)
         let shown = plumes.filter { p in guard p.strength > 0.015 else { return false }
-            // A generous sphere around everything the plume can reach, so off-screen ones cost nothing.
             let far = simd_length(p.reach) + 3 * max(p.radius.x, p.radius.y) + simd_length(wind) * 2 + 1, at = project(p.base), r = far * 8
             return at.x + r > low.x && at.x - r < high.x && at.y + r > low.y && at.y - r < high.y }
         for p in shown.sorted(by: { ($0.base.x + $0.base.y + $0.base.z, $0.id) < ($1.base.x + $1.base.y + $1.base.z, $1.id) }) {
             var quad = Quad(ramp: ramp(p)); quad.run = SIMD4(UInt32(puffs.count), 0, 0, 0); quad.body = SIMD4(min(1, p.strength), 1, 0.25, 0)
+            if p.kind == .cloud && pixel < 0.3 { quad.body.x = min(1, p.strength * max(0.35, pixel / 0.3)) }
             if p.kind == .light { let a = project(p.base), b = project(p.base + p.reach), wide = SIMD2<Float>(repeating: max(p.radius.x, p.radius.y) * 7.8), low = simd_min(a, b) - wide, high = simd_max(a, b) + wide
                 quad.box = SIMD4(low.x, low.y, high.x, high.y); quad.run.y = 1; quad.run.z = 2; quad.body.w = p.stop; quads.append(quad)
                 puffs.append(Puff(at: SIMD4(p.base, p.radius.x) * 36, heat: SIMD4(p.reach, p.radius.y) * 36)); continue }
+            if flowing(p) {
+                guard p.age < 1 else { continue }
+                let a = project(p.base), b = project(p.base + p.reach)
+                // A whole field occupies one puff slot. Its axis is projected once, including the depth at both ends.
+                let r = max(0.1, p.radius.x, p.radius.y) * 7.5, depth = Float(36 / (2 * 3.4 / 5.5))
+                var margin = SIMD2<Float>(repeating: r * 1.65 + 1)
+                if p.kind == .cloud { margin = SIMD2(r * 1.4, r * 1.55) }
+                else if p.kind == .fire { margin.y += abs(b.y - a.y) * 0.42 }
+                else if p.kind == .glow && p.age >= 0 { margin += SIMD2<Float>(repeating: simd_length(p.reach) * 7.5) }
+                else if p.kind == .spray || p.kind == .dust { margin.x += 7.5 * max(abs(p.reach.x), abs(p.reach.y)) }
+                let lo = simd_min(a, b) - margin, hi = simd_max(a, b) + margin
+                guard hi.x > low.x, hi.y > low.y, lo.x < high.x, lo.y < high.y else { continue }
+                quad.box = SIMD4(lo.x, lo.y, hi.x, hi.y)
+                quad.run = SIMD4(quad.run.x, 1, 3 + UInt32(p.kind.rawValue), seed(p))
+                quad.body = SIMD4(quad.body.x, p.rate, p.age, Float(p.style.rawValue))
+                puffs.append(Puff(at: SIMD4(a.x, a.y, p.base.z * depth, max(0.01, p.radius.x) * 7.5),
+                                  heat: SIMD4(b.x, b.y, (p.base.z + p.reach.z) * depth, p.radius.y * 7.5)))
+                quads.append(quad); continue }
             emit(p, time, wind, &quad, &puffs); quad.run.y = UInt32(puffs.count) - quad.run.x
             guard quad.run.y > 0 else { continue }
             for f in puffs[Int(quad.run.x)...] { quad.box = SIMD4(min(quad.box.x, f.at.x - f.at.w), min(quad.box.y, f.at.y - f.at.w), max(quad.box.z == .infinity ? -.infinity : quad.box.z, f.at.x + f.at.w), max(quad.box.w == .infinity ? -.infinity : quad.box.w, f.at.y + f.at.w)) }
@@ -101,15 +122,15 @@ final class VolumesPass: EnginePass {
         func ease(_ u: Float) -> Float { u * u * (3 - 2 * u) }
         func add(_ q: SIMD3<Float>, _ r: Float, _ density: Float, _ tone: Float) { guard r > 0.01, density > 0.02 else { return }
             let s = project(q); out.append(Puff(at: SIMD4(s.x, s.y, q.z * 36 / (2 * 3.4 / 5.5), r * 7.5), heat: SIMD4(density, tone, 0, 0))) }
-        func gust(_ u: Float) -> SIMD3<Float> { SIMD3(wind.x, wind.y, 0) * (u * u) } // heavier the higher it gets
+        func gust(_ u: Float) -> SIMD3<Float> { SIMD3(wind.x, wind.y, 0) * (u * u) }
         switch p.kind {
-        case .light: break // drawn as one cone, see build
+        case .light: break
         case .cloud: quad.run.z = 1; quad.body.y = 5; quad.body.z = 0.1
             for l in GroundPass.lumps(p.id) { let sway = 0.03 * sin(clock * 0.4 + l.x * 9 + seed); add(p.base + SIMD3(l.x + sway, l.y, l.z) * p.radius.x, l.w * p.radius.x * 0.72, 1.7, 0.2 + l.z * 1.3) }
         case .steam, .smoke:
             let smoke = p.kind == .smoke, count = smoke ? 24 : 12, rise = max(0.5, abs(p.reach.z))
             quad.run.z = 1; quad.body.y = smoke ? 5 : 4; quad.body.z = 0.22
-            for i in 0..<count { let u = age(i), phi = Float(i) * 2.39996 + seed, swirl = 8 * u + phi, r = (p.radius.x + (p.radius.y - p.radius.x) * ease(u)) * (smoke ? 0.68 + 0.42 * abs(sin(phi * 3.1)) : 0.85 + 0.25 * abs(sin(phi * 3.1))) // uneven puffs keep a column from turning into a pillar
+            for i in 0..<count { let u = age(i), phi = Float(i) * 2.39996 + seed, swirl = 8 * u + phi, r = (p.radius.x + (p.radius.y - p.radius.x) * ease(u)) * (smoke ? 0.68 + 0.42 * abs(sin(phi * 3.1)) : 0.85 + 0.25 * abs(sin(phi * 3.1)))
                 let c = p.base + p.reach * u + SIMD3(sin(swirl), -cos(swirl * 1.37), 0) * (rise * 0.06 * u + p.radius.x * 0.35) + gust(u) * (smoke ? 2.2 : 1.6), full = min(1, u * 9) * min(1, (1 - u) * 3)
                 add(c, r * (0.55 + 0.45 * full), (smoke ? 1.5 - 0.9 * u : 1.05 - 0.6 * u) * full, smoke ? -0.9 + 0.6 * u : 0)
                 if smoke { add(c + SIMD3(cos(phi), sin(phi * 1.4), 0.5) * (r * 0.7), r * 0.62 * full, (1.1 - 0.7 * u) * full, -0.5 + 0.6 * u) } }
@@ -121,14 +142,13 @@ final class VolumesPass: EnginePass {
                     add(p.base + SIMD3(v.x * size + sway, v.y * size - sway * 0.63, tall * u + size * 0.3) + gust(u) * 0.6, size * v.z * (1 + 0.18 * curl) * (1 - u) + 0.03 * size, 1, 5.4 - 4.9 * u + 0.35 * sin(phase - 12 * u)) } }
             for i in 0..<9 { let a = t * 1.3 + Float(i) * 0.61803399, u = a - a.rounded(.down), phi = Float(i) * 2.4 + seed; add(p.base + SIMD3(cos(phi), sin(phi), 0) * size * (0.4 + 0.9 * u) + SIMD3(0, 0, high * (0.4 + 1.5 * u)) + gust(u) * 1.4, 0.07 * (1 - u) + 0.05, 1, 4 - 3 * u) }
         case .spray where p.reach.z < 0:
-            // Strands of water sliding down one curved sheet; pale knots travel with it, so it reads as falling, not as a wall.
             let out2 = SIMD2(p.reach.x, p.reach.y), side = simd_length(out2) > 0.01 ? SIMD3(-out2.y, out2.x, 0) / simd_length(out2) : SIMD3(1, 0, 0), strands = 5, steps = max(8, min(22, Int(-p.reach.z / max(0.2, p.radius.x) * 1.6)))
             quad.body.y = 4; quad.body.z = 0.12
             for k in 0..<strands { let across = (Float(k) / Float(strands - 1) * 2 - 1) * p.radius.x * 0.8, lag = Float(k * k % 5) * 0.37 + seed
                 for j in 0...steps { let u = Float(j) / Float(steps), fall = u * u * 0.45 + u * 0.55, knot = 2.4 * u.squareRoot() - t * 1.7 + lag, wave = knot - knot.rounded(.down)
                     add(p.base + SIMD3(p.reach.x * u.squareRoot(), p.reach.y * u.squareRoot(), p.reach.z * fall) + side * across * (1 + 0.25 * u), p.radius.x * (0.34 + 0.16 * u), 0.8, 0.9 + 2.4 * max(0, 1 - 2.5 * wave) + 0.8 * u) } }
             let foot = p.base + p.reach
-            for i in 0..<14 { let a = t * 0.5 + Float(i) * 0.61803399, u = a - a.rounded(.down), phi = Float(i) * 2.39996, d = p.radius.y * (0.5 + 1.5 * u); add(foot + SIMD3(cos(phi) * d, sin(phi) * d, 0), p.radius.y * 0.2, 0.55 * (1 - u) * min(1, u * 6), 3) } // foam spreading over the pool
+            for i in 0..<14 { let a = t * 0.5 + Float(i) * 0.61803399, u = a - a.rounded(.down), phi = Float(i) * 2.39996, d = p.radius.y * (0.5 + 1.5 * u); add(foot + SIMD3(cos(phi) * d, sin(phi) * d, 0), p.radius.y * 0.2, 0.55 * (1 - u) * min(1, u * 6), 3) }
             for i in 0..<16 { let a = t * 1.1 + Float(i) * 0.61803399, u = a - a.rounded(.down), phi = Float(i) * 2.39996, d = p.radius.y * (0.2 + 1.3 * u) * (0.6 + 0.13 * Float(i % 4))
                 add(foot + SIMD3(cos(phi) * d, sin(phi) * d, p.radius.y * 2.6 * u * (1 - u)), p.radius.y * (0.16 + 0.26 * u), 1.0 * (1 - u), 4.2 - 2 * u) }
         case .spray:
@@ -146,7 +166,6 @@ final class VolumesPass: EnginePass {
             let u = p.age; quad.body.y = 4
             for i in 0..<22 { let phi = Float(i) * 2.39996 + seed, d = (0.2 + 0.8 * u.squareRoot()) * max(0.3, simd_length(p.reach)); add(p.base + SIMD3(cos(phi) * d, sin(phi) * d, 0.6 * d * (1 - u) * Float(i % 3)), p.radius.x + (p.radius.y - p.radius.x) * u, 1.3 * (1 - u), 5 - 3.5 * u) }
         case .glow:
-            // One steady jet: a swelling body with a bright core and beads winding round it.
             let long = max(0.01, simd_length(p.reach)), way = p.reach / long, side = simd_length(SIMD2(way.x, way.y)) > 0.01 ? simd_normalize(SIMD3(-way.y, way.x, 0)) : SIMD3(1, 0, 0), up = simd_cross(way, side), steps = min(48, max(6, Int(long / max(0.12, (p.radius.x + p.radius.y) * 0.3))))
             quad.body.z = 0.2; let beat = t * 6
             for i in 0...steps { let u = Float(i) / Float(steps), swell = 0.96 + 0.16 * sin(19 * u - beat * 2) + 0.1 * sin(37 * u - beat * 3), r = (p.radius.x + (p.radius.y - p.radius.x) * u) * swell, q = p.base + p.reach * u + side * (u * (1 - u) * p.radius.y * 0.7 * sin(10 * u - beat))
@@ -157,6 +176,21 @@ final class VolumesPass: EnginePass {
     static func ramp(_ p: Plume) -> Ramp {
         func rgb(_ c: UInt32) -> SIMD4<Float> { SIMD4(Float(c >> 16 & 255), Float(c >> 8 & 255), Float(c & 255), 255) / 255 }
         func six(_ a: UInt32, _ b: UInt32, _ c: UInt32, _ d: UInt32, _ e: UInt32, _ f: UInt32) -> Ramp { (rgb(a), rgb(b), rgb(c), rgb(d), rgb(e), rgb(f)) }
+        switch p.style {
+        case .whirlwind: return six(0x382F40, 0x594955, 0x88716A, 0xB09378, 0xD6B996, 0xFFE1AD)
+        case .waterspout: return six(0x103851, 0x206680, 0x4293A3, 0x6DC7CE, 0xB3E7E7, 0xF3FFFF)
+        case .molten: return six(0x4A2331, 0x813131, 0xBB4529, 0xF77420, 0xFFC345, 0xFFF7B3)
+        case .rain: return six(0x414964, 0x576683, 0x748BAA, 0x96AFC6, 0xBFD1DD, 0xE2EAED)
+        case .thunder: return six(0x221D39, 0x393452, 0x504F74, 0x6A6F92, 0x969FB9, 0xD5DEEC)
+        case .snow: return six(0x869BC6, 0xABC1DE, 0xC6DCEC, 0xDBEDF5, 0xF4FAFF, 0xFFFFFF)
+        case .soot: return six(0x201E2B, 0x302F3F, 0x484755, 0x66636C, 0x827E81, 0xA69E99)
+        case .seed: return six(0x325957, 0x497A64, 0x78A970, 0xA2CF7E, 0xCAE893, 0xF9F9C5)
+        case .stray: return six(0x543979, 0x7A51A5, 0xAC79C8, 0xDDA3F0, 0xFAC8F4, 0xFFF2E2)
+        case .temper: return six(0x5F273F, 0x90354A, 0xBD4451, 0xE65B4B, 0xFC8769, 0xFFC395)
+        case .ember: return six(0x642B3B, 0x9E3931, 0xD35427, 0xF78934, 0xFFCA56, 0xFFEF9A)
+        case .etch: return six(0x354028, 0x5A732F, 0x849D28, 0xBBD32B, 0xE4F148, 0xFBFFA8)
+        case .solder: return six(0x503948, 0x73515B, 0xA77859, 0xD99855, 0xFFD575, 0xFFF6BF)
+        default: break }
         if p.color != 0 { let c = rgb(p.color), white = SIMD4<Float>(repeating: 1); func dim(_ k: Float) -> SIMD4<Float> { SIMD4(c.x * k, c.y * k, c.z * k, 1) }; func pale(_ k: Float) -> SIMD4<Float> { c + (white - c) * k }; return (dim(0.45), dim(0.72), c, pale(0.35), pale(0.7), pale(0.95)) }
         switch p.kind {
         case .steam: return six(0xA5B7BB, 0xB9C8CC, 0xCDD7DA, 0xDDE9EC, 0xEEF8FD, 0xFFFFFF)
