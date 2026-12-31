@@ -26,14 +26,18 @@ extension HandDomain {
     /// The window before the first stroke. `now`: what was entered so far.
     public static func setUp(_ power: String, _ now: Value?) -> Page? {
         func text(_ k: String, _ label: String, _ was: String = "") -> Page.Line { .init(label, power: k, control: .text(now?[k]?.text ?? was)) }
-        func number(_ k: String, _ label: String, _ was: Double, _ range: ClosedRange<Double>) -> Page.Line { .init(label, power: k, control: .number(now?[k]?.number ?? was, range)) }
+        func number(_ k: String, _ label: String, _ was: Double, _ range: ClosedRange<Double>) -> Page.Line {
+            var value = now?[k]?.number ?? was
+            if k == "look", value > 255 { value = value.truncatingRemainder(dividingBy: 256) }
+            return .init(label, power: k, control: .number(value, min(range.lowerBound, value)...max(range.upperBound, value)))
+        }
         func one(_ k: String, _ label: String, _ all: [(id: String, name: String)], _ was: String) -> Page.Line { .init(label, power: k, control: .choice(all, now: [now?[k]?.pick ?? was], many: false)) }
         func many(_ k: String, _ label: String, _ all: [(id: String, name: String)]) -> Page.Line { .init(label, power: k, control: .choice(all, now: now?[k]?.picks ?? [], many: true)) }
         func kinds(_ a: [Species]) -> [(id: String, name: String)] { a.map { ($0.id, name($0)) }.sorted { $0.1 < $1.1 } }
         let gear = choices(.item), stuff = [("", "Usual")] + choices(.material)
         switch power {
         case "hand.made": return Page(nil, "Made to measure", "Everything left alone comes as it usually does.", [
-            Page.Section("Who", [one("species", "Kind", kinds(everybody), "human"), text("name", "Name"), one("sex", "Sex", [("", "Either"), ("female", "Female"), ("male", "Male")], ""), number("age", "Age in years", -1, -1...1000), number("look", "Looks", -1, -1...65535), number("level", "Level", 1, 1...50), number("money", "Money", 0, 0...10000), number("mood", "Mood", 0, -1...1), .init("Favourite", power: "favourite", control: .toggle(now?["favourite"]?.isOn ?? false)), .init("An egg", power: "egg", control: .toggle(now?["egg"]?.isOn ?? false))]),
+            Page.Section("Who", [one("species", "Kind", kinds(everybody), "human"), text("name", "Name"), one("sex", "Sex", [("", "Either"), ("female", "Female"), ("male", "Male")], ""), number("age", "Age in years", -1, -1...1000), number("look", "Looks", -1, -1...255), number("level", "Level", 1, 1...200), number("money", "Money", 0, 0...1_000_000), number("mood", "Mood", 0, -1...1), .init("Favourite", power: "favourite", control: .toggle(now?["favourite"]?.isOn ?? false)), .init("An egg", power: "egg", control: .toggle(now?["egg"]?.isOn ?? false))]),
             Page.Section("Traits", [many("traits", "Traits", choices(.trait))]), Page.Section("Statuses", [many("statuses", "Under", choices(.status))]), Page.Section("Gear", [many("items", "Wears", gear), one("material", "Made of", stuff, "")]), Page.Section("Magic", [many("spells", "Knows", choices(.spell))]), Page.Section("Belongs", [text("village", "Village, by name"), many("offices", "Is", [("king", "King"), ("leader", "Village leader")])])])
         case "hand.family": return Page(nil, "Family", "", [Page.Section("Who", [one("species", "Kind", kinds(everybody.filter { $0.birth == .live || $0.birth == .eggs }), "human"), text("name", "Family name"), number("count", "Children", 3, 0...20)])])
         case "hand.army": return Page(nil, "Army", "", [Page.Section("Who", [one("species", "Kind", kinds(peoples), "human"), text("name", "Name"), number("count", "Soldiers", 12, 1...200), many("items", "Each carries", gear), one("material", "Made of", stuff, "")])])
@@ -46,7 +50,7 @@ extension HandDomain {
         default: return nil } }
     /// What a being would be entered as: to keep somebody as a set-up.
     func mould(of id: BodyID, _ r: Realm) -> Value? { guard let x = r.souls[id] else { return nil }; let kinds = x.items.sorted { $0.key.rawValue < $1.key.rawValue }.compactMap { r.items[$0.value] }
-        var f: [String: Value] = ["species": .text(x.species), "name": .text(x.name), "sex": .text(x.sex == .none ? "" : "\(x.sex)"), "age": .number((r.years - x.born).rounded()), "look": .number(Double(r.people.being(id)?.look ?? 0)), "level": .number(Double(x.level)), "money": .number(Double(x.money)), "mood": .number(Double(x.mood)), "traits": .list(x.traits.sorted()), "statuses": .list(x.statuses.filter { $0.value > 1e9 }.keys.sorted()), "items": .list(kinds.map(\.kind)), "material": .text(kinds.first?.material ?? ""), "spells": .list(x.spells.sorted()), "favourite": .switched(x.isFavourite)]
+        var f: [String: Value] = ["species": .text(x.species), "name": .text(x.name), "sex": .text(x.sex == .none ? "" : "\(x.sex)"), "age": .number((r.years - x.born).rounded()), "look": .number(Double((r.people.being(id)?.look ?? 0) & 0xff)), "level": .number(Double(x.level)), "money": .number(Double(x.money)), "mood": .number(Double(x.mood)), "traits": .list(x.traits.sorted()), "statuses": .list(x.statuses.filter { $0.value > 1e9 }.keys.sorted()), "items": .list(kinds.map(\.kind)), "material": .text(kinds.first?.material ?? ""), "spells": .list(x.spells.sorted()), "favourite": .switched(x.isFavourite)]
         if let v = r.groups[x[.village]] { f["village"] = .text(v.name) }; if x.office == "king" || x.office == "leader" { f["offices"] = .list([x.office]) }; return .fields(f) }
 
     // MARK: Putting down
@@ -59,7 +63,7 @@ extension HandDomain {
             if let (a, b) = parents { (s.mother, s.father) = (a, b); s.generation = (r.souls[a]?.generation ?? 0) + 1 } }) else { return nil }
         // A set of traits may hold two that exclude each other: the later one wins, as on a page.
         if let t = v?["traits"]?.picks { for x in t { r.lose(id, x); r.gain(id, x) } }
-        if let x = v?["look"]?.number, x >= 0 { r.people.turn(id, into: k.kind, look: UInt16(min(65535, x))) }
+        if let x = v?["look"]?.number, x >= 0, let b = r.people.being(id) { r.people.turn(id, into: k.kind, look: (b.look & 0xff00) | UInt16(x.rounded().truncatingRemainder(dividingBy: 256))) }
         if r.souls[id]![.make] == 0, k.birth != .none { let m = kin ?? r.found(.make, "\(Words.species(species)) of \(r.christen(.make, by: id))", by: nil) { $0.make = Make(species: species, diet: k.diet); $0.middle = p }; r.join(id, .make, m) }
         if r.souls[id]!.name.isEmpty { r.souls[id]!.name = k.isSapient ? r.christen(.family, by: id) : "" }
         for x in v?["statuses"]?.picks ?? [] { r.afflict(id, x, for: 0) }; let stuff = v?["material"]?.pick ?? ""; for x in v?["items"]?.picks ?? [] { equip(id, x, stuff, r) }
