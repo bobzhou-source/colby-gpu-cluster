@@ -14,8 +14,11 @@ final class TalesTests: XCTestCase {
         for g in [GroupKind.clan, .culture, .religion, .language, .family] { for f in [0, 12] { if r.souls[folk[f]]![g] == 0 { _ = st.found(g, by: folk[f], r) } } }
         for id in folk.prefix(12) { for g in [GroupKind.clan, .culture, .religion, .language] { r.join(id, g, r.souls[folk[0]]![g]) } }
         _ = hand.establish(.army, Array(folk[2..<5]), r); XCTAssertNil(st.declare(k, on: l, r)); let book = r.found(.book, "On Ladders", by: folk[1]) { $0.text = Lore.all(.book).first?.id ?? "" }, plot = r.found(.plot, "A plan", by: folk[3]) { $0.text = Schemes.plans[0].id }; r.join(folk[3], .plot, plot)
-        let house = r.ref(); r.structures[house] = Structure(id: house, kind: Lore.all(.building).first!.id, low: [18, 24], high: [20, 26]); r.structures[house]!.group = towns[0]; r.structures[house]!.residents = [folk[1]]; r.souls[folk[1]]!.home = house; r.structures[house]!.done = 1
+        let house = r.ref(); r.structures[house] = Structure(id: house, kind: "house", low: [18, 24], high: [20, 26]); r.structures[house]!.group = towns[0]; r.structures[house]!.residents = [folk[1]]; r.souls[folk[1]]!.home = house; r.structures[house]!.done = 1
         let cloud = r.ref(); r.clouds[cloud] = Cloud(id: cloud, kind: Lore.all(.weather).first!.id, at: [30, 30, 8], drift: [0.1, 0], size: 4, left: 60); r.afflict(folk[1], Lore.all(.status).first!.id, for: 60); r.souls[folk[1]]!.lover = nil
+        r.land.edit(20 * 96 + 21) { $0.biome = .meadow }
+        let lineage = r.part(BodyDomain.self).newMake("human", by: folk[0], at: [20, 20], r)
+        for id in folk.prefix(12) { r.join(id, .make, lineage) }
         hand.keep(try XCTUnwrap(hand.mould(of: folk[1], r)), r); t.run(0.1)
         var out: [(String, Subject)] = [("being", .being(folk[1])), ("king", .being(folk[0])), ("structure", .structure(house)), ("cloud", .cloud(cloud)), ("tile", .tile(20 * 96 + 21)), ("world", .world), ("village", .group(towns[0])), ("kingdom", .group(k)), ("war", .group(try XCTUnwrap(st.wars(of: k, r).first))), ("book", .group(book)), ("plot", .group(plot))]
         for g in [GroupKind.clan, .culture, .religion, .language, .family, .army, .make] { let x = r.souls[g == .army ? folk[2] : folk[0]]![g]; XCTAssertNotEqual(x, 0, "\(g)"); if x != 0 { out.append(("\(g)", .group(x))) } }
@@ -33,10 +36,17 @@ final class TalesTests: XCTestCase {
     func testEveryControlOnEveryPageChangesWhatItSaysAndCanBeTakenBack() throws { let w = try rich(), r = w.t.r; var tried = 0
         // Said aloud, or shown in the world and not in the window.
         let silent: Set<String> = ["hand.be.poke", "hand.be.heal", "hand.be.goHome", "hand.be.cleanse", "hand.thing.awake"]
-        for (name, s) in w.subjects { let list = uses(r.page(s)); XCTAssertGreaterThan(list.count, 1, name); let at: SIMD2<Float> = if case let .being(id) = s { r.place(id)! } else { [20, 20] }
-            for u in list where u.power.hasPrefix("hand.") { let before = text(r.page(s)); let said = r.wield(Stroke(u.power, at: at, hit: s, value: u.value)), after = text(r.page(s)); tried += 1
-                if after == before, !silent.contains(u.power) { XCTFail("\(name): \(u.power) \(u.value.map { "\($0)" } ?? "") changed nothing: \(said ?? "-")") }
-                _ = r.undo(); let back = text(r.page(s)); if back != before { let a = before.split(separator: "\n"), b = back.split(separator: "\n"); let d = zip(a, b).first { $0 != $1 }; XCTFail("\(name): \(u.power) not taken back: \(d.map { "\($0.0.prefix(200)) -> \($0.1.prefix(200))" } ?? "\(a.count) lines, now \(b.count)")") }
+        for (name, initial) in w.subjects { var s = initial; r.watched = s; let list = uses(r.page(s)); XCTAssertGreaterThan(list.count, 1, name); let at: SIMD2<Float> = if case let .being(id) = s { r.place(id)! } else { [20, 20] }
+            for u in list where u.power.hasPrefix("hand.") { let hand = r.part(HandDomain.self), setups = hand.kept.map(\.value), active = hand.keptIndex, before = text(r.page(s)); let said = r.wield(Stroke(u.power, at: at, hit: s, value: u.value)), after = text(r.page(s)); tried += 1
+                if u.power == "hand.be.keep" {
+                    XCTAssertEqual(hand.kept.count, setups.count + 1)
+                    guard case let .being(id) = s else { return XCTFail("A set-up must come from a being") }
+                    XCTAssertEqual(hand.keptNow?.value, hand.mould(of: id, r))
+                } else if after == before, !silent.contains(u.power) { XCTFail("\(name): \(u.power) \(u.value.map { "\($0)" } ?? "") changed nothing: \(said ?? "-")") }
+                if u.power == "hand.be.erase", case let .being(id) = s { XCTAssertNil(r.souls[id]); XCTAssertNil(r.people.being(id)) }
+                _ = r.undo(); s = try XCTUnwrap(r.watched)
+                XCTAssertEqual(hand.kept.map(\.value), setups); XCTAssertEqual(hand.keptIndex, active)
+                let back = text(r.page(s)); if back != before { let a = before.split(separator: "\n"), b = back.split(separator: "\n"); let d = zip(a, b).first { $0 != $1 }; XCTFail("\(name): \(u.power) not taken back: \(d.map { "\($0.0.prefix(200)) -> \($0.1.prefix(200))" } ?? "\(a.count) lines, now \(b.count)")") }
                 if case let .being(id) = s, r.souls[id] == nil { XCTFail("\(name): \(u.power) lost it"); break } } }; XCTAssertGreaterThan(tried, 300) }
     func testEveryUrgeStatAndTraitHasItsReason() throws { let w = try rich(), r = w.t.r, id = w.folk[1]; let strong = try XCTUnwrap(Lore.all(.trait).first { $0.add[.damage] ?? 0 > 0 }); r.gain(id, strong.id); r.souls[id]!.urge = Lore.urges.first { !$0.ifs.isEmpty }!.id; let t = text(r.page(.being(id))); XCTAssertTrue(t.contains("\(strong.name)")); XCTAssertTrue(t.contains("Because=")) ; XCTAssertTrue(t.contains("to begin with")) }
     func testListsZonesMarksAndGraphsFollowTheWorld() throws { let w = try rich(), r = w.t.r, d = r.part(TalesDomain.self)
@@ -47,5 +57,5 @@ final class TalesTests: XCTestCase {
         w.t.run(61); XCTAssertGreaterThan(d.world["people"]?.count ?? 0, 10); XCTAssertTrue(r.groups.values.contains { !($0.years["people"] ?? []).isEmpty }) }
     func testLookingFillsTheAlbumAndDeedsAreKept() throws { let w = try rich(), r = w.t.r, d = r.part(TalesDomain.self), id = w.folk[4]; let trait = Lore.all(.trait).first!.id; r.gain(id, trait); XCTAssertFalse(d.found.contains("trait.\(trait)")); r.watched = .being(id); w.t.run(0.2); XCTAssertTrue(d.found.contains("trait.\(trait)")); XCTAssertTrue(d.found.contains("species.human"))
         w.t.run(6); XCTAssertNotNil(d.earned["village"]); XCTAssertNotNil(d.earned["kingdom"]); let other = TalesDomain(); try other.load(d.save(r), r); XCTAssertEqual(other.found, d.found); XCTAssertEqual(other.earned, d.earned); XCTAssertEqual(Set(TalesDomain.deeds.map(\.id)).count, TalesDomain.deeds.count) }
-    func testAnEmptyHandTellsWhoIsThere() throws { let w = try rich(), r = w.t.r; func look(_ s: Subject?, _ on: Bool) -> String? { r.parts.lazy.compactMap { $0.foretell(Stroke("look", at: [20, 20], hit: s, value: .switched(on)), r) }.first }; XCTAssertTrue(look(.being(w.folk[2]), false)?.contains("Person 2, human") ?? false); XCTAssertTrue(look(.being(w.folk[2]), true)?.contains("Town 0") ?? false); XCTAssertNotNil(look(nil, false)) }
+    func testAnEmptyHandTellsWhoIsThere() throws { let w = try rich(), r = w.t.r; func look(_ s: Subject?, _ on: Bool) -> String? { r.parts.lazy.compactMap { $0.foretell(Stroke("look", at: [20, 20], hit: s, value: .switched(on)), r) }.first }; XCTAssertTrue(look(.being(w.folk[2]), false)?.contains("Person 2, townsfolk") ?? false); XCTAssertTrue(look(.being(w.folk[2]), true)?.contains("Town 0") ?? false); XCTAssertNotNil(look(nil, false)) }
 }

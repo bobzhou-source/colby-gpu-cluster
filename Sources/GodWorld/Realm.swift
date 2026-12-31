@@ -22,13 +22,23 @@ public final class Realm {
     public var souls: [BodyID: Soul] = [:], groups: [Ref: Group] = [:], items: [Ref: Item] = [:], structures: [Ref: Structure] = [:], clouds: [Ref: Cloud] = [:]
     /// Who belongs to a group, in the order they came. Changed by `join` and by death.
     public internal(set) var members: [Ref: [BodyID]] = [:]
-    public internal(set) var laws: [String: Bool]
+    public internal(set) var laws: [String: Bool] { didSet { refreshUrges() } }
+    var eligible: [Wish] = []
+    var pursuing: [UrgeID: any Domain] = [:], allRunning = true
+    private func refreshUrges() {
+        pursuing.removeAll(keepingCapacity: true); allRunning = true
+        for p in parts { let kind = type(of: p)
+            if laws["hand.run." + kind.name] == false { allRunning = false; continue }
+            for u in kind.urges { pursuing[u.id] = p }
+        }
+    }
     /// Only valid during `begin`, `step`, `wield` and `describe`.
     public internal(set) unowned var people: any Populace
     public internal(set) var truth = Truth(), events: [SimEvent] = []
     /// What was told in the step before, and what is told now.
     public internal(set) var tidings: [Tiding] = []; var told: [Tiding] = []
     public internal(set) var history: [Happening] = []
+    private var historyBase = 0
     /// Whom the god steers, and how, see `Desk.drive`.
     public var driven: [BodyID] = []; public internal(set) var drive = Drive()
     /// Those who hang from the god's hand or sit in his basket: they neither think nor hunger. And what his window shows, and his loop.
@@ -61,7 +71,7 @@ public final class Realm {
 
     public init(land: Land, people: any Populace, plan: WorldPlan) {
         (self.land, self.people, self.plan) = (land, people, plan); dice = Dice(seed: plan.seed); laws = Dictionary(uniqueKeysWithValues: Self.lawBook.map { ($0.id, $0.isOnAtFirst) })
-        parts = Self.kinds.map { $0.init() }; byName = Dictionary(uniqueKeysWithValues: parts.map { (type(of: $0).name, $0) }) }
+        parts = Self.kinds.map { $0.init() }; byName = Dictionary(uniqueKeysWithValues: parts.map { (type(of: $0).name, $0) }); refreshUrges() }
     /// Another part, when an event will not do: `r.part(LandDomain.self)`.
     public func part<D: Domain>(_ d: D.Type) -> D { byName[d.name] as! D }
 
@@ -70,8 +80,13 @@ public final class Realm {
     public func setLaw(_ id: String, _ on: Bool) { guard laws[id] != nil, laws[id] != on else { return }; heed(.world); laws[id] = on; tell(Tiding(.ruled, word: id)) }
     public func setAge(_ a: Age) { guard a != age else { return }; heed(.world); age = a; ages.left = part(SkyDomain.self).duration(a); builds.removeAll(keepingCapacity: true); tell(Tiding(.aged, word: a.rawValue)); record("\(a.title) begins.", 0xF3CF55, in: .disasters) }
     public func tell(_ t: Tiding) { told.append(t) }
-    public func record(_ text: String, _ colour: UInt32 = 0xF4F1E6, at p: SIMD2<Float>? = nil, in section: Happening.Section = .places, of subject: Subject? = nil) { let h = Happening(year: years, text: text, colour: colour, place: p, section: section, subject: subject); history.append(h)
-        if case let .group(g)? = subject { groups[g]?.milestones.append(h); if (groups[g]?.milestones.count ?? 0) > 400 { groups[g]?.milestones.removeFirst(100) } }; if history.count > 3000 { history.removeFirst(500) } }
+    public func record(_ text: String, _ colour: UInt32 = 0xF4F1E6, at p: SIMD2<Float>? = nil, in section: Happening.Section = .places, of subject: Subject? = nil) { let h = Happening(year: years, text: text, colour: colour, place: p, section: section, subject: subject); if before != nil {
+            let position = historyBase + history.count
+            onUndo { r in let i = position - r.historyBase; if r.history.indices.contains(i) { r.history.remove(at: i) } }
+            if let subject, case .group = subject { heed(subject) }
+        }
+        history.append(h)
+        if case let .group(g)? = subject { groups[g]?.milestones.append(h); if (groups[g]?.milestones.count ?? 0) > 400 { groups[g]?.milestones.removeFirst(100) } }; if history.count > 3000 { history.removeFirst(500); historyBase += 500 } }
     /// Numbers for new instances, and for new groups, items and everything else a `Ref` names.
     public func instance() -> InstanceID { defer { nextInstance += 1 }; return nextInstance }
     public func ref() -> Ref { defer { nextRef += 1 }; before?.made.append(nextRef); return nextRef }
@@ -142,7 +157,7 @@ public final class Realm {
     public func feel(_ id: BodyID, for other: BodyID, _ change: Float) { guard id != other, souls[id] != nil else { return }; heed(.being(id)); souls[id]!.feelings[other] = max(-1, min(1, (souls[id]!.feelings[other] ?? 0) + change))
         if souls[id]!.feelings.count > 12, let least = souls[id]!.feelings.min(by: { (abs($0.value), $0.key) < (abs($1.value), $1.key) }) { souls[id]!.feelings[least.key] = nil } }
     /// What `a` thinks of `b`, -1...1: what it lived through with it, what it thinks of its like, and what their groups think of each other.
-    public func regard(_ a: BodyID, _ b: BodyID) -> Float { guard let x = souls[a], let y = souls[b], let i = build(a), let j = build(b) else { return 0 }; var n = x.feelings[b] ?? 0; for (t, v) in i.regard where j.tags.contains(t) { n += v }
+    public func regard(_ a: BodyID, _ b: BodyID) -> Float { guard let x = souls[a], let y = souls[b], let i = build(a), let j = build(b) else { return 0 }; if x.friend == b, has(status: "encore", a) { return 1 }; var n = x.feelings[b] ?? 0; for (t, v) in i.regard where j.tags.contains(t) { n += v }
         if x.lover == b || x.friend == b { n += 0.5 }; if x[.family] != 0, x[.family] == y[.family] { n += 0.4 }; if x[.kingdom] != 0, x[.kingdom] == y[.kingdom] { n += 0.2 } else if isAtWar(x[.kingdom], y[.kingdom]) { n -= 0.8 }
         if x[.religion] != 0, x[.religion] == y[.religion] { n += 0.1 }; return max(-1, min(1, n)) }
 
@@ -232,7 +247,7 @@ public final class Realm {
         // A drag is one deed, even if its first touch changed nothing.
         if s.isFirst { isDragged = false }; guard !b.isEmpty else { return }; defer { isDragged = true }
         if !s.isFirst, isDragged, !undone.isEmpty { undone[undone.count - 1].add(b) } else { undone.append(b); if undone.count > 30 { undone.removeFirst() } } }
-    func undo() -> String { guard let b = undone.popLast() else { return "There is nothing to take back." }
+    func undo() -> String { renamed = [:]; guard let b = undone.popLast() else { return "There is nothing to take back." }
         isDragged = false; if b.pendingStep == steps, b.pendingStart < b.pendingEnd, b.pendingEnd <= told.count { told.removeSubrange(b.pendingStart..<b.pendingEnd) }; for f in b.also.reversed() { f(self) }; if b.skipped != 0 { skip(-b.skipped) }
         for (i, t) in b.tiles.sorted(by: { $0.key < $1.key }) { land.edit(i) { $0 = t } }; for (i, o) in b.owners { land.owner[i] = o }
         let new = Set(b.born); for id in b.born { erase(id) }
@@ -249,14 +264,17 @@ public final class Realm {
             if people.being(id)!.kind != x.kind || people.being(id)!.look != x.look { people.turn(id, into: x.kind, look: x.look) }
             for p in Part.allCases { if people.lost(id) & p.mark != 0, s.lost & p.mark == 0 { people.restore(id, p) } else if people.lost(id) & p.mark == 0, s.lost & p.mark != 0 { people.sever(id, p, velocity: .zero) } }
             if !x.fell { if x.after < x.health { people.heal(id, x.health - x.after) } else if x.after > x.health { people.hurt(id, x.after - x.health, push: .zero, cause: .hand); if x.health <= 0 { dead.insert(id) } } }
-            var t = s; (t.urge, t.task) = ("", ""); if !renamed.isEmpty { t = swap(t, renamed) }; souls[id] = t; people.place(id, at: x.place); renew(id) }
+            var t = s; if !renamed.isEmpty { t = swap(t, renamed) }; souls[id] = t; people.place(id, at: x.place); renew(id) }
         // Leaving and joining moved crowns about.
         for (n, g) in b.groups { groups[n] = swap(g, renamed) }; for (n, i) in b.items { items[n] = swap(i, renamed) }
         if let w = b.wars { for x in wars.subtracting(w) { setWar(x.x, x.y, false) }; for x in w.subtracting(wars) { setWar(x.x, x.y, true) } }
         if let w = b.world { (plan, laws, age, ages) = w; builds.removeAll(keepingCapacity: true) }
-        for g in b.groups.keys { for id in members[g] ?? [] { renew(id) } }; if !b.groups.isEmpty || !b.structures.isEmpty || !b.made.isEmpty { part(TownsDomain.self).rezone(self); part(StatesDomain.self).list(self) }; renamed = [:]; return "Taken back." }
+        for g in b.groups.keys { for id in members[g] ?? [] { renew(id) } }; if !b.groups.isEmpty || !b.structures.isEmpty || !b.made.isEmpty { part(TownsDomain.self).rezone(self, restoring: true); part(StatesDomain.self).list(self) }; return "Taken back." }
     /// Somebody who came back has a new number: everything that spoke of the old one speaks of it.
-    private func rename(_ a: BodyID, _ b: BodyID) { renamed[a] = b; part(GoreDomain.self).remap(a, b); for i in history.indices where history[i].subject == .being(a) { history[i].subject = .being(b) }; for id in souls.keys { souls[id] = swap(souls[id]!, [a: b]) }; for g in groups.keys { groups[g] = swap(groups[g]!, [a: b]) }; for i in items.keys { items[i] = swap(items[i]!, [a: b]) }; for s in structures.keys { if let k = structures[s]!.residents.firstIndex(of: a) { structures[s]!.residents[k] = b } }
+    private func rename(_ a: BodyID, _ b: BodyID) { renamed[a] = b
+        if watched == .being(a) { watched = .being(b) }
+        for i in loop.indices where loop[i] == a { loop[i] = b }
+        part(GoreDomain.self).remap(a, b); for i in history.indices where history[i].subject == .being(a) { history[i].subject = .being(b) }; for id in souls.keys { souls[id] = swap(souls[id]!, [a: b]) }; for g in groups.keys { groups[g] = swap(groups[g]!, [a: b]) }; for i in items.keys { items[i] = swap(items[i]!, [a: b]) }; for s in structures.keys { if let k = structures[s]!.residents.firstIndex(of: a) { structures[s]!.residents[k] = b } }
         for n in undone.indices { if let x = undone[n].souls.removeValue(forKey: a) { undone[n].souls[b] = x }; undone[n].born = undone[n].born.map { $0 == a ? b : $0 }; undone[n].souls = undone[n].souls.mapValues { var x = $0; x.soul = swap(x.soul, [a: b]); return x }; undone[n].groups = undone[n].groups.mapValues { swap($0, [a: b]) }; undone[n].structures = undone[n].structures.mapValues { var x = $0; if let i = x.residents.firstIndex(of: a) { x.residents[i] = b }; return x }; undone[n].items = undone[n].items.mapValues { swap($0, [a: b]) } } }
     private func swap(_ s: Soul, _ m: [BodyID: BodyID]) -> Soul { guard !m.isEmpty else { return s }; var s = s; func now(_ x: BodyID?) -> BodyID? { x.map { m[$0] ?? $0 } }; (s.mother, s.father, s.lover, s.friend) = (now(s.mother), now(s.father), now(s.lover), now(s.friend)); for (a, b) in m { if let v = s.feelings.removeValue(forKey: a) { s.feelings[b] = v } }; for i in s.memories.indices { s.memories[i].other = now(s.memories[i].other) }; return s }
     private func swap(_ g: Group, _ m: [BodyID: BodyID]) -> Group { guard !m.isEmpty else { return g }; var g = g; g.leader = g.leader.map { m[$0] ?? $0 }; g.heir = g.heir.map { m[$0] ?? $0 }; if case let .being(x)? = g.target { g.target = .being(m[x] ?? x) }; return g }
@@ -276,12 +294,12 @@ public final class Realm {
         var l = Land(origin: s.origin, width: s.width, depth: s.depth, tiles: tiles); l.owner = [Ref](unsafeUninitializedCapacity: n) { b, c in s.owner.copyBytes(to: UnsafeMutableRawBufferPointer(b)); c = n }; return (s, l) }
     /// Into a realm just made with the same land, see `Desk.open`.
     func open(_ s: Saved, _ l: Land) throws { for row in 0..<people.rows { if let b = people.being(row) { people.remove(b.id) } }; for id in Array(souls.keys) { forget(id) }
-        (plan, time, nights, dice, age, ages, history, nextRef, counts) = (s.plan, s.time, s.nights, s.dice, s.age, s.ages, s.history, s.nextRef, s.counts); laws.merge(s.laws) { $1 }; (members, told, tidings, undone, reborn) = ([:], [], [], [], [:])
+        (plan, time, nights, dice, age, ages, history, nextRef, counts) = (s.plan, s.time, s.nights, s.dice, s.age, s.ages, s.history, s.nextRef, s.counts); historyBase = 0; renamed = [:]; laws.merge(s.laws) { $1 }; (members, told, tidings, undone, reborn) = ([:], [], [], [], [:])
         steps = s.clock?.steps ?? 0; wasNight = s.clock?.night ?? isNight; wasFull = s.clock?.full ?? isFullMoon; isBloodMoon = s.clock?.blood ?? false
         land = l; for i in l.tiles.indices where l[i] != Tile() { land.redraw(i) }
         for b in s.beings { guard reborn[b.id] == nil, let kind = BodyKind(rawValue: b.kind), let id = people.reopen(kind, at: b.at, look: b.look, health: b.health) else { throw CocoaError(.fileReadCorruptFile) }; reborn[b.id] = id }
         func now(_ x: BodyID?) -> BodyID? { x.flatMap { reborn[$0] } }
-        for b in s.beings { guard let id = reborn[b.id] else { continue }; var t = b.soul; (t.mother, t.father, t.lover, t.friend) = (now(t.mother), now(t.father), now(t.lover), now(t.friend)); t.feelings = Dictionary(uniqueKeysWithValues: t.feelings.compactMap { k, v in now(k).map { ($0, v) } }); for i in t.memories.indices { t.memories[i].other = now(t.memories[i].other) }
+        for b in s.beings { guard let id = reborn[b.id] else { continue }; var t = b.soul; if s.structures[t.home] == nil { t.home = 0 }; if s.structures[t.maker] == nil { t.maker = 0 }; (t.mother, t.father, t.lover, t.friend) = (now(t.mother), now(t.father), now(t.lover), now(t.friend)); t.feelings = Dictionary(uniqueKeysWithValues: t.feelings.compactMap { k, v in now(k).map { ($0, v) } }); for i in t.memories.indices { t.memories[i].other = now(t.memories[i].other) }
             enrol(id, t); for p in Part.allCases where t.lost & p.mark != 0 { people.sever(id, p, velocity: .zero) }; if b.health <= 0 { dead.insert(id) } }
         if let saved = s.membership { members = saved.mapValues { $0.compactMap(now) } }
         groups = s.groups.mapValues { var g = $0; (g.leader, g.heir) = (now(g.leader), now(g.heir)); if case let .being(x)? = g.target { g.target = now(x).map { .being($0) } }; return g }

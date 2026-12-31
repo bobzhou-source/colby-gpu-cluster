@@ -21,7 +21,7 @@ public final class Desk: Companion, @unchecked Sendable { // `realm` belongs to 
         public var ground: [UInt32] = []
         public var zones: [UInt32] = [], origin = SIMD2<Float>.zero, width = 0
         public var counts: [String: Int] = [:], statistics: [String: [Int]] = [:], failure: String?; public init() {} }
-    struct Mail { var redraw = false, queuedDeeds: [Drive.Deed] = []; var strokes: [Stroke] = [], laws: [(String, Bool)] = [], age: Age?, ages: AgeClock?, wantsSave = false, saveID: UInt64 = 0, saved: Data?, haste = 1.0, look: Subject?, hover: Stroke?, layer = Layer.none, list: Layer?, chosen: [BodyID] = [], drive: Drive?, undos = 0, view = View() }
+    struct Mail { var restored: [(BodyID, BodyID)] = []; var redraw = false, queuedDeeds: [Drive.Deed] = []; var strokes: [Stroke] = [], laws: [(String, Bool)] = [], age: Age?, ages: AgeClock?, wantsSave = false, saveID: UInt64 = 0, saved: Data?, haste = 1.0, look: Subject?, hover: Stroke?, layer = Layer.none, list: Layer?, chosen: [BodyID] = [], drive: Drive?, undos = 0, view = View() }
     let mail = OSAllocatedUnfairLock(uncheckedState: Mail()); private(set) var realm: Realm?
     private var start: Realm.Saved?, beats = 0; private let map: Land, plan: WorldPlan
     public init(map: Land, plan: WorldPlan) { (self.map, self.plan) = (map, plan) }
@@ -49,6 +49,7 @@ public final class Desk: Companion, @unchecked Sendable { // `realm` belongs to 
     } }
     public func show(_ l: Layer) { mail.withLockUnchecked { $0.layer = l } }
     public func list(_ l: Layer?) { mail.withLockUnchecked { $0.list = l } }
+    public func takeRestorations() -> [(BodyID, BodyID)] { mail.withLockUnchecked { b in defer { b.restored = [] }; return b.restored } }
     public var view: View { mail.withLockUnchecked { $0.view } }
     /// Ask, then poll `takeSaved` until it is there.
     public func requestSave() { mail.withLockUnchecked { $0.saveID &+= 1; $0.saved = nil; $0.wantsSave = true } }
@@ -65,7 +66,16 @@ public final class Desk: Companion, @unchecked Sendable { // `realm` belongs to 
             if let c = m.ages { r.ages = c }; if let a = m.age { r.setAge(a) }
             r.afterwards(edit)
         }
-        for s in m.strokes { said = r.wield(s) ?? said }; for _ in 0..<m.undos { said = r.undo() }
+        for s in m.strokes { said = r.wield(s) ?? said }; for _ in 0..<m.undos {
+            said = r.undo()
+            if !r.renamed.isEmpty { mail.withLockUnchecked { b in
+                for (old, new) in r.renamed {
+                    b.restored.append((old, new))
+                    if b.look == .being(old) { b.look = .being(new) }
+                    for i in b.chosen.indices where b.chosen[i] == old { b.chosen[i] = new }
+                }
+            } }
+        }
         if var d = m.drive { if !m.queuedDeeds.isEmpty { d.deeds = m.queuedDeeds + d.deeds }; r.drive = d }
         if dt > 0 { r.step(dt) }
         else if !r.drive.deeds.isEmpty { r.part(HandDomain.self).steer(r) }
@@ -82,18 +92,18 @@ public final class Desk: Companion, @unchecked Sendable { // `realm` belongs to 
         let edited = !m.strokes.isEmpty || m.undos > 0 || m.drive?.deeds.isEmpty == false || !m.laws.isEmpty || m.ages != nil || m.age != nil
         if isNew || edited || (dt > 0 ? r.steps % 8 == 0 : beats % 8 == 0) {
             let all = r.parts.map { $0.plumes(r) }; r.news.plumes = all.flatMap(\.plumes); r.news.lights = all.flatMap(\.lights)
-            let page = m.look.map(r.page), listing = m.list ?? .none
+            let page = r.watched.map(r.page), listing = m.list ?? .none
             let list = listing == .none ? [] : r.parts.lazy.map { $0.list(listing, r) }.first { !$0.isEmpty } ?? []
             let tales = r.part(TalesDomain.self)
             let relations = m.layer == .wars ? tales.relations(m.hover, r) : nil
             let zones = relations?.zones ?? r.parts.lazy.compactMap { $0.zones(m.layer, r) }.first ?? []
             let foretold = relations?.hint ?? m.hover.flatMap { h in r.parts.lazy.compactMap { $0.foretell(h, r) }.first }
             let marks = r.parts.flatMap { $0.marks(r) }, switches = tales.on
-            let places = m.chosen.compactMap { people.being($0)?.place }
+            let places = r.loop.compactMap { people.being($0)?.place }
             let setups = r.part(HandDomain.self).kept.map(\.name)
             var counts = r.counts; counts["souls"] = r.souls.count - r.dead.count; for (id, s) in r.souls where !r.dead.contains(id) { counts[s.species, default: 0] += 1 }
             mail.withLockUnchecked { b in b.view.year = r.years; b.view.hour = r.hour; b.view.isFullMoon = r.isFullMoon; b.view.isBloodMoon = r.isBloodMoon; b.view.age = r.age; b.view.ages = r.ages; b.view.plan = r.plan; b.view.laws = r.laws; b.view.history = r.history; b.view.driven = r.driven; b.view.canUndo = !r.undone.isEmpty
-                if b.look == m.look { b.view.page = page }; if b.hover != nil { b.view.foretold = foretold }; b.chosen.removeAll { r.souls[$0] == nil }; b.view.chosen = b.chosen; b.view.list = list; b.view.zones = zones; b.view.marks = marks
+                if b.look == r.watched { b.view.page = page }; if b.hover != nil { b.view.foretold = foretold }; b.chosen.removeAll { r.souls[$0] == nil }; b.view.chosen = b.chosen; b.view.list = list; b.view.zones = zones; b.view.marks = marks
                 b.view.switches = switches; b.view.chosenPlaces = places; b.view.setups = setups
                 b.view.origin = r.land.origin; b.view.width = r.land.width; b.view.counts = counts
                 if dt > 0, r.steps % 296 == 0 { for (k, n) in counts { b.view.statistics[k, default: []].append(n); if b.view.statistics[k]!.count > 2400 { b.view.statistics[k]!.removeFirst(300) } } } } }
