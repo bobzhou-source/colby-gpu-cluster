@@ -26,10 +26,12 @@ final class HorrorTests: XCTestCase {
         dial(t, to: 20.1); r.souls[down]![.blood] = 0.9; XCTAssertTrue(until(t, 6) { r.people.being(down)?.isIndoors == false }, "and it gets up at night") }
     func testAnOldVampireLivesOffTheVillageForFiftyYears() throws {
         let t = Trial(seed: 91), r = t.r, h = horror(t)
-        for law in Realm.lawBook { r.setLaw(law.id, ["hand.run.horror", "hand.run.body", "body.hunger", "horror.spread"].contains(law.id)) }
+        for law in Realm.lawBook { r.setLaw(law.id, ["hand.run.horror", "hand.run.body", "body.hunger"].contains(law.id)) }
         r.setAge(.blackout); r.ages.isHeld = true
         let town = r.found(.village, "Quiet Vale") { $0.middle = [30, 30] }
         let v = person(t, 30, 30, "Old Rose"); h.makeVampire(v, by: nil, r); h.veins[v]?.made = -80
+        // Test one old, non-cruel vampire, not a succession of hungry neonates.
+        r.souls[v]?.traits = ["vampirism", "peaceful"]; r.renew(v)
         var folk: [BodyID] = []
         for k in 0..<18 {
             let a = person(t, 26 + Float(k % 6) * 1.5, 28 + Float(k / 6) * 2)
@@ -37,7 +39,7 @@ final class HorrorTests: XCTestCase {
         }
         // Isolate the hunt: a meal for the village at the start of each year.
         for _ in 0..<50 {
-            for id in folk + [v] where r.isAlive(id) { r.souls[id]?[.food] = 1 }
+            for id in folk + [v] where r.isAlive(id) { r.part(BodyDomain.self).eat(id, .bread, r) }
             t.run(Realm.year)
         }
         let old = try XCTUnwrap(h.veins[v], "\(r.counts.filter { $0.key.hasPrefix("died") }); \(r.history.suffix(6).map { $0.text })"); XCTAssertTrue(r.isAlive(v)); XCTAssertGreaterThan(old.meals, 1)

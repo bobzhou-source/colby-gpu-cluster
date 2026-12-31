@@ -87,6 +87,12 @@ public final class BodyDomain: Domain {
         r.souls[id]!.needs = s.needs; r.souls[id]!.mood = s.mood
         if isPerson, !s.isEgg, hasHunger, s[.food] < 0.35 || m.feeding != nil { provisions(id, s, &m, r) }
         if s[.food] <= 0 || s[.blood] <= 0 || s[.current] <= 0 { if was[Need.food.rawValue] > 0, s[.food] <= 0 { r.tell(Tiding(.starved, id, at: p)); muse(id, "starving", r) }; r.afflict(id, "starving", for: 3); r.harm(id, full / 60 * b, .hunger); guard r.isAlive(id) else { more[id] = m; return } }
+        // Replacing lost blood takes rest and nourishment; a still-open
+        // wound, an empty stomach or a night on watch prevents recovery.
+        if asleep, s.statuses["pale"] != nil, s.statuses["bleeding"] == nil, s[.food] > 0.5, s[.warmth] > 0.4,
+           let health = r.people.being(id)?.health, health < 1 {
+            r.mend(id, full * b * (s[.food] - 0.5) / Float(Realm.year), by: nil)
+        }
         if s[.warmth] <= 0, !r.has(id, "frostproof") { r.harm(id, full / 80 * b, .frost); if r.dice.roll() < 0.05 { muse(id, "cold", r) }; guard r.isAlive(id) else { more[id] = m; return } }
         if s[.sleep] <= 0, !asleep { r.afflict(id, "asleep", for: 8); muse(id, "dropped", r) }
         // Asleep and awake again.
