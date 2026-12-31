@@ -161,7 +161,8 @@ public final class GiftsDomain: Domain {
             if jobs[o]?.who == id && x.urge == "gifts.douse" { found = true }
             guard !found, x.urge != "towns.quench", Lore.urge[x.urge]?.layer != .now, r.regard(o, id) >= 0 else { continue }
             jobs[o] = Job(goal: p, until: r.time + 4, who: id, urge: "gifts.douse"); found = true
-            r.souls[o]?.urge = "gifts.douse"; r.souls[o]?.task = "Helping \(r.say(id)) put out the flames"
+            let name = r.say(id)
+            r.souls[o]?.urge = "gifts.douse"; r.souls[o]?.task = "Helping \(name) put out the flames"
         }
     }
     private func douse(_ id: BodyID, _ s: Soul, _ p: SIMD2<Float>, _ job: Job?, _ r: Realm) -> Pursuit {
