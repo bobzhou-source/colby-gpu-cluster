@@ -170,8 +170,11 @@ public final class Picture {
             }
             x.collision = model; x.solid = true; changedFeet = true
         }
-        (r.people as? CrowdWorld)?.obstacle(id, at: x.position, size: size.map { $0 * x.scale })
+        (r.people as? CrowdWorld)?.obstacle(id, at: x.position, size: size.map { Self.orient($0, x.yaw) * x.scale })
         r.news.scene.append(.put(id, x))
+    }
+    static func orient(_ d: SIMD3<Float>, _ yaw: UInt8) -> SIMD3<Float> {
+        yaw & 64 == 0 ? d : SIMD3(d.y, d.x, d.z)
     }
     private func remove(_ r: Realm, _ id: InstanceID) {
         (r.people as? CrowdWorld)?.obstacle(id); r.news.scene.append(.remove(id))
@@ -231,7 +234,7 @@ public final class Picture {
     private func sail(_ r: Realm) { for ref in boatsAfloat { guard let x = r.structures[ref] else { continue }; let at = SIMD3(x.middle, foot(r, x)), yaw = Self.yaw(x); if at != built[ref]!.at || yaw != built[ref]!.yaw { move(r, ref, at, yaw) } } }
     private func move(_ r: Realm, _ ref: Ref, _ at: SIMD3<Float>, _ yaw: UInt8) {
         built[ref]!.at = at; built[ref]!.yaw = yaw; let b = built[ref]!
-        if let d = feet[b.model] { (r.people as? CrowdWorld)?.obstacle(b.id, at: at, size: d); changedFeet = true }
+        if let d = feet[b.model] { (r.people as? CrowdWorld)?.obstacle(b.id, at: at, size: Self.orient(d, yaw)); changedFeet = true }
         r.news.scene.append(.move(b.id, to: at, yaw: yaw, duration: Self.boats.contains(b.look.kind) ? 0.15 : 0.4))
     }
     /// A house that burnt down or was built higher leaves a model nobody needs.

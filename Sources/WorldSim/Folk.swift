@@ -119,7 +119,7 @@ final class Folk {
         if life.minds[i].act != .none { if life.minds[i].act == .stagger { e.pointee.shut = max(e.pointee.shut, 6) }; life.minds[i].act = .none }
         let p = c.place[i], z = c.height[i], g = c.generation[i]
         if e.pointee.cooldown > 0 { e.pointee.cooldown -= 1 }; if e.pointee.patience > 0 { e.pointee.patience -= 1 }
-        room(f, i, p, z)
+        defer { room(f, i, p, z) }
         if c.posture[i] == .down || c.posture[i] == .rising { e.pointee.swing = 0; if c.timer[i] > 0 { c.timer[i] -= 1 } else if c.posture[i] == .down { e.pointee.nextPosture = .rising; c.timer[i] = 18 } else { e.pointee.nextPosture = .standing }; return }
         if e.pointee.shut > 0 { e.pointee.shut -= 1; e.pointee.swing = 0; if c.posture[i] != .grabbed { e.pointee.nextPosture = .staggered }; return }
         // Foes on sight, a few times a second.
@@ -162,6 +162,10 @@ final class Folk {
     @inline(__always) private func room(_ f: Frame, _ i: Int, _ p: SIMD2<Float>, _ z: Float) {
         let c = f.c, mine = shape(i, c), weight = mass(i, c)
         var push = SIMD2<Float>.zero
+        // A queue is not a shove. Step around someone in front, or wait until
+        // they move. Deliberate sideways motion remains free.
+        let want = errants[i].want
+        var take = want
         @inline(__always) func extent(_ k: Int, _ b: BodyRoom, _ u: SIMD2<Float>) -> Float {
             let length = b.length == 0 ? 0 : b.length * abs(simd_dot(f.facing(k), u))
             let rest = c.posture[k] == .feeding || c.posture[k] == .sleeping || c.posture[k] == .down
@@ -172,18 +176,23 @@ final class Folk {
             guard l2 < far * far, abs(c.height[j] - z) < 0.5, c.flags[j].isDisjoint(with: .limp), isThere(j, c) else { return }
             let l = l2.squareRoot(), u = l > 1e-3 ? d / l : f.apart(i, j)
             let reach = extent(i, mine, u) + extent(j, theirs, u) + 0.015
+            let heavy = mass(j, c), share = heavy / max(0.001, heavy + weight)
+            let toward = -simd_dot(take, u), leading = max(0, -simd_dot(c.velocity[j], u))
+            if toward > leading, l < reach + (toward - leading) * 0.15 {
+                let wait = (toward - leading) * min(1, 2 * share)
+                let side = SIMD2(-u.y, u.x)
+                take += u * wait + side * ((simd_dot(want, side) < -0.05 ? -0.5 : 0.5) * wait)
+            }
             let closing = max(0, simd_dot(c.velocity[j] - c.velocity[i], u)) * Frame.dt
             let into = reach - l + closing
-            guard into > 0.0005 else { return }
-            let heavy = mass(j, c), share = heavy / (heavy + weight)
-            push += u * ((into * 0.85 + min(closing, into) * 0.15) * share)
-            if closing > 0.012 { push += SIMD2(-u.y, u.x) * (min(0.025, closing * 0.4) * share) }
+            if into > 0.0005 { push += u * (into * share) }
         }
         f.grid.near(p, mine.radius + 0.8) { j in
             if j != i { let b = shape(j, c); if b.radius <= 0.56 { meet(j, b) } }
             return true
         }
         for k in 0..<bigCount where Int(big[k]) != i { let j = Int(big[k]); meet(j, shape(j, c)) }
+        errants[i].want = take
         let l = simd_length(push); if l > 0.115 { push *= 0.115 / l }
         c.push[i] = SIMD2(Float16(push.x), Float16(push.y))
     }
@@ -266,7 +275,7 @@ final class Folk {
         func hit(_ j: Int) { let d = c.place[j] - c.place[i], l = max(0.01, simd_length(d)), shove = min(3, 0.5 * (mass(i, c) / max(0.05, mass(j, c))).squareRoot()); w.wound(j, harm, SIMD3(d.x / l, d.y / l, n.isGiant ? 0.6 : 0) * shove, n.cause, by: f.id(i), dealt: true) }
         guard let j = target(i, f) else { if case let .strike(q)? = e.errand { w.note(.strike(at: q, force: min(4, 0.3 * e.tuning.strength))) }; return }
         // Whoever has stepped aside meanwhile is missed.
-        guard simd_distance(c.place[i], c.place[j]) - radius(i, c) - radius(j, c) < reach * 1.35 + 0.1 else { return }
+        guard simd_distance(c.place[i], c.place[j]) - radius(i, c) - radius(j, c) < reach * 1.35 + 0.1, sees(f, i, j) else { return }
         hit(j); guard mass(i, c) >= 20 else { return }
         w.note(.strike(at: at(j, c), force: 1)); let middle = c.place[j], camp = e.camp; var more: [Int] = []
         f.grid.near(middle, 0.8 * e.tuning.size) { k in if k != i, k != j, isThere(k, c), simd_distance(c.place[k], middle) < 0.8 * e.tuning.size, camp == 0 || !isKnown(k, c) || errants[k].camp != camp { more.append(k) }; return more.count < 12 }
