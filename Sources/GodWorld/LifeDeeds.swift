@@ -60,7 +60,39 @@ extension LifeDomain {
         if a.phase == 0 { guard let k = good(g, r), let to = r.dice.pick(villages(r).filter { $0.id != g }) else { return finish(v.id, .failed) }; let n = min(3, r.groups[g]!.goods[k]!); r.groups[g]!.goods[k]! -= n; a.phase = 1 + all.firstIndex(of: k)! * 4 + n; (a.at, a.tile) = (to.middle, Int(to.id)); aims[v.id] = a; return .going }
         guard r.groups[g] != nil else { return finish(v.id, .failed) }; let k = all[(a.phase - 1) / 4], n = max(1, (a.phase - 1) % 4); r.groups[g]!.goods[k, default: 0] += n; r.tell(Tiding(.gave, r.groups[g]!.leader, by: v.id, at: a.at, amount: Float(n), word: k.rawValue)); return finish(v.id) }
     func root(_ v: Life, _ r: Realm) -> Pursuit { guard v.c.s.kind == .walkingTree, r.years - v.s.born > 1.5, let i = r.land.index(v.p), r.land[i].isOpen, r.land[i].growth == .none, r.land[i].biome != .none else { return .failed }; r.land.edit(i) { $0.growth = .tree; $0.stage = 200; $0.strain = $0.biome }; r.tell(Tiding(.sprouted, by: v.id, at: v.p, subject: .tile(i))); r.erase(v.id); return .done }
-    /// Leaves its own likeness in the grass, and the land's rule takes it from there.
-    func pattern(_ v: Life, _ r: Realm) -> Pursuit { var cells: [Int] = []; for q in [SIMD2<Float>(0, 1), SIMD2(1, 0), SIMD2(-1, -1), SIMD2(0, -1), SIMD2(1, -1)] { guard let i = r.land.index(v.p + q), r.land[i].cover == .none, r.land[i].isOpen, r.land.owner[i] == 0 else { return .failed }; cells.append(i) }
-        for i in cells { r.land.edit(i) { $0.cover = .gliderUp; $0.depth = max(1, $0.depth) } }; return .done }
+    /// Tend a wandering light. Another drawing can catch in the fading trail, even one's own.
+    func pattern(_ v: Life, _ r: Realm) -> Pursuit {
+        guard !r.isNight, v.s.isGrown else { return finish(v.id, .failed) }
+        if let a = aims[v.id], a.urge == v.urge {
+            let near = r.land.under(a.at, Brush(radius: 4))
+            guard near.contains(where: { r.land[$0].wildLight }) else { return finish(v.id) }
+            r.people.order(v.id, .stay)
+            return .going
+        }
+        var cells: [Int] = []
+        for q in [SIMD2<Float>(0, 1), SIMD2(1, 0), SIMD2(-1, -1), SIMD2(0, -1), SIMD2(1, -1)] {
+            guard let i = r.land.index(v.p + q), r.land[i].cover == .none, r.land[i].sunnyGround, r.land.owner[i] == 0 else { return finish(v.id, .failed) }
+            cells.append(i)
+        }
+        let land = r.part(LandDomain.self)
+        var meeting = false
+        for i in cells {
+            if r.land[i].magic > 0 { meeting = true }
+            r.land.around(i) { if r.land[$0].wildLight { meeting = true } }
+        }
+        for i in cells {
+            r.land.edit(i) { $0.cover = .gliderUp; $0.depth = 128; $0.magic -= min(8, $0.magic) }
+            land.cells.add(i)
+        }
+        aims[v.id] = Aim(urge: v.urge, until: r.time + Realm.month, at: v.p)
+        r.souls[v.id]?[.current] -= 0.12
+        if meeting, r.isLaw("life.births"), r.isLaw("body.littleones"), !r.has(status: "afterglow", v.id) {
+            var neighbours = 0
+            r.people.near(v.p, 5) { b in if r.isAlive(b.id), r.souls[b.id]?.species == v.s.species { neighbours += 1 }; return true }
+            if r.dice.roll() < 0.45 / Float(max(1, neighbours)), body(r).child(v.id, nil, r) != nil {
+                r.afflict(v.id, "afterglow", for: Realm.year)
+            }
+        }
+        return .going
+    }
 }

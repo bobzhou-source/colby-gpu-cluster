@@ -1,6 +1,11 @@
 import Foundation
 import simd
 
+extension Tile {
+    var wildLight: Bool { cover == .gliderUp && depth >= 128 }
+    var sunnyGround: Bool { !isBuilt && soil.isFertile && water < 6 && frost < 60 && fire == 0 && !growth.isOre && growth != .tree }
+}
+
 extension Realm {
     /// Don't retain a value copy of Land while editing its neighbours: the first
     /// write in each visit would have to detach the whole map and dirty list.
@@ -179,7 +184,7 @@ extension LandDomain {
     /// Solder meets water: steam, and new ground where the water was.
     func quench(_ i: Int, _ r: Realm) { puff(i, r); r.land.edit(i) { t in let gone = min(Int(t.water), 85); t.water -= UInt8(gone); t.rise = min(12, t.rise + 1); t.cover = .slag; t.depth = 1; t.heat = 30; Land.settle(&t, raised: true); t.isTouched = true }; water.add(i); r.land.around(i) { water.add($0) } }
     /// Rain, frost or coolant on solder: a level less, and slag in the end.
-    public func cool(_ i: Int, _ r: Realm) { guard r.land[i].cover == .solder else { return }; puff(i, r); let d = r.land[i].depth; r.land.edit(i) { t in if d > 1 { t.depth = d - 1; t.heat = 70 } else { t.cover = .slag; t.depth = 1; t.heat = 30; if t.rise >= 0, t.rise < 4 { t.rise += 1; Land.settle(&t, raised: true) } } } }
+    public func cool(_ i: Int, _ r: Realm) { guard r.land[i].cover == .solder else { return }; puff(i, r); let d = r.land[i].depth; r.land.edit(i) { t in if d > 1 { t.depth = d - 1; t.heat = 70 } else { t.cover = .slag; t.depth = 1; t.heat = 30 } } }
     /// Three times a second.
     func creep(_ r: Realm) { guard !molten.list.isEmpty else { return }; let all = molten.take(), forever = r.isLaw("land.moltenforever")
         for n in all { let i = Int(n), t = r.land[i]
@@ -201,14 +206,57 @@ extension LandDomain {
         r.land.edit(i) { t in t.growth = .none; t.stage = 0; if second != 0, t.soil.isFertile { t.biome = .rustland; t.cover = .none } else { t.biome = .none; t.cover = .etched }; t.depth = 0; t.isTouched = true } }
 
     // MARK: Living ground
-    /// Twice a second, by the old rule: three neighbours wake a cell, two or three keep it. A cell that goes leaves the ground a step higher or lower. Whoever sits still too long goes too.
-    func live(_ r: Realm) { guard !cells.list.isEmpty else { return }; let w = r.land.width, h = r.land.depth; var near: [Int: (up: Int, down: Int)] = [:]; let all = cells.take().map(Int.init).filter { r.land[$0].cover == .gliderUp || r.land[$0].cover == .gliderDown }
-        for i in all { let up = r.land[i].cover == .gliderUp, x = i % w, y = i / w; for dy in -1...1 { for dx in -1...1 where dx != 0 || dy != 0 { let a = x + dx, b = y + dy; guard a >= 0, b >= 0, a < w, b < h else { continue }; if up { near[b * w + a, default: (0, 0)].up += 1 } else { near[b * w + a, default: (0, 0)].down += 1 } } } }
-        let isIn = Set(all); var births: [(Int, Cover)] = [], ends: [Int] = []
-        for i in all { let n = near[i] ?? (0, 0); if !(2...3).contains(n.up + n.down) || r.land[i].depth > 40 { ends.append(i) } else { r.land.edit(i) { $0.depth += 1 }; cells.add(i) } }
-        for i in near.keys.sorted() where !isIn.contains(i) { let n = near[i]!; if n.up + n.down == 3, !r.land[i].isBuilt, !r.land[i].cover.isWall, r.land[i].cover != .solder { births.append((i, n.up >= n.down ? .gliderUp : .gliderDown)) } }
-        for i in ends { let up = r.land[i].cover == .gliderUp; r.land.bare(i); if up ? r.land[i].rise < 5 : r.land[i].rise > -2 { r.land.lift(i, up ? 1 : -1) }; water.add(i); r.land.around(i) { water.add($0) } }
-        for (i, c) in births { r.land.edit(i) { $0.cover = c; $0.depth = 0; $0.isTouched = true }; cells.add(i) } }
+    /// Three neighbours wake a cell, two or three keep it. Only a spell moves earth.
+    func live(_ r: Realm) {
+        guard !cells.list.isEmpty else { return }
+        let w = r.land.width, h = r.land.depth, all = cells.take()
+        // The high bit marks a creature's light. Daughters inherit the age of the pattern, not a fresh spell.
+        struct Neighbours {
+            var up = 0, down = 0, wild = 0
+            var age: UInt8 = 0
+            var count: Int { up + down + wild }
+        }
+        var near: [Int: Neighbours] = [:]
+        for n in all {
+            let i = Int(n), t = r.land[i], x = i % w, y = i / w
+            guard t.cover == .gliderUp || t.cover == .gliderDown else { continue }
+            if t.wildLight && (r.isNight || !t.sunnyGround) { continue }
+            for dy in -1...1 { for dx in -1...1 where dx != 0 || dy != 0 {
+                let a = x + dx, b = y + dy
+                guard a >= 0, b >= 0, a < w, b < h else { continue }
+                let j = b * w + a
+                var group = near[j] ?? Neighbours()
+                if t.wildLight { group.wild += 1 } else if t.cover == .gliderUp { group.up += 1 } else { group.down += 1 }
+                group.age = max(group.age, t.depth & 127); near[j] = group
+            } }
+        }
+        for i in near.keys.sorted() {
+            let n = near[i]!, t = r.land[i]
+            guard n.count == 3, n.age < 16, t.cover == .none, !t.isBuilt else { continue }
+            if n.wild > 0 {
+                guard t.sunnyGround, r.land.owner[i] == 0 else { continue }
+                r.land.edit(i) { $0.cover = .gliderUp; $0.depth = 128 | (n.age + 1) }
+            } else {
+                r.land.edit(i) { $0.cover = n.up >= n.down ? .gliderUp : .gliderDown; $0.depth = n.age + 1; $0.isTouched = true }
+            }
+            cells.add(i)
+        }
+        for k in all {
+            let i = Int(k), t = r.land[i]
+            guard t.cover == .gliderUp || t.cover == .gliderDown else { continue }
+            let age = t.depth & 127
+            if (2...3).contains(near[i]?.count ?? 0), age < 16, !t.wildLight || (!r.isNight && t.sunnyGround) {
+                r.land.edit(i) { $0.depth += 1 }; cells.add(i)
+            } else if t.wildLight {
+                r.land.edit(i) { $0.cover = .none; $0.depth = 0; $0.magic = UInt8(clamping: Int($0.magic) + 12) }
+            } else {
+                r.land.bare(i)
+                let up = t.cover == .gliderUp
+                if up ? t.rise < 5 : t.rise > -2 { r.land.lift(i, up ? 1 : -1) }
+                water.add(i); r.land.around(i) { water.add($0) }
+            }
+        }
+    }
 
     // MARK: Vents
     /// Something that erupts. Nil where there is no room.
