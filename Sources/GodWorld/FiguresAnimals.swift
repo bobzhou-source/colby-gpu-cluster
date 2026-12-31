@@ -323,13 +323,15 @@ enum FiguresAnimals {
             s.mid(-6, z, 11, 8, 6, coat); s.mid(-5, z + 6, 9, 6, 1, coat); s.mid(-9, z + 3, 4, 6, 4, second); let flap = act == .run || act == .strike; s.pair(-4, 4, z + (flap ? 3 : 1), 7, flap ? 3 : 1, flap ? 1 : 4, second)
             var h = SIMD2<Float>(7, z + 15); if act == .eat { h = [10, Float(beat)] } else if act == .strike { h = beat == 0 ? [5, z + 16] : [12, z + 8] } else if act == .run { h = [9, z + 12] } else if sit { h = [6, 9] } else if beat == 1 { h.x += 1 }
             s.skull = h; s.rope([3, -1, z + 4], [h.x, -1, h.y], [2, 2, 2], skin); s.mid(h.x, h.y, 4, 4, 3, skin); s.mid(h.x, h.y + 3, 2, 2, 1, coat); s.mid(h.x + 4, h.y, 2, 2, 1, 0xF2992E); s.pair(h.x + 2, 1, h.y + 1, 1, 1, 1, ink) },
-        // One in two has found something shiny.
-        .init(kind: .crow, cloth: [[0x2C2B3A, 0x4B4E72], [0x37343C, 0x6D6A78], [0x232A3A, 0x3C6E78]], builds: 2) { s, act, beat, finder in let flies = act == .run, z: Float = flies ? 14 + Float([0, 1, 2, 1][beat]) : act == .rest ? 0 : 2 + (act == .walk ? [0, 2, 1, 0][beat] : 0)
-            if !flies && act != .rest { let l: Float = act == .walk && z > 2 ? z - 2 : 0; s.pair(-1, 1, l, 1, 1, 3, 0x59545E); s.pair(-1, 1, l, 3, 1, 1, 0x59545E) }
-            s.mid(-4, z, 8, 4, 3, coat); s.mid(-3, z + 3, 6, 2, 1, coat); s.mid(-8, z + (flies ? 1 : 0), 4, flies ? 4 : 2, 1, second); if flies { wings(&s, x: -3, z: z + 2, half: 2, span: 9, chord: 5, beat, coat, second) } else { let open = act == .strike && beat == 0; s.pair(-5, 2, z + (open ? 3 : 1), 7, open ? 4 : 1, open ? 1 : 2, second) }
-            let tall = !flies && act != .rest; if tall { s.mid(0, z + 2, 4, 4, 3, coat) }
-            var h = SIMD2<Float>(tall ? 2 : 3, z + (tall ? 4 : 2)); if act == .eat { h = [4, Float(beat)] } else if act == .strike && beat == 1 { h = [6, z + 1] } else if act == .stand && beat == 1 { h.y += 1 }; s.skull = h
-            s.mid(h.x, h.y, 4, 4, 4, coat); s.mid(h.x + 4, h.y + 1, 3, 2, 1, 0x8A8590); s.mid(h.x + 4, h.y + 2, 2, 2, 1, 0x8A8590); if act != .rest { s.pair(h.x + 3, 1, h.y + 2, 1, 1, 1, 0xFFF6DC) }; if finder == 1 && act != .dead && !s.young { s.mid(h.x + 6, max(0, h.y - 1), 2, 2, 2, 0xFFD95A, .metal, glow: 140) } }]
+        // The birds flushed from the city's woods. One in two has found something shiny.
+        .init(kind: .crow, cloth: [[0x535D6C, 0x4C5969], [0x37343C, 0x6D6A78]], builds: 2) { s, act, beat, finder in
+            let wing = act == .rest || act == .dead ? 2 : beat
+            let scale = Float(CityCast.woodBirdScale)
+            s.boxes = CityCast.woodBird(beat: wing)
+            for i in s.boxes.indices { s.boxes[i].low *= scale; s.boxes[i].high *= scale }
+            if act == .eat || act == .strike { s.shift(Float(beat), -Float(beat)) }
+            if finder == 1 && act != .dead && !s.young { s.mid(3, 1, 2, 2, 2, 0xFFD95A, .metal, glow: 140) }
+        }]
 
     // MARK: Shells and many legs
     private static let shelled: [Animal] = [
@@ -375,11 +377,11 @@ enum FiguresAnimals {
         .init(kind: .bee, cloth: [[0xF4B82E, 0x33262A], [0xF7D774, 0x5A3A2C], [0xE8842E, 0x2B2833]], lacks: [.run, .swim], falls: .back, blood: 0xF0B93A, small: { grub(&$0, $1, $2, cream, coat) }) { s, act, beat, _ in let a = buzz(&s, act, beat, high: 9), z = a.z, dive: Float = act == .strike ? Float(beat) * -3 : 0, y = z + dive
             s.mid(-5, y, 6, 6, 5, coat); s.mid(-6, y + 1, 1, 4, 3, second); s.mid(-4, y, 1, 6, 5, second); s.mid(-2, y, 1, 6, 5, second); s.mid(1, y + 1, 3, 4, 4, 0xFBE2A0); s.mid(4, y + 1, 2, 4, 3, second); s.pair(5, 1, y + 2, 1.5, 1, 1, 0xFFFFFF); s.pair(5, 1, y + 4, 2, 1, 1, second); s.mid(-8, y + 2, 2, 2, 1, ink)
             let glass: UInt32 = 0xDDF3FA; if a.flies { s.pair(-2, 2, y + 5 + (a.up ? 2 : 0), 4, 2, 1, glass); s.pair(-3, 4, y + 5 + (a.up ? 3 : 0), 4, 3, 1, glass) } else { s.pair(-5, 1, y + 5, 6, 2, act == .stand && beat == 1 ? 2 : 1, glass) }; if !a.flies && act != .rest { for i in 0..<3 { s.pair(-3 + Float(i) * 2, 2, 0, 1, 1, 1, second) } }; if act == .dead { for i in 0..<3 { s.pair(-3 + Float(i) * 2, 1, -2, 1, 1, 2, second) } } },
-        .init(kind: .butterfly, cloth: [[0xF08A3A, 0x33262A], [0x4FA6E0, 0x263F80], [0xF3E27A, 0x7A8F3A], [0xE57FB5, 0x6A3F9A], [0xF4F1E6, 0x5FC9D6]], lacks: [.run, .swim], blood: 0x9BD45A, small: { grub(&$0, $1, $2, coat, second, feet: ink, horn: 0x33262A) }) { s, act, beat, _ in let a = buzz(&s, act, beat, high: 11), z = a.z, open = a.flies ? [2, 1, 0, 1][beat] : act == .rest ? 2 : act == .dead ? 1 : beat == 1 ? 1 : 2
-            s.mid(-4, z, 8, 2, 2, 0x33262A); s.pair(4, 0, z + 2, 2, 1, 1, 0x33262A); s.pair(6, 1, z + 3, 1, 1, 1, 0x33262A); if !a.flies && act != .rest { s.pair(-1, 0, 0, 1, 1, 1, 0x33262A); s.pair(2, 0, 0, 1, 1, 1, 0x33262A) }
-            switch open { case 0: s.pair(-1, 1, z, 6, 4, 1, coat); s.pair(0, 5, z - 1, 6, 4, 1, coat); s.pair(0, 8, z - 1, 5, 1, 1.5, second); s.pair(-6, 1, z, 5, 5, 1, coat); s.pair(-6, 5, z - 1, 4, 1, 1.5, second); s.pair(2, 5, z - 1, 2, 2, 1.5, cream)
-            case 1: s.pair(-1, 1, z + 2, 6, 5, 1, coat); s.pair(0, 6, z + 3, 6, 3, 1, coat); s.pair(0, 9, z + 3, 5, 1, 1, second); s.pair(5, 5, z + 3, 1, 4, 1, second); s.pair(-6, 1, z + 2, 5, 5, 1, coat); s.pair(-6, 6, z + 2, 4, 1, 1, second); s.pair(-5, 3, z + 2.5, 2, 2, 1, second); s.pair(2, 6, z + 3.5, 2, 2, 1, cream)
-            default: s.pair(-1, 0, z + 2, 6, 1, 6, coat); s.pair(-1, 0, z + 8, 7, 1, 1, second); s.pair(5, 0, z + 5, 1, 1, 3, second); s.pair(-6, 0, z + 2, 5, 1, 4, coat); s.pair(-7, 0, z + 2, 1, 1, 4, second); s.pair(1, 0.5, z + 5, 2, 1, 2, cream) } },
+        .init(kind: .butterfly, cloth: [0, 1].map { SIMD2(CityCast.butterfly($0), 0x33262A) }, lacks: [.run, .swim], blood: 0x9BD45A, small: { grub(&$0, $1, $2, coat, second, feet: ink, horn: 0x33262A) }) { s, act, beat, _ in
+            let flutter = buzz(&s, act, beat, high: 1)
+            s.boxes = [CityCast.spark(coat, glow: 0)]
+            s.shift(0, 1 + flutter.z)
+        },
         .init(kind: .fly, cloth: [[0x3F4654, 0x3FA79A], [0x33303A, 0x7A5FC0], [0x4A5238, 0xA7B84A]], lacks: [.run, .swim], falls: .back, blood: 0x9BD45A, small: { grub(&$0, $1, $2, 0xF3EEDC, 0xE0D8C0) }) { s, act, beat, _ in let a = buzz(&s, act, beat, high: 8), z = a.z, y = z + (act == .strike ? Float(beat) * -2 : 0)
             s.mid(-5, y, 5, 4, 3, second); s.mid(-4, y + 3, 3, 2, 1, second); s.mid(0, y, 3, 4, 4, coat); s.mid(3, y, 2, 4, 3, coat); s.pair(3, 1, y + 1, 2.5, 2, 3, 0xD0342F); let glass: UInt32 = 0xD5DEE6
             if a.flies { s.pair(-2, 2, y + 4 + (a.up ? 1 : 0), 3, 2, 1, glass); s.pair(-4, 4, y + 4 + (a.up ? 2 : -1), 4, 3, 1, glass) } else { s.pair(-6, 1, y + 3, 7, 2, 1, glass) }; if act != .rest { for i in 0..<3 { let x = Float(i) * 2 - 2; s.pair(x, 2, y - 1, 1, 2, 2, ink); s.pair(x, 4, y - 1, 1, 1, 1, ink) } }; if act == .stand && beat == 1 || act == .eat { s.mid(5, beat == 1 ? 1 : 0, 2, 2, 1, ink) } },

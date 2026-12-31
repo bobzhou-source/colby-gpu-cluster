@@ -1,4 +1,7 @@
 import Foundation
+import enum GodWorld.CityCast
+import struct VoxelEngine.Box
+import struct VoxelEngine.CrowdCostume
 import SwiftUI
 import simd
 private typealias Scale = CityScale
@@ -415,7 +418,7 @@ struct CityVoxelActors { let role: AgentArchetype, state: AgentState, angle, var
       emit(.init(Float(aim.x), Float(aim.y), Float(aim.z)), 0xBEF7FF, 1.85, 0.56 * strength) } }
   func build() -> Voxels { model.stack }
   private func sculpt() -> Voxels { .sculpt(.init(), remains != nil ? fallen : role == .corgi ? dog : dress != nil ? care : human) }
-  private static let ink: UInt32 = 0x211E30, cream: UInt32 = 0xFFF0D1, leather: UInt32 = 0x79432E, gold: UInt32 = 0xFFBA35, hiVis: UInt32 = 0xFF8F2B, reflective: UInt32 = 0xE9EEF0
+  private static let ink = CityCast.ink, cream = CityCast.cream, leather = CityCast.leather, gold = CityCast.gold, hiVis: UInt32 = 0xFF8F2B, reflective: UInt32 = 0xE9EEF0
   private static let hairColors: [UInt32] = [0x332939, 0x773F30, 0x42303B, 0xBA683F, 0x283149, 0x603831, 0xAFA5AB, 0x392333]
   private static let skinColors: [UInt32] = [0xFFCE9B, 0xCB825A, 0xF6B682, 0x96553D], coats: [UInt32] = [0xC45738, 0x418F93, 0x637EB5, 0x99456A, 0x66965D, 0xE08D43, 0x8B66A1, 0x4EA0B9]
   private var skin: UInt32 { pallid ? 0xB0A09B : abyssal ? 0x57BC91 : outbreak ? 0xB7D778 : Self.skinColors[(variant >> 1) & 3] }
@@ -579,7 +582,7 @@ struct CityVoxelActors { let role: AgentArchetype, state: AgentState, angle, var
         let hem = (pallid ? 3 : z - 5) + (i * 3 + variant) % (pallid ? 6 : 4)
         s.box(x - 3 - (i & 1), i + sy - 3, hem, 3, 1, z + 3 - hem, i == 1 ? (pallid ? 0xD6A550 : 0x778355) : coat) } }
     else if abyssal { for i in 0..<4 { s.box(x - 4 + i / 2, sy - i / 2, z + 2 * i, 3, 2, 2, 0x366E5C, emission: 82) } }
-    arms(&s)
+    arms(&s, equipped: !bareHands)
     head(&s)
     if state == .huddleWalk {
       let scarf: UInt32 = variant & 1 == 0 ? 0xAC5147 : 0x327C87
@@ -653,7 +656,23 @@ struct CityVoxelActors { let role: AgentArchetype, state: AgentState, angle, var
               (hand, y, wrist, 2, 2), side < 0 && role == .scholar) } }
   private var toolStroke: Int { siteWork && !welding ? [2, 1, -1, 0][beat] : stride }
   private var shovelGrip: Int { waist + 1 + 4 * stride }
-  private func arms(_ s: inout Voxels) { let z = waist, x = lean, coat = self.coat, skin = duty == .fire || duty == .military ? Self.ink : self.skin, half = Scale.humanShoulderTexels / 2
+  private var bareHands = false
+  /// The same pose without a phone or wrench. The game fits its own gear at the wrists.
+  func ready() -> (body: [VoxelEngine.Box], left: XYZ, right: XYZ) {
+    var actor = self; actor.bareHands = true
+    var body = Voxels.sculpt { actor.human(&$0) }.engineBoxes()
+    let dyes = cloth
+    for i in body.indices {
+      if dyes.coat.contains(body[i].color) { body[i].color = CrowdCostume.coat }
+      else if dyes.trousers.contains(body[i].color) { body[i].color = CrowdCostume.trousers }
+    }
+    func hand(_ side: Int) -> XYZ {
+      let half = Scale.humanShoulderTexels / 2, p = posedArm(lean, side < 0 ? -half : half - 2, waist, side).hand
+      return XYZ(Float(p.x), Float(p.y), Float(p.z))
+    }
+    return (body, hand(-1), hand(1))
+  }
+  private func arms(_ s: inout Voxels, equipped: Bool) { let z = waist, x = lean, coat = self.coat, skin = duty == .fire || duty == .military ? Self.ink : self.skin, half = Scale.humanShoulderTexels / 2
     func piece(_ p: ArmPiece, _ color: UInt32, _ glow: UInt8 = 0) -> Voxels.Block { .init(p.x, p.y, p.z, p.width, 2, p.height, color, glow: glow) }
     for side in [-1, 1] { let pose = posedArm(x, side < 0 ? -half : half - 2, z, side)
       s.joint(piece(pose.shoulder, infected ? Self.shade(coat) : coat), piece(pose.sleeve, coat), piece(pose.hand, skin, abyssal ? 115 : outbreak ? 64 : 0))
@@ -662,6 +681,7 @@ struct CityVoxelActors { let role: AgentArchetype, state: AgentState, angle, var
       if pallid { let hand = pose.hand
         for claw in 0..<2 { s.box(hand.x + hand.width - 1, hand.y + claw, hand.z - claw, 2 + claw, 1, 1, 0xEAD5AE, emission: 105) } }
       if pose.book { s.box(pose.hand.x + 2, pose.hand.y, z, 1, 2, 3, 0xB03A3E) } }
+    guard equipped else { return }
     if aiming { let n = nozzle
       s.joint(.init(n.x - 7, -2, n.z - 1, 6, 3, 2, 0x2D3849, .metal), .init(n.x - 3, -2, n.z - 2, 3, 4, 4, 0x9C7446, .metal),
         .init(n.x - 1, -1, n.z - 1, 1, 2, 2, 0xCBE2E5, .metal))
@@ -1706,15 +1726,15 @@ enum CityAbyssBasalt {
         let color: UInt32 = level == 0 ? (seam == 1 ? 0x18272C : 0x24373C) : (cap && seam != 0 ? 0x60817B : colors[seam])
         s.box(x, y, z, 1, depth, rise, color, material: seam == 2 && level > 1 ? .metal : .slate, ao: seam == 0 || level == 0 ? 76 : 26) } } }, scale: scale)) } }
 // MARK: - Fantasy vignettes
+extension CityVoxelStack {
+  mutating func stampActor(_ b: VoxelEngine.Box) {
+    let p = SIMD3<Int>(b.low), d = SIMD3<Int>(b.high - b.low)
+    box(p.x, p.y, p.z, d.x, d.y, d.z, b.color, material: CityVoxelMaterial(rawValue: b.material.rawValue)!, emission: b.emission)
+  }
+}
 enum CityBirdModels {
   static let scale = Scale.gullScale, keys = (0..<4).map { "fantasy.rlyeh.gull.\($0)" }
-  private static let plumage: [CityVoxelStack.Block] = [.init(-3, -1, 1, 7, 2, 2, 0x535D6C), .init(1, -1, 2, 3, 2, 2, 0x9D9F96), .init(-6, -1, 2, 3, 2, 1, 0x555A65)]
-  static func woodBird(beat: Int) -> CityVoxelStack { let rise = beat == 0 ? 3 : beat == 2 ? -2 : 0
-    var stack = Voxels()
-    stack.stamp(plumage)
-    for side in [-1, 1] { stack.box(-2, side < 0 ? -4 : 1, 2, 4, 3, 2, 0x787D80)
-      stack.box(-3, side < 0 ? -8 : 4, 2 + rise, 4, 4, 2, 0x4C5969) }
-    return stack }
+  static func woodBird(beat: Int) -> CityVoxelStack { .sculpt { s in for b in CityCast.woodBird(beat: beat) { s.stampActor(b) } } }
   static let body: [Voxels.Block] = [.init(-3, -1, 0, 6, 2, 2, 0xC6CDCB), .init(2, -1, 1, 2, 2, 2, 0xE5E7DF), .init(4, 0, 1, 2, 1, 1, 0xB3A482), .init(-5, -1, 0, 3, 2, 1, 0xABB6B6)]
   static func stack(beat: Int) -> Voxels { var stack = Voxels()
     stack.stamp(body)
@@ -1723,28 +1743,10 @@ enum CityBirdModels {
         stack.box(1 - span / 2, y, z, span < 4 ? 3 : 2, 1, 1, span > 4 ? 0x525F63 : 0xD0D9D6) } }
     return stack } }
 enum CityVoxelFantasy {
-  static let ink: UInt32 = 0x211E30, scoutSkin: UInt32 = 0xA2EE7C, scoutShade: UInt32 = 0x6CC25E, scoutSuit: UInt32 = 0x3F8E9C, scanner: UInt32 = 0x59E8F6
+  static let ink = CityCast.ink
   static func scoutKey(beat: Int, walking: Bool, scanning: Bool) -> String { "fantasy.scout.\(walking ? beat & 3 : 0).\(scanning)" }
-  private static let scoutTorso: VoxelKit = [
-    .init(-2, -2, 6, 4, 5, 5, scoutSuit, .metal), .init(-2, -2, 6, 4, 5, 1, 0x2C5D69, .metal),
-    .init(-3, -1, 7, 1, 3, 3, 0x294A60, .metal), .init(-3, -1, 9, 1, 3, 1, scanner, .glass, glow: 105),
-    .init(-2, -2, 10, 4, 5, 1, 0xA4D7C9, .metal), .init(1, -1, 7, 1, 3, 1, 0x7FF6FF, .glass, glow: 200),
-    .init(-1, -4, 7, 2, 2, 4, scoutSkin), .init(-1, -4, 8, 2, 2, 1, 0x306579, .metal)]
-  private static let scannerRaised: VoxelKit = [.init(0, 3, 9, 3, 2, 2, scoutSkin), .init(3, 3, 9, 2, 2, 2, 0x2F4F63), .init(5, 3, 10, 1, 2, 1, scanner, glow: 255)]
-  private static let scannerLowered: VoxelKit = [.init(-1, 3, 7, 2, 2, 4, scoutSkin), .init(1, 3, 7, 2, 2, 1, 0x2F4F63), .init(2, 3, 8, 1, 1, 1, scanner, glow: 230)]
-  private static let scoutHead: VoxelKit = [
-    .init(-2, -2, 11, 5, 5, 2, scoutShade), .init(-3, -2, 12, 6, 5, 4, scoutSkin, glow: 46),
-    .init(-2, -3, 12, 5, 7, 4, scoutSkin, glow: 46), .init(-2, -2, 16, 4, 5, 2, 0xC1FA91, glow: 46),
-    .init(-2, -3, 12, 4, 7, 1, scoutShade), .init(3, 0, 12, 1, 1, 1, 0x376456),
-    .init(3, -3, 13, 1, 2, 2, 0x1A1630), .init(3, -3, 15, 1, 1, 1, 0x1A1630), .init(3, -2, 14, 1, 1, 1, 0xC8FBFF, glow: 160),
-    .init(3, 2, 13, 1, 2, 2, 0x1A1630), .init(3, 3, 15, 1, 1, 1, 0x1A1630), .init(3, 2, 14, 1, 1, 1, 0xC8FBFF, glow: 160),
-    .init(0, -2, 18, 1, 1, 2, 0x4A9A74), .init(0, -2, 20, 1, 1, 2, 0xB8FF9A, glow: 255), .init(0, 2, 18, 1, 1, 2, 0x4A9A74), .init(0, 2, 20, 1, 1, 2, 0xB8FF9A, glow: 255)]
-  static func scout(beat: Int, walking: Bool, scanning: Bool) -> Voxels { .sculpt { s in for y in [-2, 1] {
-      let side = y < 0 ? -1 : 1, swing = walking ? (beat & 1 == 0 ? side : -side) : 0, lift = walking && beat == (side == 1 ? 3 : 1) ? 1 : 0
-      s.joint(.init(swing - 1, y, lift + 1, 2, 2, 5 - lift, scoutShade), .init(swing - 1, y, lift, 3, 2, 1, 0x2D5562)) }
-    s.stamp(scoutTorso)
-    s.stamp(scanning ? scannerRaised : scannerLowered)
-    s.stamp(scoutHead) } }
+  static func scout(beat: Int, walking: Bool, scanning: Bool) -> Voxels { .sculpt { s in
+    for b in CityCast.scout(beat: beat, walking: walking, scanning: scanning) { s.stampActor(b) } } }
   static let meteorKey = "fantasy.meteor"
   static func meteor() -> Voxels { .sculpt { s in
     basalt(&s, 0, 0, 0, 12, 7, 4, 3)

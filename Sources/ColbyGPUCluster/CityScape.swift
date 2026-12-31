@@ -1,4 +1,5 @@
 import CoreGraphics
+import enum GodWorld.CityCast
 import SwiftUI
 struct Tier: Sendable, Equatable { let f0, f1, inset: CGFloat }
 struct Tree: Sendable, Equatable { static let plotSizes: ClosedRange<CGFloat> = 0.22...0.46, woodlandSizes: ClosedRange<CGFloat> = 2.7...4.4
@@ -2207,7 +2208,7 @@ enum CityScale {
     struct ShopFront {
         let x, y, z: CGFloat, width, height: Int
     }
-    static let woodBirdScale: CGFloat = 0.8
+    static let woodBirdScale = CGFloat(CityCast.woodBirdScale)
     static let flightDeckFanScale: CGFloat = 2
     static let flightDeckFan = Extent(30, 18, 2)
     static let tractorCrystalScale: CGFloat = 2.3

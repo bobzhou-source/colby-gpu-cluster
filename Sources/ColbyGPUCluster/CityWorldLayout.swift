@@ -8,6 +8,8 @@ import VoxelEngine
 import WorldSim
 import struct GodWorld.Land
 import struct GodWorld.Tile
+import enum GodWorld.CityCast
+import enum GodWorld.Figures
 typealias CityPair = (CGFloat, CGFloat)
 typealias CityLine = [CityPair]
 extension Sequence { func cityFirst<T>(_ transform: (Element) -> T?) -> T? { for item in self { if let value = transform(item) { return value } }
@@ -4406,7 +4408,7 @@ final class CityEngineFeed {
   private func at(_ a: CityWorldAnchor) -> SIMD3<Float> { Self.at(a.x, a.y, a.z) }
   /// One glowing voxel, `texels` across: diodes, insects, embers, droplets.
   private func spark(_ name: String, _ index: Int, _ p: SIMD3<Float>, _ color: UInt32, texels: CGFloat = 2, opacity: Double = 1, glow: UInt8 = 255) {
-    place(.spark, name, index, model("fx.spark.\(color).\(glow)") { .sculpt(.init(silhouetteInk: false)) { $0.box(-1, -1, -1, 2, 2, 2, color, material: .glass, emission: glow) } },
+    place(.spark, name, index, model("fx.spark.\(color).\(glow)") { .sculpt(.init(silhouetteInk: false)) { $0.stampActor(CityCast.spark(color, glow: glow)) } },
           p, scale: texels / 2, opacity: opacity, casts: false) }
   /// Ropes, chains and leashes: a row of dark voxels, since the engine has no lines.
   private func rope(_ name: String, _ a: SIMD3<Float>, _ b: SIMD3<Float>, _ color: UInt32, _ second: UInt32? = nil) {
@@ -5280,7 +5282,7 @@ extension CityEngineFeed {
     for (i, b) in frame.wildlife.gulls.enumerated() { bird("gull", i, b, Gulls.keys[b.beat], Gulls.scale) { Gulls.stack(beat: b.beat) } }
     for (i, b) in frame.wildlife.shoulders.enumerated() where b.z > 0 { place(.creature, "perch", i, model("kaiju.wood-bird.\(b.beat)") { Gulls.woodBird(beat: b.beat) }, foot + Self.at(b.x, b.y, b.z), yaw: CityVoxelStack.angleStep(heading: b.heading), scale: CityScale.woodBirdScale, casts: false) }
     if let r = f.fairy { let lush = r.glow > 0; place(.creature, "fairy", model(F.fairyKey(lush: lush)) { F.fairyRing(lush: lush) }, at(r.center), hit: .fantasy(.fairyRing)) }
-    for (i, b) in frame.wildlife.butterflies.enumerated() { spark("butterfly", i, Self.at(b.x, b.y, b.z), i.isMultiple(of: 2) ? 0xFFBF5C : 0x86DDEC, texels: 2, opacity: frame.wildlife.butterflyLight, glow: 0) }
+    for (i, b) in frame.wildlife.butterflies.enumerated() { spark("butterfly", i, Self.at(b.x, b.y, b.z), CityCast.butterfly(i), texels: 2, opacity: frame.wildlife.butterflyLight, glow: 0) }
     for (i, b) in frame.wildlife.fireflies.enumerated() { spark("meadow.firefly", i, Self.at(b.x, b.y, b.z), 0xF6FFA2, texels: 2, opacity: frame.wildlife.fireflyLight) }
     if let d = f.dragon, d.opacity > 0.02 { let p = d.pose(still: s.still); place(.giant, "dragon", model(F.dragonKey(wing: p.phase)) { F.dragon(wing: p.phase) }, at(p.foot), yaw: p.angle, scale: F.dragonScale, opacity: d.opacity, hit: d.opacity > 0.3 ? .fantasy(.dragon) : nil)
       for (i, b) in frame.wildlife.swifts.enumerated() { bird("dragon.swift", i, b, F.dragonSwiftKey(beat: b.beat), F.dragonSwiftScale) { F.dragonSwift(beat: b.beat) } }
@@ -5638,7 +5640,7 @@ struct FightMarks {
   /// Tells the engine which figure a body wears: how far it is eaten, how it is mangled, and whether it crawls because it has no legs. For the row's picture only, after `bursts`.
   static func dress(_ rows: UnsafeMutableBufferPointer<CrowdBody>, _ count: Int, figures: Bool = false) { let legs: UInt16 = Part.leftLeg.mark | Part.rightLeg.mark
     for i in 0..<count where rows[i].generation != 0 { let b = rows[i]
-      if b.posture == Posture.dead.rawValue, b.kind <= BodyKind.medic.rawValue, b.kind != BodyKind.dog.rawValue, !(figures && b.kind == BodyKind.civilian.rawValue) { let cuts = CityWardrobe.deadCuts(b.kind)
+      if b.posture == Posture.dead.rawValue, b.kind <= BodyKind.medic.rawValue, b.kind != BodyKind.dog.rawValue { let cuts = figures && b.kind == BodyKind.civilian.rawValue ? Figures.townCuts : CityWardrobe.deadCuts(b.kind)
         // The simulation says in `phase` how it came to lie; the engine wants that in `health`, and in `phase` how much of the body is left.
         (rows[i].health, rows[i].phase) = (b.phase, UInt8((Int(b.flags >> 12 & 7) + 1) / 2 * 51 + 25)); rows[i].look = UInt16(Int(b.look >> 8) % cuts + (CorpsePose.lies(Int(b.phase)) == 1 ? cuts : 0)) << 8 | b.look & 255; continue }
       if b.kind == BodyKind.zombie.rawValue || b.kind == BodyKind.runner.rawValue { let bare = b.posture == Posture.crawling.rawValue && b.flags & legs == legs, look = Int(b.look >> 8) % Mangle.sickLooks
@@ -5671,6 +5673,8 @@ struct WallChunks {
 /// Few cuts and many dyes: what sets people apart is their colours, and every pose on screen costs the engine a sheet.
 struct CityWardrobe { let models: [SceneChange], costumes: [CrowdCostume]
   static let shared = CityWardrobe()
+  private let townsfolk: [ModelID: CityVoxelActors]
+  static let realm = Figures.extending(shared.models, shared.costumes) { shared.townsfolk[$0]!.ready() }
   /// Wall colours a loose piece may have; the first stands for walls nobody named.
   private static let walls: [UInt32] = [0x969081, 0xB8BEC6, 0xC4CDD2, 0xD1C7B2, 0xC68A78, 0xD6A184, 0xE2C691, 0xA9B89A, 0x8FA8B8, 0xA59BB5, 0x7C8794, 0xE6E0D4]
   static func wallTone(_ paint: UInt32) -> UInt8 { func far(_ c: UInt32) -> Int { [UInt32(16), 8, 0].reduce(0) { let d = Int(paint >> $1 & 255) - Int(c >> $1 & 255); return $0 + d * d } }
@@ -5704,12 +5708,14 @@ struct CityWardrobe { let models: [SceneChange], costumes: [CrowdCostume]
   /// Cuts a dead body may have, by kind. A costume holds them twice: first those on their backs or sides, then those on their fronts.
   static func deadCuts(_ kind: UInt8) -> Int { kind == BodyKind.civilian.rawValue ? 6 : kind == BodyKind.zombie.rawValue || kind == BodyKind.runner.rawValue ? Mangle.sickLooks : 4 }
   private init() { typealias Figure = CityVoxelActors
+    var townActors: [ModelID: Figure] = [:]
     var models: [SceneChange] = [], known: Set<String> = [], costumes: [CrowdCostume] = [], joints: [ModelID: SIMD3<Float>] = [:], figureJoints: [ModelID: SIMD3<Float>] = [:], recipes: [ModelID: FineFigure.Recipe] = [:]
     let coats: [UInt32] = [0xC45738, 0x418F93, 0x637EB5, 0x99456A, 0xC98B9B, 0xE08D43, 0x8B66A1, 0x4EA0B9, 0xD9C08A, 0x3F4A5E, 0xB9B4A7], legs: [UInt32] = [0x343951, 0x47506C, 0x5B4A3F, 0x2B2A3C]
     let cloth = (0..<44).map { SIMD2(coats[$0 % coats.count], legs[($0 / coats.count + $0) % legs.count]) }
     func wear(_ kinds: [BodyKind], _ postures: [Posture], dyed: Bool = false, armed: Bool = false, sick: Bool = false, wreck: Wreck? = nil, _ builds: [[Figure]]) {
       func model(_ look: Int, _ beat: Int, _ f: Figure) -> ModelID { var id = (armed ? "crowd.guard." : sick ? "crowd.sick." : "crowd.") + f.key; if let wreck { id += wreck(f, look, beat, [], 1).0 }
         if known.insert(id).inserted { var boxes = f.build().engineBoxes(); let own = f.cloth; joints[id] = f.cuts
+          if dyed, let cuts = f.cuts, cuts.x >= 0 { townActors[id] = f }
           if postures.contains(.dead) || postures.contains(.down) { boxes.removeAll { Figure.stains.contains($0.color) } }
           if armed { for i in boxes.indices { boxes[i].color = Self.guardCloth(boxes[i].color) } }
           if sick { for i in boxes.indices { boxes[i].color = Self.sickCloth(boxes[i].color) } }
@@ -5770,6 +5776,7 @@ struct CityWardrobe { let models: [SceneChange], costumes: [CrowdCostume]
     for p in [Posture.standing, .dead] { costumes.append(.init(kind: BodyKind.debris.rawValue, posture: p.rawValue, frames: pieces, cloth: Self.walls.map { SIMD2($0, $0) })) }
     costumes.append(.tornOff(kind: BodyKind.limb.rawValue))
     let reach = CityWindowWear.reaching(models, costumes); costumes.removeAll { c in reach.costumes.contains { $0.kind == c.kind && $0.posture == c.posture } }
+    townsfolk = townActors
     (self.models, self.costumes) = (models + reach.models, costumes + reach.costumes) }
 }
 

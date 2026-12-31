@@ -3,16 +3,18 @@ import VoxelEngine
 import WorldSim
 
 extension Figures {
-    // The app, not GodWorld, owns these nine costumes. The headless values are
+    // The app, not GodWorld, owns these costumes. The headless values are
     // checked against CityWardrobe in the app tests. Each build has its own seed.
     static let headless: [BodyKind: [SIMD2<Float>]] = {
         var table: [BodyKind: [SIMD2<Float>]] = [.worker: [[20, 36], [20, 36]], .dog: [[8, 8]], .zombie: [[12, 12]], .runner: [[12, 12]]]
         for k in [BodyKind.rifle, .heavy, .hazmat, .firefighter, .medic] { table[k] = [[64.0 / 3, 36], [24, 40]] }
+        table[.civilian] = [[20, 36], [64.0 / 3, 40], [24, 40], [64.0 / 3, 40], [24, 40], [64.0 / 3, 40]]
         return table
     }()
     private static let inherited = OSAllocatedUnfairLock(initialState: headless)
     static func cityTravel(_ k: BodyKind, _ build: Int) -> SIMD2<Float> {
-        inherited.withLock { table in guard let row = table[k] else { return .zero }; return row[build % row.count] }
+        let cut = k == .civilian ? FiguresPeoples.Wear.all[build % townCuts].style : build
+        return inherited.withLock { table in guard let row = table[k] else { return .zero }; return row[cut % row.count] }
     }
     public static func fitCity(_ models: [SceneChange], _ costumes: [CrowdCostume]) {
         let measured = measureCity(models, costumes)

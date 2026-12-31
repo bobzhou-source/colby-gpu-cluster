@@ -75,7 +75,8 @@ public enum FineFigure {
     /// One figure that stands, walks or runs. The result is in cells: twice as large as the coarse figure.
     static func upright(_ boxes: [Box]) -> [Box] {
         var s = Sculptor(clay: Clay(boxes)); guard let h = boxes.first(where: { skins.contains($0.color) && size($0).y == 6 && size($0).x >= 5 && size($0).z >= 5 }) else { return s.clay.boxes() }
-        let skin = h.color, sick = skin == 0xBDF55A, gun = boxes.filter { $0.material == .metal }, armed = gun.count >= 5, f = Spot(o: corner(h)), d = size(h).x * grain
+        // Only the rifle has a stock. A crown has more metal pieces than a gun.
+        let skin = h.color, sick = skin == 0xBDF55A, gun = boxes.filter { $0.material == .metal }, armed = gun.count >= 5 && gun.contains { size($0) == SIMD3(5, 3, 4) }, f = Spot(o: corner(h)), d = size(h).x * grain
         // The helmet's visor and the front of its brim go: one looks down on them, and there is a face below.
         if armed { s.cut(f, -2...13, 2...7, d...(d + 5)); s.cut(f, -4...15, 8...9, d...(d + 5)); s.cut(f, -4...15, 10...11, (d + 2)...(d + 5)) }
         s.tint(f, 0...11, 0...(armed ? 9 : 7), (d - 2)...(d - 1), skin, glow: sick ? 40 : 0); face(&s, f, d - 1, skin: skin)

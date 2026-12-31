@@ -148,7 +148,7 @@ public struct SpawnPlan: Sendable, Equatable {
             else if s.value?["sex"]?.pick == "female" { sex = .female }
             else if s.value?["sex"]?.pick == "male" { sex = .male }
             else { sex = bits >> 63 == 0 ? .female : .male }
-            if FiguresPeoples.byKind[k.kind] != nil {
+            if FiguresPeoples.dresses(k.kind) {
                 let wear = Figures.plainWear(sex, stage == .grown, look)
                 look = UInt16(wear.byte) << 8 | look & 0xff
             }

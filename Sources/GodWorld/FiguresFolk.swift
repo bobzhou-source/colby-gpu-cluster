@@ -9,10 +9,6 @@ extension FiguresPeoples {
 
     // MARK: Old peoples
     private static let upright: [Folk] = [
-        Folk(.civilian, warm, [0x39476B, 0x5B4636, 0x4E5A48, 0x6E5A78]) { $0.skins = [0xF3C49C, 0x8C5638, 0xD79A6A, 0x5F3B2B]; $0.legs = second; $0.styles = 4; $0.cap = [-3, 6, 6, 6]
-            $0.head = { s, f in let skin = [0xF3C49C, 0x8C5638, 0xD79A6A, 0x5F3B2B][f.style] as UInt32, hair = [0x7A4326, 0x261E22, 0xE2A83F, 0xB5432E][f.style] as UInt32
-                s.mid(-3, 0, 6, 6, 6, skin); s.mid(-3, 5, 6, 6, 1, hair); s.mid(-3, 1, 2, 6, 4, hair); s.mid(-3, 4, 5, 6, 1, hair); s.eyes(f, 3, 1, 3); s.put(3, -1, 2, 1, 2, 1, skin); s.pair(2, 2, 1, 1, 1, 1, 0xE88D7C); if f.gape { s.mid(2, 1, 1, 2, 1, 0x7A2E38) }
-                switch f.style { case 0: s.mid(-4, -2, 2, 6, 6, hair); s.mid(2, 4, 1, 2, 1, hair); case 1: s.mid(-3, 6, 5, 4, 1, hair); s.mid(1, 0, 2, 6, 1, hair); case 2: s.mid(-5, 4, 3, 4, 4, hair); s.mid(-3, 6, 4, 4, 1, hair); default: s.mid(-4, 2, 6, 8, 4, hair); s.mid(-3, 6, 5, 8, 2, hair) } } },
         Folk(.orc, earth, [0x7FA650, 0x96B060, 0x5F9A7A, 0xA9A45A], blood: 0x4A7A2A) { $0.trunk = 10; $0.half = 4; $0.deep = 5; $0.thick = 3; $0.arm = 3; $0.reach = 9; $0.foot = .bare; $0.cut = .kilt; $0.ahead = 1; $0.cap = [-3, 6, 6, 6]
             $0.head = { s, f in s.mid(-3, 0, 6, 6, 6, second); s.mid(0, -1, 4, 8, 3, second); s.pair(3, 2, 1, 1, 1, 3, white); s.mid(0, 4, 4, 6, 1, 0x5C7038); s.eyes(f, 3, 1, 3, 0xFFD34A); s.pair(-1, 3, 3, 1, 2, 2, second); if f.gape { s.mid(3, 0, 1, 4, 1, 0x5A2230) }; if f.style == 0 { s.mid(-3, 6, 3, 2, 3, ink); s.mid(-5, 7, 2, 2, 4, ink); s.mid(-4, 6, 1, 2, 1, 0xE0533F) } else { s.mid(-3, 5, 5, 6, 1, 0x7A2F2A); s.pair(-3, 3, -2, 2, 1, 7, 0x7A2F2A); s.pair(-3, 3, -2, 2, 1, 1, gold) } } },
         Folk(.elf, [0x6FB58A, 0xE7D3F0, 0x7FB9D6, 0xF0C36B], [0xFBE3CB, 0xE6B58E, 0xA8754F, 0xCDE3C6]) { $0.leg = 11; $0.trunk = 9; $0.half = 2; $0.deep = 3; $0.arm = 1; $0.reach = 9; $0.cut = .robe; $0.trim = 0xF4E3A6; $0.cap = [-3, 6, 5, 6]
@@ -155,8 +151,8 @@ extension FiguresPeoples {
             $0.head = { s, f in s.mid(-3, 0, 2, 6, 9, second); s.mid(-3, 2, 2, 10, 5, second); s.pair(-3, 3, 0, 2, 2, 2, second); s.pair(-3, 3, 7, 2, 2, 2, second); s.mid(-3, 8, 2, 2, 2, second); s.pair(-3, 5, 3, 1, 2, 3, second); s.mid(-2, 1, 4, 6, 7, f.style == 0 ? 0xFFE9A0 : 0x9A6238); s.eyes(f, 2, 1, 4, tall: 2); s.pair(1, 2, 3, 1, 1, 1, rose); s.mid(1, 2, 1, 2, f.gape ? 2 : 1, 0xB04A5A); s.mid(-2, -1, 3, 2, 2, 0x86BE5A) }
             $0.back = { s, r in s.put(-3, -4, r.neck - 2, 3, 3, 1, 0x86BE5A); s.put(-3, 1, r.neck - 2, 3, 3, 1, 0x86BE5A); for i in 0..<3 { s.put(1, Float(i) * 2 - 3, r.belt - 3, 1, 1, 3, 0xC8E07A) } } },
         // Rings when knocked upon.
-        Folk(.crystalfolk, [0x3A4A7A, 0x7A3F6A, 0x2F6A6A, 0x8A6A3A], [0x7FE0F0, 0xC08AF7, 0xF79AC8, 0x9AF0B0], blood: 0xE8F7FF) { $0.leg = 8; $0.trunk = 10; $0.half = 4; $0.deep = 5; $0.thick = 3; $0.arm = 3; $0.reach = 9; $0.foot = .bare; $0.cut = .kilt; $0.stuff = .glass; $0.cap = [-2, 6, 4, 4]
-            $0.head = { s, f in s.mid(-2, 0, 4, 4, 6, second, .glass); s.mid(-3, 1, 6, 6, 3, second, .glass); s.mid(-1, 6, 2, 2, 3, second, .glass); s.mid(-3, 4, 2, 4, 4, white, .glass); s.pair(2, 1, 2, 1, 1, f.shut ? 0 : 2, 0x2A3A6A); if f.shut { s.pair(2, 1, 2, 1, 2, 1, 0x4A6A9A) }; if f.gape { s.mid(2, 0, 1, 2, 1, 0x4A6A9A) }; if f.style == 1 { s.pair(-2, 2, 5, 2, 2, 4, second, .glass); s.pair(-2, 3, 9, 1, 1, 2, white, .glass) } }
+        Folk(.crystalfolk, [0x3A4A7A, 0x7A3F6A, 0x2F6A6A, 0x8A6A3A], [0x7FE0F0, 0xC08AF7, 0xF79AC8, 0x9AF0B0], blood: 0xE8F7FF) { $0.foot = .bare; $0.cut = .kilt; $0.stuff = .glass
+            $0.head = { s, f in s.mid(-2, 0, 5, 6, 6, second, .glass); s.mid(-3, 1, 2, 6, 3, second, .glass); s.mid(-1, 6, 2, 2, 3, second, .glass); s.mid(-3, 4, 2, 4, 4, white, .glass); s.eyes(f, 3, 1, 2); if f.gape { s.mid(2, 0, 1, 2, 1, 0x4A6A9A) }; if f.style == 1 { s.pair(-2, 2, 5, 2, 2, 4, second, .glass); s.pair(-2, 3, 9, 1, 1, 2, white, .glass) } }
             $0.back = { s, r in let n = r.neck; s.pair(-2, 4, n - 1, 3, 3, 2, second, .glass); s.pair(-1, 5, n + 1, 2, 2, 3, white, .glass); s.pair(-1, 6, n + 4, 1, 1, 2, second, .glass); s.put(-5, -2, r.belt + 4, 3, 3, 5, second, .glass); s.put(-6, -1, r.belt + 8, 2, 2, 5, white, .glass); s.mid(2, r.belt + 4, 1, 2, 3, white, .glass, glow: 120) } }]
 
     // MARK: Boats

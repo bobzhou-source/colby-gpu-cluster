@@ -37,6 +37,17 @@ enum FiguresMonsters {
                 return act == .stand ? [ids[0], ids[0], ids[0], ids[1], ids[0], ids[1], ids[1], ids[0]] : act == .strike ? [ids[0], ids[1], ids[2], ids[2]] : ids } }
             if a.lacks.contains(.run) { for i in lengths.indices { lengths[i].y = lengths[i].x } }
             steps[a.kind] = lengths
+            if a.neck != 255, !giants.contains(where: { $0.kind == a.kind }), !boats.contains(where: { $0.kind == a.kind }) {
+                let rest = (0..<a.builds).map { build -> [ModelID] in
+                    let id = "realm.monsters.\(a.kind).\(build).sleep"
+                    var s = Clay(); a.shape(&s, .stand, 0, build); s.lay()
+                    models.append(.define(id, s.boxes)); return [id]
+                }
+                var c = CrowdCostume(kind: a.kind.rawValue, posture: Posture.sleeping.rawValue, frames: rest, cloth: a.cloth)
+                c.ownLegs = true; c.edged = a.edged; c.blood = a.blood
+                for id in rest.joined() { c.joints[id] = [0, 255, 0] }
+                costumes.append(c)
+            }
             for act in Act.allCases { let frames = known[act] ?? known[act.instead] ?? known[.stand]!
                 for p in act.postures { var c = CrowdCostume(kind: a.kind.rawValue, posture: p.rawValue, frames: frames, cloth: a.cloth); c.fallen = p == .dead; c.edged = a.edged && act != .dead; c.blood = a.blood; c.ownLegs = true; c.shines = act != .dead
                     // Whoever can lose the head can lose the legs too; of the others, and of those lying or bent down, nothing comes off.
@@ -62,7 +73,7 @@ enum FiguresMonsters {
         return FootPose(boxes: c.boxes, legs: []) }
 
     // MARK: Clay
-    static let coat = CrowdCostume.coat, second = CrowdCostume.trousers, ink: UInt32 = 0x1F1A28, bone: UInt32 = 0xEBDFC0, gore: UInt32 = 0xB3202A, meat: UInt32 = 0xD8545A, cream: UInt32 = 0xF7ECD2, gold: UInt32 = 0xF0B93A, steel: UInt32 = 0xAEB8C6
+    static let coat = CrowdCostume.coat, second = CrowdCostume.trousers, ink = CityCast.ink, bone: UInt32 = 0xEBDFC0, gore: UInt32 = 0xB3202A, meat: UInt32 = 0xD8545A, cream = CityCast.cream, gold = CityCast.gold, steel: UInt32 = 0xAEB8C6
     typealias P = SIMD3<Float>
     static func dim(_ c: UInt32, _ k: Float) -> UInt32 { var o: UInt32 = 0; for s: UInt32 in [0, 8, 16] { o |= UInt32(min(255, max(0, Float(c >> s & 255) * k))) << s }; return o }
     static func chance(_ a: Int, _ b: Int) -> Float { Float(Dice.hash(UInt64(bitPattern: Int64(a)), UInt64(bitPattern: Int64(b))) >> 40) / Float(1 << 24) }

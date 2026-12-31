@@ -27,14 +27,14 @@ extension Figures {
     /// Called whenever the numbers of somebody are worked out again. Figures nobody has worn before are made here.
     static func dress(_ id: BodyID, _ t: inout Tuning, _ r: Realm) { guard let s = r.souls[id], let b = r.people.being(id) else { return }
         let banner = [s[.kingdom], s[.village]].lazy.compactMap { $0 == 0 ? nil : r.groups[$0]?.banner }.first; if let banner, t.coat == 0 { t.coat = max(1, banner.colour) }
-        guard FiguresPeoples.byKind[b.kind] != nil else { 
+        guard FiguresPeoples.dresses(b.kind) else {
             t.travel = travel(b.kind, b.look)
             t.hops = hops(b.kind, young: !s.isGrown) && !s.isEgg
             sail(id, b, r); return }
         let w = wear(s, b.look, r), look = UInt16(w.byte) << 8 | b.look & 0xFF
         t.travel = travel(b.kind, look)
         let made = s.items[w.dress == .armour && w.weapon == .none ? (s.items[.armour] == nil ? .helmet : .armour) : .weapon].flatMap { r.items[$0]?.material }; if t.metal == 0 { t.metal = made.flatMap { forged[$0] } ?? steel }
-        if r.worn.insert(UInt32(b.kind.rawValue) << 8 | UInt32(w.byte)).inserted { r.news.scene += FiguresPeoples.define(b.kind, look: look) }
+        if b.kind != .civilian, r.worn.insert(UInt32(b.kind.rawValue) << 8 | UInt32(w.byte)).inserted { r.news.scene += FiguresPeoples.define(b.kind, look: look) }
         if look != b.look { r.people.turn(id, into: b.kind, look: look) } }
     /// A boat is built the way of the people who sail it.
     private static func sail(_ id: BodyID, _ b: Being, _ r: Realm) { guard FiguresPeoples.boats.contains(where: { $0.kind == b.kind }), let s = r.souls[id], let g = r.groups[s[.kingdom]] ?? r.groups[s[.village]] else { return }

@@ -65,7 +65,8 @@ final class StepTests: XCTestCase {
             }
         }
         print("STEP walkers \(walkers.count): \(walkers.map { String(describing: $0) }.sorted())")
-        XCTAssertTrue(Set<BodyKind>([.civilian, .sheep, .wolf, .hen, .sandSpider, .golem, .kaiju, .antBlue, .walkingHouse, .giantCrab]).isSubset(of: walkers))
+        // The city's civilian cycles are measured against CityWardrobe in CityStepTests.
+        XCTAssertTrue(Set<BodyKind>([.crystalfolk, .sheep, .wolf, .hen, .sandSpider, .golem, .kaiju, .antBlue, .walkingHouse, .giantCrab]).isSubset(of: walkers))
         if let folder = ProcessInfo.processInfo.environment["CGC_STRIP"] { try rows.write(toFile: folder + "/after.csv", atomically: true, encoding: .utf8) }
     }
 
@@ -142,7 +143,7 @@ final class StepTests: XCTestCase {
 
     func testStrip() throws {
         guard let folder = ProcessInfo.processInfo.environment["CGC_STRIP"] else { return }
-        let kinds: [BodyKind] = [.civilian, .sheep, .wolf, .hen, .sandSpider, .golem], columns = 9, width = 196, height = 166
+        let kinds: [BodyKind] = [.crystalfolk, .sheep, .wolf, .hen, .sandSpider, .golem], columns = 9, width = 196, height = 166
         let context = try XCTUnwrap(CGContext(data: nil, width: columns * width, height: kinds.count * height, bitsPerComponent: 8, bytesPerRow: 0, space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue))
         func rect(_ x: CGFloat, _ y: CGFloat, _ w: CGFloat, _ h: CGFloat, _ rgb: UInt32) {
             context.setFillColor(red: CGFloat(rgb >> 16 & 255) / 255, green: CGFloat(rgb >> 8 & 255) / 255, blue: CGFloat(rgb & 255) / 255, alpha: 1)
