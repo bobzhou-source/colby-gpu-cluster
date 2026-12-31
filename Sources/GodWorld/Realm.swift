@@ -148,7 +148,11 @@ public final class Realm {
     func ask(_ s: Stroke) -> String? { byName[String(s.power.prefix { $0 != "." })]?.wield(s, self) }
     func begin() { for p in parts { p.begin(self) } }
     func step(_ dt: Double) { time += dt; steps += 1; tidings = told; told = []; live(dt); for p in parts where laws["hand.run." + type(of: p).name] ?? true { p.step(self) } }
-    func wield(_ s: Stroke) -> String? { let k = String(s.power.prefix { $0 != "." }); guard let d = byName[k] else { return nil }; beforehand(s); defer { afterwards(s) }; return d.wield(s, self) }
+    // The last sample of a painted line is a release, not another dab. A crane needs it to put its load down.
+    private static let paint = Set(powers.lazy.filter { ($0.use == .brush || $0.use == .basket) && $0.id != "hand.magnet" }.map(\.id))
+    func wield(_ s: Stroke) -> String? {
+        if s.isLast, !s.isFirst, Self.paint.contains(s.power) { return nil }
+        let k = String(s.power.prefix { $0 != "." }); guard let d = byName[k] else { return nil }; beforehand(s); defer { afterwards(s) }; return d.wield(s, self) }
     func page(_ s: Subject) -> Page { let all = parts.flatMap { $0.describe(s, self) }; var p = Page(s, "", "", all)
         switch s { case let .being(id): if let x = souls[id] { p.title = x.name; p.subtitle = Lore.find(.species, x.species)?.name ?? x.species; p.portrait = Lore.species[x.species]?.kind; p.isFavourite = x.isFavourite; p.isTouched = x.isTouched; if let y = people.being(id) { p.place = SIMD2(y.place.x, y.place.y); p.portrait = y.kind; p.look = y.look } }
             case let .group(g): if let x = groups[g] { p.place = x.middle == .zero ? x.leader.flatMap { people.being($0) }.map { SIMD2($0.place.x, $0.place.y) } : x.middle; p.title = x.name; p.subtitle = x.motto; p.banner = x.banner; p.isFavourite = x.isFavourite; p.isTouched = x.isTouched }
