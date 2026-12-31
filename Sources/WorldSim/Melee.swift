@@ -57,7 +57,7 @@ extension Life {
         let c = f.c, p = c.place[i], z = c.height[i]
         var best = -1, near = Self.arm
         f.grid.near(p, Self.arm) { j in
-            guard j != i, Self.isPerson(c.kind[j]), side(f, j) != 1, c.flags[j].isDisjoint(with: [.limp, .airborne]), abs(c.height[j] - z) < 0.6 else { return true }
+            guard j != i, !f.isOwn(j), Self.isPerson(c.kind[j]), side(f, j) != 1, c.flags[j].isDisjoint(with: [.limp, .airborne]), abs(c.height[j] - z) < 0.6 else { return true }
             let d = simd_distance(p, c.place[j]); if d < near { near = d; best = j }
             return true
         }

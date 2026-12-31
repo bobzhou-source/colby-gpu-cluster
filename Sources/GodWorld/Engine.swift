@@ -39,7 +39,7 @@ extension Realm {
         if !s.isGrown { b.tags.insert(.child) }; if ["king", "heir"].contains(s.office) { b.tags.insert(.royal) }; if s.renown >= 100 { b.tags.insert(.famous) }; if s.money >= 500 { b.tags.insert(.wealthy) }
         tune(id, b); return b }
     /// How the numbers show in the body. Parts may colour it further through `tints`.
-    private func tune(_ id: BodyID, _ b: Build) { var t = Tuning(pace: b.stats[.pace], strength: b.stats[.damage] / 10, armour: 1 + b.stats[.armour] / 50, isShielded: has(status: "shielded", id), size: b.stats[.size]); t.reach = b.stats[.reach]
+    private func tune(_ id: BodyID, _ b: Build) { var t = Tuning(pace: b.stats[.pace], strength: b.stats[.damage] / 10, armour: 1 + b.stats[.armour] / 50, isShielded: has(status: "shielded", id), size: b.stats[.size]); t.reach = b.stats[.reach]; t.life = max(0.01, b.stats[.health] / 100)
         for p in parts { p.dress(id, &t, self) }; people.tune(id, t) }
 
     // MARK: A step
