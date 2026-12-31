@@ -50,11 +50,169 @@ static float4 fxCone(device const FxPlume& U, FxPuff f, float2 p, int2 cell, flo
   float dither = fxBayer(cell) - 0.5; light = floor(min(light, 1.3) * 10 + dither + 0.5) / 10; if (light <= 0) discard_fragment();
   float3 tint = mix(U.ramp[2].rgb, U.ramp[4].rgb, saturate(core)); return float4(tint * light, light * 0.25) * U.body.x; }
 
-// A plume is a handful of round puffs. Their sum gives density, their blended normal gives light; both are cut into a few flat tones.
+// A pair of smooth, signed fields. Sample in the moving fluid's coordinates, never in screen pixels.
+// One channel bends the current; the other cuts through it. Only the final silhouette and tones are quantised.
+static inline float2 fxEddy(float2 p, uint seed) {
+  int2 k = int2(floor(p)); float2 f = fract(p); f = f * f * (3 - 2 * f);
+  uint h = uint(k.x) * 0x9E3779B1u + uint(k.y) * 0x85EBCA77u + seed;
+  float2 a = mix(fxUnit(fxMix(h)).xy, fxUnit(fxMix(h + 0x9E3779B1u)).xy, f.x);
+  h += 0x85EBCA77u;
+  return 2 * mix(a, mix(fxUnit(fxMix(h)).xy, fxUnit(fxMix(h + 0x9E3779B1u)).xy, f.x), f.y) - 1;
+}
+static inline float2 fxCurrent(float2 q, float t, uint seed) {
+  float2 roll = fxEddy(q - float2(0, t), seed);
+  return roll + 0.44 * fxEddy(q * 2.43 + roll.yx * 0.82 - float2(0.29, 2.91) * t, seed ^ 131u);
+}
+
+// Mirrors Plume.Style. The crown and the sun's view of it share the same ragged footprint.
+enum FxStyle { fxClassic, fxFlow, fxSpark, fxTrail, fxWhirl, fxSpout, fxMolten,
+               fxRainBank, fxThunder, fxSnowBank, fxSoot, fxSeedBank, fxStray, fxTemper, fxEmberBank, fxEtch, fxSolder };
+static inline float2 fxBank(float2 q, float clock, uint seed, uint style, bool shadow) {
+  float t = clock * (style == fxStray ? 0.22 : 0.095);
+  float crown = style == fxThunder ? 1.25 : style == fxTemper ? 0.48 : style == fxSoot ? 0.55 :
+                style == fxEmberBank ? 1.1 : style == fxRainBank ? 0.69 : style == fxSolder ? 0.63 : 0.85;
+  float width = style == fxStray ? 0.68 : style == fxSeedBank ? 0.82 : style == fxSoot ? 1.07 : 0.95;
+  float rough = style == fxSnowBank ? 0.52 : style == fxEtch || style == fxSoot ? 1.25 : 0.9;
+  float2 cap = fxEddy(float2(q.x * 3.4 - t * 0.24, t), seed);
+  float x = q.x / width, y = q.y;
+  float2 fold = fxCurrent(float2(x * 4.4, y * 5.2), t, seed ^ 19u);
+  float extent = 1 - x*x + rough * (0.24 * cap.x + 0.13 * fold.x);
+  if (shadow) return float2(extent - y*y, 0);
+  float peak = crown * (0.84 + rough * (0.31 * cap.y + 0.17 * fold.y));
+  float bottom = -0.18 + 0.072 * x*x + 0.044 * fold.y;
+  if (style == fxEtch || style == fxSolder) bottom -= 0.22 * smoothstep(0.45, 0.92, cap.x);
+  if (style == fxStray) x -= 0.19 * sin(y * 6 + t * 2);
+  float lid = peak * sqrt(saturate(extent)) + 0.06 * fold.x;
+  float d = min(min((y - bottom) * 3, (lid - y) * 1.8), min(extent, 1.38 - x*x));
+  float light = 1.6 + 3.6 * (y / crown) - 0.65 * x + 1.45 * fold.y + 0.55 * cap.x;
+  if (y < 0.04 + 0.055 * fold.x) light = 0.6 + fold.y;
+  if (style == fxEmberBank || style == fxSolder) light = 5.6 - 4 * length(float2(x, y / crown - 0.25)) + 1.55 * fold.y;
+  return float2(d, light);
+}
+
+// Density and heat in the flame's own rising frame. Both the tile pass and the tall fires use this field.
+static inline float2 fxLick(float x, float y, float t, uint seed, float lean, bool trail) {
+  float2 curl = fxCurrent(float2(x * 2.5, y * 2.9), t * 3.1, seed);
+  float u = x - y * (lean * y + curl.x * (trail ? 0.15 : 0.45));
+  float tongues = fxEddy(float2(u * 5.2, y * 2.2 - t * 2.7), seed + 7u).x;
+  float d = 0.91 - abs(u) - y * 1.02 + 0.33 * curl.y + 0.31 * tongues;
+  d = min(d, (y + 0.14 - 0.085 * u*u + 0.08 * curl.x) * 4);
+  float heat = d * 4.5 + 1.5 - 2.15 * y + 0.65 * curl.x;
+  return float2(d, heat);
+}
+
+// One field per quad instead of summing kernels. run.z = Kind + 3, run.w = seed;
+// body = strength, speed, burst age, style. at/heat = projected endpoints, depth and radius.
+static float4 fxField(device const FxPlume& U, FxPuff f, float2 p, float4 depths, constant FxAir& A) {
+  uint seed = fxMix(U.run.w), kind = U.run.z - 3, style = uint(U.body.w);
+  float4 h = fxUnit(seed); float t = A.clock.x * U.body.y * (0.83 + 0.34 * h.x), age = U.body.z;
+  float2 delta = p - f.at.xy, axis = f.heat.xy - f.at.xy;
+  float r = f.at.w, end = max(0.08, f.heat.w), len = max(0.1, length(axis));
+  float2 dir = axis / len;
+  float y = dot(delta, dir) / len, x = dot(delta, float2(-dir.y, dir.x));
+  float wind = clamp((A.weather.x - A.weather.y) * 0.48, -0.72, 0.72);
+  float tone = 0, a = 1, front = r, u = saturate(y);
+  float3 light = mix(float3(1), float3(0.48, 0.57, 0.79), A.sun.w);
+  float3 tint = 1;
+  if (kind == 7) {
+    float2 bank = fxBank(delta * float2(1, -1) / r, A.clock.x, seed, style, false);
+    if (bank.x <= 0) discard_fragment();
+    a = bank.x < 0.08 ? 0.48 : bank.x < 0.18 ? 0.78 : 0.95; tone = bank.y;
+    if (style == fxEmberBank || style == fxSolder || style == fxStray) light = mix(light, float3(1), saturate(tone * 0.23));
+    front = r * 0.6; u = 0;
+  } else if (kind == 4) {
+    if (y < -0.24 || y > 1.42) discard_fragment();
+    light = 1;
+    if (style == fxSpark) {
+      float2 q = float2(x / r * 1.75, y * 4 - t * 3);
+      float4 bit = fxUnit(fxHash(int2(floor(q)), seed));
+      float2 d = abs(fract(q) - (0.25 + 0.5 * bit.xy));
+      if (y < 0 || y > 1 || abs(x / r - wind*y) > 1.05 || bit.z < y * 0.62 || any(d > float2(0.24, 0.33))) discard_fragment();
+      tone = 1.2 + bit.w * 4 - y; front = r * 1.45;
+    } else {
+      float2 lick = fxLick(x/r, y, t, seed, style == fxTrail ? 0 : wind, style == fxTrail);
+      if (lick.x < 0) {
+        float2 q = float2(x/r * 4 - wind*y, y * 5 - t * 4);
+        float4 coal = fxUnit(fxHash(int2(floor(q)), seed));
+        if (y < 0.18 || coal.z < 0.84 || abs(x/r) > 1.18 || any(abs(fract(q) - (0.2 + 0.6 * coal.xy)) > float2(0.105, 0.19))) discard_fragment();
+        tone = 4 - 2 * y; a = saturate(2.84 - 2 * y);
+      } else { tone = lick.y; front *= 0.5 + saturate(lick.x); }
+    }
+    if (age >= 0) a *= 1 - age*age;
+  } else if (kind == 3 && style >= fxWhirl && style <= fxMolten) {
+    if (y < -0.19 || y > 1.16) discard_fragment();
+    float v = x / end, spin = t * (1.4 + h.z);
+    float sway = fxEddy(float2(y * 2.1, t * 0.34), seed).x;
+    float waist = v - 0.26 * sway * (0.28 + u) - (h.y - 0.5) * u * 0.41;
+    float radius = mix(r / end, 0.87, u * (0.2 + 0.8 * u));
+    float az = waist / radius, band = y * (5.3 + h.w * 2.3) - 0.31 * az + 0.145 * az * az - spin * 0.38;
+    float2 roll = fxCurrent(float2(az * 1.8 + spin, band * 1.8), t * 0.29, seed);
+    float turn = fract(band + roll.x * 0.16), lip = 0.13 * (1 - abs(2 * turn - 1));
+    float wall = min(0.9 + lip + 0.16 * roll.y - abs(az), (1.06 - y - 0.09 * az * az + 0.065 * roll.x) * 7);
+    float2 sand = fxCurrent(float2(v * 4 + spin, y * 10), t, seed + 53u);
+    float skirt = 0.88 - length(float2(v, (y - 0.025) * 6.4)) + sand.x * 0.32;
+    if (skirt > 0 && (wall < 0 || y < 0.04)) {
+      tone = 2.5 + sand.y * 2 + y * 5; a = skirt < 0.15 ? 0.42 : 0.81; front = end * 0.7;
+    } else if (wall > 0 && y >= 0) {
+      tone = 2.6 - az * 1.6 + roll.y + (turn < 0.16 ? -1.65 : turn > 0.78 ? 1.45 : 0);
+      a = wall < 0.12 ? 0.57 : 0.95; front = radius * end;
+    } else {
+      float2 q = float2(v * 9 + spin, y * 15 - t * 2.2); float4 grit = fxUnit(fxHash(int2(floor(q)), seed));
+      if (abs(v) > 1.17 || y < -0.08 || y > 0.84 || grit.w < 0.8 + y * 0.18 || any(abs(fract(q) - (0.25 + 0.5 * grit.xy)) > 0.16)) discard_fragment();
+      tone = style == fxWhirl ? grit.z * 2 : 5;
+    }
+    if (style == fxMolten) light = 1;
+  } else if (kind == 0 || kind == 1) {
+    if (y < -0.04 || y > 1.18) discard_fragment();
+    float width = mix(r, end, u); float2 curl = fxCurrent(float2(x / end * 2.1, y * 3.3), t * 2.5, seed);
+    float v = (x - end * u * (wind * u + curl.x * 0.46)) / width;
+    float d = 0.91 - abs(v) + curl.y * 0.46 - u*u * 0.92;
+    if (d < 0) discard_fragment();
+    tone = (kind == 0 ? 0.6 : 3.3) + u * 2.2 + curl.x * 1.25 - v;
+    a = (d < 0.14 ? 0.33 : d < 0.43 ? 0.65 : 0.95) * saturate(1.18 - y) * saturate(1 + 25*y);
+    if (kind == 1) light = mix(light, float3(1), 0.4);
+    if (age >= 0) a *= 1 - age;
+    front = width;
+  } else if (kind == 3 || (kind == 5 && age >= 0)) {
+    float life = max(0.0, age), radius = mix(r, max(r, end), age < 0 ? 1.0 : sqrt(life));
+    float2 q = (delta - axis * (age < 0 ? 0.36 : life)) / radius;
+    q.y *= kind == 3 ? 1.45 : 1.05;
+    float2 eddy = fxCurrent(q * 2.6, t * 1.45, seed);
+    float d = 0.89 - length(q + 0.24 * eddy) + eddy.y * 0.23 - life * 0.47;
+    if (d < 0) discard_fragment();
+    tone = 2.6 - 1.6*q.y + 1.4*eddy.x; a = (d < 0.12 ? 0.3 : d < 0.34 ? 0.58 : 0.86) * (1 - life);
+    if (kind == 5) { light = 1; tone += 1.3; }
+    front = radius;
+  } else {
+    if (y < -0.06 || y > 1.24) discard_fragment();
+    bool jet = kind == 2 && f.heat.z >= f.at.z;
+    float width = mix(r, end, jet ? u*u : u);
+    float2 bend = fxCurrent(float2(x / width * 1.9, y * 3.5), t * 4.3, seed);
+    float v = abs(x / width - bend.x * u * 0.36);
+    float d = 0.84 - v + bend.y * 0.4 - max(0.0, y - 0.72) * 2.0;
+    if (jet) d -= u * 0.43;
+    if (d <= 0) {
+      if (!jet || y < 0.14 || v > 1.9 || bend.y < 0.82) discard_fragment();
+      d = 0.28;
+    }
+    tone = 2 + d * 3.7 + bend.x * 1.3; a = d < 0.16 ? 0.42 : 0.91;
+    if (kind == 5) light = 1;
+    if (age >= 0) a *= 1 - age;
+    front = width;
+  }
+  float open = fxOpen(depths, mix(f.at.z, f.heat.z, u) + front * 3.3);
+  a *= U.body.x * open;
+  if (a <= 0) discard_fragment();
+  tint = U.ramp[uint(clamp(floor(tone + 0.5), 0.0, 5.0))].rgb;
+  return float4(tint * light * a, a);
+}
+
+// Original city renderer: sum of round puffs with blended normals.
 fragment float4 fxPlumeFragment(FxPlumeV in [[stage_in]], constant Frame& F [[buffer(0)]], device const Scene& S [[buffer(1)]], device const Ray* kept [[buffer(2)]], device const Ray* layer [[buffer(3)]], device const ushort* tiles [[buffer(4)]],
                                 constant FxAir& A [[buffer(5)]], device const FxPlume* plumes [[buffer(6)]], device const FxPuff* puffs [[buffer(7)]]) {
   device const FxPlume& U = plumes[in.plume]; int2 cell = fxCell(in.at.xy, F); float2 p = fxPoint(float2(cell) + 0.5, F); float4 depths = fxDepths(in.at.xy, F, kept, layer, tiles);
   if (U.run.z == 2) return fxCone(U, puffs[U.run.x], p, cell, depths);
+  if (U.run.z >= 3) return fxField(U, puffs[U.run.x], p, depths, A);
   float grit = fxUnit(fxHash(cell, 7)).x * U.body.z, density = 0, bright = 0, seen = 0, nearest = -1e9; float3 lean = 0;
   for (uint i = U.run.x; i < U.run.x + U.run.y; i++) { FxPuff f = puffs[i]; float2 d = (p - f.at.xy) / f.at.w; float rr = dot(d, d) + grit; if (rr >= 1) continue;
     float bulge = sqrt(1 - rr), s = f.at.z + bulge * f.at.w * 3.3, w = (1 - rr) * f.heat.x, open = fxOpen(depths, s); if (open == 0) continue; // 3.3 texels of ray per projected unit of radius
@@ -63,7 +221,7 @@ fragment float4 fxPlumeFragment(FxPlumeV in [[stage_in]], constant Frame& F [[bu
   float dither = (fxBayer(cell) - 0.5), tone; float3 light = 1;
   if (U.run.z) { float3 v = normalize(lean + float3(0, 0, 0.001)), n = normalize(float3(0.707 * v.x, -0.707 * v.x, 0) + v.y * float3(0.35, 0.35, -0.87) + v.z * float3(0.55, 0.55, 0.63));
     tone = 2.7 + 2.3 * dot(n, A.sun.xyz) * (1 - 0.6 * A.sunColour.w) + 0.9 * n.z - 1.2 * saturate(density - 1.2) + bright; light = min(1.15, fxLight(A, float3(0, 0, 1)));
-    int2 b = int2(floor((p - F.bins.xy) * F.bins.z)); // lamps and fires under a plume warm it
+    int2 b = int2(floor((p - F.bins.xy) * F.bins.z));
     if (A.sun.w > 0.05 && all(b >= 0) && b.x < int(F.size.z) && b.y < int(F.size.w)) { uint k = b.y * F.size.z + b.x; float3 at = float3(groundOf(p), 0) + nearest * float3(1, 1, RISE);
       for (uint i = S.lampStart[k]; i < S.lampStart[k + 1]; i++) { device const Lamp& L = S.lamps[i]; if (L.beam.w > 0) continue; float3 d = L.point.xyz - at; float f = max(0.0, 1 - dot(d, d) / (L.point.w * L.point.w)); light += L.colour.xyz / 255 * (f * f * L.colour.w * 0.7); } } }
   else tone = bright;
