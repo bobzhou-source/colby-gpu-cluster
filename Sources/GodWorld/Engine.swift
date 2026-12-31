@@ -25,7 +25,7 @@ extension Realm {
     func sources(_ id: BodyID) -> [(Entry, Float)] { guard let s = souls[id] else { return [] }; var from: [(Entry, Float)] = []; func take(_ k: Entry.Kind, _ n: String, _ much: Float = 1) { if let e = Lore.find(k, n) { from.append((e, much)) } }
         take(.species, s.species); for t in s.traits.sorted() { take(.trait, t) }; for t in s.statuses.keys.sorted() { take(.status, t) }; if !s.job.isEmpty { take(.job, s.job) }; if !s.office.isEmpty { take(.job, s.office) }
         for slot in Item.Slot.allCases { if let i = s.items[slot].flatMap({ items[$0] }), i.wear > 0 { take(.item, i.kind); if var m = Lore.find(.material, i.material) { m.add = m.add.filter { i.slot.takes($0.key) }; from.append((m, 1)) }; for q in i.qualities.keys.sorted() { take(.quality, q, Float(i.qualities[q]!)) } } }
-        for k in GroupKind.allCases { if let t = k.traits, let g = groups[s[k]] { for x in g.traits.sorted() { take(t, x) } } }
+        for k in GroupKind.allCases { if let t = k.traits, let g = groups[s[k]] { for x in g.traits.sorted() { take(t, x) } } }; take(.age, age.rawValue)
         // Whoever bears something that names a spell or a move can use it.
         var arts = s.spells; for (e, _) in from { if e.kind == .trait, Lore.find(.move, e.id) != nil { arts.insert(e.id) }; for k in e.affects { if k.hasPrefix("spell.") { arts.insert(String(k.dropFirst(6))) } else if k.hasPrefix("move.") { arts.insert(String(k.dropFirst(5))) } } }
         for p in parts { arts.formUnion(p.arts(of: id, self)) }; for a in arts.sorted() { take(Lore.find(.spell, a) != nil ? .spell : .move, a) }

@@ -63,7 +63,9 @@ public struct Rule: Sendable {
 
 /// Anything that has an effect: a trait, a status, a quality of a sword, a biome, a faith's custom, a kind of creature.
 public struct Entry: Sendable, Identifiable {
-    public enum Kind: String, CaseIterable, Sendable, Codable { case species, trait, make, status, gene, urge, item, quality, material, biome, cover, growth, clan, culture, religion, language, kingdom, building, landmark, job, book, plot, spell, move, weather, age, disaster, power, food, illness, event }
+    public enum Kind: String, CaseIterable, Sendable, Codable { case species, trait, make, status, gene, urge, item, quality, material, biome, cover, growth, clan, culture, religion, language, kingdom, building, landmark, job, book, plot, spell, move, weather, age, disaster, power, food, illness, event
+        /// Elements and bare soils: fire, deep water, ice, sand. The land part applies them to whoever stands there.
+        case ground }
     public enum Rarity: Int, Sendable, Codable { case common, rare, epic, legendary }
     public let kind: Kind, id, name, line: String
     public var key: String { kind.rawValue + "." + id }
