@@ -90,7 +90,6 @@ public struct Key: Equatable, Sendable { public enum Code: Equatable, Sendable {
     private(set) var view = Desk.View()
     public private(set) var said: String?
     public private(set) var saidAt = Date.distantPast
-    private(set) var failure: String?
     private(set) var worlds: [KeptWorld] = []
     private(set) var isSaving = false
     var note: String?
@@ -110,6 +109,10 @@ public struct Key: Equatable, Sendable { public enum Code: Equatable, Sendable {
     @ObservationIgnored private var failed: String?
     @ObservationIgnored private var pending: (KeptWorld, isAuto: Bool)?
     @ObservationIgnored private var after: (() -> Void)?
+    /// What was to happen next when the world could not be kept. The player decides.
+    private var stuck: (() -> Void)?
+    /// How much was done in all worlds before this one.
+    @ObservationIgnored private var usedBefore = 0
     @ObservationIgnored private var waited = 0.0
     private enum Gesture { case none, press(CGPoint, Spot?), pan(CGPoint), carry(Usher.Seat), paint, loop, sling(SIMD2<Float>), pair(CGPoint), rightPress(CGPoint), rightPan(CGPoint) }
     private enum Move { case left, right, up, down }
@@ -121,6 +124,7 @@ public struct Key: Equatable, Sendable { public enum Code: Equatable, Sendable {
         if let b = store?.array(forKey: "godBox.brush") as? [Int], b.count == 2, Brush.Shape.allCases.indices.contains(b[1]) { brush = Brush(radius: min(Self.widest, max(0, b[0])), shape: Brush.Shape.allCases[b[1]]) }
         if let m = store?.stringArray(forKey: "godBox.marks") { marksShown = Set(m.compactMap(Mark.Kind.init)) }
         life = store?.data(forKey: "godBox.life").flatMap { try? JSONDecoder().decode(Lifetime.self, from: $0) } ?? Lifetime()
+        usedBefore = life.used
     }
     static let widest = 15
 
@@ -346,10 +350,17 @@ public struct Key: Equatable, Sendable { public enum Code: Equatable, Sendable {
     private func autosave(then: (() -> Void)? = nil) { after = then; guard !isSaving else { return }; var w = line(); w.autosaveOf = kept ?? w.id; w.id = autoID; begin(w, isAuto: true) }
     @ObservationIgnored private let autoID = UUID()
     private func put(_ d: Data) { guard let (w, isAuto) = pending else { return }; pending = nil; let shelf = shelf, city = view.plan.shape == .city ? host.city() : nil
-        Task { do { let work = Task.detached { try shelf.save(w, city: city, world: d) }; try await work.value; if !isAuto { note = "\(w.name) is saved." } } catch { note = error.localizedDescription }
-            isSaving = false; refreshWorlds(); let next = after; after = nil; next?() } }
+        Task { do { let work = Task.detached { try shelf.save(w, city: city, world: d) }; try await work.value } catch { trouble(error.localizedDescription); return }
+            if !isAuto { note = "\(w.name) is saved." }; isSaving = false; stuck = nil; refreshWorlds(); let next = after; after = nil; next?() } }
+    /// Nobody leaves a world that could not be kept without being asked.
+    private func trouble(_ t: String) { isSaving = false; pending = nil; note = t; say(t); if let a = after { after = nil; stuck = a; visit(.shelf) } }
+    public var isStuck: Bool { stuck != nil }
+    func leaveAnyway() { let s = stuck; forgive(); s?() }
+    func forgive() { stuck = nil; note = nil }
+    /// Nothing was done here and it was never kept: there is nothing to lose.
+    private var isUntouched: Bool { kept == nil && life.used == usedBefore && view.year < 1 }
     /// Keeps the world first; whatever comes next waits for that.
-    public func depart(_ next: @escaping () -> Void) { life.minutes += clock / 60; (clock, lastAutosave, hoverDue) = (0, 0, 0); painting = nil; keepLife(); if speed == 0 { desk.setHaste(0) }; autosave(then: next) }
+    public func depart(_ next: @escaping () -> Void) { life.minutes += clock / 60; (clock, lastAutosave, hoverDue) = (0, 0, 0); painting = nil; keepLife(); if isUntouched { next(); return }; autosave(then: next) }
     func reopen(_ w: KeptWorld) { do { let (city, world) = try shelf.open(w); depart { [host] in host.start(.kept(w, city: city, world: world)) } } catch { note = error.localizedDescription } }
     func delete(_ w: KeptWorld) { do { try shelf.delete(w); if kept == w.id { kept = nil } } catch { note = error.localizedDescription }; refreshWorlds() }
     func rename(_ w: KeptWorld, _ name: String) { let n = String(name.trimmingCharacters(in: .whitespacesAndNewlines).prefix(30)); guard !n.isEmpty else { return }; do { try shelf.rename(w, n) } catch { note = error.localizedDescription }; refreshWorlds() }
@@ -368,11 +379,11 @@ public struct Key: Equatable, Sendable { public enum Code: Equatable, Sendable {
             case .brush where clock >= paint.next, .basket where clock >= paint.next: painting?.next = clock + 0.12; send(p, Spot(ground: paint.spot.ground, reach: paint.spot.reach), at: at, first: false)
             default: break } }
         if beat % 4 == 0 { refresh() }
-        if isSaving, pending != nil, clock - waited > 6 { isSaving = false; pending = nil; note = "The world did not answer, so it was not saved."; let next = after; after = nil; next?() }
+        if isSaving, pending != nil, clock - waited > 6 { trouble("The world did not answer, so it was not saved.") }
         if clock - lastAutosave > 300, !isSaving, speed > 0 { lastAutosave = clock; autosave(); keepLife() } }
     public func refresh() { let v = desk.view
         if v.said != heard { heard = v.said; if let s = v.said { say(s) } }
-        if v.failure != failed { failed = v.failure; failure = v.failure; if isSaving { isSaving = false; pending = nil; after = nil } }
+        if v.failure != failed { failed = v.failure; if let f = v.failure { trouble(f) } }
         view = v
         if room == .list, !comparing.isEmpty { turn += 1; let s = comparing[turn % comparing.count]; if let p = v.page, let q = p.subject, comparing.contains(q) { compared[q] = p }; desk.look(at: s) }
         if tab == .chosen, !isAnybodyChosen { tab = nil }

@@ -384,7 +384,7 @@ extension CityPower {
 @MainActor final class GodBoxHome: NSObject, ObservableObject, NSWindowDelegate {
     static let shared = GodBoxHome()
     @Published fileprivate(set) var preview: CityScenePreview?
-    private var window: NSWindow?, isParting = false
+    private var window: NSWindow?
     func open(_ p: CityScenePreview, store: ClusterStore) { preview = p
         let w = window ?? { let w = NSWindow(contentViewController: NSHostingController(rootView: GodBoxWindow(home: self, store: store)))
             w.title = "God Box"; w.styleMask = [.titled, .closable, .miniaturizable, .resizable]; w.contentMinSize = NSSize(width: 760, height: 560)
@@ -398,8 +398,8 @@ extension CityPower {
     fileprivate func start(_ s: GodStart, copying: ClusterSnapshot) { do { preview = CityScenePreview(.godBox, copying: copying, box: try GodBox(s)) } catch { preview?.box?.session?.say("That world could not be opened: \(error.localizedDescription)") } }
     fileprivate func leave() { preview = nil; window?.close() }
     /// The world is kept before it goes out of sight.
-    func windowShouldClose(_ sender: NSWindow) -> Bool { guard let s = preview?.box?.session, !isParting else { return true }; isParting = true; s.depart { [weak self] in self?.window?.close() }; return false }
-    func windowWillClose(_ n: Notification) { window?.contentViewController = nil; (window, isParting) = (nil, false) }
+    func windowShouldClose(_ sender: NSWindow) -> Bool { guard let s = preview?.box?.session, !s.isStuck else { return true }; s.depart { [weak self] in self?.window?.close() }; return false }
+    func windowWillClose(_ n: Notification) { window?.contentViewController = nil; window = nil }
 }
 private struct GodBoxWindow: View { @ObservedObject var home: GodBoxHome; let store: ClusterStore
     @State private var visible = false

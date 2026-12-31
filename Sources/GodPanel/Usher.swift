@@ -34,9 +34,10 @@ public final class Usher: Companion, @unchecked Sendable { // everything that ch
 
     public var haste: Double { desk.haste }
     private var beats = 0
-    public func step(_ people: any Populace, truth: Truth, events: [SimEvent], dt: Double) -> CompanionNews {
-        var (touches, looks, loops, first, watched, wantsDots) = box.withLockUnchecked { b in defer { (b.touches, b.looks, b.loops) = ([], [], []) }; return (b.touches, b.looks, b.loops, b.first, b.watched, b.wantsDots) }
-        let before = first; beats += 1
+    /// Finds out who was meant and hands every stroke on.
+    func sort(_ people: any Populace) {
+        var (touches, looks, loops, first) = box.withLockUnchecked { b in defer { (b.touches, b.looks, b.loops) = ([], [], []) }; return (b.touches, b.looks, b.loops, b.first) }
+        let before = first
         for k in touches.indices { var s = touches[k].stroke; let t = touches[k]
             if s.hit == nil, t.seat != nil || t.reach > 0 { s.hit = meet(people, s.at, t.seat, t.reach).map(Subject.being) }
             switch t.part {
@@ -45,10 +46,13 @@ public final class Usher: Companion, @unchecked Sendable { // everything that ch
             case .second: s.from = first; first = nil; desk.wield(s) } }
         for l in looks { l.answer(meet(people, l.at, l.seat, l.reach).map(Subject.being)) }
         for l in loops { l.answer(Self.inside(l.corners, people)) }
+        box.withLockUnchecked { b in if first != before { b.first = first } }
+        (touches, looks, loops) = ([], [], []) }
+    public func step(_ people: any Populace, truth: Truth, events: [SimEvent], dt: Double) -> CompanionNews { sort(people); beats += 1
+        let (watched, wantsDots) = box.withLockUnchecked { ($0.watched, $0.wantsDots) }
         let news = desk.step(people, truth: truth, events: events, dt: dt), place = watched.flatMap { people.being($0) }?.place
         let dots = wantsDots && beats % 30 == 1 ? (0..<people.rows).compactMap { r in people.being(r).flatMap { $0.isDead || $0.isIndoors ? nil : SIMD2($0.place.x, $0.place.y) } } : nil
-        box.withLockUnchecked { b in if first != before { b.first = first }; if b.watched == watched { b.place = place }; if let dots { b.dots = dots } }
-        (touches, looks, loops, watched, wantsDots) = ([], [], [], nil, false)
+        box.withLockUnchecked { b in if b.watched == watched { b.place = place }; if let dots { b.dots = dots } }
         return news }
     private func meet(_ people: any Populace, _ p: SIMD2<Float>, _ seat: Seat?, _ reach: Float) -> BodyID? {
         if let seat, seat.row >= 0, seat.row < people.rows, let b = people.being(seat.row), UInt8(truncatingIfNeeded: b.id.generation) == seat.generation { return b.id }

@@ -19,7 +19,7 @@ public final class Desk: Companion, @unchecked Sendable { // `realm` belongs to 
         public var zones: [UInt32] = [], origin = SIMD2<Float>.zero, width = 0
         public var counts: [String: Int] = [:], statistics: [String: [Int]] = [:], failure: String?; public init() {} }
     struct Mail { var strokes: [Stroke] = [], laws: [(String, Bool)] = [], age: Age?, ages: AgeClock?, wantsSave = false, saved: Data?, haste = 1.0, look: Subject?, hover: Stroke?, layer = Layer.none, chosen: [BodyID] = [], drive: Drive?, undos = 0, view = View() }
-    private let mail = OSAllocatedUnfairLock(uncheckedState: Mail()); private var realm: Realm?, start: Realm.Saved?, beats = 0; private let map: Land, plan: WorldPlan
+    let mail = OSAllocatedUnfairLock(uncheckedState: Mail()); private var realm: Realm?, start: Realm.Saved?, beats = 0; private let map: Land, plan: WorldPlan
     public init(map: Land, plan: WorldPlan) { (self.map, self.plan) = (map, plan) }
     /// A world that was kept, on its own land. The app shows `land` before the first step.
     public init(opening d: Data) throws { let (s, l) = try Realm.read(d); (map, plan, start) = (l, s.plan, s) }

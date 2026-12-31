@@ -5400,7 +5400,7 @@ extension CityEngineFeed {
   static func flame(_ f: WorldField, _ i: Int) -> Double { (1.25 - 0.55 * Curve.unit(Double(f.water[i]) / 72)) * (0.48 + 0.29 * Double(SplitMix64.mix(UInt64(i)) & 255) / 255) * sqrt(Double(f.fire[i]) / 255) }
   /// The land people walk: streets and plots with some country around them, entered from the middle of every street and from the rim of every island.
   static func ground(_ i: Input) -> SimGround {
-    if let god = i.god { let l = god.land, high = l.origin + SIMD2(Float(l.width), Float(l.depth)); if god.isWild { return .init(low: l.origin, high: high, streets: god.meadows) }
+    if let god = i.god { let l = god.land, high = l.origin + SIMD2(Float(l.width), Float(l.depth)); if god.isWild { return .init(low: l.origin, high: high, streets: []) }
       var city = i; city.god = nil; return .init(low: l.origin, high: high, streets: ground(city).streets + god.meadows) }
     let network = i.scape.roadNetwork, bay = i.paths.canyon?.bay
     let town = network.segments.filter { $0.isGrid && $0.visible(above: bay) }.map { network.asphaltRect(for: $0) } + i.scape.plots.map(\.footprint)
