@@ -49,8 +49,14 @@ final class TownsTests: XCTestCase {
             let i = try XCTUnwrap(r.land.index([33, 31]))
             let house = try XCTUnwrap(d.raise("house", i, v, done: 1, r))
             if wet { _ = try XCTUnwrap(d.raise("well", try XCTUnwrap(r.land.index([30, 32])), v, done: 1, r)) }
+            r.laws["hand.run.gifts"] = true
+            let origin = try XCTUnwrap(r.structures[house]?.middle)
+            let before = try folk.prefix(2).map { simd_distance(try XCTUnwrap(r.place($0)), origin) }
             d.rezone(r); d.ignite(house, nil, r)
             live(t, 1)
+            for (id, start) in zip(folk, before) {
+                XCTAssertGreaterThan(simd_distance(try XCTUnwrap(r.place(id)), origin), start)
+            }
             XCTAssertTrue(folk.contains { r.souls[$0]?.job == "firefighter" })
             XCTAssertNotEqual(r.souls[folk[0]]?.job, "firefighter")
             XCTAssertNotEqual(r.souls[folk[1]]?.job, "firefighter")

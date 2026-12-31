@@ -13,7 +13,13 @@ extension TownsDomain {
             for s in all { guard let x = r.structures[s], isMine(x) || boats[s] != nil else { continue }; let d = max(0, simd_distance(x.middle, at) - (x.high.x - x.low.x) / 2); guard d < reach else { continue }; let near = 1 - d / reach
                 if t.force.contains(.erase), near > 0.3 { clear(s, r); continue }; if t.force.contains(.fire) { ignite(s, t.other ?? t.who, r) }; r.batter(s, share * near * breaks, by: t.other ?? t.who) }
         case .struck: guard let at = t.at else { continue }; for s in all { if let x = r.structures[s], isMine(x) || boats[s] != nil, simd_distance(x.middle, at) < 1.6 { ignite(s, t.who, r); r.batter(s, 0.08, by: t.who) } }
-        case .burnt: if let p = t.at { alarm(at: p, r) }
+        case .burnt:
+            if let p = t.at {
+                if case let .structure(s)? = t.subject, let x = r.structures[s], x.fire > 0, let town = towns[x.group] {
+                    setAlarm(true, town, r)
+                    warnBystanders(at: p, r)
+                } else { alarm(at: p, r) }
+            }
         case .died: if let id = t.who { loads[id] = nil; if let i = inside.removeValue(forKey: id) { occupants[i.thing]?.remove(id) }; if let j = doing[id], taken[j.tile] == id { taken[j.tile] = nil }; doing[id] = nil }
         default: break } } }
 
@@ -62,10 +68,23 @@ extension TownsDomain {
         if !t.flames.contains(i) { t.flames.append(i) }
         setAlarm(true, t, r)
     }
+    private func warnBystanders(at source: SIMD2<Float>, _ r: Realm) {
+        guard r.isLaw("hand.run.gifts") else { return }
+        let gifts = r.part(GiftsDomain.self)
+        for (id, _) in r.around(source, 5) {
+            guard let s = r.souls[id], r.isAlive(id), r.has(id, tag: .person),
+                  !s.isGrown || s.traits.contains("coward") || (r.people.being(id)?.health ?? 0) < 0.4 else { continue }
+            leave(id, r)
+            gifts.escapeFire(id, from: source, r)
+        }
+    }
     private func setAlarm(_ on: Bool, _ t: Town, _ r: Realm) {
         guard on != t.isAlarmed, let g = r.groups[t.id], g.ended == nil else { return }
         t.isAlarmed = on
-        if on { r.record("Fire in \(g.name)! The cry goes up for buckets.", 0xE8632B, at: g.middle, in: .disasters, of: .group(t.id)) }
+        if on {
+            r.record("Fire in \(g.name)! The cry goes up for buckets.", 0xE8632B, at: g.middle, in: .disasters, of: .group(t.id))
+            if let i = t.flames.first { warnBystanders(at: r.land.middle(i), r) }
+        }
         hire(t, r)
     }
     func ignite(_ s: Ref, _ by: BodyID?, _ r: Realm) { guard r.isLaw("towns.fires"), let x = r.structures[s], x.health > 0, x.fire == 0, isBurnable(x), !protectedRoof(x, r) else { return }; r.heed(.structure(s)); r.structures[s]!.fire = 0.2; r.tell(Tiding(.burnt, by, at: x.middle, word: x.kind, subject: .structure(s))); for id in occupants[s]?.sorted() ?? [] { leave(id, r); r.cheer(id, -0.1, "Woke up in smoke.") } }
