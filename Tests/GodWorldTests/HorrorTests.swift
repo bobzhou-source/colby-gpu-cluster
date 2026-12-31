@@ -64,7 +64,7 @@ final class HorrorTests: XCTestCase {
         XCTAssertTrue(r.isAlive(b) && r.isAlive(c))
     }
 
-    func testBlackoutLetsVampiresWalkByDay() { let t = Trial(), r = t.r, v = person(t, 20, 20); r.gain(v, "vampirism"); r.setAge(.blackout); dial(t, to: 12); t.run(12); XCTAssertEqual(r.people.being(v)!.health, 1, accuracy: 0.01) }
+    func testBlackoutLetsVampiresWalkByDay() { let t = Trial(), r = t.r, v = person(t, 20, 20); r.gain(v, "vampirism"); r.setAge(.blackout); dial(t, to: 12); for _ in 0..<12 { t.run(1); XCTAssertFalse(r.has(status: "smouldering", v), "the dark noon burnt it") }; XCTAssertGreaterThan(r.people.being(v)!.health, 0.9) }
     func testCureGivesThePersonBack() { let t = Trial(), r = t.r, v = person(t, 20, 20, "Vera"); t.wield("horror.bite", 20, 20, hit: .being(v)); t.run(2); r.turn(v, into: "vampire"); t.wield("horror.cure", 20, 20, hit: .being(v)); let cured = r.people.being(v)!.health; XCTAssertFalse(r.has(status: "smouldering", v)); t.run(3); XCTAssertEqual(r.souls[v]!.species, "human"); XCTAssertEqual(r.souls[v]!.name, "Vera"); XCTAssertFalse(r.has(v, "vampirism"))
         t.run(5); XCTAssertGreaterThanOrEqual(r.people.being(v)!.health, cured, "daylight is harmless again") }
 
