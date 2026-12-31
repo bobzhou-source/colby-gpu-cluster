@@ -190,7 +190,7 @@ final class World {
                 if body { changes.light = true } // a bolt alone is applied when the picture is shown
                 // A sun ray's far end moves by less than two texels on the tallest tower.
                 if simd_reduce_max(simd_abs(s.shadow - was.shadow)) > 0.004 { drawn.shadow = s.shadow }
-                if (drawn.shadowOpacity > 0) != (was.shadowOpacity > 0) { changes.sun = true }
+                if (drawn.shadowOpacity > 0) != (was.shadowOpacity > 0) || drawn.contactShadows != was.contactShadows { changes.sun = true }
             case let .plumes(p): plumes = p; plumesAt = time; hasClouds = p.contains { $0.kind == .cloud }
             case let .terrain(origin, cell, columns, heights, paint, water): terrain = Terrain(origin: origin, cell: cell, columns: columns, heights: heights, paint: paint, water: water); changes.ground = true; changes.everything = true; changes.rows = nil; embers.clear()
             case let .patch(low, size, heights, paint, water, skin): patch(low, size, heights, paint, water, skin) } } }

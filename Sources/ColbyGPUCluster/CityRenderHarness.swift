@@ -197,7 +197,6 @@ private func pinned<T>(_ dayFraction: Double, dayOfYear: Double = CityPalette.mi
         guard let stage = EngineStage.capture else { throw ArgumentError("Metal renderer unavailable") }
         let director = CityWorldSimulation(), wild = g.plan.shape != .city
         director.decree = CityDecree()
-        if ProcessInfo.processInfo.environment["SHADOW_STORM"] == "1" { director.decree?.weather = .storm }
         let measure = ProcessInfo.processInfo.environment["SHADOW_BENCH"] == "1"
         var prior: ClusterSnapshot?
         let copy = wild ? nil : try CityScenario.replay(o.values["--city-scenario"] ?? "colby", at: o.date, prior: &prior, ledger: director.siteLedger)

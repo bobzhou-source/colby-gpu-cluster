@@ -5023,7 +5023,11 @@ extension CityEngineFeed {
   static func light(_ l: CityPixelLight) -> Light { let u = Float(CityScale.groundTexelsPerWorldUnit) // Sixty-fourths: flicker finer than that is not worth a resend.
     return .init(position: l.position / u, color: l.color, radius: l.radius / u, intensity: (l.intensity * 64).rounded() / 64, beam: l.beamHeading.map { UInt8($0 & 255) }) }
   static func sky(_ s: Step) -> Sky { typealias Air = CityPixelLighting.Sky
-    let f = s.field, sky = f.sky, l = sky.light, g = sky.grade, p = sky.palette, a = s.frame.atmosphere, c = g.engineSeason; var out = Sky()
+    let f = s.field, a = s.frame.atmosphere
+    let sky = ProcessInfo.processInfo.environment["SHADOW_STORM"] == "1"
+      ? Air(epoch: Air.epoch(f.sky.palette), grade: Grade(o: 11, w: 0, s: 0, k: 0, d: 0, f: 0), peak: Air.peak(a.sunPeak))
+      : f.sky
+    let l = sky.light, g = sky.grade, p = sky.palette, c = g.engineSeason; var out = Sky()
     func q(_ v: Double) -> Float { Float((v * 64).rounded() / 64) }
     (out.sun, out.shadow, out.shadowOpacity) = (l.orbit, .init(Float(l.shadowOffset.width), Float(l.shadowOffset.height)) / 10, Float(l.shadowOpacity))
     (out.ambient, out.direct, out.local) = (Float(l.ambientIntensity), Float(l.directionalIntensity), Float(f.localIntensity))
