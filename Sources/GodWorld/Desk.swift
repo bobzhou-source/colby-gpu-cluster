@@ -21,7 +21,7 @@ public final class Desk: Companion, @unchecked Sendable { // `realm` belongs to 
         public var ground: [UInt32] = []
         public var zones: [UInt32] = [], origin = SIMD2<Float>.zero, width = 0
         public var counts: [String: Int] = [:], statistics: [String: [Int]] = [:], failure: String?; public init() {} }
-    struct Mail { var redraw = false, queuedDeeds: [Drive.Deed] = []; var strokes: [Stroke] = [], laws: [(String, Bool)] = [], age: Age?, ages: AgeClock?, wantsSave = false, saved: Data?, haste = 1.0, look: Subject?, hover: Stroke?, layer = Layer.none, list: Layer?, chosen: [BodyID] = [], drive: Drive?, undos = 0, view = View() }
+    struct Mail { var redraw = false, queuedDeeds: [Drive.Deed] = []; var strokes: [Stroke] = [], laws: [(String, Bool)] = [], age: Age?, ages: AgeClock?, wantsSave = false, saveID: UInt64 = 0, saved: Data?, haste = 1.0, look: Subject?, hover: Stroke?, layer = Layer.none, list: Layer?, chosen: [BodyID] = [], drive: Drive?, undos = 0, view = View() }
     let mail = OSAllocatedUnfairLock(uncheckedState: Mail()); private(set) var realm: Realm?
     private var start: Realm.Saved?, beats = 0; private let map: Land, plan: WorldPlan
     public init(map: Land, plan: WorldPlan) { (self.map, self.plan) = (map, plan) }
@@ -51,14 +51,14 @@ public final class Desk: Companion, @unchecked Sendable { // `realm` belongs to 
     public func list(_ l: Layer?) { mail.withLockUnchecked { $0.list = l } }
     public var view: View { mail.withLockUnchecked { $0.view } }
     /// Ask, then poll `takeSaved` until it is there.
-    public func requestSave() { mail.withLockUnchecked { $0.wantsSave = true } }
+    public func requestSave() { mail.withLockUnchecked { $0.saveID &+= 1; $0.saved = nil; $0.wantsSave = true } }
     public func takeSaved() -> Data? { mail.withLockUnchecked { m in defer { m.saved = nil }; return m.saved } }
 
     public func step(_ people: any Populace, truth: Truth, events: [SimEvent], dt: Double) -> CompanionNews {
         let m = mail.withLockUnchecked { m in defer { m.redraw = false; m.queuedDeeds = []; (m.strokes, m.laws, m.age, m.ages, m.wantsSave, m.undos, m.drive) = ([], [], nil, nil, false, 0, nil) }; return m }
         let isNew = realm == nil, r = realm ?? Realm(land: map, people: people, plan: plan); realm = r; r.people = people; r.truth = truth; r.events = events; r.news = CompanionNews(); r.watched = m.look; r.loop = m.chosen
         var said: String?, failure: String?, saved: Data?
-        if isNew { if let s = start { start = nil; do { try r.open(s, map) } catch { failure = "This world could not be opened: \(error.localizedDescription)" } } else { r.begin() } }
+        if isNew { if let s = start { start = nil; do { try r.open(s, map); if let statistics = s.statistics { mail.withLockUnchecked { $0.view.statistics = statistics } } } catch { failure = "This world could not be opened: \(error.localizedDescription)" } } else { r.begin() } }
         if !m.laws.isEmpty || m.ages != nil || m.age != nil {
             let edit = Stroke("world", hit: .world); r.beforehand(edit)
             for (id, on) in m.laws { r.setLaw(id, on) }
@@ -78,11 +78,11 @@ public final class Desk: Companion, @unchecked Sendable { // `realm` belongs to 
             for id in ids { _ = r.build(id) }
         }
         r.part(LandDomain.self).draw(r, whole: whole)
-        do { if m.wantsSave { saved = try r.saved() } } catch { failure = "This world could not be saved: \(error.localizedDescription)" }
+        do { if m.wantsSave { saved = try r.saved(statistics: m.view.statistics) } } catch { failure = "This world could not be saved: \(error.localizedDescription)" }
         let edited = !m.strokes.isEmpty || m.undos > 0 || m.drive?.deeds.isEmpty == false || !m.laws.isEmpty || m.ages != nil || m.age != nil
-        if isNew || (dt > 0 ? r.steps % 8 == 0 : beats % 8 == 0 || edited) {
+        if isNew || edited || (dt > 0 ? r.steps % 8 == 0 : beats % 8 == 0) {
             let all = r.parts.map { $0.plumes(r) }; r.news.plumes = all.flatMap(\.plumes); r.news.lights = all.flatMap(\.lights)
-            let page = m.look.map(r.page), listing = m.list ?? m.layer
+            let page = m.look.map(r.page), listing = m.list ?? .none
             let list = listing == .none ? [] : r.parts.lazy.map { $0.list(listing, r) }.first { !$0.isEmpty } ?? []
             let tales = r.part(TalesDomain.self)
             let relations = m.layer == .wars ? tales.relations(m.hover, r) : nil
@@ -91,7 +91,7 @@ public final class Desk: Companion, @unchecked Sendable { // `realm` belongs to 
             let marks = r.parts.flatMap { $0.marks(r) }, switches = tales.on
             let places = m.chosen.compactMap { people.being($0)?.place }
             let setups = r.part(HandDomain.self).kept.map(\.name)
-            var counts = r.counts; counts["souls"] = r.souls.count; for s in r.souls.values { counts[s.species, default: 0] += 1 }
+            var counts = r.counts; counts["souls"] = r.souls.count - r.dead.count; for (id, s) in r.souls where !r.dead.contains(id) { counts[s.species, default: 0] += 1 }
             mail.withLockUnchecked { b in b.view.year = r.years; b.view.hour = r.hour; b.view.isFullMoon = r.isFullMoon; b.view.isBloodMoon = r.isBloodMoon; b.view.age = r.age; b.view.ages = r.ages; b.view.plan = r.plan; b.view.laws = r.laws; b.view.history = r.history; b.view.driven = r.driven; b.view.canUndo = !r.undone.isEmpty
                 if b.look == m.look { b.view.page = page }; if b.hover != nil { b.view.foretold = foretold }; b.chosen.removeAll { r.souls[$0] == nil }; b.view.chosen = b.chosen; b.view.list = list; b.view.zones = zones; b.view.marks = marks
                 b.view.switches = switches; b.view.chosenPlaces = places; b.view.setups = setups
@@ -100,8 +100,8 @@ public final class Desk: Companion, @unchecked Sendable { // `realm` belongs to 
         if isNew || beats % 60 == 0 || m.wantsSave || (dt == 0 && edited) { let ground = r.land.picture(); mail.withLockUnchecked { $0.view.ground = ground } }; beats += 1
         if said != nil || failure != nil || saved != nil { mail.withLockUnchecked { b in
             if let said { b.view.said = said; b.view.reply += 1 }
-            if let failure { b.view.failure = failure; b.view.error += 1 }
-            if let saved { b.saved = saved } } }
+            if let failure, !m.wantsSave || b.saveID == m.saveID { b.view.failure = failure; b.view.error += 1 }
+            if let saved, b.saveID == m.saveID { b.saved = saved } } }
         return r.news }
 }
 

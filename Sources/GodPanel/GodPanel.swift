@@ -8,7 +8,7 @@ public struct GodPanel: View { @Bindable var session: GodSession; let theme: God
             ZStack(alignment: .topLeading) {
                 if session.isHidden { SignButton("rectangle.bottomthird.inset.filled", "Show the desk (H)") { session.isHidden = false }.background(theme.surface, in: .rect(cornerRadius: 8)).padding(10).frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomTrailing) }
                 else { desk(g.size, isLarge) } } }.environment(\.god, theme).font(.plain).foregroundStyle(theme.ink)
-            .task { while !Task.isCancelled { session.tick(); try? await Task.sleep(for: .milliseconds(50)) } } }
+            .task(id: ObjectIdentifier(session)) { while !Task.isCancelled { session.tick(); try? await Task.sleep(for: .milliseconds(50)) } } }
     @ViewBuilder private func desk(_ size: CGSize, _ isLarge: Bool) -> some View { let driven = !session.view.driven.isEmpty
         VStack(spacing: 0) {
             HStack(alignment: .top, spacing: 8) { ClockPlate(session: session).plate(theme); Spacer(minLength: 0); VStack(alignment: .trailing, spacing: 8) { ToolPlate(session: session).plate(theme); if session.showsMap && session.room == nil && session.tab == nil && !session.isSearching { MapPlate(session: session, width: isLarge ? 232 : 190).plate(theme) } } }.padding(10)

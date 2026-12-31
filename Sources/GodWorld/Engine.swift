@@ -13,9 +13,9 @@ final class Build { var stats = Stats.plain, tags = Tags(), always: [(String, St
     /// Spells and moves it can use, sorted.
     var arts: [String] = [] }
 /// An urge somebody can have at all, and its weight for them. Shared by reference: copying urges was most of the cost of a mind.
-final class Wish: Sendable { let urge: Urge, weight: Float; init(_ u: Urge, _ w: Float) { (urge, weight) = (u, w) } }
+final class Wish: Sendable { let urge: Urge, weight: Float, law: String; init(_ u: Urge, _ w: Float) { (urge, weight) = (u, w); law = "hand.run." + u.id.prefix { $0 != "." } } }
 /// One rule's here and now.
-struct Moment { var me: BodyID, other: BodyID?, at: SIMD2<Float>?, key: String }
+struct Moment { var me: BodyID, other: BodyID?, at: SIMD2<Float>?, key: String, reactingToHurt = false }
 
 extension Realm {
     func note(_ key: String) { tally[key, default: 0] += 1 }
@@ -56,17 +56,17 @@ extension Realm {
         let y = time / Self.year; if Int(y * 12) != Int((time - dt) / Self.year * 12) { tell(Tiding(.month)) }; if Int(y) != Int((time - dt) / Self.year) { tell(Tiding(.year)) }
         if isNight != wasNight { wasNight = isNight; if isNight { nights += 1; isBloodMoon = isLaw("horror.bloodmoon") && nights % 12 == 0; if isBloodMoon { tell(Tiding(.bloodMoon)) } } else { isBloodMoon = false }; tell(Tiding(isNight ? .dusk : .dawn)) }
         if isFullMoon != wasFull { wasFull = isFullMoon; if isFullMoon { tell(Tiding(.fullMoon)) } }
-        if !ages.isHeld, !ages.slots.isEmpty { ages.left -= dt / Self.year; if ages.left <= 0 { ages.now = (ages.now + 1) % ages.slots.count; ages.left = 20; setAge(ages.slots[ages.now]) } } }
+        if !ages.isHeld, !ages.slots.isEmpty { ages.left -= dt / Self.year; if ages.left <= 0 { part(SkyDomain.self).advance(self) } } }
     /// Bodies the city brought along get souls, a few rows a step.
     private func adopt() { let n = people.rows; guard n > 0 else { return }; for row in stride(from: Int(steps % 15), to: n, by: 15) { guard let b = people.being(row), souls[b.id] == nil, !b.isDead, let s = Lore.speciesOfKind[b.kind] else { continue }
         var x = Soul(species: s); x.traits = Set(Lore.species[s]!.traits); x.born = years - 18 - Double(Dice.hash(UInt64(b.id.index), 3) % 40); x.sex = Dice.hash(UInt64(b.id.index), 5) % 2 == 0 ? .female : .male; enrol(b.id, x); tell(Tiding(.joined, b.id, at: SIMD2(b.place.x, b.place.y), word: "city")) } }
     /// What the crowd did by itself.
     private func hear() { for e in events { switch e { case let .fell(id): died(id); case let .gone(id): forget(id)
         case let .wound(id, at, _, force, cause): if isAlive(id) { let by = people.striker(of: id) ?? lastBlow[id]?.by; lastBlow[id] = (by, cause); tell(Tiding(cause == .bite ? .bitten : .hurt, id, by: by, at: SIMD2(at.x, at.y), amount: force, cause: cause)) }
-        case let .severed(id, part, at, _): if souls[id] != nil { souls[id]!.lost |= part.mark; renew(id); tell(Tiding(.maimed, id, by: lastBlow[id]?.by, at: SIMD2(at.x, at.y), word: "\(part)")) }
+        case let .severed(id, part, at, _): if let soul = souls[id], soul.lost & part.mark == 0 { souls[id]!.lost |= part.mark; renew(id); tell(Tiding(.maimed, id, by: lastBlow[id]?.by, at: SIMD2(at.x, at.y), word: "\(part)")) }
         default: break } } }
     private static let worldwide: Set<Event> = [.dawn, .dusk, .fullMoon, .bloodMoon, .aged, .year], quiet: Set<Event> = [.left, .month, .ate, .slept, .woke, .talked]
-    private func react() { for t in tidings {
+    private func react() { for t in tidings where !t.isReaction {
         if Self.worldwide.contains(t.event) || t.event == .ruled { for b in rota { for id in b {
             if t.event != .ruled { run(t.event, .to(t.event), id, nil, t) }
             if t.event == .bloodMoon || t.event == .ruled { run(t.event, .seen(t.event), id, nil, t) }
@@ -82,7 +82,7 @@ extension Realm {
         let sound: Float = t.event == .blast ? 14 : 6; var n = 0, saw: [BodyID] = []
         people.near(p, sound) { b in if b.id != t.who, b.id != t.other, isAlive(b.id) { saw.append(b.id); n += 1 }; return n < 12 }
         for id in saw { run(t.event, .seen(t.event), id, t.event == .hurt ? t.who : t.other ?? t.who, t); if let o = t.other ?? t.who, [.died, .killed, .drained, .bitten, .maimed, .turned, .stole, .crowned, .spell, .possessed].contains(t.event) { remember(id, Memory(event: t.event, other: o, name: souls[o]?.name ?? "", year: years, weight: 0.5 + abs(regard(id, t.who ?? o)))) } } } }
-    private func run(_ e: Event, _ way: Rule.When, _ id: BodyID, _ other: BodyID?, _ t: Tiding) { guard souls[id] != nil, let rules = build(id)?.on[e] else { return }; for (key, r) in rules where r.when == way { follow(r, Moment(me: id, other: other, at: t.at ?? place(id), key: key)) } }
+    private func run(_ e: Event, _ way: Rule.When, _ id: BodyID, _ other: BodyID?, _ t: Tiding) { guard souls[id] != nil, let rules = build(id)?.on[e] else { return }; for (key, r) in rules where r.when == way { follow(r, Moment(me: id, other: other, at: t.at ?? place(id), key: key, reactingToHurt: e == .hurt)) } }
     func follow(_ r: Rule, _ m: Moment) { for c in r.ifs where !holds(c, m) { return }; note(m.key); for t in r.thens { act(t, m) } }
 
     /// Once a second for each: what it is, where it stands, and what runs out.
@@ -110,16 +110,16 @@ extension Realm {
         case let .sameGroup(k): m.other.map { souls[m.me]?[k] != 0 && souls[m.me]?[k] == souls[$0]?[k] } ?? false; case let .belongs(k): (souls[m.me]?[k] ?? 0) != 0; case let .chance(x): dice.roll() < x; case let .not(x): !holds(x, m) } }
     func act(_ t: Rule.Then, _ m: Moment) { let id = m.me; switch t {
         case let .need(n, x): if souls[id] != nil { souls[id]![n] += x }
-        case let .health(x, w): if x < 0 { harm(id, -x, w, by: m.other) } else if isAlive(id) { mend(id, x) }
+        case let .health(x, w): if x < 0 { harm(id, -x, w, by: m.other, isReaction: m.reactingToHurt) } else if isAlive(id) { mend(id, x) }
         case let .afflict(s, x): afflict(id, s, for: Double(x)); case let .cure(s): cure(id, s); case let .gain(x): gain(id, x); case let .lose(x): lose(id, x)
-        case let .ground(f, x, r): if let p = m.at { for i in land.under(p, Brush(radius: r)) { land.edit(i) { $0[f] += x; $0.isTouched = true } } }
+        case let .ground(f, x, r): if let p = m.at { for i in land.under(p, Brush(radius: r)) { if f == .blood { part(GoreDomain.self).addBlood(self, i, x) } else { land.edit(i) { $0[f] += x; $0.isTouched = true } } } }
         case let .biome(b, r): if let p = m.at { for i in land.under(p, Brush(radius: r)) where !land[i].isBuilt && !land[i].soil.isSea { land.edit(i) { $0.biome = b; $0.isTouched = true } } }
         case let .mood(x, why): cheer(id, x, why); case let .feel(x): if let o = m.other { feel(id, for: o, x) }
         case let .turn(s, x): turn(id, into: s, forSeconds: Double(x), by: m.other); case let .spawn(s): if let p = m.at { create(s, at: p) }
         case let .drop(g, n): if let v = souls[id]?[.village], groups[v] != nil { groups[v]!.goods[g, default: 0] += n }
         case let .tell(e): tell(Tiding(e, id, by: m.other, at: m.at)); case let .renown(n): souls[id]?.renown += n; case let .money(n): if let x = souls[id]?.money { souls[id]!.money = max(0, x + n) }
-        case let .other(x): if let o = m.other, souls[o] != nil { act(x, Moment(me: o, other: id, at: place(o) ?? m.at, key: m.key)) }
-        case let .near(tag, r, x): if let p = m.at { var all: [BodyID] = []; people.near(p, r) { if $0.id != id, tag == nil || has($0.id, tag: tag!) { all.append($0.id) }; return all.count < 24 }; for o in all where souls[o] != nil { act(x, Moment(me: o, other: id, at: place(o), key: m.key)) } } } }
+        case let .other(x): if let o = m.other, souls[o] != nil { act(x, Moment(me: o, other: id, at: place(o) ?? m.at, key: m.key, reactingToHurt: m.reactingToHurt)) }
+        case let .near(tag, r, x): if let p = m.at { var all: [BodyID] = []; people.near(p, r) { if $0.id != id, tag == nil || has($0.id, tag: tag!) { all.append($0.id) }; return all.count < 24 }; for o in all where souls[o] != nil { act(x, Moment(me: o, other: id, at: place(o), key: m.key, reactingToHurt: m.reactingToHurt)) } } } }
 
     // MARK: Minds
     /// About three times a second for each: go on with what it is at, or choose anew.
@@ -128,14 +128,14 @@ extension Realm {
             case .done, .failed: if souls[id] != nil { souls[id]!.rests[s.urge] = time + Double(Lore.urge[s.urge]?.rest ?? 5) }; souls[id]?.urge = "" } }
         if let u = choose(id, above: nil) { begin(u, id) } else { people.order(id, nil) } } } }
     private func begin(_ u: Urge, _ id: BodyID) { souls[id]?.urge = u.id; souls[id]?.task = u.name; if byPart(u.id)?.pursue(u.id, id, self) != .going { if souls[id] != nil { souls[id]!.rests[u.id] = time + Double(u.rest) }; souls[id]?.urge = "" } else { note("urge." + u.id) } }
-    private func byPart(_ urge: UrgeID) -> (any Domain)? { let n = urge.prefix { $0 != "." }; return parts.first { type(of: $0).name == n } }
+    private func byPart(_ urge: UrgeID) -> (any Domain)? { let n = urge.prefix { $0 != "." }; guard let p = parts.first(where: { type(of: $0).name == n }), laws["hand.run." + type(of: p).name] != false else { return nil }; return p }
     private static let ladder: [[Wish]] = Urge.Layer.allCases.reversed().map { l in Lore.urges.filter { $0.layer == l }.map { Wish($0, $0.weight) } }
     private func ladder(_ b: Build) -> [[Wish]] { if let l = b.ladder { return l }; let l = Self.ladder.map { $0.compactMap { x -> Wish? in guard let w = b.urges[x.urge.id] else { return x.urge.isCommon ? x : nil }; return w > 0 ? Wish(x.urge, x.weight * w) : nil } }.filter { !$0.isEmpty }; b.ladder = l; return l }
     /// The most pressing layer with something to do wins; within it chance decides by weight. `above`: only what is more pressing than that.
     private func choose(_ id: BodyID, above: Urge.Layer?) -> Urge? { guard let b = build(id), let s = souls[id] else { return nil }; let m = Moment(me: id, other: nil, at: place(id), key: "")
         for layer in ladder(b) { if let a = above, layer[0].urge.layer.rawValue <= a.rawValue { return nil }
             var can: [Wish] = [], sum: Float = 0
-            for w in layer { if !s.hushed.isEmpty, s.hushed.contains(w.urge.id) { continue }; if !s.rests.isEmpty, let r = s.rests[w.urge.id], r > time { continue }; var fits = true; for c in w.urge.ifs where !holds(c, m) { fits = false; break }; if fits { can.append(w); sum += w.weight } }
+            for w in layer where laws[w.law] != false { if !s.hushed.isEmpty, s.hushed.contains(w.urge.id) { continue }; if !s.rests.isEmpty, let r = s.rests[w.urge.id], r > time { continue }; var fits = true; for c in w.urge.ifs where !holds(c, m) { fits = false; break }; if fits { can.append(w); sum += w.weight } }
             guard !can.isEmpty else { continue }; var x = dice.roll() * sum; let won = can.first { x -= $0.weight; return x < 0 } ?? can.last!
             if souls[id] != nil { souls[id]!.nearly = can.count < 2 ? [] : can.filter { $0 !== won }.sorted { ($0.weight, $1.urge.id) > ($1.weight, $0.urge.id) }.prefix(3).map(\.urge.id) }; return won.urge }
         return nil }
