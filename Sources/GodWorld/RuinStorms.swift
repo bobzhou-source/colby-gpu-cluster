@@ -6,10 +6,10 @@ import WorldSim
 // What the years bring: the schedule of disasters, storms and quakes, and the visitors who come with them. Plus the toys that travel.
 
 /// `size`: 0.6 ... 6. It carries what it picked up.
-struct Whirl: Codable { var id: Ref, at: SIMD2<Float>, way: Float, size: Float, left: Float, water: Float = 0, solder = 0 }
+struct Whirl: Codable { var id: Ref, at: SIMD2<Float>, way: Float, size: Float, left: Float, water: Float = 0, solder = 0, stroke = 0 }
 /// Something that works on an area for a while: "quake", "heatwave". `isGentle`: strips and frightens, moves no ground.
-struct Trouble: Codable { var kind: String, at: SIMD2<Float>, radius, left: Float, isGentle: Bool }
-struct Sleigh: Codable { var at: SIMD2<Float>, way: Float, next: Double, picture: InstanceID = 0 }
+struct Trouble: Codable { var kind: String, at: SIMD2<Float>, radius, left: Float, isGentle: Bool, stroke = 0 }
+struct Sleigh: Codable { var at: SIMD2<Float>, way: Float, next: Double, picture: InstanceID = 0, stroke = 0 }
 
 /// When one may come. No ages: any of them.
 struct Calamity: Sendable { var id: String, weight: Float = 1, ages: [Age: Float] = [:], isNatural = false, people = 0, villages = 0, side = 0, guest = "", limit = 0
@@ -44,10 +44,10 @@ extension RuinDomain {
         default: break }
         guard let p = at ?? spot(r, isWild: !["quake", "heatwave", "meteor", "whirl"].contains(id)) else { return false }
         switch id {
-        case "quake": kept.troubles.append(Trouble(kind: id, at: p, radius: isNatural ? 7 : 10, left: 6, isGentle: isNatural))
-        case "heatwave": kept.troubles.append(Trouble(kind: id, at: p, radius: isNatural ? 7 : 10, left: 20, isGentle: isNatural))
+        case "quake": kept.troubles.append(Trouble(kind: id, at: p, radius: isNatural ? 7 : 10, left: 6, isGentle: isNatural, stroke: stroke))
+        case "heatwave": kept.troubles.append(Trouble(kind: id, at: p, radius: isNatural ? 7 : 10, left: 20, isGentle: isNatural, stroke: stroke))
         case "meteor", "reader": let small = isNatural || id == "reader"; drop(small ? "pebble" : "meteor", at: SIMD3(p + SIMD2(-6, -6), floor(p, r) + 18), velocity: SIMD3(6, 6, -18), by: who, r)
-        case "whirl": kept.whirls.append(Whirl(id: r.ref(), at: p, way: r.dice.roll() * 6.28, size: isNatural ? 1.6 : 2.6, left: isNatural ? 25 : 45))
+        case "whirl": kept.whirls.append(Whirl(id: r.ref(), at: p, way: r.dice.roll() * 6.28, size: isNatural ? 1.6 : 2.6, left: isNatural ? 25 : 45, stroke: stroke))
         case "slumber", "gourd", "tangle": if settle(id, at: p, r) == nil { var done = false; for _ in 0..<12 where !done { done = settle(id, at: p + SIMD2(r.dice.roll() - 0.5, r.dice.roll() - 0.5) * 12, r) != nil }; if !done { return false } }
         case "madthoughts": let near = everybody(p, 12, r).filter { r.has($0.id, tag: .person) && !r.has($0.id, "strongminded") && !r.has(status: "blessed", $0.id) }; for (k, b) in near.enumerated() where k % 5 == 0 && k < 60 { r.afflict(b.id, "mad", for: 60) }
         default: break }
@@ -65,6 +65,7 @@ extension RuinDomain {
 
     // MARK: What nobody draws
     func silent(_ r: Realm) { ours = r.structures.values.filter { kept.nests[$0.id] != nil || Self.desires.contains($0.kind) || $0.kind == "meteorstone" }.map(\.id).sorted()
+        for ref in ours where r.structures[ref].map({ $0.health <= 0 }) ?? false && !r.tidings.contains(where: { $0.event == .ruined }) { fell(ref, by: nil, r) }
         // Bitrot has no respect for foundations.
         for s in r.structures.values.sorted(by: { $0.id < $1.id }) { if let i = r.land.index(s.middle), r.land[i].cover == .bitrot { r.batter(s.id, 0.15) } }
         guard r.isLaw("ruin.other") else { return }

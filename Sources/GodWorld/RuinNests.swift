@@ -44,7 +44,7 @@ extension RuinDomain {
 
     func grow(_ r: Realm) { guard !kept.nests.isEmpty else { return }
         for ref in kept.nests.keys.sorted() { guard var n = kept.nests[ref], let k = NestKind.all[n.kind] else { continue }
-            guard let s = r.structures[ref], s.health > 0 else { kept.nests[ref] = nil; continue }
+            guard let s = r.structures[ref] else { kept.nests[ref] = nil; continue }; guard s.health > 0 else { continue }
             let beat = r.steps &+ UInt64(ref)
             if beat % UInt64(k.pace) == 0, !bare(r) { while n.walkers.count < k.workers { n.walkers.append(Walker(tile: r.land.index(s.middle)!, way: r.dice.below(4), left: 0)) }; for w in n.walkers.indices { walk(&n.walkers[w], w, k, ref, s, r) } }
             if beat % 30 == 0 { n.brood.removeAll { !r.isAlive($0) }; r.structures[ref]!.brood = n.brood.count; heart(k, ref, s, r)

@@ -53,7 +53,8 @@ public final class RuinDomain: Domain {
     func bare(_ r: Realm) -> Bool { r.isLaw("ruin.mercy") }
     /// Height of the ground, for things that fall on it.
     func floor(_ p: SIMD2<Float>, _ r: Realm) -> Float { r.people.footing(near: p)?.z ?? r.land.index(p).map { Float(r.land[$0].rise) * 0.25 } ?? 0 }
-    var now = 0.0
+    /// Which of the god's strokes is at work; 0 outside them.
+    var stroke = 0, strokes = 0, now = 0.0
     func flash(_ p: SIMD3<Float>, _ radius: Float, _ colour: UInt32 = 0, _ kind: Plume.Kind = .fire, lasts: Double = 0.8) { nextFlash += 1; flashes.append(Flash(id: nextFlash, at: p, radius: radius, born: now, lasts: lasts, colour: colour, kind: kind)); if flashes.count > 60 { flashes.removeFirst() } }
     func villages(_ r: Realm) -> [Group] { r.groups.values.filter { $0.kind == .village && $0.ended == nil && !(r.members[$0.id] ?? []).isEmpty }.sorted { $0.id < $1.id } }
     func isPlaceable(_ i: Int, _ r: Realm) -> Bool { let t = r.land[i]; return !t.soil.isSea && !t.isBuilt && !t.isBarred }

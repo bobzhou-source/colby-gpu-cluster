@@ -6,7 +6,12 @@ import WorldSim
 // The god's own hand on ruin, what the windows say about it, and how it looks.
 
 extension RuinDomain {
-    public func wield(_ s: Stroke, _ r: Realm) -> String? { let id = String(s.power.dropFirst(5)), p = s.at; guard let here = r.land.index(p) else { return nil }
+    /// What is on its way because of a stroke is called back with it; what has landed is time gone by.
+    public func wield(_ s: Stroke, _ r: Realm) -> String? { strokes += 1; stroke = strokes; defer { stroke = 0 }; let mine = strokes
+        r.onUndo { [weak self] r in guard let me = self else { return }; for p in me.kept.falling.filter({ $0.stroke == mine }).map(\.picture) + me.kept.sleighs.filter({ $0.stroke == mine }).map(\.picture) where p != 0 { r.news.scene.append(.remove(p)) }
+            me.kept.falling.removeAll { $0.stroke == mine }; me.kept.sleighs.removeAll { $0.stroke == mine }; me.kept.whirls.removeAll { $0.stroke == mine }; me.kept.troubles.removeAll { $0.stroke == mine } }
+        return act(s, r) }
+    private func act(_ s: Stroke, _ r: Realm) -> String? { let id = String(s.power.dropFirst(5)), p = s.at; guard let here = r.land.index(p) else { return nil }
         func each(_ makes: (SIMD2<Float>) -> Void) { // A drag drops them in a loose row, a wide brush in a cluster.
             guard s.isFirst || r.dice.below(3) == 0 else { return }; for k in 0..<max(s.amount, 1 + max(0, s.brush.radius - 2) / 2) where k < 40 { let a = r.dice.roll() * 6.28; makes(k == 0 ? p : p + SIMD2(cos(a), sin(a)) * Float(s.brush.radius) * r.dice.roll()) } }
         switch id {
@@ -21,7 +26,7 @@ extension RuinDomain {
         case "gust": guard s.isLast else { return nil }; blowOut(p, 3 + 2 * min(3, s.held), by: nil, r); return nil
         case "marble": guard s.isLast else { return nil }; let l = simd_length(s.pull); guard l > 0.3 else { return "Pull back, then let go." }; drop("marble", at: SIMD3(p, floor(p, r) + 2), velocity: SIMD3(-s.pull / l * min(12, l * 2), 3), r); return nil
         case "glass": focus(here, held: s.held, s, r); return nil
-        case "sleigh": let isEast = p.x < r.land.origin.x + Float(r.land.width) / 2; kept.sleighs.append(Sleigh(at: SIMD2(isEast ? r.land.origin.x + 0.5 : r.land.origin.x + Float(r.land.width) - 0.5, p.y), way: isEast ? 1 : -1, next: r.time + 0.6)); return "Something jingles."
+        case "sleigh": let isEast = p.x < r.land.origin.x + Float(r.land.width) / 2; kept.sleighs.append(Sleigh(at: SIMD2(isEast ? r.land.origin.x + 0.5 : r.land.origin.x + Float(r.land.width) - 0.5, p.y), way: isEast ? 1 : -1, next: r.time + 0.6, stroke: stroke)); return "Something jingles."
         case "wake": return wake(s, here, r)
         case "fate": let bag = Calamity.all.filter { $0.side <= max(r.land.width, r.land.depth) }; for _ in 0..<8 { if let c = r.dice.pick(bag), call(c.id, r) { return Lore.find(.disaster, c.id)?.name } }; return "Nothing comes. That is suspicious."
         case "ratking": guard let rat = everybody(p, 8, r).first(where: { r.souls[$0.id]?.species == "rat" }), crown(rat.id, r) else { return "It takes eight rats to elect one." }; return "Long live."
@@ -38,7 +43,7 @@ extension RuinDomain {
     func focus(_ i: Int, held: Float, _ s: Stroke, _ r: Realm) { let p = r.land.middle(i); guard let e = Lore.find(.power, "glass") else { return }
         for rule in e.rules { if rule.when == .by(.touched) { if !bare(r) { r.follow(rule, Moment(me: Self.nobody, other: nil, at: p, key: e.key)) } } else { for b in everybody(p, 1.3, r) { r.follow(rule, Moment(me: b.id, other: nil, at: p, key: e.key)) } } }
         for b in kept.whirls where simd_distance(b.at, p) < b.size { split(b.id, r) }; flash(SIMD3(p, floor(p, r) + 0.05), 0.9, 0xF3CF55, .glow, lasts: 0.25)
-        for ref in ours where r.structures[ref].map({ inside($0, p) < 0.5 }) ?? false { r.structures[ref]!.fire = min(1, r.structures[ref]!.fire + 0.15); r.batter(ref, 0.02) }
+        for ref in ours where r.structures[ref].map({ inside($0, p) < 0.5 }) ?? false { r.heed(.structure(ref)); r.structures[ref]!.fire = min(1, r.structures[ref]!.fire + 0.15); r.batter(ref, 0.02) }
         guard !bare(r) else { return }
         for n in r.land.under(p, Brush(radius: 1)) { let t = r.land[n]; if t.isBuilt { continue }
             if t.cover == .wallIce { r.land.edit(n) { $0.cover = .none; $0.depth = 0; $0.water = 120 } } else if t.cover == .bitrot || t.cover == .slag { r.land.edit(n) { $0.cover = t.cover == .slag ? .solder : .none } }

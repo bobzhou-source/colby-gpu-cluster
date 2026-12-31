@@ -7,7 +7,7 @@ import WorldSim
 
 /// What a blast is like. Its marks on the ground and on whoever is hit are the rules of its entry.
 struct Bomb: Sendable { var id: String, radius, harm: Float, dig: Int, push: Float
-    /// 1...5: fifty points each against a wall's own at the middle of it, how deep it can dig below the plain, and what it does to houses.
+    /// 1...5: sixty points each against a wall's own at the middle of it, how deep it can dig below the plain, and what it does to houses.
     var strength: Int, force: Set<Tiding.Force> = [.harm, .ground], shape = Brush.Shape.round
     /// Armour is no help.
     var isBare = false
@@ -18,7 +18,7 @@ struct Bomb: Sendable { var id: String, radius, harm: Float, dig: Int, push: Flo
         Bomb(id: "parcel", radius: 3, harm: 160, dig: 2, push: 3, strength: 2), Bomb(id: "clock", radius: 3, harm: 160, dig: 2, push: 3, strength: 2), Bomb(id: "squeaker", radius: 1.6, harm: 140, dig: 1, push: 3, strength: 1), Bomb(id: "bath", radius: 4, harm: 35, dig: 1, push: 5, strength: 1),
         Bomb(id: "marble", radius: 1.5, harm: 600, dig: 1, push: 3, strength: 3, isBare: true), Bomb(id: "meteor", radius: 5, harm: 260, dig: 3, push: 4, strength: 3, force: [.harm, .ground, .fire]), Bomb(id: "pebble", radius: 3, harm: 130, dig: 2, push: 3, strength: 2, force: [.harm, .ground, .fire])].map { ($0.id, $0) }) }
 /// Something on its way down.
-struct Faller: Codable { var what: String, at, velocity: SIMD3<Float>, by: BodyID?, bounces = 0, generation = 0, picture: InstanceID = 0 }
+struct Faller: Codable { var what: String, at, velocity: SIMD3<Float>, by: BodyID?, bounces = 0, generation = 0, picture: InstanceID = 0, stroke = 0 }
 /// A charge that goes off at that second.
 struct Due: Codable { var tile: Int, at: Double }
 
@@ -37,8 +37,8 @@ extension RuinDomain {
         let b = bomb(t), e = Lore.find(.power, b.id) ?? Lore.find(.cover, b.id), tiles = r.land.under(p, Brush(radius: Int(b.radius.rounded(.up)), shape: b.shape)), z = floor(p, r); var walls = Set<Int>()
         func share(_ q: SIMD2<Float>) -> Float { b.shape == .square ? 1 : max(0, 1 - simd_distance(p, q) / (b.radius + 0.5)) }
         // Strong walls stand, and what is behind them is spared most of it.
-        let points = Float(b.strength) * 50
-        for i in tiles where r.land[i].cover.isWall && Float(r.land[i].depth) > points * share(r.land.middle(i)) { walls.insert(i) }
+        let points = Float(b.strength) * 60
+        for i in tiles where r.land[i].cover.isWall && (r.land[i].cover == .wallLight || Float(r.land[i].depth) > points * share(r.land.middle(i))) { walls.insert(i) }
         let e0 = b.force.contains(.erase)
         if !b.force.isDisjoint(with: [.harm, .fire, .erase]) || b.push > 0 { let victims = everybody(p, b.shape == .square ? b.radius * 1.5 : b.radius + 0.5, r, living: false)
             for x in victims { let q = SIMD2(x.place.x, x.place.y), d = q - p, far = simd_length(SIMD3(d, x.place.z - z)); if b.shape == .square, max(abs(d.x), abs(d.y)) > b.radius + 0.5 { continue }
@@ -62,7 +62,7 @@ extension RuinDomain {
         if b.id == "hermit" { scuttle(p, z, r) } }
 
     private func ground(_ b: Bomb, _ e: Entry?, _ p: SIMD2<Float>, _ tiles: [Int], _ share: (SIMD2<Float>) -> Float, _ r: Realm) {
-        for i in tiles { let f = share(r.land.middle(i)), t = r.land[i]; guard f > 0 else { continue }; if t.cover.isWall, Float(t.depth) > Float(b.strength) * 50 * f { if !b.force.isDisjoint(with: [.harm, .ground]) { r.land.edit(i) { $0.depth -= UInt8(Float(b.strength) * 50 * f) } }; continue }
+        for i in tiles { let f = share(r.land.middle(i)), t = r.land[i]; guard f > 0 else { continue }; if t.cover == .wallLight { continue }; if t.cover.isWall, Float(t.depth) > Float(b.strength) * 60 * f { if !b.force.isDisjoint(with: [.harm, .ground]) { r.land.edit(i) { $0.depth -= UInt8(Float(b.strength) * 60 * f) } }; continue }
             let isGone = b.force.contains(.erase), dug = b.force.contains(.ground) || isGone ? Int((Float(b.dig) * f).rounded()) : 0
             r.land.edit(i) { if t.cover.isWall { $0.cover = .none; $0.depth = 0 }; if isGone { $0.cover = .none; $0.depth = 0; $0.biome = .none; $0.growth = .none; $0.water = 0; $0.blood = 0; $0.fire = 0 }
                 if dug > 0, !$0.cover.isWall, !$0.cover.isCharge { $0.cover = .none; $0.depth = 0 }; if f > 0.25, b.harm > 0 { $0.growth = .none; $0.stage = 0 }
@@ -81,7 +81,7 @@ extension RuinDomain {
         if r.dice.roll() < 0.2 { r.create("crab", at: p) } }
 
     // MARK: Falling
-    func drop(_ what: String, at p: SIMD3<Float>, velocity v: SIMD3<Float> = .zero, by id: BodyID? = nil, generation: Int = 0, _ r: Realm) { guard kept.falling.count < 200 else { return }; kept.falling.append(Faller(what: what, at: p, velocity: v, by: id, generation: generation)) }
+    func drop(_ what: String, at p: SIMD3<Float>, velocity v: SIMD3<Float> = .zero, by id: BodyID? = nil, generation: Int = 0, _ r: Realm) { guard kept.falling.count < 200 else { return }; kept.falling.append(Faller(what: what, at: p, velocity: v, by: id, generation: generation, stroke: stroke)) }
     func fall(_ r: Realm) { guard !kept.falling.isEmpty else { return }; let dt: Float = 1 / 30, all = kept.falling; kept.falling = []; var left: [Faller] = []
         for var f in all { f.velocity.z -= f.what == "rocket" ? -4 * dt : f.what == "meteor" || f.what == "pebble" ? 0 : 9 * dt; f.at += f.velocity * dt; let q = SIMD2(f.at.x, f.at.y)
             func end() { if f.picture != 0 { r.news.scene.append(.remove(f.picture)) } }
