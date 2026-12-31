@@ -3,6 +3,14 @@ import simd
 import VoxelEngine
 import WorldSim
 
+extension Group {
+    var selectedGene: Int? {
+        guard let genes = make?.genes else { return nil }
+        if let value = numbers["cell"], let n = Int(exactly: value), genes.indices.contains(n) { return n }
+        return genes.firstIndex { !$0.isEmpty && $0 != BodyGenes.bead } ?? genes.indices.first
+    }
+}
+
 // Everything a page can change. The page names the power, `hit` is its subject and `value` what was entered; the answer is what the god reads.
 // A page about somebody in the god's loop works on the whole loop.
 
@@ -129,8 +137,8 @@ extension HandDomain {
         case "compare": r.groups[g]!.numbers["compared"] = Double(other() ?? 0); return nil
         // A line of descent.
         case "newborn": guard let t = v?.pick, Lore.find(.trait, t) != nil, let m = was.make else { return nil }; r.setNewborn(g, t, !m.newborn.contains(t)); return seal("Only whoever is born from now on will notice.")
-        case "gene": guard case let .cell(n, _)? = v else { return nil }; r.groups[g]!.numbers["cell"] = Double(n); return nil
-        case "thread": guard let k = v?.pick else { return nil }; let why = r.setGene(g, Int(was.numbers["cell"] ?? 0), k); return why ?? seal("Woven in.")
+        case "gene": guard case let .cell(n, _)? = v, was.make?.genes.indices.contains(n) == true else { return nil }; r.groups[g]!.numbers["cell"] = Double(n); return nil
+        case "thread": guard let k = v?.pick, let n = was.selectedGene else { return nil }; let why = r.setGene(g, n, k); return why ?? seal("Woven in.")
         case "diet": guard let l = v?.picks, was.make != nil else { return nil }; r.groups[g]!.make!.diet = Diet.words.reduce(into: Diet()) { if l.contains($1.1) { $0.insert($1.0) } }; return seal()
         case "limit": guard let n = v?.number, was.make != nil else { return nil }; r.groups[g]!.make!.limit = max(0, Int(n)); return seal()
         case "look": guard let n = v?.number, was.make != nil else { return nil }; let look = UInt16(max(0, min(65535, n))); r.groups[g]!.make!.look = look; for id in r.members[g] ?? [] { if let b = r.people.being(id) { r.heed(.being(id)); r.people.turn(id, into: b.kind, look: look) } }; return seal("They all look at each other.")

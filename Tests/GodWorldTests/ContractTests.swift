@@ -13,10 +13,11 @@ final class ContractTests: XCTestCase {
 
     func testAWorldOpensAsItWasKept() throws { let a = Trial(); let w = a.r.create("wolf", at: [20, 20])!, h = a.r.create("human", at: [24, 20]) { $0.name = "Ada"; $0.traits = ["greedy"] }!
         let v = a.r.found(.village, "Lower Fanside", by: h); a.r.join(h, .village, v); a.r.feel(h, for: w, -0.7); a.r.land.edit(70) { $0.cover = .solder; $0.depth = 3 }; a.r.land.owner[70] = v
-        let (s, l) = try Realm.read(a.r.saved()), b = Trial(seed: 9); b.hamlet.bodies.append(.init(b: Being(id: BodyID(index: 0, generation: 9), kind: .hen, place: .zero), isThere: false)); try b.r.open(s, l)
+        let (s, l) = try Realm.read(a.r.saved()), b = Trial(seed: 9); let spare = try XCTUnwrap(b.hamlet.spawn(.hen, at: .zero, look: 0))
+        b.hamlet.remove(spare); try b.r.open(s, l)
         XCTAssertEqual(b.r.land[70].cover, .solder); XCTAssertEqual(b.r.land.owner[70], v)
         let ada = try XCTUnwrap(b.r.souls.first { $0.value.name == "Ada" }), wolf = try XCTUnwrap(b.r.souls.first { $0.value.species == "wolf" })
-        XCTAssertEqual(ada.value.feelings, [wolf.key: -0.7], "a grudge must follow the wolf to its new number"); XCTAssertEqual(b.r.groups[v]?.leader, ada.key); XCTAssertEqual(b.r.members[v], [ada.key]) }
+        XCTAssertNotEqual(ada.key, h); XCTAssertNotEqual(wolf.key, w); XCTAssertEqual(ada.value.feelings, [wolf.key: -0.7], "a grudge must follow the wolf to its new number"); XCTAssertEqual(b.r.groups[v]?.leader, ada.key); XCTAssertEqual(b.r.members[v], [ada.key]) }
 
     func testTraitsChangeNumbersAndDriveOutTheirOpposite() { let t = Trial(), a = t.r.create("human", at: [9, 9])!, was = t.r.stats(a)[.stewardship]; t.r.gain(a, "generous"); t.r.gain(a, "greedy"); XCTAssertEqual(t.r.stats(a)[.stewardship], was + 2); XCTAssertFalse(t.r.has(a, "generous")); t.r.lose(a, "greedy"); XCTAssertEqual(t.r.stats(a)[.stewardship], was) }
     func testFireHurtsAndWaterPutsItOut() { let t = Trial(), a = t.r.create("human", at: [9.5, 9.5])!; t.r.people.order(a, .stay); t.r.souls[a]!.hushed = ["life.wander"]; t.r.afflict(a, "burning", for: 60); t.run(3); let hurt = t.r.people.being(a)!.health; XCTAssertLessThan(hurt, 1)
