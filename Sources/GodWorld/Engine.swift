@@ -28,7 +28,8 @@ extension Realm {
     func build(_ id: BodyID) -> Build? { if let b = builds[id] { return b }; guard let s = souls[id] else { return nil }; let b = Build(); builds[id] = b
         // Always in the same order: float sums depend on it.
         let from = sources(id); var add = SIMD32<Float>.zero, times = SIMD32<Float>(repeating: 1), likes: [Tag: Float] = [:]
-        if let m = groups[s[.make]]?.make { for (k, v) in m.add { add[k.rawValue] += v }; for (k, v) in m.times { times[k.rawValue] *= v } }
+        if let m = groups[s[.make]]?.make { for (k, v) in m.add { add[k.rawValue] += v }; for (k, v) in m.times { times[k.rawValue] *= v }; for (k, v) in s.sex == .male ? m.his : s.sex == .female ? m.hers : [:] { add[k.rawValue] += v } }
+        for (i, k) in BodyDomain.skills.enumerated() { add[k.rawValue] += s.skills[i] }
         for (e, much) in from { for (k, v) in e.add { add[k.rawValue] += v * much }; for (k, v) in e.times { times[k.rawValue] *= much == 1 ? v : 1 + (v - 1) * much }; b.tags.formUnion(e.tags)
             for r in e.rules { if let v = r.when.event { b.on[v, default: []].append((e.key, r)) } else { b.always.append((e.key, r)) } }
             for (u, v) in e.urges { b.urges[u] = (b.urges[u] ?? 1) * v }; for (t, v) in e.regard { likes[t, default: 0] += v } }
@@ -82,7 +83,7 @@ extension Realm {
         case let .me(t): has(m.me, tag: t); case let .other(t): m.other.map { has($0, tag: t) } ?? false; case let .trait(t): has(m.me, t); case let .status(s): has(status: s, m.me)
         case let .need(n, x): (souls[m.me]?[n] ?? 1) < x; case let .ground(f, x): (m.at.flatMap(land.index).map { land[$0][f] } ?? 0) > x; case let .biome(b): m.at.flatMap(land.index).map { land[$0].biome == b } ?? false
         case let .law(l): isLaw(l); case let .age(a): age == a; case .night: isNight; case .indoors: people.being(m.me)?.isIndoors ?? false
-        case let .stat(s, x): stats(m.me)[s] > x; case let .healthBelow(x): (people.being(m.me)?.health ?? 1) < x; case .likesOther: m.other.map { regard(m.me, $0) > 0.2 } ?? false; case .hatesOther: m.other.map { regard(m.me, $0) < -0.2 } ?? false
+        case let .stat(s, x): stats(m.me)[s] > x; case let .mood(below: x): (souls[m.me]?.mood ?? 0) < x; case let .healthBelow(x): (people.being(m.me)?.health ?? 1) < x; case .likesOther: m.other.map { regard(m.me, $0) > 0.2 } ?? false; case .hatesOther: m.other.map { regard(m.me, $0) < -0.2 } ?? false
         case let .sameGroup(k): m.other.map { souls[m.me]?[k] != 0 && souls[m.me]?[k] == souls[$0]?[k] } ?? false; case let .chance(x): dice.roll() < x; case let .not(x): !holds(x, m) } }
     func act(_ t: Rule.Then, _ m: Moment) { let id = m.me; switch t {
         case let .need(n, x): if souls[id] != nil { souls[id]![n] += x }

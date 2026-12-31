@@ -45,7 +45,7 @@ public struct Rule: Sendable {
         case to(Event), by(Event), seen(Event)
         public var event: Event? { switch self { case .always: nil; case let .to(e), let .by(e), let .seen(e): e } } }
     /// "Other" is who did it to me, whom I did it to, or whom I saw it happen to.
-    public indirect enum If: Sendable { case me(Tag), other(Tag), trait(TraitID), status(StatusID), need(Need, below: Float), ground(Field, above: Float), biome(Biome), law(String), age(Age), night, indoors, stat(Stat, above: Float), healthBelow(Float), likesOther, hatesOther, sameGroup(GroupKind), chance(Float), not(If) }
+    public indirect enum If: Sendable { case me(Tag), other(Tag), trait(TraitID), status(StatusID), need(Need, below: Float), ground(Field, above: Float), biome(Biome), law(String), age(Age), night, indoors, stat(Stat, above: Float), healthBelow(Float), mood(below: Float), likesOther, hatesOther, sameGroup(GroupKind), chance(Float), not(If) }
     public indirect enum Then: Sendable {
         case need(Need, Float), health(Float, Wound), afflict(StatusID, Float), cure(StatusID), gain(TraitID), lose(TraitID)
         /// Adds to a field of the ground here, within a radius in tiles.

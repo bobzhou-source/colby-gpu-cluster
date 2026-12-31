@@ -158,6 +158,8 @@ public struct Soul: Sendable, Codable {
     /// -1 miserable ... 1 happy.
     public var mood: Float = 0, puff: Float = 1, spark: Float = 1
     public var level = 1, renown = 0, kills = 0, money = 0, loot = 0, children = 0; public var experience: Float = 0
+    /// Diplomacy, warfare, stewardship and wits learned in life, see `BodyDomain.teach`.
+    public var skills = SIMD4<Float>.zero
     public var traits: Set<TraitID> = [], items: [Item.Slot: Ref] = [:], spells: Set<String> = []
     /// Until which second of `Realm.time`.
     public var statuses: [StatusID: Double] = [:]
@@ -228,6 +230,8 @@ public struct Make: Sendable, Codable { public var species: String, line: Ref = 
     public var genes: [String] = [], newborn: Set<TraitID> = [], look: UInt16 = 0, diet: Diet, limit = 0
     /// What its genes come to, by sex: kept by the body part, read by `Realm`.
     public var add: [Stat: Float] = [:], times: [Stat: Float] = [:]
+    /// What the twin genes give to one sex on top.
+    public var his: [Stat: Float] = [:], hers: [Stat: Float] = [:]
     public init(species: String, diet: Diet) { (self.species, self.diet) = (species, diet) } }
 /// A house, tower, nest, monument, vent or boat. `kind` is the id of an entry of kind `.building` or `.landmark`.
 public struct Structure: Sendable, Codable { public var id: Ref, kind: String, low, high: SIMD2<Float>, group: Ref = 0, tier = 0
