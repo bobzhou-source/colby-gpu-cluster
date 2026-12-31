@@ -16,6 +16,7 @@ public final class StatesDomain: Domain {
     var tongues: [Ref: Sounds] = [:], recipes: [Ref: [Int: [String]]] = [:], rulers: [Ref: [String]] = [:], truces: [SIMD2<Ref>: Double] = [:]
     // Worked out again from the realm.
     var alive: [GroupKind: [Ref]] = [:], armyOf: [Ref: Ref] = [:], area: [Ref: Int] = [:], touching: Set<SIMD2<Ref>> = [], shore: [Int32] = [], isListed = false
+    var shelves: [Ref: [Ref]] = [:], temples: [Ref: SIMD2<Float>] = [:], yards: [Ref: SIMD2<Float>] = [:]
     var chores: [(Chore, Ref)] = [], news: [Tiding] = [], busy: [BodyID: Double] = [:], foes: [BodyID: (BodyID, Double)] = [:], waiting: Set<Ref> = [], painter: Ref = 0, lap = 1.0, lapped = -1.0
     /// Takes an army over water, if towns have a ferry: whom, from which village, where to.
     var ferry: (([BodyID], Ref, SIMD2<Float>, Realm) -> Bool)?
@@ -41,7 +42,7 @@ public final class StatesDomain: Domain {
     public func kingdoms(of alliance: Ref, _ r: Realm) -> [Ref] { all(.kingdom).filter { r.groups[$0]?.parent == alliance } }
     public func wars(of k: Ref, _ r: Realm) -> [Ref] { all(.war).filter { r.groups[$0]!.sides.contains { $0.contains(k) } } }
     public func armies(of k: Ref, _ r: Realm) -> [Ref] { all(.army).filter { r.groups[$0]?.parent == k } }
-    public func books(in v: Ref, _ r: Realm) -> [Ref] { all(.book).filter { r.groups[$0]?.parent == v } }
+    public func books(in v: Ref, _ r: Realm) -> [Ref] { (shelves[v] ?? []).filter { lives($0, r) && r.groups[$0]!.parent == v } }
     public func official(_ k: GroupKind, of g: Ref, _ r: Realm) -> Ref { let x = Ref(num(g, "\(k)", r)); return lives(x, r) ? x : 0 }
     public func soldiers(_ k: Ref, _ r: Realm) -> Int { armies(of: k, r).reduce(0) { $0 + (r.members[$1]?.count ?? 0) } }
     /// Soldiers count double, villages five.
@@ -83,7 +84,7 @@ public final class StatesDomain: Domain {
         r.groups[c]!.numbers.merge(["build.dense": w(.housing), "build.roads": w(.roads), "build.towers": w(.towers), "build.statues": w(.statues), "build.plan": plan, "build.scale": max(1, w(.scale)), "build.claims": w(.claims), "build.workAge": w(.workAge)]) { $1 } }
 
     // MARK: Running
-    func list(_ r: Realm) { alive = [:]; armyOf = [:]; for g in r.groups.values where g.ended == nil { alive[g.kind, default: []].append(g.id) }; for k in alive.keys { alive[k]!.sort() }; for a in all(.army) { if let v = r.groups[a]?.seat { armyOf[v] = a } }; isListed = true }
+    func list(_ r: Realm) { alive = [:]; armyOf = [:]; for g in r.groups.values where g.ended == nil { alive[g.kind, default: []].append(g.id) }; for k in alive.keys { alive[k]!.sort() }; for a in all(.army) { if let v = r.groups[a]?.seat { armyOf[v] = a } }; shelves = Dictionary(grouping: all(.book)) { r.groups[$0]?.parent ?? 0 }; isListed = true }
     public func step(_ r: Realm) {
         if !isListed || r.tidings.contains(where: { $0.event == .founded || $0.event == .ended }) { list(r) }
         if area.isEmpty, !all(.village).isEmpty { census(r) }
@@ -101,7 +102,7 @@ public final class StatesDomain: Domain {
         if m % 12 == 0 { sample(r) } }
     private func work(_ c: Chore, _ g: Ref, _ r: Realm) { switch c { case .kingdom: govern(g, r); case .village: tend(g, r); case .war: wage(g, r); case .plot: brew(g, r); case .belief: believe(g, r); case .clan: gather(g, r); case .family: visit(g, r); case .alliance: league(g, r); case .book: gatherDust(g, r) } }
     /// Who has how much land and who touches whom; once a year, which land hangs together.
-    func census(_ r: Realm) { area = [:]; touching = []; let o = r.land.owner, w = r.land.width; var i = 0, last: Ref = 0, run = 0
+    func census(_ r: Realm) { area = [:]; touching = []; temples = [:]; yards = [:]; for s in r.structures.values.sorted(by: { $0.id < $1.id }) where s.group != 0 && s.done >= 1 { if s.kind == "temple", temples[s.group] == nil { temples[s.group] = s.middle } else if s.kind == "barracks", yards[s.group] == nil { yards[s.group] = s.middle } }; let o = r.land.owner, w = r.land.width; var i = 0, last: Ref = 0, run = 0
         while i < o.count { let a = o[i]; if a != last { if last != 0 { area[last, default: 0] += run }; last = a; run = 0 }; run += 1
             if a != 0 { if (i + 1) % w != 0, o[i + 1] != 0, o[i + 1] != a { touching.insert(pair(a, o[i + 1])) }; if i + w < o.count, o[i + w] != 0, o[i + w] != a { touching.insert(pair(a, o[i + w])) } }; i += 1 }
         if last != 0 { area[last, default: 0] += run }; if shore.isEmpty || Int(r.time / Realm.month) % 12 == 0 { islands(r) } }

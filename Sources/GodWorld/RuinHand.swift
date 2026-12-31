@@ -24,7 +24,7 @@ extension RuinDomain {
         case "backup": guard let ref = erect(id, at: p, side: 1, r) else { return "It cannot stand here." }; r.structures[ref]!.isGodmade = true; let all = r.land.under(p, Brush(radius: 8)); kept.memories[ref] = Memories(places: all, ground: all.map { r.land[$0] }); return "The land has been remembered."
         case "egg", "harp", "mould", "screen": if r.structures.values.contains(where: { $0.kind == id }) { return "There is one already, and one is plenty." }; guard let ref = erect(id, at: p, side: 2, r) else { return "It cannot stand here." }; r.structures[ref]!.isGodmade = true; return Lore.find(.landmark, id)!.line
         case "gust": guard s.isLast else { return nil }; blowOut(p, 3 + 2 * min(3, s.held), by: nil, r); return nil
-        case "marble": guard s.isLast else { return nil }; let l = simd_length(s.pull); guard l > 0.3 else { return "Pull back, then let go." }; drop("marble", at: SIMD3(p, floor(p, r) + 2), velocity: SIMD3(-s.pull / l * min(12, l * 2), 3), r); return nil
+        case "marble": guard s.isLast else { return nil }; let l = simd_length(s.pull); guard l > 0.3 else { return "Pull back, then let go." }; drop("marble", at: SIMD3(p, floor(p, r) + 2), velocity: SIMD3(s.pull / l * min(12, l * 2), 3), r); return nil
         case "glass": focus(here, held: s.held, s, r); return nil
         case "sleigh": let isEast = p.x < r.land.origin.x + Float(r.land.width) / 2; kept.sleighs.append(Sleigh(at: SIMD2(isEast ? r.land.origin.x + 0.5 : r.land.origin.x + Float(r.land.width) - 0.5, p.y), way: isEast ? 1 : -1, next: r.time + 0.6, stroke: stroke)); return "Something jingles."
         case "wake": return wake(s, here, r)
