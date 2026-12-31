@@ -47,7 +47,7 @@ final class FamiliesTests: XCTestCase {
         for (tab, all) in Dictionary(grouping: families, by: \.tab) { let names = all.map { $0.name.lowercased() }
             XCTAssertEqual(Dictionary(grouping: names) { $0 }.filter { $1.count > 1 }.keys.sorted(), [], "twice in \(tab.rawValue)") }
         for f in families { let names = f.members.compactMap { byID[$0] }.map(Families.short)
-            XCTAssertEqual(names.count, Set(names).count, "\(f.name): \(names)"); XCTAssertLessThanOrEqual(f.name.count, 13, f.name); XCTAssertFalse(f.line.isEmpty, f.name) }
+            XCTAssertEqual(names.count, Set(names).count, "\(f.name): \(names)"); XCTAssertLessThanOrEqual(f.name.count, 12, f.name); XCTAssertFalse(f.line.isEmpty, f.name) }
         for p in powers where Families.elsewhere[p.id] == nil { let n = Families.labels[p.id] ?? p.name
             XCTAssertLessThanOrEqual(n.count, 12, "\(p.id) needs a label: \(n)"); XCTAssertFalse(Families.short(p).isEmpty, p.id) }
     }
