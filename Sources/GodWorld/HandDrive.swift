@@ -87,7 +87,7 @@ extension HandDomain {
     func meant(_ s: Stroke, _ r: Realm, isBrush: Bool = true) -> [BodyID] {
         if !s.chosen.isEmpty { return s.chosen.filter { r.souls[$0] != nil } }
         var ids = s.beings.filter { r.souls[$0] != nil }
-        if !isBrush, !ids.isEmpty { return ids }
+        if (!isBrush || s.isFirst && s.isLast), !ids.isEmpty { return ids }
         let tiles = isBrush ? Set(r.land.under(s.at, s.brush)) : []
         let hit = ids.first
         r.people.near(s.at, isBrush ? Float(s.brush.radius + 1) * 1.42 : 0.9) { b in

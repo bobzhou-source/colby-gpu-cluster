@@ -109,6 +109,30 @@ final class WholeTests: XCTestCase {
         for (c, x) in a.clouds { let y = b.clouds[c]; check(x.kind == y?.kind && x.at == y?.at && x.left == y?.left && x.drift == y?.drift && x.size == y?.size, "\(why): changed cloud \(c)") }
     }
 
+    private func basket(_ power: String) -> Value {
+        var fields: [String: Value] = [:]
+        for section in Realm.setUp(power, nil)?.sections ?? [] {
+            for block in section.blocks {
+                guard case let .lines(lines) = block else { continue }
+                for line in lines {
+                    guard let key = line.power, let control = line.control else { continue }
+                    switch control {
+                    case let .choice(options, now, many):
+                        if many {
+                            if key == "give" || key == "traits", let id = options.first?.id { fields[key] = .list([id]) }
+                        } else if let id = now.first { fields[key] = .text(id) }
+                    case let .number(n, _): fields[key] = .number(n)
+                    case let .toggle(b): fields[key] = .switched(b)
+                    case let .text(s): fields[key] = .text(s)
+                    case let .colour(c): fields[key] = .colour(c)
+                    case .button: break
+                    }
+                }
+            }
+        }
+        return .fields(fields)
+    }
+
     private func powers(_ r: Realm) {
         var seen = Set<String>()
         for power in Realm.powers {
@@ -118,7 +142,7 @@ final class WholeTests: XCTestCase {
             let from = power.use == .pair ? people.filter { r.souls[$0]?[.kingdom] != r.souls[id]?[.kingdom] }.min() ?? people.max() : nil
             var stroke = Stroke(power.id, at: p, from: from.map(Subject.being), hit: .being(id))
             stroke.held = 1; stroke.pull = [3, 2]; stroke.isLast = true
-            if power.use == .basket { stroke.value = .fields(["species": .text("human"), "traits": .list(["brave"])]) }
+            if power.use == .basket { stroke.value = basket(power.id) }
             let land = r.land.tiles, owners = r.land.owner, laws = r.laws, age = r.age, count = r.souls.count
             let groups = Set(r.groups.keys), things = Set(r.structures.keys), items = Set(r.items.keys), clouds = Set(r.clouds.keys)
             let s = r.souls[id], body = r.people.being(id)

@@ -13,7 +13,18 @@ public struct GodPad: NSViewRepresentable { let session: GodSession
         public override var isFlipped: Bool { true }
         public override var acceptsFirstResponder: Bool { true }
         public override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
-        public override func viewDidMoveToWindow() { super.viewDidMoveToWindow(); window?.makeFirstResponder(self) }
+        public override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            let center = NotificationCenter.default
+            center.removeObserver(self, name: NSWindow.didResignKeyNotification, object: nil)
+            guard let window else { return }
+            center.addObserver(self, selector: #selector(lostFocus(_:)), name: NSWindow.didResignKeyNotification, object: window)
+            window.makeFirstResponder(self)
+        }
+        @objc private func lostFocus(_ note: Notification) { session?.loseFocus() }
+        public override func otherMouseDown(with e: NSEvent) {
+            if e.buttonNumber == 3 { _ = session?.back() } else { super.otherMouseDown(with: e) }
+        }
         public override func updateTrackingAreas() { super.updateTrackingAreas(); trackingAreas.forEach(removeTrackingArea); addTrackingArea(NSTrackingArea(rect: .zero, options: [.mouseMoved, .mouseEnteredAndExited, .activeInKeyWindow, .inVisibleRect], owner: self)) }
         private func at(_ e: NSEvent) -> CGPoint { convert(e.locationInWindow, from: nil) }
         public override func mouseDown(with e: NSEvent) { window?.makeFirstResponder(self)
@@ -41,7 +52,7 @@ public struct GodPad: NSViewRepresentable { let session: GodSession
 }
 extension Key {
     init?(_ e: NSEvent) { let f = e.modifierFlags; let code: Code
-        switch e.keyCode { case 123: code = .left; case 124: code = .right; case 125: code = .down; case 126: code = .up; case 53: code = .escape; case 36, 76: code = .enter; case 48: code = .tab; case 49: code = .space; case 51: code = .delete
+        switch e.keyCode { case 123: code = .left; case 124: code = .right; case 125: code = .down; case 126: code = .up; case 53: code = .escape; case 36, 76: code = .enter; case 48: code = .tab; case 49: code = .space; case 51, 117: code = .delete
         default: guard let c = e.charactersIgnoringModifiers?.first else { return nil }; code = .char(c) }
         self.init(code, shift: f.contains(.shift), control: f.contains(.control), option: f.contains(.option), command: f.contains(.command)) }
     /// Held down these go on: panning, the brush, turning pages.

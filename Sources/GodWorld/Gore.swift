@@ -97,7 +97,9 @@ public final class GoreDomain: Domain {
     func cut(_ id: BodyID, _ part: Part, by other: BodyID? = nil, _ r: Realm) { guard r.souls[id] != nil, r.souls[id]!.lost & part.mark == 0 else { return }
         if r.gore != .off { r.people.sever(id, part, velocity: SIMD3(r.dice.roll() - 0.5, r.dice.roll() - 0.5, 1.5)) }; r.souls[id]!.brass &= ~part.mark; cuts.append((id, part, other)) }
     private func settle(_ r: Realm) { guard !cuts.isEmpty else { return }; let all = cuts; cuts = []
-        for (id, part, by) in all where r.souls[id] != nil { if r.told.contains(where: { $0.event == .maimed && $0.who == id && $0.word == "\(part)" }) { continue }; r.souls[id]!.lost |= part.mark; r.souls[id]!.brass &= ~part.mark; r.renew(id); r.tell(Tiding(.maimed, id, by: by, at: r.place(id), word: "\(part)")) } }
+        // Engine sets the bit before announcing a severing. A blast can queue hundreds
+        // of cuts; checking the bit also suppresses duplicate cuts in this batch.
+        for (id, part, by) in all where r.souls[id] != nil && r.souls[id]!.lost & part.mark == 0 { r.souls[id]!.lost |= part.mark; r.souls[id]!.brass &= ~part.mark; r.renew(id); r.tell(Tiding(.maimed, id, by: by, at: r.place(id), word: "\(part)")) } }
     /// Grows it back, or puts brass in its place.
     func restore(_ id: BodyID, _ part: Part, brass: Bool, _ r: Realm) { guard r.souls[id] != nil else { return }; r.people.restore(id, part); r.souls[id]!.lost &= ~part.mark; if brass { r.souls[id]!.brass |= part.mark } else { r.souls[id]!.brass &= ~part.mark }; limp(id, r) }
     /// What the missing and the brass parts come to.
