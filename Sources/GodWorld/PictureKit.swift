@@ -34,6 +34,7 @@ struct Kit {
     // MARK: Parts of houses
     /// Four walls with a stone foot, beams at the corners and courses in the plaster.
     mutating func walls(_ x0: Int, _ y0: Int, _ x1: Int, _ y1: Int, _ z: Int, _ h: Int, _ s: Style, foot: Bool = true) { let c = s.wall
+        if let art = s.art { boxes += art.walls([x0, y0, z], [x1, y1, z + h], facade: c); return }
         box(x0, y0, z, x1, y1, z + h, c, s.wallStuff)
         for k in stride(from: z + 7, to: z + h - 2, by: 7) { let i = k / 7; for (j, at) in stride(from: x0 + 5, to: x1 - 7, by: 12).enumerated() where Kit.chance(i, j, x1) < 0.45 { box(at, y1, k, at + 6, y1 + 1, k + 2, Kit.down(c, 0.09), s.wallStuff) }
             for (j, at) in stride(from: y0 + 5, to: y1 - 7, by: 12).enumerated() where Kit.chance(i, j, y1 + 3) < 0.45 { box(x1, at, k, x1 + 1, at + 6, k + 2, Kit.down(c, 0.09), s.wallStuff) } }
@@ -86,6 +87,7 @@ struct Kit {
 
 /// How a people builds.
 struct Style {
+    var art: (any PlaceArt)?
     enum Roof { case gable, hip, dome, mound, spire, pagoda, tent, shell }
     enum Charm { case none, vines, gears, lanterns, crystals, shells, bones, sweets, flowers, fish, wool, bells, feathers }
     var wall, trim, roof, roof2, door, stone: UInt32, pane: UInt32 = 0xFFD98C, metal: UInt32 = 0xE8B84C, gable: UInt32?, shape = Roof.gable, charm = Charm.none, flag: UInt32 = 0xD9483B

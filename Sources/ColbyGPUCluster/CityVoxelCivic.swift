@@ -4,6 +4,13 @@ private typealias Civic = CityVoxelCivic
 private typealias Prop = CityVoxelProps
 private typealias Units = CityScale
 enum CityVoxelCivic {
+    static func village(_ low: Texel, _ high: Texel, facade: UInt32) -> Voxels {
+        let span = Span(x: low.x - inset, y: low.y - inset, w: high.x - low.x + inset * 2, d: high.y - low.y + inset * 2, z: high.z - low.z)
+        var mason = Mason(look: Look(state: .free), seed: span.w + span.d)
+        mason.shell((span, span.z, facade), quoins: true)
+        if low.z == 0 { return mason.stack }
+        return .sculpt { $0.add(mason.stack, at: [0, 0, Float(low.z)], reversed: false) }
+    }
     static let workshopRackSpot = CGPoint(x: 16.2, y: 14.3), inset = 3, lanternRadius: Float = 2.4 * Float(Units.groundTexelsPerWorldUnit), lanternPower: Float = 1.3
     // Keep every fitting inside the authored hall envelope: roof contacts,
     // structural damage and the moving island's collision plan stay shared.
@@ -857,7 +864,7 @@ private struct Mason: CityVoxelMason {
     var stack = Voxels()
     let look: Civic.Look, seed: Int, inset = Civic.inset
     var weathering: MasonryGrammar.Weathering { .init(ruin: look.ruin, decay: look.decay, unknown: look.state == .unknown, palette: .civic) }
-    private mutating func shell(_ part: Part, quoins: Bool) { let s = part.s, eave = s.z
+    fileprivate mutating func shell(_ part: Part, quoins: Bool) { let s = part.s, eave = s.z
         courses(s, (0, 0, 5, Palette.plinth), (1, 5, 1, Palette.plinthCap), (inset, 6, eave - 6, part.facade), baseAO: 70)
         for side in [false, true] { masonry(part, side: side) }
         if quoins { self.quoins(s, color: Civic.mix(part.facade, Palette.paper, 0.55)) }

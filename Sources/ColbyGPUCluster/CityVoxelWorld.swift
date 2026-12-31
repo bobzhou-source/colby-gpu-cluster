@@ -1,4 +1,7 @@
 import SwiftUI
+import enum GodWorld.Biome
+import protocol GodWorld.PlaceArt
+import VoxelEngine
 typealias Voxels = CityVoxelStack
 typealias VoxelKit = [Voxels.Block]
 typealias XYZ = SIMD3<Float>
@@ -1119,6 +1122,78 @@ enum CityVoxelTerrain { static func hillFootprint(_ h: CitySceneStaticPaths.Hill
     print("placement-audit: \(staticPaths.hills.count) hills, violations=\(violations)")
     return violations } }
 /// Every plant with a stem comes from here: the woodland, the canyon's spruces and shrubs, saplings in the ruins and felled trunks.
+/// A village has no hardware plot. Its plan supplies the spans and colours; the city's
+/// masons, foresters and boatwrights still do the building, once per distinct model.
+struct CityPlaceArt: PlaceArt {
+  func tree(_ biome: Biome, variant: Int) -> (boxes: [VoxelEngine.Box], scale: Float) {
+    let range = biome == .mosswood ? Tree.woodlandSizes : Tree.plotSizes
+    let t = Tree(x: CGFloat(variant), y: CGFloat(biome.rawValue), size: range.lowerBound + CGFloat(variant) * (range.upperBound - range.lowerBound) / 2)
+    let species: CityVoxelTree = switch biome {
+    case .blossom: .cherry
+    case .frostrack: [.pine, .spruce, .veteran][variant]
+    case .mosswood: [.birch, .poplar, .oak][variant]
+    default: CityVoxelTree.model(for: t)
+    }
+    return (species.build().engineBoxes(), Float(species.scale(t)))
+  }
+  func shrub(_ variant: Int) -> [VoxelEngine.Box] { CityVoxelTree.shrub(variant: variant).engineBoxes() }
+  func stem(_ height: Int, radius: Int, bark: UInt32) -> [VoxelEngine.Box] {
+    CityVoxelTree.stem(height, radius: radius, bark: bark).engineBoxes()
+  }
+  func walls(_ low: Texel, _ high: Texel, facade: UInt32) -> [VoxelEngine.Box] {
+    CityVoxelCivic.village(low, high, facade: facade).engineBoxes()
+  }
+  func prop(_ kind: String, variant: Int, lit: Bool, load: Int) -> [VoxelEngine.Box] {
+    let stack: Voxels
+    switch kind {
+    case "house": stack = Props.campTent(index: variant, occupied: lit)
+    case "fire":
+      stack = .sculpt(lit ? Props.campfireCoals() : Props.campHearth()) { s in
+        for (i, p) in Props.campBenchPivots.enumerated() {
+          let seat = Props.campBench(index: i)
+          s.add(i == 0 ? seat.quarterTurned() : seat, at: XYZ(Float(p.0), Float(p.1), 0), reversed: false)
+        }
+      }
+    case "lamp": stack = Props.lantern(emission: lit ? 145 : 0, blackedOut: !lit)
+    case "infirmary":
+      var ward = CityVoxelCivic.hospital(.init(occupancy: lit ? 1 : 0, doorOpen: lit ? 1 : 0))
+      // A village infirmary has two tiles, the city's full hospital twelve.
+      ward.magnify(by: Float(Scale.texels(2)) / Float(2 * CityVoxelCivic.Hospital.halfLength))
+      return ward.engineBoxes(lamps: CityVoxelCivic.hospitalEmission(night: lit ? 1 : 0, powered: lit))
+    case "ferryBoat", "tradeBoat":
+      stack = .sculpt(Boat.boardedFerry(lit: lit, port: nil, starboard: nil, trim: 0)) { s in
+        if kind == "tradeBoat" {
+          let z = Int(Boat.scale) * Boat.ferryDeckTexels
+          for i in 0..<load { let x = -58 + i * 8
+            s.paint(x, -8, z, 7, 16, 8, .timber(Props.wood))
+            s.paint(x, -9, z + 3, 7, 18, 2, .timber(Props.woodEdge)) }
+        }
+      }
+    case "fishingBoat":
+      stack = .sculpt(Boat.rowboat(frame: variant < 0 ? nil : variant)) { s in
+        for i in 0..<load { s.paint(-21 + i * 6, -5, Boat.rowerFloorTexels * Int(Boat.scale), 5, 10, 6, .metal(0x8AB8D0)) }
+      }
+    case "meteor": stack = CityVoxelFantasy.meteor()
+    default: preconditionFailure("Unknown city prop: \(kind)")
+    }
+    return stack.engineBoxes()
+  }
+  func hearth(at foot: XYZ, id: UInt64, plumes: inout [Plume], lights: inout [Light]) {
+    let p = foot + XYZ(0, 0, Float(Props.campfireCoalHeight))
+    CityEngineFeed.flames(p, size: 0.39, strength: 1, lean: 0) { kind, base, reach, r0, r1, strength, rate in
+      plumes.append(Plume(id: kind == .fire ? id : id + 1, kind: kind, base: base, reach: reach, radius: [Float(r0), Float(r1)], strength: Float(strength), rate: Float(rate)))
+    }
+    lights.append(Light(position: p, color: 0xFFA040, radius: 4.5, intensity: 0.7))
+  }
+  func blast(at: XYZ, id: UInt64, age: Float, energy: Float) -> Plume? {
+    let intensity = CityEngineFeed.blastIntensity(age, energy)
+    guard intensity > 0.015 else { return nil }
+    return Plume(id: id, kind: .glow, base: at, reach: [0, 0, 0.6], radius: [0.6, 2], strength: Float(intensity), rate: 0, color: 0xFFC98E, age: min(1, age / 0.35))
+  }
+  func lightning(age: Double) -> Float { Float(CityWeatherFX.lightningPulse(age)) }
+  func meteorScale(grand: Bool) -> Float { Float(CityVoxelFantasy.fallSize(grand) * Scale.meteorScale) }
+}
+
 enum CityVoxelTree: String { case pine = "tree.voxel.pine", spruce = "tree.voxel.pine.spruce", veteran = "tree.voxel.pine.veteran"
   case poplar = "tree.voxel.poplar", birch = "tree.voxel.birch", oak = "tree.voxel.oak", cherry = "tree.voxel.cherry", giant = "tree.voxel.giant"
   static func model(for t: Tree, lollipop: Bool = false) -> Self { if t.isGiant { return .giant }
@@ -1168,6 +1243,12 @@ enum CityVoxelTree: String { case pine = "tree.voxel.pine", spruce = "tree.voxel
     limb(&s, (0, 0, 0), (2, -2, self == .poplar ? 149 : 123), radius)
     crown(&s) } }
   private typealias Point = (x: Int, y: Int, z: Int)
+  static func stem(_ height: Int, radius: Int, bark: UInt32) -> Voxels { .sculpt { s in
+    let shade = Bark(face: bark, ridge: CityVoxelCivic.mix(bark, Bark.birch.ridge, 0.28), seam: CityVoxelCivic.mix(bark, Bark.dead.seam, 0.48))
+    limb(&s, (0, 0, 0), (0, 0, height - 3), radius, shade)
+    for i in 0..<4 { let a = Double(i) * .pi / 2 + 0.32
+      limb(&s, (0, 0, radius), (Int(cos(a) * Double(radius * 2)), Int(sin(a) * Double(radius * 2)), 0), max(1, radius / 2), shade) }
+  } }
   struct Bark: Sendable { let face, ridge, seam: UInt32
     static let common = Bark(face: 0x79513D, ridge: 0xAB7950, seam: 0x503A39), birch = Bark(face: 0xE5D9BF, ridge: 0xFFF0D2, seam: 0x54484A), cherry = Bark(face: 0x64404A, ridge: 0x935C54, seam: 0x503A39)
     static let dead = Bark(face: 0x504438, ridge: 0x7D6A55, seam: 0x352E2B) }

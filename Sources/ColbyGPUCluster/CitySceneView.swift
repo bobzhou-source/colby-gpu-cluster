@@ -131,14 +131,14 @@ final class CityScenePublication: Sendable {
     let nextWorldBoundary: Date?
     let date: Date, palette: CityPaletteFrame, skySample: CityPalette.Sample, frame: CityFrameState, densityStages: [String: Int]
     init(director: CityWorldSimulation, scape: CityScape, paths: CitySceneStaticPaths,
-         date: Date, band: ZoomBand, reduceMotion: Bool, preview: CitySceneChoice?, hour: Double? = nil) {
+         date: Date, band: ZoomBand, reduceMotion: Bool, preview: CitySceneChoice?, hour: Double? = nil, lightning: Double? = nil) {
         self.date = date
         let day = hour.map { $0 / 24 } ?? preview?.dayFraction, showcase = preview?.showcase, demo = preview == .demoCycle
         palette = CityPalette.frame(date: date, demo: demo, beat: director.beat(at: date), dayFraction: day)
         skySample = day == nil ? CityPalette.skySample(date: date, demo: demo, beat: director.beat(at: date)) : palette.sample
         densityStages = director.stages
         frame = director.frame(scape: scape, staticPaths: paths, date: date, band: band,
-                               reduceMotion: reduceMotion, sample: palette.sample, fantasyShowcase: showcase, demo: demo || preview?.dayFraction != nil)
+                               reduceMotion: reduceMotion, lightningFlashOverride: lightning, sample: palette.sample, fantasyShowcase: showcase, demo: demo || preview?.dayFraction != nil)
         nextWorldBoundary = director.nextWorldBoundary
     }
 }
@@ -342,6 +342,7 @@ enum CitySceneChoice: String, CaseIterable {
         lendFigures(CityWardrobe.shared.models, CityWardrobe.shared.costumes)
         var host = GodHost(); if !g.isWild { host.cityPowers = CityPower.kind.map { $0.power("Kindness to the city") } + CityPower.cruel.map { $0.power("Trouble for the city") } }
         let s = GodSession(desk: opened ?? Desk(map: g.land, plan: plan), host: host, kept: kept)
+        s.desk.placeArt = CityPlaceArt()
         if opened != nil, !isWild, g.isWild { s.say("This version of the app lays your city out differently, so the land stands without it.") }
         (ground, session) = (g, s); feeder.join(s.desk); feeder.life.join(s.usher); if greets { s.visit(.start) } else if opened == nil, isMade { s.createdWorld() } }
     /// The city's own time. It stops with the world and never runs faster than the clock on the wall.
@@ -911,7 +912,7 @@ private struct CitySceneWorld: View { let store: ClusterStore, palette: AppPalet
         guard isSceneLive, let layout, pendingWorld == nil, publicationSource == requestedSource,
               director.previousObservation != nil else { return }
         let opening = publication?.frame.directives.world.step ?? 0
-        director.submit { [reduceMotion, cadence, choice = preview?.choice, feeder, god = box?.ground, hour = box?.hour,
+        director.submit { [reduceMotion, cadence, choice = preview?.choice, feeder, god = box?.ground, hour = box?.hour, lightning = box?.session?.desk.lightning,
                            pulse = preview == nil ? PulseWatch.shared.reading(at: date, identity: identity) : nil,
                            lens = listener, viewport = viewportSize, density = displayScale] world in
             world.watch(feeder.life.road)

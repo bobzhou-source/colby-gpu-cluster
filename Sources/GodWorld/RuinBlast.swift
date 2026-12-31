@@ -90,7 +90,11 @@ extension RuinDomain {
             if f.what == "rocket" { if f.at.z > floor(q, r) + 7 { end(); bloom(f.at, r); continue } }
             else if f.at.z <= floor(q, r), f.velocity.z < 0 { f.at.z = floor(q, r)
                 if f.what == "marble", f.bounces < 3 { detonate("marble", at: q, by: f.by, r); f.bounces += 1; f.velocity.z = 5 - Float(f.bounces); f.velocity *= SIMD3(0.8, 0.8, 1) } else { end(); land(f, q, r); continue } }
-            show(&f.picture, "ruin." + f.what, f.at, r); left.append(f) }
+            if f.what == "meteor" || f.what == "pebble" {
+                let turn = UInt8(truncatingIfNeeded: Int(r.seconds * 6) * 16)
+                show(&f.picture, "ruin.meteor", f.at, yaw: turn, scale: r.placeArt?.meteorScale(grand: f.what == "meteor") ?? 1, r)
+            } else { show(&f.picture, "ruin." + f.what, f.at, r) }
+            left.append(f) }
         left.append(contentsOf: kept.falling.prefix(max(0, 200 - left.count))); kept.falling = left }
     private func land(_ f: Faller, _ p: SIMD2<Float>, _ r: Realm) { switch f.what {
         case "marble": detonate("thumper", at: p, by: f.by, r)

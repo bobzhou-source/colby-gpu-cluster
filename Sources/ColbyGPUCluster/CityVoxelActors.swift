@@ -1746,6 +1746,7 @@ enum CityVoxelFantasy {
     s.stamp(scanning ? scannerRaised : scannerLowered)
     s.stamp(scoutHead) } }
   static let meteorKey = "fantasy.meteor"
+  static func fallSize(_ grand: Bool) -> Double { grand ? 1.6 : 1.12 }
   static func meteor() -> Voxels { .sculpt { s in
     basalt(&s, 0, 0, 0, 12, 7, 4, 3)
     basalt(&s, 5, -3, 0, 8, 4, 1, 3)

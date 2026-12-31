@@ -202,10 +202,12 @@ enum CityWeatherFX {
         func pulse(_ s: Int) -> Double {
             guard strikeNoise(s, 91) < rate * 0.5 else { return 0 }
             let d = time - 0.5 * (Double(s) + strikeNoise(s, 17))
-            guard d >= 0, d < 0.4 else { return 0 }
-            let intensity = exp(-d / 0.07) + (d >= 0.16 ? 0.45 * exp(-(d - 0.16) / 0.09) : 0)
-            return intensity * Curve.ss(0.4, 0.3, d) }
+            return lightningPulse(d) }
         return max(pulse(slot), pulse(slot - 1)) }
+    static func lightningPulse(_ d: Double) -> Double {
+        guard d >= 0, d < 0.4 else { return 0 }
+        let intensity = exp(-d / 0.07) + (d >= 0.16 ? 0.45 * exp(-(d - 0.16) / 0.09) : 0)
+        return intensity * Curve.ss(0.4, 0.3, d) }
     enum ExhaustHeat: Equatable { case cool, warm, ember
         init(thermal: Float) { self = thermal >= 0.75 ? .ember : thermal >= 0.45 ? .warm : .cool } }
     struct Exhaust {

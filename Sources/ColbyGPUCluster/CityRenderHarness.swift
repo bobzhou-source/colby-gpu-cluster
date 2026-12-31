@@ -224,7 +224,7 @@ private func pinned<T>(_ dayFraction: Double, dayOfYear: Double = CityPalette.mi
         }
         func publish(_ date: Date) -> CityScenePublication {
             director.watch(feed.life.road)
-            return CityScenePublication(director: director, scape: scape, paths: paths, date: date, band: .street, reduceMotion: false, preview: .godBox, hour: g.hour ?? box.hour)
+            return CityScenePublication(director: director, scape: scape, paths: paths, date: date, band: .street, reduceMotion: false, preview: .godBox, hour: g.hour ?? box.hour, lightning: desk.lightning)
         }
         func send(_ p: CityScenePublication, _ camera: CityCamera) {
             feed.step(.init(scape: scape, paths: paths, frame: p.frame, sample: p.palette.sample, stages: p.densityStages,

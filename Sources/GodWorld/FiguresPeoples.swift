@@ -7,7 +7,7 @@ import WorldSim
 /// What somebody wears is the high byte of `look`, see `Wear`; there are far more outfits than are ever seen, so a figure is only made when it is first worn, see `define`.
 enum FiguresPeoples {
     /// The plainest outfit of everyone, so that nobody is ever invisible, and the boats.
-    static let models: [SceneChange] = folk.flatMap { define($0.kind, look: 0) } + boats.flatMap(\.models)
+    static let models: [SceneChange] = folk.flatMap { define($0.kind, look: 0) }
     static let costumes: [CrowdCostume] = folk.flatMap(costumes) + boats.flatMap(\.costumes)
     static let byKind: [BodyKind: Folk] = Dictionary(uniqueKeysWithValues: folk.map { ($0.kind, $0) })
 

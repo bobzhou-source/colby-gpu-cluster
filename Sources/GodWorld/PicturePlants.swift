@@ -35,8 +35,12 @@ enum Plants {
         case .portfield: (.port, 0x4E88C8, 0xFFD45A, 0x5A6A80)
         case .luckyfield: (.lucky, 0x4CB85E, 0xFFD43A, 0x8A6238) } }
 
-    static func tree(_ b: Biome, _ v: Int) -> Kit { var k = Kit(); let (how, leaf, speck, bark) = crown(b), t = v * 5, r = Float(15 + v * 2 % 5)
-        func trunk(_ h: Int, _ w: Int = 6) { k.block(0, 0, 0, w + 4, w + 2, 3, Kit.down(bark), .wood); k.block(0, 0, 3, w, w, h - 3, bark, .wood); k.box(w / 2, -w / 2 + 1, 5, w / 2 + 1, w / 2 - 2, h - 2, Kit.up(bark), .wood) }
+    static func native(_ b: Biome) -> Bool { switch b {
+        case .none, .meadow, .mosswood, .frostrack, .blossom: true
+        default: false
+    } }
+    static func tree(_ b: Biome, _ v: Int, art: (any PlaceArt)?) -> Kit { var k = Kit(); let (how, leaf, speck, bark) = crown(b), t = v * 5, r = Float(15 + v * 2 % 5)
+        func trunk(_ h: Int, _ w: Int = 6) { if let art { k.boxes += art.stem(h, radius: w / 2, bark: bark); return }; k.block(0, 0, 0, w + 4, w + 2, 3, Kit.down(bark), .wood); k.block(0, 0, 3, w, w, h - 3, bark, .wood); k.box(w / 2, -w / 2 + 1, 5, w / 2 + 1, w / 2 - 2, h - 2, Kit.up(bark), .wood) }
         func drop(_ x: Int, _ y: Int, _ z: Int, _ n: Int, _ c: C, _ tip: C, glow: UInt8 = 0) { k.box(x, y, z - n, x + 2, y + 2, z, c, .foliage); k.box(x - 1, y - 1, z - n - 3, x + 2, y + 2, z - n, tip, .foliage, glow: glow) }
         switch how {
         case .round: trunk(20 + t); k.ball(0, 0, 14 + t, r, leaf, high: 0.86, specks: speck, seed: v); k.ball(v == 1 ? -11 : 11, 7, 12 + t, r * 0.6, leaf, high: 0.9, specks: speck, seed: v + 3); k.ball(3, v == 2 ? 11 : -10, 24 + t, r * 0.58, Kit.up(leaf, 0.08), specks: speck, seed: v + 5)
@@ -69,14 +73,23 @@ enum Plants {
         case .lucky: trunk(22 + t, 6); for (x, y) in [(9, 9), (-9, 9), (9, -9), (-9, -9)] { k.ball(x, y, 20 + t, 11, leaf, high: 0.8, specks: speck, seed: x + v) }; k.ball(0, 0, 30 + t, 11, Kit.up(leaf), high: 0.8, specks: speck, seed: v, glow: 0); for i in 0..<5 { let a = Float(i) * 1.26; k.block(Int(cos(a) * 17), Int(sin(a) * 17), 21 + t, 4, 4, 4, speck, .metal, glow: 80) } }
         return k }
 
-    static func bush(_ b: Biome, _ v: Int, fruit: Bool) -> Kit { var k = Kit(); let (how, leaf, speck, bark) = crown(b)
+    static func bush(_ b: Biome, _ v: Int, fruit: Bool, art: (any PlaceArt)?) -> Kit { var k = Kit(); let (how, leaf, speck, bark) = crown(b)
         switch how {
         case .crystal: for (x, y, h, w) in [(0, 0, 16, 6), (7, 2, 10, 5), (-6, 5, 12, 5), (2, 8, 7, 4)] { k.block(x, y, 0, w, w, h, leaf, .glass, glow: 24); k.block(x, y, h, w - 2, w - 2, 3, speck, .glass, glow: 90) }
         case .rack, .port, .scrap: k.block(0, 0, 0, 16, 14, 10, leaf, .metal); k.block(3, 2, 10, 9, 8, 6, Kit.up(leaf), .metal); k.box(8, -4, 3, 9, 3, 7, 0x222A34); k.box(9, 0, 4, 10, 2, 6, speck, glow: 200); k.ball(-6, 5, 0, 7, 0x6EAE5E, specks: 0xA8D878)
         case .cactus: k.ball(0, 0, 0, 9, leaf, high: 0.8, specks: 0xE8F0C0, seed: v); k.block(0, 0, 14, 5, 5, 3, speck)
         case .palm, .reed, .willow: for i in 0..<9 { let a = Float(i) * 0.7; k.line(SIMD3(0, 0, 0), SIMD3(cos(a) * 11, sin(a) * 11, 9 + Float(i % 3) * 4), 2, i % 2 == 0 ? leaf : Kit.up(leaf), .foliage) }
         case .coral: for i in 0..<6 { let a = Float(i) * 1.05; k.line(SIMD3(0, 0, 0), SIMD3(cos(a) * 8, sin(a) * 8, 10 + Float(i % 3) * 3), 3, i % 2 == 0 ? leaf : bark, .matte); k.block(Int(cos(a) * 8), Int(sin(a) * 8), 11 + i % 3 * 3, 4, 4, 3, speck, glow: 160) }
-        default: let m: Material = how == .puff || how == .sweet ? .matte : .foliage, g: UInt8 = how == .moon || how == .ember ? 40 : 0; k.ball(0, 0, 0, 10, leaf, m, high: 0.75, specks: speck, seed: v, glow: g); k.ball(8, 4, 0, 7, Kit.up(leaf, 0.06), m, high: 0.8, specks: speck, seed: v + 1, glow: g); k.ball(-6, 7, 0, 6, leaf, m, high: 0.8, glow: g) }
+        default:
+            if let art {
+                k.boxes = art.shrub(v)
+                if !native(b) { for i in k.boxes.indices where k.boxes[i].material == .foliage {
+                    let light = Float(k.boxes[i].color >> 8 & 255) / 255
+                    k.boxes[i].color = GroundLook.mix(Kit.down(leaf, 0.5), speck, light)
+                    if how == .moon || how == .ember { k.boxes[i].emission = 40 }
+                } }
+            } else { k.ball(0, 0, 0, 10, leaf, high: 0.75, specks: speck, seed: v) }
+        }
         if fruit { let c: C = switch how { case .sweet: 0x7AD8E8; case .moon: 0xB6F4FF; case .gear: 0xF8E27A; case .ember: 0xFFD04A; case .rack, .port: 0xFF6A5A; case .cone: 0x5A7AE8; case .clove: 0x9A5AC8; default: 0xE8403E }, lit: UInt8 = how == .moon || how == .ember ? 200 : 0
             for i in 0..<9 { let a = Float(i) * 2.4; k.block(Int(cos(a) * 10) + 2, Int(sin(a) * 9) + 3, 4 + i * 7 % 10, 4, 4, 4, c, glow: lit); k.block(Int(cos(a) * 10) + 2, Int(sin(a) * 9) + 3, 8 + i * 7 % 10, 2, 2, 1, Kit.up(c, 0.5)) } }
         return k }
@@ -95,14 +108,14 @@ enum Plants {
         for (i, p) in [(8, 1, 9), (2, 10, 8), (-2, -1, 13), (13, 8, 4), (5, 7, 11), (-8, 12, 3)].enumerated() { let w = 4 + (i + v) % 3; if m == .glass { k.block(p.0, p.1, p.2, w, w, w + 6, c, m, glow: glow); k.block(p.0, p.1, p.2 + w + 6, w - 2, w - 2, 3, Kit.up(c, 0.4), m, glow: glow) } else { k.block(p.0, p.1, p.2, w + 1, w + 1, w, c, m, glow: glow); k.block(p.0 + 1, p.1 + 1, p.2 + w, 2, 2, 1, Kit.up(c, 0.5), m, glow: glow) } }; return k }
     static func bones(_ v: Int) -> Kit { var k = Kit(); let c: C = 0xF0E8D2; if v == 0 { k.block(8, 4, 0, 11, 10, 9, c); k.box(13, 1, 3, 14, 4, 6, 0x2E2630); k.box(13, 6, 3, 14, 9, 6, 0x2E2630); k.box(12, 2, 0, 15, 8, 2, Kit.up(c)); k.line(SIMD3(0, 2, 1), SIMD3(-14, -2, 1), 3, c, .matte); for i in 0..<4 { k.box(-3 - i * 3, -8, 0, -2 - i * 3, 9, 5 - i % 2, Kit.up(c)) } } else { for i in 0..<5 { let x = i * 6 - 12; k.box(x, -9, 0, x + 2, -7, 11 - abs(i - 2) * 2, c); k.box(x, 7, 0, x + 2, 9, 11 - abs(i - 2) * 2, c); k.box(x, -8, 10 - abs(i - 2) * 2, x + 2, 8, 12 - abs(i - 2) * 2, Kit.up(c)) }; k.box(-15, -2, 0, 14, 1, 3, Kit.down(c, 0.08)) }; return k }
 
-    static func model(_ g: Growth, _ b: Biome, _ v: Int, _ stage: Int) -> Kit { switch g {
+    static func model(_ g: Growth, _ b: Biome, _ v: Int, _ stage: Int, art: (any PlaceArt)?) -> Kit { switch g {
         case .none: Kit()
         case .grass: grass(b, v)
-        case .bush: bush(b, v, fruit: false)
-        case .fruit: bush(b, v, fruit: true)
+        case .bush: bush(b, v, fruit: false, art: art)
+        case .fruit: bush(b, v, fruit: true, art: art)
         case .flower: flower(b, v)
         case .mushroom: mushroom(b, v)
-        case .tree: tree(b, v)
+        case .tree: tree(b, v, art: art)
         case .wheat: wheat(stage, v)
         case .stone, .copper, .silicon, .gold, .cobalt, .moonstone: ore(g, b, v)
         case .bones: bones(v % 2)
