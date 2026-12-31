@@ -38,7 +38,7 @@ public final class LandDomain: Domain {
         if !puffs.isEmpty { puffs.removeAll { r.time - $0.since > 1.2 } } }
     /// The desk consumes scene commands even when time is paused. Headless
     /// worlds only need the dirty tiles, not an accumulating patch history.
-    func draw(_ r: Realm) { picture.draw(r, blood: { r.part(GoreDomain.self).colour(at: $0) }) }
+    func draw(_ r: Realm, whole: Bool = false) { if whole { picture.redraw() }; picture.draw(r, blood: { r.part(GoreDomain.self).colour(at: $0) }) }
     /// What the engine is shown of the ground.
     private let picture = Picture()
     func glow(_ r: Realm) -> (plumes: [Plume], lights: [Light]) { picture.glow(r) }

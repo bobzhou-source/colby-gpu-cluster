@@ -50,7 +50,7 @@ public final class HandDomain: Domain {
         guard r.plan.shape != .city else { return }
         func start(_ kind: String, count: Int) {
             let ground = r.land.tiles.indices.filter { !r.land[$0].soil.isSea && !r.land[$0].isBuilt && !r.land[$0].cover.isWall }
-            for _ in 0..<count { if let tile = r.dice.pick(ground) { bring(kind, at: r.land.middle(tile), r) } }
+            for _ in 0..<count { if let tile = r.dice.pick(ground) { bring(kind, at: r.land.middle(tile), nil, r) } }
         }
         if r.plan.switches["peoples"] == true { start("human", count: 8) }
         if r.plan.switches["monsters"] == true {
