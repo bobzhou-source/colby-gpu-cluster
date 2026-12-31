@@ -57,6 +57,8 @@ public protocol Populace: AnyObject {
     /// Where somebody could stand, at or near this point. Nil: water, wall or the edge of the world.
     func footing(near p: SIMD2<Float>) -> SIMD3<Float>?
     func spawn(_ kind: BodyKind, at p: SIMD3<Float>, look: UInt16) -> BodyID?
+    /// A saved body already has its height and health. Do not search for a new home.
+    func reopen(_ kind: BodyKind, at p: SIMD3<Float>, look: UInt16, health: Float) -> BodyID?
     /// Gone at once, without a trace.
     func remove(_ id: BodyID)
     /// It becomes another kind and stays the same body.
@@ -103,3 +105,10 @@ public protocol Companion: AnyObject, Sendable {
     func step(_ people: any Populace, truth: Truth, events: [SimEvent], dt: Double) -> CompanionNews
 }
 public extension Populace { func striker(of id: BodyID) -> BodyID? { nil }; func setGore(_ level: UInt8) {} }
+public extension Populace {
+    func reopen(_ kind: BodyKind, at p: SIMD3<Float>, look: UInt16, health: Float) -> BodyID? {
+        guard let id = spawn(kind, at: p, look: look) else { return nil }
+        if health < 1 { hurt(id, 1 - health, push: .zero, cause: .hand) }
+        return id
+    }
+}
