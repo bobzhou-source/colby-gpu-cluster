@@ -72,7 +72,7 @@ extension LifeDomain {
         guard let a = aim(v.id, v.urge, r, { var best: Aim?, near: Float = 50; for g in r.groups.values where g.kind == .village && g.ended == nil { let d = simd_distance(g.middle, v.p); if d < near { near = d; best = Aim(urge: v.urge, until: r.time + 20, at: g.middle) } }; return best }) else { return .failed }; if simd_distance(v.p, a.at) < 4 { return finish(v.id) }; return go(v.id, a.at, r) ? .going : finish(v.id, .failed) }
     func ambush(_ v: Life, _ r: Realm) -> Pursuit { guard var a = aims[v.id], a.urge == v.urge else { aims[v.id] = Aim(urge: v.urge, until: r.time + 14); r.people.order(v.id, .stay); return .going }; if r.time > a.until { return finish(v.id) }; let d = diet(v.id, r)
         if a.who == nil { a.who = nearest(v.id, 2.4, r) { x, o in isPrey(x, o, v, d, r) || (v.s[.food] < 0.8 && !r.isLaw("life.peace") && !isBeast(o) && liking(v.id, x, r) < -0.35) }; guard let x = a.who else { return .going }; ready[v.id] = 0; r.people.order(v.id, .attack(x)); strike(v, x, r, 2.5); a.until = r.time + 5; aims[v.id] = a }
-        guard let x = a.who, let q = r.place(x) else { return finish(v.id) }; if !r.isAlive(x) { eaten[x, default: 0] += 1; ate(v.id, 0.6, .meat, by: x, r); return finish(v.id) }; if far(v.id, q, r) > 5 { return finish(v.id) }; go(v.id, q, run: true, r); strike(v, x, r); return .going }
+        guard let x = a.who, let q = r.place(x) else { return finish(v.id) }; if !r.isAlive(x) { ate(v.id, 0.6, .meat, by: x, r); return finish(v.id) }; if far(v.id, q, r) > 5 { return finish(v.id) }; go(v.id, q, run: true, r); strike(v, x, r); return .going }
 
     // MARK: Children
 
