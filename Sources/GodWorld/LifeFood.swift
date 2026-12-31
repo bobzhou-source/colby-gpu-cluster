@@ -10,8 +10,9 @@ extension LifeDomain {
         case .flower: if d.contains(.flowers) { n = 0.3 }; case .mushroom: if d.contains(.mushrooms) { n = 0.4 }; case .tree: if d.contains(.wood) { n = 0.4 } else if d.contains(.leaves) { n = 0.25 }; case .wheat: if d.meets([.grain, .grass]) { n = 0.45 }
         case .stone, .copper, .silicon, .gold, .cobalt, .moonstone: if d.contains(.minerals) { n = 0.5 }; case .bones: if d.contains(.carrion) { n = 0.25 }; case .coral: if d.contains(.algae) { n = 0.3 } }
         if d.contains(.solder), t.cover == .solder { n = max(n, 0.5) }; if d.contains(.solder), t.heat > 30 { n = max(n, 0.15) }; if d.contains(.algae), t.soil == .shallows || t.soil == .ocean || t.water > 60 || t.biome == .reedmarsh || t.biome == .coolantFen || t.biome == .abyssShore { n = max(n, 0.2) }
-        // Bare ground still has something for a patient mouth, though nobody grows fat on it.
-        if n == 0, t.growth == .none, t.biome != .none, t.cover == .none, t.char < 80 { if d.meets([.grass, .leaves, .flowers, .grain, .mushrooms]) { n = 0.07 } else if d.contains(.minerals) { n = 0.1 } else if d.contains(.wood) { n = 0.05 } }; return n }
+        // Grit remains in bare soil. Grazers and mushroom walkers must move on until the ground sprouts again.
+        if n == 0, d.contains(.minerals), t.growth == .none, t.biome != .none, t.cover == .none, t.char < 80 { n = 0.1 }
+        return n }
     static func good(_ t: Tile, _ d: Diet) -> Good { switch t.growth { case .fruit: .fruit; case .mushroom: .mushrooms; case .wheat: .grain; case .tree: d.contains(.wood) ? .wood : .herbs; case .stone: .stone; case .bones: .bones; default: d.contains(.minerals) ? .stone : .herbs } }
     func ate(_ id: BodyID, _ much: Float, _ what: Good, by other: BodyID? = nil, _ r: Realm) { r.souls[id]?[.food] += much; r.tell(Tiding(.ate, id, by: other, at: r.place(id), amount: much, word: what.rawValue)) }
 
@@ -21,7 +22,7 @@ extension LifeDomain {
         if r.time < a.next { return .going }; let t = r.land[a.tile], n = Self.worth(t, d); guard n > 0 else { return finish(v.id, .failed) }
         r.land.edit(a.tile) { t in switch t.growth { case .none: if t.cover == .solder, d.contains(.solder) { if t.depth > 1 { t.depth -= 1 } else { t.cover = .none; t.depth = 0 } }
             case .stone, .copper, .silicon, .gold, .cobalt, .moonstone, .bones: if d.meets([.minerals, .carrion]) { if t.stage > 24 { t.stage -= 24 } else { t.growth = .none; t.stage = 0 } }
-            default: if n > 0.07 { if t.stage > 60 { t.stage -= 60 } else { t.growth = .none; t.stage = 0 } } } }
+            default: if t.stage > 60 { t.stage -= 60 } else { t.growth = .none; t.stage = 0 } } }
         ate(v.id, n, Self.good(t, d), r)
         // What goes in comes out, and the next plant along is glad of it.
         if r.dice.roll() < 0.12 { var next: Int?; r.land.around(a.tile) { if next == nil, r.land[$0].growth != .none, r.land[$0].growth.rawValue <= Growth.wheat.rawValue { next = $0 } }; if let next { r.land.edit(next) { $0.stage = UInt8(min(200, Int($0.stage) + 40)) } } }
