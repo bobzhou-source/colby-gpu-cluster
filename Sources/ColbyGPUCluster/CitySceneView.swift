@@ -339,7 +339,7 @@ enum CitySceneChoice: String, CaseIterable {
     /// The city's own time. It stops with the world and never runs faster than the clock on the wall.
     var now: Date { let t = CACurrentMediaTime(); date += min(t - seen, 1.5) * min(1, session?.desk.haste ?? 1); seen = t; return date }
     /// What the sky shows, 0..<24.
-    var hour: Double? { guard let v = session?.desk.view else { return nil }; return switch v.age { case .blackout: 0; case .longNoon: 12; default: v.hour } }
+    var hour: Double? { guard let v = session?.desk.view else { return nil }; return v.age == .blackout ? 0 : v.hour }
     /// The ages of the god's world that are weather too.
     fileprivate func weather(for director: CitySceneDriver) { guard let now = session?.desk.view.age, now != age else { return }; let isFirst = age == nil; age = now
         let w: CityDecree.Weather? = switch now { case .greatRain: .rain; case .deepFreeze: .snow; case .longNoon: .sun; default: nil }
@@ -704,6 +704,7 @@ private struct CitySceneWorld: View { let store: ClusterStore, palette: AppPalet
         .onChange(of: live ? focusPlotID : nil) { consumeFocusCommand() }
         .onDisappear {
             soundEngine?.update(owner: soundOwner, live: false, prefs: sound.prefs)
+            box?.session?.detach()
             resetInteraction(focused: false)
             suspendScene() }
         .allowsHitTesting(live).accessibilityHidden(!live).clipped() }
@@ -1046,7 +1047,8 @@ private struct CitySceneWorld: View { let store: ClusterStore, palette: AppPalet
         h.zoom = { zoomFromControl(by: $0) }
         h.fly = { visit(CGPoint(x: CGFloat($0.x), y: CGFloat($0.y)), height: 0) }
         h.middle = { let q = IsoProjection.unproject(listener.invert(CGPoint(x: viewportSize.width / 2, y: viewportSize.height / 2))); return .init(Float(q.x), Float(q.y)) }
-        h.carry = { seat, p in if navigation.grip?.row != seat.row { navigation.grip = navigation.seen.flatMap { $0.row == seat.row ? $0 : nil } }; if let grip = navigation.grip { hover.point = nil; carry(grip, to: p) } }
+        h.readyGrip = { navigation.grip = navigation.seen }
+        h.carry = { seat, p in if let grip = navigation.grip, grip.row == seat.row, grip.generation == seat.generation { hover.point = nil; carry(grip, to: p) } }
         h.letGo = { navigation.grip = nil; feeder.life.hold(nil) }
         h.cityDeed = { id, p in if let power = CityPower.named(id) { cast(power, at: p) } }
         h.city = { [weak box] in box?.city.flatMap { try? JSONEncoder().encode($0) } }

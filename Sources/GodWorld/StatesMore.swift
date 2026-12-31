@@ -97,7 +97,7 @@ extension StatesDomain {
         for book in books(in: a, r) { r.heed(.group(book)); r.groups[book]?.parent = b }
         let stock = r.groups[a]!.goods, coins = r.groups[a]!.money
         for (good, count) in stock { r.groups[b]?.goods[good, default: 0] += count }
-        r.groups[b]?.money += coins; r.groups[a]?.goods = [:]; r.groups[a]?.money = 0
+        r.groups[b]?.money += coins; if r.groups[a] != nil { r.groups[a]!.goods = [:] }; r.groups[a]?.money = 0
         r.end(a); list(r)
         if lives(old, r) {
             if villages(of: old, r).isEmpty { fall(old, r) }

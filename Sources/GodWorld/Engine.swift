@@ -121,9 +121,9 @@ extension Realm {
     /// About three times a second for each: go on with what it is at, or choose anew.
     private func think() { let n = Int(steps % 10); for slot in [n, n + 10, n + 20] { for id in rota[slot] { guard isAlive(id), !driven.contains(id), !held.contains(id), let s = souls[id], !s.isEgg else { continue }
         if !s.urge.isEmpty { let part = byPart(s.urge); switch part?.pursue(s.urge, id, self) ?? .failed { case .going: if steps % 30 < 10, let u = choose(id, above: Lore.urge[s.urge]?.layer) { begin(u, id) }; continue
-            case .done, .failed: souls[id]?.rests[s.urge] = time + Double(Lore.urge[s.urge]?.rest ?? 5); souls[id]?.urge = "" } }
+            case .done, .failed: if souls[id] != nil { souls[id]!.rests[s.urge] = time + Double(Lore.urge[s.urge]?.rest ?? 5) }; souls[id]?.urge = "" } }
         if let u = choose(id, above: nil) { begin(u, id) } else { people.order(id, nil) } } } }
-    private func begin(_ u: Urge, _ id: BodyID) { souls[id]?.urge = u.id; souls[id]?.task = u.name; if byPart(u.id)?.pursue(u.id, id, self) != .going { souls[id]?.rests[u.id] = time + Double(u.rest); souls[id]?.urge = "" } else { note("urge." + u.id) } }
+    private func begin(_ u: Urge, _ id: BodyID) { souls[id]?.urge = u.id; souls[id]?.task = u.name; if byPart(u.id)?.pursue(u.id, id, self) != .going { if souls[id] != nil { souls[id]!.rests[u.id] = time + Double(u.rest) }; souls[id]?.urge = "" } else { note("urge." + u.id) } }
     private func byPart(_ urge: UrgeID) -> (any Domain)? { let n = urge.prefix { $0 != "." }; return parts.first { type(of: $0).name == n } }
     private static let ladder: [[Wish]] = Urge.Layer.allCases.reversed().map { l in Lore.urges.filter { $0.layer == l }.map { Wish($0, $0.weight) } }
     private func ladder(_ b: Build) -> [[Wish]] { if let l = b.ladder { return l }; let l = Self.ladder.map { $0.compactMap { x -> Wish? in guard let w = b.urges[x.urge.id] else { return x.urge.isCommon ? x : nil }; return w > 0 ? Wish(x.urge, x.weight * w) : nil } }.filter { !$0.isEmpty }; b.ladder = l; return l }
@@ -133,6 +133,6 @@ extension Realm {
             var can: [Wish] = [], sum: Float = 0
             for w in layer { if !s.hushed.isEmpty, s.hushed.contains(w.urge.id) { continue }; if !s.rests.isEmpty, let r = s.rests[w.urge.id], r > time { continue }; var fits = true; for c in w.urge.ifs where !holds(c, m) { fits = false; break }; if fits { can.append(w); sum += w.weight } }
             guard !can.isEmpty else { continue }; var x = dice.roll() * sum; let won = can.first { x -= $0.weight; return x < 0 } ?? can.last!
-            souls[id]?.nearly = can.count < 2 ? [] : can.filter { $0 !== won }.sorted { ($0.weight, $1.urge.id) > ($1.weight, $0.urge.id) }.prefix(3).map(\.urge.id); return won.urge }
+            if souls[id] != nil { souls[id]!.nearly = can.count < 2 ? [] : can.filter { $0 !== won }.sorted { ($0.weight, $1.urge.id) > ($1.weight, $0.urge.id) }.prefix(3).map(\.urge.id) }; return won.urge }
         return nil }
 }

@@ -12,6 +12,8 @@ public final class Picture {
     private struct Built { var look: Houses.Look, model: ModelID, id: InstanceID, at: SIMD3<Float>, yaw: UInt8, lit: Bool }
     private var before: [Tile] = [], shown: [Shown] = [], plants: [InstanceID] = [], looses: [InstanceID] = [], isNew = false
     private var defined: Set<ModelID> = [], users: [ModelID: Int] = [:], built: [Ref: Built] = [:], hot: Set<Int> = []
+    private var boatsAfloat: [Ref] = []
+    private var lastStructureCount = 0
     public private(set) var plantCount = 0, patches = 0
     /// More would crowd the graphics card; trees and ores always find room.
     static let crowded = 11_000, full = 15_000
@@ -23,7 +25,7 @@ public final class Picture {
             redo = isNew ? Array(0..<n) : (0..<n).filter { r.land.tiles[$0].isTouched || r.land.tiles[$0].isMarked } }
         else { redo = r.land.drain().map(Int.init) }
         if !redo.isEmpty { ground(r, redo, blood) }
-        if r.steps % 4 == 0 || r.structures.count != built.count { stand(r) } else { sail(r) } }
+        if r.steps % 4 == 0 || r.structures.count != lastStructureCount { stand(r) } else { sail(r) } }
 
     // MARK: Ground
     private func ground(_ r: Realm, _ first: [Int], _ blood: ((Int) -> UInt32)?) { let w = r.land.width, d = r.land.depth; var list: [Int] = [], edges: [Int] = []
@@ -95,12 +97,17 @@ public final class Picture {
     private func foot(_ r: Realm, _ x: Structure) -> Float { let boat = Self.boats.contains(x.kind), a = x.low + 0.25, b = x.high - 0.25; var z: Float = boat || x.kind == "dock" ? -0.02 : -9
         if boat || x.kind == "dock" { if let i = r.land.index(x.middle), r.land[i].water >= 8 { z = Float(r.land[i].rise) * 0.25 + Float(r.land[i].water) / 255 * 0.75 }; return max(z, -0.02) }
         var at = a; while at.y <= b.y + 0.01 { at.x = a.x; while at.x <= b.x + 0.01 { if let i = r.land.index(at) { z = max(z, Float(r.land[i].rise) * 0.25) }; at.x += 1 }; at.y += 1 }; return z < -8 ? 0 : z }
-    private func stand(_ r: Realm) { for (ref, b) in built.sorted(by: { $0.key < $1.key }) where r.structures[ref] == nil || r.structures[ref]!.picture != 0 { r.news.scene.append(.remove(b.id)); built[ref] = nil; release(r, b.model) }
+    private func stand(_ r: Realm) {
+        lastStructureCount = r.structures.count
+        boatsAfloat.removeAll(keepingCapacity: true)
+        let gone = built.keys.filter { r.structures[$0]?.picture != 0 }
+        for ref in gone.sorted() { let b = built.removeValue(forKey: ref)!; r.news.scene.append(.remove(b.id)); release(r, b.model) }
         for ref in r.structures.keys.sorted() { let x = r.structures[ref]!; guard x.picture == 0 else { continue }; let l = Self.look(x), yaw = Self.yaw(x), at = SIMD3(x.middle, foot(r, x)), lit = x.isAwake && x.done >= 0.999 && x.health > 0, old = built[ref]
+            if Self.boats.contains(x.kind) { boatsAfloat.append(ref) }
             if let o = old, o.look == l, o.lit == lit { if o.at != at || o.yaw != yaw { move(r, ref, at, yaw) }; continue }
             let id = "god.house.\(l.kind).\(l.tier).\(l.people).\(l.w)x\(l.d).\(l.stage).\(l.wear).\(l.seed).\(l.extra)"; if old?.model != id { need(r, id) { Houses.model(l) }; users[id, default: 0] += 1 }
             var i = Instance(model: id, position: at, yaw: yaw); i.solid = !Self.boats.contains(x.kind); i.lit = lit ? [2] : [0]; let b = Built(look: l, model: id, id: old?.id ?? r.instance(), at: at, yaw: yaw, lit: lit); built[ref] = b; r.news.scene.append(.put(b.id, i)); if let o = old, o.model != id { release(r, o.model) } } }
-    private func sail(_ r: Realm) { for ref in built.keys.sorted() { guard Self.boats.contains(built[ref]!.look.kind), let x = r.structures[ref] else { continue }; let at = SIMD3(x.middle, foot(r, x)), yaw = Self.yaw(x); if at != built[ref]!.at || yaw != built[ref]!.yaw { move(r, ref, at, yaw) } } }
+    private func sail(_ r: Realm) { for ref in boatsAfloat { guard let x = r.structures[ref] else { continue }; let at = SIMD3(x.middle, foot(r, x)), yaw = Self.yaw(x); if at != built[ref]!.at || yaw != built[ref]!.yaw { move(r, ref, at, yaw) } } }
     private func move(_ r: Realm, _ ref: Ref, _ at: SIMD3<Float>, _ yaw: UInt8) { built[ref]!.at = at; built[ref]!.yaw = yaw; r.news.scene.append(.move(built[ref]!.id, to: at, yaw: yaw, duration: Self.boats.contains(built[ref]!.look.kind) ? 0.15 : 0.4)) }
     /// A house that burnt down or was built higher leaves a model nobody needs.
     private func release(_ r: Realm, _ id: ModelID) { users[id, default: 1] -= 1; if users[id]! <= 0 { users[id] = nil; defined.remove(id); r.news.scene.append(.define(id, [])) } }
