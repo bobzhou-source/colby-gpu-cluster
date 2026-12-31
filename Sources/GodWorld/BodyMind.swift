@@ -296,7 +296,9 @@ extension BodyDomain {
         for (visitor, host) in [(id, o), (o, id)] {
             guard let a = r.souls[visitor], let b = r.souls[host], a.office.isEmpty, a[.army] == 0,
                   let village = r.groups[b[.village]], village.ended == nil, (village.numbers["room"] ?? 0) > 0 else { continue }
-            r.part(TownsDomain.self).leave(visitor, r); r.join(visitor, .village, village.id)
+            r.part(TownsDomain.self).leave(visitor, r)
+            if a.home != 0 { r.structures[a.home]?.residents.removeAll { $0 == visitor }; r.souls[visitor]?.home = 0 }
+            r.souls[visitor]?.job = ""; r.join(visitor, .village, village.id)
             r.record("\(r.say(visitor)) moved to \(village.name) to live with \(r.say(host)).", at: r.place(visitor), of: .being(visitor)); return
         }
     }

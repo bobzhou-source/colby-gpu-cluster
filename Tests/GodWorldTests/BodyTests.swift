@@ -86,6 +86,19 @@ final class BodyTests: XCTestCase {
         XCTAssertGreaterThan(changed, 5); for (x, k) in zip(was, Stat.allCases) { XCTAssertEqual(x, t.r.stats(a)[k], accuracy: 0.01) }
         // Matching edges make a gene stronger: the same genes in another order are worth something else.
         let sum = { (c: [String]) in BodyGenes.sum(c, 1).all }, some = Array(BodyGenes.choices.prefix(12)); var d = Dice(seed: 5); let worths = Set((0..<200).map { _ in "\(sum(BodyGenes.reshuffled(some, 12, &d)))" }); XCTAssertGreaterThan(worths.count, 20); XCTAssertNotNil(t.r.geneBoard(g)) }
+    func testRemarriageWaitsForMourningAndExcludesCloseKin() throws {
+        let t = Trial(), r = t.r, body = r.part(BodyDomain.self)
+        let mother = try XCTUnwrap(r.create("human", at: [14, 14]))
+        let father = try XCTUnwrap(r.create("human", at: [14, 15]))
+        let child = try XCTUnwrap(r.create("human", at: [15, 14]) { $0.mother = mother; $0.father = father })
+        let grandchild = try XCTUnwrap(r.create("human", at: [15, 15]) { $0.father = child })
+        let sibling = try XCTUnwrap(r.create("human", at: [15, 16]) { $0.father = mother })
+        XCTAssertNotNil(r.fallInLove(mother, grandchild)); XCTAssertNotNil(r.fallInLove(child, sibling))
+        XCTAssertNotNil(r.fallInLove(sibling, grandchild)); XCTAssertNil(r.fallInLove(mother, father))
+        t.run(1); r.harm(father, 99999, .age); t.run(1)
+        XCTAssertNil(r.souls[mother]?.lover); XCTAssertTrue(r.has(status: "mourning", mother))
+        XCTAssertEqual(body.pursue("body.court", mother, r), .failed)
+    }
     func testInheritedResistanceTracksBothParents() throws {
         let t = garden(), r = t.r, body = r.part(BodyDomain.self)
         let a = try XCTUnwrap(r.create("human", at: [8, 8]) { $0.immunityGene = 0.2 })
