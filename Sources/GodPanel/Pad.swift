@@ -24,7 +24,9 @@ public struct GodPad: NSViewRepresentable { let session: GodSession
         public override func rightMouseDown(with e: NSEvent) { window?.makeFirstResponder(self); session?.rightDown(at(e)) }
         public override func rightMouseDragged(with e: NSEvent) { session?.drag(at(e)) }
         public override func rightMouseUp(with e: NSEvent) { session?.up(at(e)) }
-        public override func mouseMoved(with e: NSEvent) { session?.moved(at(e), shift: e.modifierFlags.contains(.shift)) }
+        /// The pointer is over the land and not over a window that lies on it.
+        private func isOpen(_ e: NSEvent) -> Bool { guard let c = window?.contentView else { return false }; return c.hitTest(c.superview?.convert(e.locationInWindow, from: nil) ?? e.locationInWindow) === self }
+        public override func mouseMoved(with e: NSEvent) { session?.moved(isOpen(e) ? at(e) : nil, shift: e.modifierFlags.contains(.shift)) }
         public override func mouseExited(with e: NSEvent) { session?.moved(nil) }
         public override func magnify(with e: NSEvent) { zoom(1 + e.magnification, at(e)) }
         public override func scrollWheel(with e: NSEvent) { let f = e.modifierFlags, dy = e.scrollingDeltaY

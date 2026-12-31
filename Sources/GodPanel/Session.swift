@@ -161,7 +161,7 @@ public struct Key: Equatable, Sendable { public enum Code: Equatable, Sendable {
     func widen(_ by: Int) { brush.radius = min(Self.widest, max(0, brush.radius + by)) }
     /// Puts what is in the hand into a slot; with an empty hand the slot is cleared.
     func keep(_ n: Int, _ p: Power? = nil) { let power = p ?? power; slots[n] = power?.id; store?.set(Dictionary(uniqueKeysWithValues: slots.map { ("\($0.key)", $0.value) }), forKey: "godBox.slots"); say(power.map { "\($0.name) is in slot \(n)." } ?? "Slot \(n) is empty.") }
-    func say(_ text: String) { said = text; saidAt = .now }
+    public func say(_ text: String) { said = text; saidAt = .now }
 
     // MARK: Baskets
     var basketPage: Page? { power.flatMap { p in p.use == .basket ? Realm.setUp(p.id, .fields(baskets[p.id] ?? [:])) : nil } }
@@ -351,7 +351,7 @@ public struct Key: Equatable, Sendable { public enum Code: Equatable, Sendable {
         Task { do { let work = Task.detached { try shelf.save(w, city: city, world: d) }; try await work.value; if !isAuto { note = "\(w.name) is saved." } } catch { note = error.localizedDescription }
             isSaving = false; refreshWorlds(); let next = after; after = nil; next?() } }
     /// Keeps the world first; whatever comes next waits for that.
-    public func depart(_ next: @escaping () -> Void) { life.minutes += clock / 60; clock = 0; keepLife(); if speed == 0 { desk.setHaste(0) }; autosave(then: next) }
+    public func depart(_ next: @escaping () -> Void) { life.minutes += clock / 60; (clock, lastAutosave, hoverDue) = (0, 0, 0); painting = nil; keepLife(); if speed == 0 { desk.setHaste(0) }; autosave(then: next) }
     func reopen(_ w: KeptWorld) { do { let (city, world) = try shelf.open(w); depart { [host] in host.start(.kept(w, city: city, world: world)) } } catch { note = error.localizedDescription } }
     func delete(_ w: KeptWorld) { do { try shelf.delete(w); if kept == w.id { kept = nil } } catch { note = error.localizedDescription }; refreshWorlds() }
     func rename(_ w: KeptWorld, _ name: String) { let n = String(name.trimmingCharacters(in: .whitespacesAndNewlines).prefix(30)); guard !n.isEmpty else { return }; do { try shelf.rename(w, n) } catch { note = error.localizedDescription }; refreshWorlds() }
