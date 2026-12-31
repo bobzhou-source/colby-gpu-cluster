@@ -68,7 +68,7 @@ public final class Realm {
     public func setAge(_ a: Age) { guard a != age else { return }; heed(.world); age = a; tell(Tiding(.aged, word: a.rawValue)); record("\(a.title) begins.", 0xF3CF55, in: .disasters) }
     public func tell(_ t: Tiding) { told.append(t) }
     public func record(_ text: String, _ colour: UInt32 = 0xF4F1E6, at p: SIMD2<Float>? = nil, in section: Happening.Section = .places, of subject: Subject? = nil) { let h = Happening(year: years, text: text, colour: colour, place: p, section: section, subject: subject); history.append(h)
-        if case let .group(g)? = subject { groups[g]?.milestones.append(h) }; if history.count > 3000 { history.removeFirst(500) } }
+        if case let .group(g)? = subject { groups[g]?.milestones.append(h); if (groups[g]?.milestones.count ?? 0) > 400 { groups[g]?.milestones.removeFirst(100) } }; if history.count > 3000 { history.removeFirst(500) } }
     /// Numbers for new instances, and for new groups, items and everything else a `Ref` names.
     public func instance() -> InstanceID { defer { nextInstance += 1 }; return nextInstance }
     public func ref() -> Ref { defer { nextRef += 1 }; before?.made.append(nextRef); return nextRef }
@@ -143,7 +143,17 @@ public final class Realm {
     /// One part asks another to do what its power would, inside the same stroke: `r.ask(Stroke("towns.raise", at: p))`.
     func ask(_ s: Stroke) -> String? { byName[String(s.power.prefix { $0 != "." })]?.wield(s, self) }
     func begin() { for p in parts { p.begin(self) } }
-    func step(_ dt: Double) { time += dt; steps += 1; tidings = told; told = []; live(dt); for p in parts where laws["hand.run." + type(of: p).name] ?? true { p.step(self) } }
+    /// Optional per-step measurements in nanoseconds, on the simulation queue.
+    var measure: ((String, UInt64) -> Void)?
+    func step(_ dt: Double) { time += dt; steps += 1; tidings = told; told = []
+        var start = measure == nil ? 0 : DispatchTime.now().uptimeNanoseconds
+        live(dt)
+        if let measure { measure("engine", DispatchTime.now().uptimeNanoseconds - start) }
+        for p in parts where laws["hand.run." + type(of: p).name] ?? true {
+            if measure != nil { start = DispatchTime.now().uptimeNanoseconds }
+            p.step(self)
+            if let measure { measure(type(of: p).name, DispatchTime.now().uptimeNanoseconds - start) }
+        } }
     func wield(_ s: Stroke) -> String? { let k = String(s.power.prefix { $0 != "." }); guard let d = byName[k] else { return nil }; beforehand(s); defer { afterwards(s) }; return d.wield(s, self) }
     func page(_ s: Subject) -> Page { let all = parts.flatMap { $0.describe(s, self) }; var p = Page(s, "", "", all)
         switch s { case let .being(id): if let x = souls[id] { p.title = x.name; p.subtitle = Lore.find(.species, x.species)?.name ?? x.species; p.portrait = Lore.species[x.species]?.kind; p.isFavourite = x.isFavourite; p.isTouched = x.isTouched; if let y = people.being(id) { p.place = SIMD2(y.place.x, y.place.y); p.portrait = y.kind; p.look = y.look } }
@@ -230,10 +240,10 @@ public final class Realm {
     func open(_ s: Saved, _ l: Land) throws { for row in 0..<people.rows { if let b = people.being(row) { people.remove(b.id) } }; for id in Array(souls.keys) { forget(id) }
         (plan, time, nights, dice, age, ages, history, nextRef, counts) = (s.plan, s.time, s.nights, s.dice, s.age, s.ages, s.history, s.nextRef, s.counts); laws.merge(s.laws) { $1 }; (members, told, tidings, undone, reborn) = ([:], [], [], [], [:])
         land = l; for i in l.tiles.indices where l[i] != Tile() { land.redraw(i) }
-        for b in s.beings { guard let kind = BodyKind(rawValue: b.kind), let id = people.spawn(kind, at: b.at, look: b.look) else { continue }; reborn[b.id] = id }
+        for b in s.beings { guard reborn[b.id] == nil, let kind = BodyKind(rawValue: b.kind), let id = people.reopen(kind, at: b.at, look: b.look, health: b.health) else { throw CocoaError(.fileReadCorruptFile) }; reborn[b.id] = id }
         func now(_ x: BodyID?) -> BodyID? { x.flatMap { reborn[$0] } }
         for b in s.beings { guard let id = reborn[b.id] else { continue }; var t = b.soul; (t.mother, t.father, t.lover, t.friend) = (now(t.mother), now(t.father), now(t.lover), now(t.friend)); t.feelings = Dictionary(uniqueKeysWithValues: t.feelings.compactMap { k, v in now(k).map { ($0, v) } }); for i in t.memories.indices { t.memories[i].other = now(t.memories[i].other) }
-            enrol(id, t); for p in Part.allCases where t.lost & p.mark != 0 { people.sever(id, p, velocity: .zero) }; if b.health < 1 { people.hurt(id, 1 - b.health, push: .zero, cause: .hand) }; if b.health <= 0 { dead.insert(id) } }
+            enrol(id, t); for p in Part.allCases where t.lost & p.mark != 0 { people.sever(id, p, velocity: .zero) }; if b.health <= 0 { dead.insert(id) } }
         groups = s.groups.mapValues { var g = $0; (g.leader, g.heir) = (now(g.leader), now(g.heir)); if case let .being(x)? = g.target { g.target = now(x).map { .being($0) } }; return g }
         items = s.items.compactMapValues { var i = $0; if case let .being(x) = i.holder { guard let y = now(x) else { return nil }; i.holder = .being(y) }; return i }
         structures = s.structures.mapValues { var b = $0; b.residents = b.residents.compactMap(now); return b }; clouds = s.clouds; wars = []; for w in s.wars { setWar(w.x, w.y, true) }

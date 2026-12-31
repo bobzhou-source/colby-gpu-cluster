@@ -19,7 +19,8 @@ public final class Desk: Companion, @unchecked Sendable { // `realm` belongs to 
         public var zones: [UInt32] = [], origin = SIMD2<Float>.zero, width = 0
         public var counts: [String: Int] = [:], statistics: [String: [Int]] = [:], failure: String?; public init() {} }
     struct Mail { var strokes: [Stroke] = [], laws: [(String, Bool)] = [], age: Age?, ages: AgeClock?, wantsSave = false, saved: Data?, haste = 1.0, look: Subject?, hover: Stroke?, layer = Layer.none, chosen: [BodyID] = [], drive: Drive?, undos = 0, view = View() }
-    let mail = OSAllocatedUnfairLock(uncheckedState: Mail()); private var realm: Realm?, start: Realm.Saved?, beats = 0; private let map: Land, plan: WorldPlan
+    let mail = OSAllocatedUnfairLock(uncheckedState: Mail()); private(set) var realm: Realm?
+    private var start: Realm.Saved?, beats = 0; private let map: Land, plan: WorldPlan
     public init(map: Land, plan: WorldPlan) { (self.map, self.plan) = (map, plan) }
     /// A world that was kept, on its own land. The app shows `land` before the first step.
     public init(opening d: Data) throws { let (s, l) = try Realm.read(d); (map, plan, start) = (l, s.plan, s) }
@@ -58,7 +59,11 @@ public final class Desk: Companion, @unchecked Sendable { // `realm` belongs to 
             var counts = r.counts; counts["souls"] = r.souls.count; for s in r.souls.values { counts[s.species, default: 0] += 1 }
             mail.withLockUnchecked { b in b.view.year = r.years; b.view.hour = r.hour; b.view.isFullMoon = r.isFullMoon; b.view.isBloodMoon = r.isBloodMoon; b.view.age = r.age; b.view.ages = r.ages; b.view.plan = r.plan; b.view.laws = r.laws; b.view.history = r.history; b.view.driven = r.driven; b.view.canUndo = !r.undone.isEmpty
                 if b.look == m.look { b.view.page = page }; if b.hover != nil { b.view.foretold = foretold }; b.chosen.removeAll { r.souls[$0] == nil }; b.view.chosen = b.chosen; b.view.list = list; b.view.zones = zones; b.view.marks = marks
-                b.view.origin = r.land.origin; b.view.width = r.land.width; b.view.counts = counts; if r.steps % 296 == 0 { for (k, n) in counts { b.view.statistics[k, default: []].append(n) } } } }
+                b.view.origin = r.land.origin; b.view.width = r.land.width; b.view.counts = counts
+                if dt > 0 && r.steps % 296 == 0 { for (k, n) in counts {
+                    b.view.statistics[k, default: []].append(n)
+                    if b.view.statistics[k]!.count > 2400 { b.view.statistics[k]!.removeFirst(300) }
+                } } } }
         if beats % 60 == 0 { let ground = r.land.picture(); mail.withLockUnchecked { $0.view.ground = ground } }; beats += 1
         if said != nil || failure != nil || saved != nil { mail.withLockUnchecked { b in b.view.said = said ?? b.view.said; b.view.failure = failure ?? b.view.failure; b.saved = saved ?? b.saved } }
         return r.news }
