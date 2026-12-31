@@ -96,12 +96,16 @@ kernel void lightTiles(constant Frame& F [[buffer(0)]], device const Scene& S [[
       // A cliff is lit as if it faced up, and it takes no snow and no ground ink. The colour is already the rock band.
       Surface m = {rgbOf(paint), min(paint >> 24, 8u), float3(0, 0, 1), 0, 0, 0, false, face != 0 || G.map.w > 0};
       float3 own = 0; float kept = 0;
-      if (G.map.w > 0 && face == 0 && !(h.info & WATER)) { float4 over = fits ? ink.sample(crisp, (middle - G.map.xy) * G.map.z) : ink.sample(soft, (pp - G.map.xy) * G.map.z); own = over.rgb * 255 / max(over.a, 0.01);
+      GroundFace skin = {0, 0, 0, 0, false}; if (S.landSize.z) { skin = groundFace(p, face, paint, F, S); if (skin.own) { m.albedo = skin.rgb; m.material = skin.material; }
+        if (sunny && F.sunRay.w > 0) sunny = face == 1 ? F.sunRay.x > 0 : face == 2 ? F.sunRay.y > 0 : (h.info & WATER) || !groundShades(p, F, S); }
+      if (G.map.w > 0 && face == 0 && !(h.info & WATER) && !skin.own) { float4 over = fits ? ink.sample(crisp, (middle - G.map.xy) * G.map.z) : ink.sample(soft, (pp - G.map.xy) * G.map.z); own = over.rgb * 255 / max(over.a, 0.01);
         m.albedo = m.albedo * (1 - over.a) + over.rgb * 255; if (over.a > 0.5) m.material = STONE;
         // Pale paint, the lip along the cliffs and the road marks, keeps some of its own colour after dark, so the coast stays legible. Snow is paint too, but much bluer; the cream flowers of the meadow are yellower and paler than any of it.
         float pale = dot(own, float3(0.3, 0.59, 0.11)); kept = 0.32 * sky.air.x * over.a * ramp(194, 206, pale) * (1 - ramp(14, 28, own.z - own.x)) * (1 - ramp(214, 222, pale) * ramp(26, 36, own.x - own.z));
         if (all(abs(own - float3(149, 157, 160)) < 11)) kept = 0.6 * sky.air.x * over.a; } // the airfield's concrete stands in its own floodlight
+      if (S.landSize.z && !skin.own && face == 0) { GroundFace over = {m.albedo, m.material, 0, 0, false}; uint2 n = S.landSize.xy; uint2 z = S.skin[uint(t.y) * n.x + uint(t.x)].zw; if (z.x) { gLayers(over, z.x, z.y, p.xy, gGrain(F), 1); m.albedo = over.rgb; m.material = over.material; skin.light = over.light; skin.glow = over.glow; kept = 0; } }
       bool deep = p.z < -16 * TEXELS; c = mix(shade(m, sky, 0, 1, cell, p, S.lamps, 0, 1, false), own, kept); c = lampPool(c, p, S.lamps, run, sky.weather.w); if (!sunny) c = mix(c, F.ink.xyz, shadowed * (deep && (h.info & WATER) ? 0.5 : 1));
+      if (skin.glow > 0) c = max(c, mix(c, skin.light, skin.glow));
       ssum += (sunny || (h.info & WATER)) ? 0 : shadowed;
       if (face == 0 && !(h.info & WATER) && p.z < -8 * TEXELS) c += max(0.0, float3(126, 158, 208) - c) * (0.26 * sky.air.x);
       if (h.info & WATER) { float3 back = sky.mist.xyz; if (h.b) { Ray r = h; r.info &= ~WATER; Surface seen = {rgbOf(r.a), min((r.a >> 24) & 15, 8u), float3(0, 0, 1), 0, 0, 0, false, true}; if (slotOf(r)) { seen = surfaceOf(r, S, sky); seen.ao = 0; } // slot 0 is the canyon wall

@@ -6,6 +6,8 @@ import SwiftUI
 import simd
 import VoxelEngine
 import WorldSim
+import struct GodWorld.Land
+import struct GodWorld.Tile
 typealias CityPair = (CGFloat, CGFloat)
 typealias CityLine = [CityPair]
 extension Sequence { func cityFirst<T>(_ transform: (Element) -> T?) -> T? { for item in self { if let value = transform(item) { return value } }
@@ -4146,7 +4148,9 @@ final class CityEngineFeed {
     /// Device pixels per projected unit, and what is on screen. Small moving parts only move where they can be seen.
     var density: CGFloat = 8, window: CGRect? = nil
     /// Measured memory, idle holders and the queue. Nil: this hub tells nothing, or the scene is a preview.
-    var pulse: CityPulse? = nil }
+    var pulse: CityPulse? = nil
+    /// The ground of a God Box, wider than the city or without one.
+    var god: GodGround? = nil }
   enum Kind: UInt8, CaseIterable, Sendable { case terrain, forest, plotTree, podium, building, fittings, ruin, vacantLot, scaffold, roofGear, storefront, verge
     case island, islandHall, islandGear, relic, lamp, signal, furniture, plaza, cafe, festival, parking, camp, hospital, cluster, bridge, waterfront, shore
     case telemetry, skybridge, leisure, landingPad, compound, cordon, person, vehicle, wreck, boat, aircraft, giant, creature, meteor, spark }
@@ -4206,7 +4210,8 @@ final class CityEngineFeed {
       for c in members.keys { build(c) {} }
       members.removeAll(); gear.removeAll(); fixed.removeAll(); plotKeys.removeAll(); isleKeys.removeAll(); touched.removeAll(); rooted.removeAll(); wounds.removeAll() }
     let s = timed("setup") { step(input) }, world = s.world, plots = input.scape.sortedPlots
-    if land == nil { let t = Self.terrain(input.paths); land = t; out.append(t) }
+    if land == nil { let t = input.god?.terrain ?? Self.terrain(input.paths); land = t; out.append(t) }
+    if input.god?.isWild == true { return wild(s) }
     if groundSnow != world.field.snowEpoch { groundSnow = world.field.snowEpoch; build(.ground) { ground(s) } }
     timed("forest") { forest(s) }
     let street = StreetKey(s); if streetKey != street { streetKey = street; timed("street") { build(.street) { self.street(s) }; build(.water) { waterside(s); froth(s) }; build(.bridge) { bridge(s); crossings(s) } } }
@@ -4241,6 +4246,12 @@ final class CityEngineFeed {
     skyGoal = Self.sky(s); let now = glide(skyGoal!, s); if now != sky { sky = now; out.append(.sky(now)) }
     if plumes != sent { sent = plumes; out.append(.plumes(plumes)) }
     retirePoses()
+    return out }
+  /// A land without a city: its ground and the sky over it. Everything else on it belongs to the god's world.
+  private func wild(_ s: Step) -> [SceneChange] {
+    if groundSnow == nil { groundSnow = 0; build(.ground) { rim(s) }; lights = []; out.append(.lights([])); sent = []; out.append(.plumes([])) }
+    movers.removeAll(); drawnCars.removeAll()
+    skyGoal = Self.sky(s); let now = glide(skyGoal!, s); if now != sky { sky = now; out.append(.sky(now)) }
     return out }
   /// Clouds, frost and gloom come in a few coarse steps, each of which would recolour the whole city from one picture to the next: they glide over a few seconds.
   /// The hour of the day is followed at once, and so is everything after a pause.
@@ -4472,22 +4483,59 @@ extension CityEngineFeed {
       thermal = s.night > 0 ? scape.plots.reduce(0) { $0 * 1.7 + (w.plots[$1.id]?.thermal ?? 0) } : 0; (festival, party) = (s.frame.festivalLights, s.frame.directives.celebrationPulse) } }
 }
 
+// MARK: The ground of a God Box
+/// The city's own ground with open country all round it, or a whole land without a city. One tile of it is one unit, two cells of the terrain, and it begins on a whole number.
+final class GodGround: Sendable {
+  let land: Land, isWild: Bool, terrain: SceneChange, rim: [CityTerrainField.Chunk], bounds: CGRect
+  /// Dry places all over the open country, from where the people's paths are found.
+  let meadows: [SIMD3<Float>]
+  static let country = 40
+  /// On screen, with its broken edge.
+  var projected: CGRect { bounds.cityBox(-CityTerrainField.cutDepth, 1).projectedBounds }
+  private init(_ b: CGRect, isWild: Bool, terrain: SceneChange, tiles: [Tile]) {
+    let l = Land(origin: .init(Float(b.minX), Float(b.minY)), width: Int(b.width), depth: Int(b.height), tiles: tiles); (land, bounds, self.isWild, self.terrain) = (l, b, isWild, terrain)
+    rim = CityTerrainField.cutFaces(b, named: "god.rim.\(l.width).\(l.depth)")
+    meadows = stride(from: 8, to: l.depth, by: 16).flatMap { y in stride(from: 8, to: l.width, by: 16).compactMap { x in let i = y * l.width + x, t = l[i]; return t.isBuilt || t.soil.isSea ? nil : SIMD3(l.middle(i), 0) } } }
+  /// Round the city as it stands.
+  convenience init(around paths: CitySceneStaticPaths) { let b = paths.terrain.bounds, k = CGFloat(Self.country)
+    let low = CGPoint(x: b.minX.rounded(.down) - k, y: b.minY.rounded(.down) - k), wide = CGRect(x: low.x, y: low.y, width: b.maxX.rounded(.up) + k - low.x, height: b.maxY.rounded(.up) + k - low.y)
+    let terrain = CityEngineFeed.terrain(paths, wide: wide), w = Int(wide.width), h = Int(wide.height); guard case let .terrain(_, _, columns, heights, _, water) = terrain else { preconditionFailure("the ground is terrain") }
+    let taken = WorldSpace.Statics.TagTable([.road, .avenue, .bridge, .parkingLot, .parkingDriveway, .plot, .plotCore, .building, .shop, .hospital, .triageLawn, .campground, .campClearing, .terrain, .tree, .lamp, .prop, .parkedCar, .activity, .fixture, .intersection])
+    var tiles = [Tile](repeating: Tile(), count: w * h)
+    for y in 0..<h { for x in 0..<w { let cells = [0, 1, columns, columns + 1].map { y * 2 * columns + x * 2 + $0 }, r = CGRect(x: low.x + CGFloat(x), y: low.y + CGFloat(y), width: 1, height: 1), i = y * w + x, isCity = b.intersects(r)
+        if cells.contains(where: { water[$0] > -1e8 }) { tiles[i].soil = .shallows; tiles[i].isBuilt = isCity }
+        // The canyon's dry ledges and the hills are models: nothing is put on them.
+        else if cells.contains(where: { heights[$0] < -0.05 }) { tiles[i].soil = .hills; tiles[i].isBuilt = true }
+        else { tiles[i].biome = .meadow; if isCity { let c = CGPoint(x: r.midX, y: r.midY); if paths.terrain.elevation(c.x, c.y) > 0.05 { tiles[i].soil = .hills; tiles[i].isBuilt = true } else { tiles[i].isBuilt = !paths.occupancy.isClear(r.insetBy(dx: 0.1, dy: 0.1), against: taken) } } } } }
+    self.init(wide, isWild: false, terrain: terrain, tiles: tiles) }
+  /// Level grass, which the god's world shapes as it begins.
+  convenience init(side: Int) { self.init(bare: CGRect(x: -side / 2, y: -side / 2, width: side, height: side)) }
+  /// Level grass where a world that was kept lies.
+  convenience init(under l: Land) { self.init(bare: CGRect(x: CGFloat(l.origin.x), y: CGFloat(l.origin.y), width: CGFloat(l.width), height: CGFloat(l.depth))) }
+  private convenience init(bare b: CGRect) { let w = Int(b.width), h = Int(b.height), n = w * h * 4
+    self.init(b, isWild: true, terrain: .terrain(origin: .init(Float(b.minX), Float(b.minY)), cell: Float(CityTerrainField.pitch), columns: w * 2, heights: .init(repeating: 0, count: n),
+      paint: .init(repeating: UInt32(CityVoxelMaterial.meadow.rawValue) << 24 | CityTerrainField.turf, count: n), water: .init(repeating: -1e9, count: n)), tiles: .init(repeating: Tile(), count: w * h)) }
+  func fits(_ l: Land) -> Bool { l.origin == land.origin && l.width == land.width && l.depth == land.depth }
+}
+
 // MARK: Site: ground, water, forest, street
 extension CityEngineFeed {
   /// Heights under the voxel hills, which are models of their own: street level, river bed and the canyon with its ledges. The engine lays the rock courses on the steps.
-  static func terrain(_ paths: CitySceneStaticPaths) -> SceneChange {
-    let t = paths.terrain, b = t.bounds, cell = CityTerrainField.pitch, w = Int((b.width / cell).rounded(.up)), h = Int((b.height / cell).rounded(.up))
+  /// `wide`: with country round it, into which rivers and shores run straight on.
+  static func terrain(_ paths: CitySceneStaticPaths, wide: CGRect? = nil) -> SceneChange {
+    let t = paths.terrain, b = wide ?? t.bounds, cell = CityTerrainField.pitch, w = Int((b.width / cell).rounded(.up)), h = Int((b.height / cell).rounded(.up)), city = t.bounds.insetBy(dx: cell / 2, dy: cell / 2)
     var heights = [Float](), paint = [UInt32](), water = [Float](); for n in [w * h] { heights.reserveCapacity(n); paint.reserveCapacity(n); water.reserveCapacity(n) }
     func pigment(_ m: CityVoxelMaterial, _ rgb: UInt32) -> UInt32 { UInt32(m.rawValue) << 24 | rgb }
     // The open meadow as the ground painter shows it (CityGroundPlatePainter.meadow). Raw pigment: the engine brings season and light, the ink brings snow.
     // Towards a hill it takes the hill's own green, in steps too small to see.
     let grass = (0...16).map { pigment(.meadow, CityVoxelCivic.mix(CityTerrainField.turf, 0x639B47, Double($0) / 16)) }, bed = pigment(.stone, 0x6E7568)
     func rock(_ tone: CanyonArtwork.Tone) -> UInt32 { pigment(material(tone), CityVoxelCivic.hex(tone.pigment(.clear))) }
-    for j in 0..<h { for i in 0..<w { let p = CGPoint(x: b.minX + (CGFloat(i) + 0.5) * cell, y: b.minY + (CGFloat(j) + 0.5) * cell)
+    for j in 0..<h { for i in 0..<w { let q = CGPoint(x: b.minX + (CGFloat(i) + 0.5) * cell, y: b.minY + (CGFloat(j) + 0.5) * cell)
+      let p = wide == nil ? q : CGPoint(x: q.x.clamped(to: city.minX...city.maxX), y: q.y.clamped(to: city.minY...city.maxY))
       if let canyon = t.canyon, let floor = canyon.bedrockZ(at: p) {
         heights.append(Float(floor)); paint.append(rock(canyon.paint.tone(at: p))); water.append(canyon.waterSurface(at: p).map(Float.init) ?? -1e9); continue }
       let z = min(0, t.elevation(p.x, p.y)), river = z <= CityWaterline.surfaceZ + 0.001
-      heights.append(Float(river ? CityBridge.foundationZ : z)); paint.append(river ? bed : grass[Int((t.openness(p.x, p.y) * 16).rounded())]); water.append(river ? Float(CityWaterline.surfaceZ) : -1e9) } }
+      heights.append(Float(river ? CityBridge.foundationZ : z)); paint.append(river ? bed : grass[Int((t.openness(q.x, q.y) * 16).rounded())]); water.append(river ? Float(CityWaterline.surfaceZ) : -1e9) } }
     return .terrain(origin: .init(Float(b.minX), Float(b.minY)), cell: Float(cell), columns: w, heights: heights, paint: paint, water: water) }
   static func material(_ tone: CanyonArtwork.Tone) -> CityVoxelMaterial { switch tone {
     case .moss, .grass, .grassLight: .meadow
@@ -4499,7 +4547,7 @@ extension CityEngineFeed {
   /// Boulders on the canyon's ledges, and the same conifers and shrubs as everywhere else between them. Size, shape, side and moss differ from one to the next, so the bank does not repeat.
   private func canyon(_ s: Step) { guard let bay = s.input.paths.canyon else { return }; let art = bay.paint
     // Stand on the ground the engine is given: its cells do not line up with the scape's.
-    let land = s.input.paths.terrain.bounds, cell = CityTerrainField.pitch
+    let land = s.input.god?.bounds ?? s.input.paths.terrain.bounds, cell = CityTerrainField.pitch
     func foot(_ p: CityWorldAnchor) -> SIMD3<Float> { func middle(_ v: CGFloat, _ from: CGFloat) -> CGFloat { from + (((v - from) / cell).rounded(.down) + 0.5) * cell }
       return at(.init(x: p.x, y: p.y), max(bay.level(at: .init(x: p.x, y: p.y)), min(p.z, bay.bedrockZ(at: .init(x: middle(p.x, land.minX), y: middle(p.y, land.minY))) ?? p.z))) }
     typealias Part = (half: Float, low: Float, high: Float, shift: SIMD2<Float>, top: CanyonArtwork.Tone, east: CanyonArtwork.Tone, south: CanyonArtwork.Tone)
@@ -4517,8 +4565,13 @@ extension CityEngineFeed {
       case .shrub: let v = seed % CityVoxelTree.shrubs; plant("tree.voxel.shrub.\(v)", CityVoxelTree.shrubScale(half: g.width / 2)) { CityVoxelTree.shrub(variant: v) }
       case .pine: let species = CityVoxelTree.canyon(height: g.height, seed: seed); plant(species.rawValue, species.scale(height: g.height), species.build) } } }
   private func snow(_ s: Step, at p: CGPoint) -> UInt8 { UInt8((15 * min(1, s.world.field.surfaceSnow(at: p, grade: s.r.atmosphere.grade))).rounded()) }
-  private func ground(_ s: Step) { canyon(s); for (i, c) in s.input.paths.terrain.chunks.enumerated() {
-      place(.terrain, "terrain", i, model(c.key) { c.stack }, at(c.origin), scale: CityTerrainField.scale, casts: false, solid: true) } }
+  private func ground(_ s: Step) { canyon(s); let all = s.input.paths.terrain.chunks, isWide = s.input.god != nil
+    // Where the country goes on, the city's own edge is under the grass.
+    for (i, c) in all.enumerated() where !(isWide && c.key.hasPrefix(CityTerrainField.cut)) {
+      place(.terrain, "terrain", i, model(c.key) { c.stack }, at(c.origin), scale: CityTerrainField.scale, casts: false, solid: true) }
+    rim(s) }
+  /// The broken edge of a God Box's land.
+  private func rim(_ s: Step) { for (i, c) in (s.input.god?.rim ?? []).enumerated() { place(.terrain, "terrain.rim", i, model(c.key) { c.stack }, at(c.origin), scale: CityTerrainField.scale, casts: false, solid: true) } }
   /// One species model at one size, or the bent, burnt or felled version of it that this specimen has become.
   private func tree(_ s: Step, _ kind: Kind, _ name: String, _ index: Int, _ t: Tree, at p: SIMD3<Float>, formal: Bool = false, tilt: SIMD2<Float> = .zero, local: Tree? = nil) {
     let own = local ?? t, species = CityVoxelTree.model(for: own, lollipop: formal), scale = species.scale(own), field = s.world.field, fixtures = s.world.fixtures
@@ -5324,10 +5377,11 @@ extension CityEngineFeed {
                    low: at(f.minX, f.minY, z), high: at(f.maxX, f.maxY, z + CityRenderer.maxBuildingWorldHeight)) } }
   /// Everything the simulation is told, read from the same published state as the picture.
   static func truth(_ i: Input) -> Truth { var t = Truth()
+    if i.god?.isWild == true { (t.night, t.rain, t.snow, t.reduceMotion) = (Float(i.sample.night), Float(i.frame.atmosphere.liquid), Float(i.frame.atmosphere.frozen), i.reduceMotion); return t }
     (t.machines, t.night, t.rain, t.snow, t.reduceMotion) = (truth(i.scape, poses: i.frame.sitePoses, pulse: i.pulse), Float(i.sample.night), Float(i.frame.atmosphere.liquid), Float(i.frame.atmosphere.frozen), i.reduceMotion)
     if let pulse = i.pulse { fight(&t, i.scape, pulse) }; return t }
   /// What falls, burns or hovers in the picture of this moment, for the people beneath it. With reduced motion nobody runs, so nobody is told.
-  static func perils(_ i: Input) -> [Peril] { guard !i.reduceMotion else { return [] }
+  static func perils(_ i: Input) -> [Peril] { guard !i.reduceMotion, i.god?.isWild != true else { return [] }
     let f = i.frame, w = f.directives.world
     // It razes the block it comes down on; the blow begins at the edge of that.
     let blocks = f.fantasy.meteors.isEmpty ? [:] : Dictionary(i.scape.plots.map { ($0.id, min($0.footprint.width, $0.footprint.height) / 2) }, uniquingKeysWith: { a, _ in a })
@@ -5345,7 +5399,10 @@ extension CityEngineFeed {
   static func flame(_ f: FireCluster) -> Double { (1.35 + 0.62 * Curve.unit(f.mass / 3)) * (0.48 + 0.29 * Double(SplitMix64.mix(UInt64(truncatingIfNeeded: f.cell)) & 255) / 255) * sqrt(f.intensity) }
   static func flame(_ f: WorldField, _ i: Int) -> Double { (1.25 - 0.55 * Curve.unit(Double(f.water[i]) / 72)) * (0.48 + 0.29 * Double(SplitMix64.mix(UInt64(i)) & 255) / 255) * sqrt(Double(f.fire[i]) / 255) }
   /// The land people walk: streets and plots with some country around them, entered from the middle of every street and from the rim of every island.
-  static func ground(_ i: Input) -> SimGround { let network = i.scape.roadNetwork, bay = i.paths.canyon?.bay
+  static func ground(_ i: Input) -> SimGround {
+    if let god = i.god { let l = god.land, high = l.origin + SIMD2(Float(l.width), Float(l.depth)); if god.isWild { return .init(low: l.origin, high: high, streets: []) }
+      var city = i; city.god = nil; return .init(low: l.origin, high: high, streets: ground(city).streets + god.meadows) }
+    let network = i.scape.roadNetwork, bay = i.paths.canyon?.bay
     let town = network.segments.filter { $0.isGrid && $0.visible(above: bay) }.map { network.asphaltRect(for: $0) } + i.scape.plots.map(\.footprint)
     let b = town.reduce(CGRect.null) { $0.union($1) }.insetBy(dx: -8, dy: -8).intersection(i.paths.terrain.bounds)
     var streets = network.segments.filter { $0.isGrid && $0.visible(above: i.paths.canyon?.bay) }.map { at(network.asphaltRect(for: $0).cityCenter.x, network.asphaltRect(for: $0).cityCenter.y, 0) }

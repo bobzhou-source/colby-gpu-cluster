@@ -9,9 +9,11 @@ extension Lore { public static let species: [String: Species] = Dictionary(Realm
     static let speciesOfKind: [BodyKind: String] = Dictionary(Realm.kinds.flatMap { $0.species }.map { ($0.kind, $0.id) }) { a, _ in a } }
 
 /// A being worked out from all its sources, until one of them changes.
-final class Build { var stats = Stats.plain, tags = Tags(), always: [(String, Rule)] = [], on: [Event: [(String, Rule)]] = [:], urges: [UrgeID: Float] = [:], ladder: [[Wish]]?, regard: [(Tag, Float)] = [] }
+final class Build { var stats = Stats.plain, tags = Tags(), always: [(String, Rule)] = [], on: [Event: [(String, Rule)]] = [:], urges: [UrgeID: Float] = [:], ladder: [[Wish]]?, regard: [(Tag, Float)] = []
+    /// Spells and moves it can use, sorted.
+    var arts: [String] = [] }
 /// An urge somebody can have at all, and its weight for them. Shared by reference: copying urges was most of the cost of a mind.
-final class Wish { let urge: Urge, weight: Float; init(_ u: Urge, _ w: Float) { (urge, weight) = (u, w) } }
+final class Wish: Sendable { let urge: Urge, weight: Float; init(_ u: Urge, _ w: Float) { (urge, weight) = (u, w) } }
 /// One rule's here and now.
 struct Moment { var me: BodyID, other: BodyID?, at: SIMD2<Float>?, key: String }
 
@@ -22,24 +24,30 @@ extension Realm {
     /// Everything somebody is, bears, wears and belongs to that has a say in its numbers, and how strongly.
     func sources(_ id: BodyID) -> [(Entry, Float)] { guard let s = souls[id] else { return [] }; var from: [(Entry, Float)] = []; func take(_ k: Entry.Kind, _ n: String, _ much: Float = 1) { if let e = Lore.find(k, n) { from.append((e, much)) } }
         take(.species, s.species); for t in s.traits.sorted() { take(.trait, t) }; for t in s.statuses.keys.sorted() { take(.status, t) }; if !s.job.isEmpty { take(.job, s.job) }; if !s.office.isEmpty { take(.job, s.office) }
-        for slot in Item.Slot.allCases { if let i = s.items[slot].flatMap({ items[$0] }), i.wear > 0 { take(.item, i.kind); take(.material, i.material); for q in i.qualities.keys.sorted() { take(.quality, q, Float(i.qualities[q]!)) } } }
-        for k in GroupKind.allCases { if let t = k.traits, let g = groups[s[k]] { for x in g.traits.sorted() { take(t, x) } } } 
+        for slot in Item.Slot.allCases { if let i = s.items[slot].flatMap({ items[$0] }), i.wear > 0 { take(.item, i.kind); if var m = Lore.find(.material, i.material) { m.add = m.add.filter { i.slot.takes($0.key) }; from.append((m, 1)) }; for q in i.qualities.keys.sorted() { take(.quality, q, Float(i.qualities[q]!)) } } }
+        for k in GroupKind.allCases { if let t = k.traits, let g = groups[s[k]] { for x in g.traits.sorted() { take(t, x) } } }; take(.age, age.rawValue)
+        // Whoever bears something that names a spell or a move can use it.
+        var arts = s.spells; for (e, _) in from { if e.kind == .trait, Lore.find(.move, e.id) != nil { arts.insert(e.id) }; for k in e.affects { if k.hasPrefix("spell.") { arts.insert(String(k.dropFirst(6))) } else if k.hasPrefix("move.") { arts.insert(String(k.dropFirst(5))) } } }
+        for p in parts { arts.formUnion(p.arts(of: id, self)) }; for a in arts.sorted() { take(Lore.find(.spell, a) != nil ? .spell : .move, a) }
         return from }
     func build(_ id: BodyID) -> Build? { if let b = builds[id] { return b }; guard let s = souls[id] else { return nil }; let b = Build(); builds[id] = b
         // Always in the same order: float sums depend on it.
-        let from = sources(id); var add = SIMD32<Float>.zero, times = SIMD32<Float>(repeating: 1), likes: [Tag: Float] = [:]
-        if let m = groups[s[.make]]?.make { for (k, v) in m.add { add[k.rawValue] += v }; for (k, v) in m.times { times[k.rawValue] *= v } }
+        let from = sources(id); b.arts = from.filter { $0.0.kind == .spell || $0.0.kind == .move }.map(\.0.id); var add = SIMD32<Float>.zero, times = SIMD32<Float>(repeating: 1), likes: [Tag: Float] = [:]
+        if let m = groups[s[.make]]?.make { for (k, v) in m.add { add[k.rawValue] += v }; for (k, v) in m.times { times[k.rawValue] *= v }; for (k, v) in s.sex == .male ? m.his : s.sex == .female ? m.hers : [:] { add[k.rawValue] += v } }
+        for (i, k) in BodyDomain.skills.enumerated() { add[k.rawValue] += s.skills[i] }
         for (e, much) in from { for (k, v) in e.add { add[k.rawValue] += v * much }; for (k, v) in e.times { times[k.rawValue] *= much == 1 ? v : 1 + (v - 1) * much }; b.tags.formUnion(e.tags)
             for r in e.rules { if let v = r.when.event { b.on[v, default: []].append((e.key, r)) } else { b.always.append((e.key, r)) } }
             for (u, v) in e.urges { b.urges[u] = (b.urges[u] ?? 1) * v }; for (t, v) in e.regard { likes[t, default: 0] += v } }
         b.regard = likes.sorted { $0.key.rawValue < $1.key.rawValue }.map { ($0.key, $0.value) }
         let grown: Float = s.isGrown ? 1 : 0.55, level = Float(s.level - 1); add[Stat.health.rawValue] += level * 6; add[Stat.damage.rawValue] += level * 0.8
-        b.stats.all = (b.stats.all + add) * times; b.stats.all.replace(with: 0, where: b.stats.all .< 0); b.stats[.size] *= grown; b.stats[.damage] *= grown; b.stats[.pace] = max(0.05, b.stats[.pace])
+        b.stats.all = (b.stats.all + add) * times; b.stats.all.replace(with: 0, where: b.stats.all .< 0); if !Figures.hasYoung(Lore.species[s.species]?.kind ?? .civilian) { b.stats[.size] *= grown }; b.stats[.damage] *= grown; b.stats[.pace] = max(0.05, b.stats[.pace])
         for x in [Stat.loyalty, .charm, .diplomacy, .stealth, .will] { b.stats[x] = add[x.rawValue] * times[x.rawValue] }
         if !s.isGrown { b.tags.insert(.child) }; if ["king", "heir"].contains(s.office) { b.tags.insert(.royal) }; if s.renown >= 100 { b.tags.insert(.famous) }; if s.money >= 500 { b.tags.insert(.wealthy) }
         tune(id, b); return b }
     /// How the numbers show in the body. Parts may colour it further through `tints`.
-    private func tune(_ id: BodyID, _ b: Build) { var t = Tuning(pace: b.stats[.pace], strength: b.stats[.damage] / 10, armour: 1 + b.stats[.armour] / 50, isShielded: has(status: "shielded", id), size: b.stats[.size]); t.reach = b.stats[.reach]
+    /// Whoever is drawn at every stage of life gets the look of the one it is in.
+    private func tune(_ id: BodyID, _ b: Build) { if let s = souls[id], let was = people.being(id) { let look = Figures.look(was.look, was.kind, s.isEgg ? .egg : s.isGrown ? .grown : .young); if look != was.look { people.turn(id, into: was.kind, look: look) } }
+        var t = Tuning(pace: b.stats[.pace], strength: b.stats[.damage] / 10, armour: 1 + b.stats[.armour] / 50, isShielded: has(status: "shielded", id), size: b.stats[.size]); t.reach = b.stats[.reach]; t.life = max(0.01, b.stats[.health] / 100)
         for p in parts { p.dress(id, &t, self) }; people.tune(id, t) }
 
     // MARK: A step
@@ -80,10 +88,10 @@ extension Realm {
 
     func holds(_ c: Rule.If, _ m: Moment) -> Bool { switch c {
         case let .me(t): has(m.me, tag: t); case let .other(t): m.other.map { has($0, tag: t) } ?? false; case let .trait(t): has(m.me, t); case let .status(s): has(status: s, m.me)
-        case let .need(n, x): (souls[m.me]?[n] ?? 1) < x; case let .ground(f, x): (m.at.flatMap(land.index).map { land[$0][f] } ?? 0) > x; case let .biome(b): m.at.flatMap(land.index).map { land[$0].biome == b } ?? false
+        case let .need(n, x): (souls[m.me]?[n] ?? 1) < x; case let .ground(f, x): (m.at.flatMap(land.index).map { level(f, at: $0) } ?? 0) > x; case let .biome(b): m.at.flatMap(land.index).map { land[$0].biome == b } ?? false
         case let .law(l): isLaw(l); case let .age(a): age == a; case .night: isNight; case .indoors: people.being(m.me)?.isIndoors ?? false
-        case let .stat(s, x): stats(m.me)[s] > x; case let .healthBelow(x): (people.being(m.me)?.health ?? 1) < x; case .likesOther: m.other.map { regard(m.me, $0) > 0.2 } ?? false; case .hatesOther: m.other.map { regard(m.me, $0) < -0.2 } ?? false
-        case let .sameGroup(k): m.other.map { souls[m.me]?[k] != 0 && souls[m.me]?[k] == souls[$0]?[k] } ?? false; case let .chance(x): dice.roll() < x; case let .not(x): !holds(x, m) } }
+        case let .stat(s, x): stats(m.me)[s] > x; case let .mood(below: x): (souls[m.me]?.mood ?? 0) < x; case let .healthBelow(x): (people.being(m.me)?.health ?? 1) < x; case .likesOther: m.other.map { regard(m.me, $0) > 0.2 } ?? false; case .hatesOther: m.other.map { regard(m.me, $0) < -0.2 } ?? false
+        case let .sameGroup(k): m.other.map { souls[m.me]?[k] != 0 && souls[m.me]?[k] == souls[$0]?[k] } ?? false; case let .belongs(k): (souls[m.me]?[k] ?? 0) != 0; case let .chance(x): dice.roll() < x; case let .not(x): !holds(x, m) } }
     func act(_ t: Rule.Then, _ m: Moment) { let id = m.me; switch t {
         case let .need(n, x): if souls[id] != nil { souls[id]![n] += x }
         case let .health(x, w): if x < 0 { harm(id, -x, w, by: m.other) } else { mend(id, x) }

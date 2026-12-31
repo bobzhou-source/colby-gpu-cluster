@@ -31,8 +31,12 @@ public struct Tuning: Sendable, Equatable { public var pace: Float = 1, strength
     public var reach: Float = 1, shot: Shot?
     /// Laid over its colours, 0xRRGGBB, and how much of it, 0...1; and light of its own.
     public var tint: UInt32 = 0xFFFFFF, tinted: Float = 0, glow: Float = 0
+    /// What it wears and what is forged on it, 0xRRGGBB; 0 leaves both to its cloth. And what its hands are at while nothing else is going on: working or seated in place, carrying under way.
+    public var coat: UInt32 = 0, metal: UInt32 = 0, manner: Posture?
     /// Leaves the ground.
     public var hover: Float = 0
+    /// How much more it takes to kill it by the crowd's own blows and shots: its full health in hundreds.
+    public var life: Float = 1
     public init(pace: Float = 1, strength: Float = 1, armour: Float = 1, isShielded: Bool = false, size: Float = 1) { (self.pace, self.strength, self.armour, self.isShielded, self.size) = (pace, strength, armour, isShielded, size) } }
 
 /// What can fly from somebody to somewhere.
@@ -41,6 +45,8 @@ public enum Shot: UInt8, Sendable, Codable, CaseIterable { case arrow, stone, bo
 public protocol Populace: AnyObject {
     /// Who struck this one last, if the crowd knows: it fights by itself, and its wounds do not say.
     func striker(of id: BodyID) -> BodyID?
+    /// How much of the blood is shown and how much comes off: 0 nothing, 1 some, 2 everything.
+    func setGore(_ level: UInt8)
     /// Rows in use, some of them empty.
     var rows: Int { get }
     func being(_ row: Int) -> Being?
@@ -96,4 +102,4 @@ public protocol Companion: AnyObject, Sendable {
     /// After every step of the crowd. `events` are that step's.
     func step(_ people: any Populace, truth: Truth, events: [SimEvent], dt: Double) -> CompanionNews
 }
-public extension Populace { func striker(of id: BodyID) -> BodyID? { nil } }
+public extension Populace { func striker(of id: BodyID) -> BodyID? { nil }; func setGore(_ level: UInt8) {} }
