@@ -15,7 +15,7 @@ public extension Age {
     var climate: Climate { Self.climates[self]! }
     private static let climates: [Age: Climate] = Dictionary(uniqueKeysWithValues: allCases.map { a in (a, { () -> Climate in switch a {
         case .morning: Climate(clouds: [("seedcloud", 3), ("raincloud", 4), ("snowcloud", 0.4)], every: 26, years: 24)
-        case .longNoon: Climate(warmth: 26, growth: 0.35, crops: 0.7, fire: 2, clouds: [("raincloud", 1), ("embercloud", 1)], every: 60, years: 16, tint: 0xF2A03A)
+        case .longNoon: Climate(warmth: 26, growth: 0.35, crops: 0.7, fire: 1.6, clouds: [("raincloud", 1), ("embercloud", 0.4)], every: 60, years: 16, tint: 0xF2A03A)
         case .blackout: Climate(warmth: -6, growth: 0.5, crops: 0, clouds: [("raincloud", 2), ("sootcloud", 1), ("thundercloud", 1)], every: 36, years: 12, tint: 0x4A4F7A)
         case .greatRain: Climate(warmth: -4, growth: 2, crops: 1.4, fire: 0.3, clouds: [("raincloud", 7), ("thundercloud", 3)], every: 7, years: 16, tint: 0x5F9AC9)
         case .twinMoons: Climate(growth: 0.6, crops: 0.9, clouds: [("raincloud", 2), ("straycloud", 1)], every: 34, years: 16, tint: 0xC9C6F2)
@@ -43,7 +43,7 @@ extension SkyDomain {
             $0.rules = [Rule(.always, if: [.not(.me(.dark)), .not(.me(.undead)), .chance(0.05)], .need(.safety, -0.08)), Rule(.always, if: [.me(.undead), .chance(0.1)], .health(2, .curse)), Rule(.to(.aged), if: [.me(.person)], .mood(-0.2, "Who turned that off?"))] },
         Entry(.age, "greatRain", "Great Rain", "It says forty minutes. It has said so for years.") { $0.times = [.pace: 0.95]; $0.affects = ["biome.reedmarsh", "biome.cableJungle", "biome.toadstool", "biome.abyssShore", "weather.raincloud", "weather.thundercloud", "ground.fire"]
             $0.rules = [Rule(.always, if: [.me(.hot), .not(.indoors)], .health(-2, .drowning)), Rule(.always, if: [.not(.indoors), .chance(0.08)], .afflict("wet", 12)), Rule(.always, if: [.me(.person), .chance(0.004)], .mood(-0.08, "My other boots are wet too."))] },
-        Entry(.age, "twinMoons", "Twin Moons", "The second one is on loan.") { $0.add = [.charm: 1, .spark: 5]; $0.times = [.sight: 1.1]; $0.affects = ["biome.glasswood", "growth.moonstone", "weather.straycloud", "event.fullmoon"]
+        Entry(.age, "twinMoons", "Twin Moons", "The second one is on loan.") { $0.add = [.charm: 1, .spark: 5]; $0.times = [.sight: 1.1]; $0.affects = ["biome.glasswood", "growth.moonstone", "weather.straycloud"]
             $0.rules = [Rule(.to(.fullMoon), if: [.me(.wolfish)], .afflict("angry", 30)), Rule(.to(.dusk), if: [.me(.person), .chance(0.2)], .afflict("dreaming", 20), .need(.company, 0.1)), Rule(.always, if: [.me(.magic), .night], .health(1, .curse))] },
         Entry(.age, "overclock", "Overclock", "Everything runs a third faster and half as polite.") { $0.times = [.haste: 1.25, .hunger: 1.25, .damage: 1.1]; $0.add = [.loyalty: -25, .diplomacy: -3]; $0.affects = ["biome.emberfield", "weather.tempercloud", "weather.embercloud", "weather.soldercloud"]
             $0.rules = [Rule(.always, if: [.me(.person), .not(.trait("peaceful")), .chance(0.004)], .afflict("angry", 25), .mood(-0.05, "Everyone is walking so SLOWLY.")), Rule(.always, if: [.me(.mechanical)], .need(.current, 0.05))] },

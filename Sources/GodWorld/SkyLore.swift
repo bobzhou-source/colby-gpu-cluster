@@ -38,10 +38,10 @@ extension SkyDomain {
             if let e = Lore.find(.weather, id + "cloud") { var a: [BodyID] = []; r.people.near(s.at, Float(s.brush.radius) + 0.5) { if !$0.isIndoors { a.append($0.id) }; return a.count < 60 }; for x in a where r.isAlive(x) { for q in e.rules { r.follow(q, Moment(me: x, other: nil, at: s.at, key: e.key)) } } }
         case "lightning": strike(s.at, 2, r)
         case "great": strike(s.at, 3, r); send("thundercloud", at: s.at, r, seconds: 20)
-        case "clear": let n = r.clouds.count; for k in r.clouds.keys.sorted() { r.clouds[k]!.left = min(1, r.clouds[k]!.left) }; return n == 0 ? "Not a cloud up there." : nil
-        case "next": guard !r.ages.slots.isEmpty else { return nil }; r.ages.now = (r.ages.now + 1) % r.ages.slots.count; let a = r.ages.slots[r.ages.now]; if a == r.age { r.ages.left = a.climate.years } else { r.setAge(a) }
-        case "hold": r.ages.isHeld.toggle(); return r.ages.isHeld ? "\(r.age.title) stays." : "Time goes on."
-        case "shuffle": r.ages.slots = (0..<8).map { _ in r.dice.pick(Age.allCases)! }; r.ages.now = 0
+        case "clear": let n = r.clouds.count; for k in r.clouds.keys.sorted() { r.heed(.cloud(k)); r.clouds[k]!.left = min(1, r.clouds[k]!.left) }; return n == 0 ? "Not a cloud up there." : nil
+        case "next": guard !r.ages.slots.isEmpty else { return nil }; r.heed(.world); r.ages.now = (r.ages.now + 1) % r.ages.slots.count; let a = r.ages.slots[r.ages.now]; if a == r.age { r.ages.left = a.climate.years } else { r.setAge(a) }
+        case "hold": r.heed(.world); r.ages.isHeld.toggle(); return r.ages.isHeld ? "\(r.age.title) stays." : "Time goes on."
+        case "shuffle": r.heed(.world); r.ages.slots = (0..<8).map { _ in r.dice.pick(Age.allCases)! }; r.ages.now = 0
         default: return nil }
         return nil }
 

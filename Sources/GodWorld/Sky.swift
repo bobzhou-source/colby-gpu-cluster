@@ -30,7 +30,7 @@ public final class SkyDomain: Domain {
     /// Everybody bears the age, see `Realm.sources`: when it changes, everybody's numbers are made anew, spread over a second.
     private func pulse(_ r: Realm) { guard renewing > 0 else { return }; renewing -= 1; for id in r.rota[Int(r.steps % 30)] { r.renew(id) } }
     /// Moonstone comes up where the light collects.
-    private func moonlight(_ r: Realm) { let n = r.land.tiles.count; r.note("event.fullmoon"); for _ in 0..<(n / 1500 + 1) { let i = r.dice.below(n), t = r.land[i]; if t.isOpen, t.growth == .none, [.glasswood, .cloudbed, .lanternHollow, .toadstool].contains(t.biome) { r.land.plant(i, .moonstone) } } }
+    private func moonlight(_ r: Realm) { let n = r.land.tiles.count; r.note("growth.moonstone"); for _ in 0..<(n / 1500 + 1) { let i = r.dice.below(n), t = r.land[i]; if t.isOpen, t.growth == .none, [.glasswood, .cloudbed, .lanternHollow, .toadstool].contains(t.biome) { r.land.plant(i, .moonstone) } } }
 
     // MARK: Clouds
     /// A new cloud. `chasing`: a storm that follows somebody. Known kinds are the entries of kind `.weather` whose names end in "cloud".

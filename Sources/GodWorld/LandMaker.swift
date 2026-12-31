@@ -52,7 +52,7 @@ extension LandDomain {
         case .city: return 0.5
         case .valley: let bend = sin(uv.y * 2.6 + noise.at(1, 1) * 6) * 0.22, off = abs(uv.x - bend); return 0.44 + pow(off, 2.2) * 0.42
         case .continent: return 0.66 - pow(d, 2.6) * 0.42
-        case .islands: return 0.18 + noise.hills(q / 30, 11, octaves: 2) * 0.52
+        case .islands: return 0.02 + noise.hills(q / 30, 11, octaves: 2) * 0.72
         case .ring: return d < 0.42 ? 0.12 + d * 0.62 : 0.62 - pow(abs(d - 0.7), 1.6) * 0.9
         case .crater: return d < 0.07 ? 0.7 : d < 0.34 ? 1.02 - d * 1.5 : 0.54 - max(0, d - 0.7) * 0.5
         case .plateau: return 0.4 + noise.hills(q / 34, 12, octaves: 2) * 0.62 - max(0, d - 0.9) * 0.6
@@ -61,10 +61,10 @@ extension LandDomain {
         case .chessboard: let g = cell; return (x.quotient(g) + y.quotient(g)).remainder(2) == 0 ? 0.52 : 0.27
         case .maze: // Each cell opens to the north or the west: every room can be reached from every other.
             let g = max(4, cell / 3), cx = x.quotient(g), cy = y.quotient(g), north = noise.at(cx, cy, 41) < 0.5; if y.remainder(g) == 0, x.remainder(g) == 0 { return 0.86 }; if y.remainder(g) == 0 { return north && cy > 0 || cx == 0 && cy > 0 ? 0.5 : 0.86 }; if x.remainder(g) == 0 { return !(north && cy > 0) && cx > 0 ? 0.5 : 0.86 }; return 0.5
-        case .clouds: return 0.3 + noise.hills(q / 16, 13, octaves: 2) * 0.42
+        case .clouds: return 0.16 + noise.hills(q / 16, 13, octaves: 2) * 0.5
         case .rivers: var n: Float = 0.54; for k in 0..<3 { let s = noise.at(k, 1, 51) * 6, off = (Float(k) - 1) * 0.6; let l = abs(uv.y - off - sin(uv.x * 3 + s) * 0.22); if l < 0.07 { n = min(n, 0.2 + l * 3) } }; return n
         case .spiral: let turn = (d * 2.6 - a / (2 * .pi)).truncatingRemainder(dividingBy: 1), k = abs((turn < 0 ? turn + 1 : turn) - 0.5) * 2; return d > 0.98 ? 0.2 : 0.62 - k * 0.42
-        case .archipelago: return 0.06 + noise.hills(q / 11, 14, octaves: 2) * 0.66
+        case .archipelago: return noise.hills(q / 11, 14, octaves: 2) * 0.74
         case .twins: let l = min(simd_distance(uv, SIMD2(-0.5, 0.1)), simd_distance(uv, SIMD2(0.5, -0.1))); return 0.66 - pow(l / 0.46, 2) * 0.3 } }
 
     /// Water runs down from high places to the nearest sea or low corner and cuts its bed.
