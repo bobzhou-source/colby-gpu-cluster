@@ -43,10 +43,10 @@ enum Plants {
         func trunk(_ h: Int, _ w: Int = 6) { if let art { k.boxes += art.stem(h, radius: w / 2, bark: bark); return }; k.block(0, 0, 0, w + 4, w + 2, 3, Kit.down(bark), .wood); k.block(0, 0, 3, w, w, h - 3, bark, .wood); k.box(w / 2, -w / 2 + 1, 5, w / 2 + 1, w / 2 - 2, h - 2, Kit.up(bark), .wood) }
         func drop(_ x: Int, _ y: Int, _ z: Int, _ n: Int, _ c: C, _ tip: C, glow: UInt8 = 0) { k.box(x, y, z - n, x + 2, y + 2, z, c, .foliage); k.box(x - 1, y - 1, z - n - 3, x + 2, y + 2, z - n, tip, .foliage, glow: glow) }
         switch how {
-        case .round: trunk(20 + t); k.ball(0, 0, 14 + t, r, leaf, high: 0.86, specks: speck, seed: v); k.ball(v == 1 ? -11 : 11, 7, 12 + t, r * 0.6, leaf, high: 0.9, specks: speck, seed: v + 3); k.ball(3, v == 2 ? 11 : -10, 24 + t, r * 0.58, Kit.up(leaf, 0.08), specks: speck, seed: v + 5)
-        case .tall: trunk(34 + t, 8); for i in 0..<3 { k.line(SIMD3(0, 0, 14 + Float(i) * 6), SIMD3(Float([13, -4, 8][i]), Float([4, 13, 11][i]), 20 + Float(i) * 7), 3, bark) }; k.ball(0, 0, 26 + t, r + 1, leaf, high: 0.6, specks: speck, seed: v); k.ball(2, 1, 40 + t, r * 0.72, Kit.up(leaf, 0.06), high: 0.75, specks: speck, seed: v + 2); k.ball(8, 9, 20 + t, 8, leaf, specks: speck, seed: 4); drop(12, 8, 32 + t, 14, Kit.up(leaf), speck); drop(4, 14, 30 + t, 10, Kit.up(leaf), speck)
-        case .cone: trunk(12); k.cone(0, 0, 9, r + 1, 18, leaf); k.cone(0, 0, 21, r * 0.82, 18, leaf); k.cone(0, 0, 33 + t, r * 0.6, 18, leaf, top: speck); if t > 0 { k.disc(0, 0, 30, 6, t + 4, leaf, .foliage) }; for i in 0..<9 { let a = Float(i) * 2.4; k.block(Int(cos(a) * r * 0.8), Int(sin(a) * r * 0.8), 12 + i * 4, 5, 5, 2, speck) }
-        case .blossom: trunk(16 + t, 6); k.line(SIMD3(0, 0, 14 + Float(t)), SIMD3(11, 5, 27 + Float(t)), 4, bark); k.line(SIMD3(0, 0, 14 + Float(t)), SIMD3(-10, 6, 26 + Float(t)), 4, bark); k.ball(0, -2, 20 + t, r, leaf, .foliage, high: 0.66, specks: speck, seed: v); k.ball(12, 5, 20 + t, r * 0.62, Kit.up(leaf, 0.12), specks: speck, seed: v + 1); k.ball(-10, 8, 18 + t, r * 0.58, leaf, specks: speck, seed: v + 2); for i in 0..<6 { let a = Float(i) * 1.9 + Float(v); k.block(Int(cos(a) * 15), Int(sin(a) * 15), 0, 3, 3, 1, speck) }
+        case .round, .tall, .cone, .blossom:
+            guard let art else { return k }
+            let tree = art.tree(b, variant: v)
+            return Kit(boxes: tree.boxes, scale: tree.scale)
         case .willow: trunk(28 + t, 7); k.ball(0, 0, 22 + t, r, leaf, high: 0.55, specks: speck, seed: v); for i in 0..<12 { let a = Float(i) * 0.5236, n = 10 + (i * 7 + v * 3) % 12; drop(Int(cos(a) * r * 0.92), Int(sin(a) * r * 0.92), 31 + t, n, i % 2 == 0 ? leaf : Kit.up(leaf), speck, glow: b == .coolantFen ? 120 : 0) }
         case .cable: trunk(36 + t, 8); for i in 0..<3 { k.block(0, 0, 8 + i * 11, 10, 10, 2, speck, .metal) }; k.ball(0, 0, 30 + t, r + 1, leaf, high: 0.5, specks: Kit.up(leaf, 0.3), seed: v)
             for i in 0..<7 { let a = Float(i) * 0.9, x = cos(a) * (r + 1), y = sin(a) * (r + 1); k.line(SIMD3(x * 0.7, y * 0.7, 38 + Float(t)), SIMD3(x * 1.05, y * 1.05, 10 + Float(i * 5 % 13)), 2, [0x3A3F4A, 0xE0583E, 0x3E78C8, speck][i % 4], .matte); k.block(Int(x * 1.05), Int(y * 1.05), 6 + i * 5 % 13, 5, 5, 4, speck, .metal) }
@@ -115,7 +115,7 @@ enum Plants {
         case .fruit: bush(b, v, fruit: true, art: art)
         case .flower: flower(b, v)
         case .mushroom: mushroom(b, v)
-        case .tree: tree(b, v, art: art)
+        case .tree: if stage == 0, native(b), let art { Kit(boxes: art.sapling(v), scale: 2) } else { tree(b, v, art: art) }
         case .wheat: wheat(stage, v)
         case .stone, .copper, .silicon, .gold, .cobalt, .moonstone: ore(g, b, v)
         case .bones: bones(v % 2)

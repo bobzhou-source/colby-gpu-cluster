@@ -3201,7 +3201,7 @@ final class CityWorldSimulation {
             } }
         return result }
     func frame(scape: CityScape, staticPaths p: CitySceneStaticPaths, date: Date, band: ZoomBand, lod: CrowdLOD? = nil, reduceMotion still: Bool,
-        moodOverride override: ClusterMood? = nil, lightningFlashOverride flash: Double? = nil,
+        moodOverride override: ClusterMood? = nil, lightningFlashOverride flash: Double? = nil, gameFlash: Double? = nil,
         sample: CityPalette.Sample? = nil, fantasyShowcase show: CityFantasyShowcase? = nil, sky prepared: Director.Sky? = nil, demo: Bool = false) -> CityFrameState {
         prune(date)
         let time = beat(at: date), layout = p.agentLayoutID, telemetry = previousObservation?.telemetry ?? .empty
@@ -3425,7 +3425,7 @@ final class CityWorldSimulation {
             titanWake: wake, titanLoad: titanLoad,
             titanReasonText: f.golem.ward > 0 ? f.golem.reasonText ?? titanReason : titanReason, directives: d, titanWinkUntil: titanWinkUntil,
             gentlePuffsByPlot: exits, hazardSighsByPlot: hazards,
-            arrivalsByPlot: arrivals, lightningFlashOverride: flash, festivalLights: festivalPlots) }
+            arrivalsByPlot: arrivals, lightningFlashOverride: gameFlash ?? flash, festivalLights: festivalPlots) }
         if displaying { worldState.clock.coalesceDisplayGap(to: date) }
         var ticks = worldState.clock
         if !ticks.isWake(at: date) { ticks.advance(to: date, paused: false) { timer, stamp in

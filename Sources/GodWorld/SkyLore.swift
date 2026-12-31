@@ -60,6 +60,8 @@ extension SkyDomain {
 
     public func plumes(_ r: Realm) -> (plumes: [Plume], lights: [Light]) { var out: [Plume] = [], lights: [Light] = []
         for n in r.clouds.keys.sorted() { let c = r.clouds[n]!; out.append(Plume(id: 0x534B_0000_0000 | UInt64(n), kind: .cloud, base: c.at, reach: SIMD3(c.drift, 0), radius: SIMD2(repeating: c.size), strength: min(1, max(0, c.left / 3)), rate: 1, color: Self.shades[c.kind] ?? 0)) }
-        for (k, f) in flashes.enumerated() { let z = r.land.index(f.at).map { Float(r.land[$0].rise) * 0.25 } ?? 0, s = r.placeArt?.lightning(age: r.seconds - f.since) ?? 0; guard s > 0 else { continue }; out.append(Plume(id: 0x534C_0000_0000 | UInt64(k), kind: .glow, base: SIMD3(f.at, z), reach: [0.1, 0.1, 9], radius: [0.16, 0.3], strength: s, rate: 0, color: 0xE8F0FF)); lights.append(Light(position: SIMD3(f.at, z + 2), color: 0xD9E6FF, radius: 12, intensity: 5 * s)) }
+        for (k, f) in flashes.enumerated() { let z = r.land.index(f.at).map { Float(r.land[$0].rise) * 0.25 } ?? 0, s = r.placeArt?.lightning(age: r.seconds - f.since) ?? 0
+            guard let bolt = r.placeArt?.bolt(id: 0x534C_0000_0000 | UInt64(k), at: SIMD3(f.at, z), strength: s) else { continue }
+            out.append(bolt); lights.append(Light(position: SIMD3(f.at, z + 2), color: 0xD9E6FF, radius: 12, intensity: 5 * s)) }
         return (out, lights) }
 }

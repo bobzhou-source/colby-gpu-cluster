@@ -91,7 +91,16 @@ extension RuinDomain {
             let z = floor(t.at, r), pulse = 0.5 + 0.2 * sin(t.left * 3)
             plumes.append(Plume(id: base + 0x5000_0000 + UInt64(k), kind: .glow, base: SIMD3(t.at, z + 0.25), reach: [0, 0, 1.2], radius: [t.radius * 0.65, t.radius], strength: pulse, rate: 0.4, color: 0xFFAC45))
         }
-        for (k, f) in kept.falling.enumerated() where f.what == "meteor" || f.what == "pebble" || f.what == "rocket" { let back = -simd_normalize(f.velocity) * (f.what == "meteor" ? 5 : 2); plumes.append(Plume(id: base + 0x3000_0000 + UInt64(k), kind: .fire, base: f.at, reach: back, radius: [f.what == "rocket" ? 0.1 : 0.6, 0.2], strength: 1, rate: 3)); lights.append(Light(position: f.at, color: 0xFFB060, radius: 5, intensity: 1.2)) }
+        for (k, f) in kept.falling.enumerated() where f.what == "meteor" || f.what == "pebble" || f.what == "rocket" {
+            let id = base + 0x3000_0000 + UInt64(k)
+            if f.what == "rocket" {
+                plumes.append(Plume(id: id, kind: .fire, base: f.at, reach: -simd_normalize(f.velocity) * 2, radius: [0.1, 0.2], strength: 1, rate: 3))
+            } else if let art = r.placeArt {
+                let height = f.at.z - floor(SIMD2(f.at.x, f.at.y), r)
+                let fall = max(0, min(1, 1 + Double(height / f.velocity.z)))
+                plumes.append(art.meteorTrail(id: id, at: f.at, path: -f.velocity, grand: f.what == "meteor", fall: fall))
+            }
+            lights.append(Light(position: f.at, color: 0xFFB060, radius: 5, intensity: 1.2)) }
         for ref in kept.nests.keys.sorted() { guard let s = r.structures[ref], let k = kept.nests[ref]?.kind else { continue }; let at = SIMD3(s.middle, floor(s.low - 0.5, r) + 1.6), id = base + 0x4000_0000 + UInt64(ref)
             switch k { case "foundry": plumes.append(Plume(id: id, kind: .smoke, base: at + [0, 0, 0.6], reach: [0.6, 0, 3], radius: [0.25, 0.8], strength: 0.8, rate: 0.6)); lights.append(Light(position: at, color: 0xFF9A40, radius: 4, intensity: 0.9))
             case "tangle": lights.append(Light(position: at, color: 0xFF6A50, radius: 4, intensity: 0.6 + 0.3 * sin(Float(r.seconds * 2))))

@@ -4416,7 +4416,7 @@ final class CityEngineFeed {
     guard strength > 0.015 else { return }
     // Coarse steps: a plume that breathes by a hair is not a change.
     func q(_ v: Double, _ n: Double) -> Float { Float((v * n).rounded() / n) }
-    plumes.append(.init(id: Self.id(name, index), kind: kind, base: base, reach: reach, radius: .init(q(r0, 64), q(r1, 64)), strength: q(min(1, strength), 32), rate: q(rate, 32), color: color, age: age < 0 ? -1 : Float(age))) }
+    return .init(id: id, kind: kind, base: base, reach: reach, radius: .init(q(r0, 64), q(r1, 64)), strength: q(min(1, strength), 32), rate: q(rate, 32), color: color, age: age < 0 ? -1 : Float(age)) }
   /// Same shape as Parcels.vapor: rises, leans with the wind, widens.
   private func vapor(_ s: Step, _ name: String, _ index: Int, _ p: SIMD3<Float>, rise: Double, strength: Double, rate: Double = 1, _ kind: Plume.Kind = .steam, color: UInt32 = 0) {
     let lean = (s.wind * 16).rounded() / 16
@@ -4427,7 +4427,12 @@ final class CityEngineFeed {
       plume(name, index * 2 + (kind == .fire ? 0 : 1), kind, base, reach, r0, r1, strength: strength, rate: rate)
     } }
   static func blastIntensity(_ age: Float, _ energy: Float) -> Double { Double((1 - Curve.ss(0, 0.35, age)) * Curve.phi(energy * 0.35)) }
-  static func flames(_ p: SIMD3<Float>, size: Double, strength: Double, lean: Double,
+  static func blastFlash(_ id: UInt64, _ point: SIMD3<Float>, _ age: Float, _ energy: Float, hot: Bool) -> Plume? {
+    effect(id, .glow, point, .init(0, 0, 0.6), 0.6, 2, strength: Double((1 - Curve.ss(0, 0.35, age)) * Curve.phi(energy * 0.35)), rate: 0, color: hot ? 0xB5F2FF : 0xFFC98E, age: Double(min(1, age / 0.35)))
+  }
+  static func meteorTrail(_ id: UInt64, at point: SIMD3<Float>, path: SIMD3<Float>, size: Double, fall: Double) -> Plume {
+    effect(id, .fire, point, path * Float(size * (0.18 + fall * 0.22)), size, size * 0.3, strength: 1, rate: 1.7)!
+  }
                      _ emit: (Plume.Kind, SIMD3<Float>, SIMD3<Float>, Double, Double, Double, Double) -> Void) {
     let z = Float(size)
     emit(.fire, p, Self.at(0.29 * lean * size, -0.18 * lean * size, 2.35 * size), 0.52 * size, 0.08 * size, strength, 1)
@@ -5294,7 +5299,7 @@ extension CityEngineFeed {
     for (i, m) in f.meteors.enumerated() { guard let fall = m.fall else { continue }
       let id = m.plotID ?? "", size = F.fallSize(m.grand), q = CityWorldDirector.meteorPosition(site: m.site, fall: fall), o = CityWorldDirector.meteorPosition(site: m.site, fall: 0), p = Self.at(q.x, q.y, q.z + m.z)
       place(.meteor, "meteor." + id, i, model(F.meteorKey, F.meteor), p, yaw: Int(s.time * 6), scale: size * CityScale.meteorScale, casts: false, hit: .meteor(id))
-      plume("meteor.tail." + id, i, .fire, p, Self.at(o.x - m.site.x, o.y - m.site.y, o.z) * Float(size * (0.18 + fall * 0.22)), size, size * 0.3, strength: 1, rate: 1.7) }
+      plumes.append(Self.meteorTrail(Self.id("meteor.tail." + id, i), at: p, path: Self.at(o.x - m.site.x, o.y - m.site.y, o.z), size: size, fall: fall)) }
     if let c = f.cropCircle, c.opacity > 0.02 { place(.creature, "crop", model("fantasy.crop-circle", CityRenderer.cropCircle), at(c.center), opacity: c.opacity, casts: false) }
     for (i, a) in (f.alien?.scouts ?? []).enumerated() where a.opacity > 0.02 { let beat = Int((a.phase * 4).rounded(.down)) & 3, scan = a.emote != nil
       place(.creature, "scout", i, model(F.scoutKey(beat: beat, walking: a.walking, scanning: scan)) { F.scout(beat: beat, walking: a.walking, scanning: scan) }, Self.at(a.x, a.y, a.z), yaw: CityVoxelStack.angleStep(heading: a.heading), opacity: a.opacity, hit: .fantasy(.alien))
@@ -5362,7 +5367,8 @@ extension CityEngineFeed {
     for (i, p) in w.landed.enumerated() where p.kind == .water || p.kind == .decon { let t = Curve.unit((now - Double(p.land)) / 2)
       if t < 1 { plume("splash", i, w.field.heat[Int(p.cell)] > 0 ? .steam : .spray, p.position(Double(p.land)), .init(0.62, 0.62, 0.8), 0.13, 0.35, strength: 0.8 * (1 - t), rate: 0, color: p.kind == .decon ? 0x8CFFFF : 0, age: t) } }
     for b in w.blasts { let age = max(0, b.age + Float(WorldClock.dt) * Float(w.alpha - 1)), t = Double(b.r / max(0.01, b.rMax))
-      plume("blast", Int(b.id), .dust, b.o, .init(b.r, b.r, 0.6), 0.3, 0.8, strength: 0.55 * (1 - Curve.ss(0, 1, t)), rate: 0, age: min(1, t)); plume("blast.flash", Int(b.id), .glow, b.o, .init(0, 0, 0.6), 0.6, 2, strength: Self.blastIntensity(age, b.e), rate: 0, color: b.heat > 0.7 ? 0xB5F2FF : 0xFFC98E, age: Double(min(1, age / 0.35))) }
+      plume("blast", Int(b.id), .dust, b.o, .init(b.r, b.r, 0.6), 0.3, 0.8, strength: 0.55 * (1 - Curve.ss(0, 1, t)), rate: 0, age: min(1, t))
+      if let p = Self.blastFlash(Self.id("blast.flash", Int(b.id)), b.o, age, b.e, hot: b.heat > 0.7) { plumes.append(p) } }
     for (i, e) in w.motion.events.enumerated() where e.kind == .blast || e.kind == .breach || e.kind == .splash { let age = (Double(w.step - e.step) + w.alpha) * WorldClock.dt, heavy = e.kind == .blast, splash = e.kind == .splash, shot = e.kind == .rifle || heavy || e.kind == .miss, length = splash ? 0.76 : heavy ? 0.54 : 0.35
       guard (0..<length).contains(age) else { continue }
       if shot, age < 0.14, !s.still { beam("tracer.\(i)", e.from, e.to, 0.03, heavy ? 0.08 : 0.05, 0xFFE87A, 1); plume("muzzle", i, .glow, e.from, simd_normalize(e.to - e.from + .init(0, 0, 1e-4)) * (heavy ? 1.15 : 0.72), 0.12, 0.3, strength: 1 - age / 0.14, rate: 0, color: 0xFF6B1A, age: age / 0.14) }

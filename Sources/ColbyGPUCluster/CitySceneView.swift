@@ -138,7 +138,7 @@ final class CityScenePublication: Sendable {
         skySample = day == nil ? CityPalette.skySample(date: date, demo: demo, beat: director.beat(at: date)) : palette.sample
         densityStages = director.stages
         frame = director.frame(scape: scape, staticPaths: paths, date: date, band: band,
-                               reduceMotion: reduceMotion, lightningFlashOverride: lightning, sample: palette.sample, fantasyShowcase: showcase, demo: demo || preview?.dayFraction != nil)
+                               reduceMotion: reduceMotion, gameFlash: lightning, sample: palette.sample, fantasyShowcase: showcase, demo: demo || preview?.dayFraction != nil)
         nextWorldBoundary = director.nextWorldBoundary
     }
 }
@@ -918,7 +918,7 @@ private struct CitySceneWorld: View { let store: ClusterStore, palette: AppPalet
             world.watch(feeder.life.road)
             // The engine decides detail by itself, so its world is always the full one.
             let next = CityScenePublication(director: world, scape: layout.scape, paths: layout.paths, date: date, band: .street,
-                                            reduceMotion: reduceMotion, preview: choice, hour: hour)
+                                            reduceMotion: reduceMotion, preview: choice, hour: hour, lightning: lightning)
             feeder.step(.init(scape: layout.scape, paths: layout.paths, frame: next.frame, sample: next.palette.sample, stages: next.densityStages,
                                   date: date, reduceMotion: reduceMotion, interval: Float(cadence), density: lens.scale * density,
                                   window: CityBaseLayerPolicy.visibleProjectedRect(camera: lens, viewport: viewport), pulse: pulse, god: god))

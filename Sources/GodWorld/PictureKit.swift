@@ -6,6 +6,7 @@ import WorldSim
 /// Builds small models out of blocks, in texels, 36 to a tile, standing at the middle of their footprint. The sides one sees are +x (right) and +y (left).
 struct Kit {
     var boxes: [Box] = []
+    var scale: Float = 1
     /// Which lamps: 0 always shine, 1 only while somebody is awake in there.
     static let awake: UInt16 = 1
     typealias C = UInt32

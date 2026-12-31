@@ -6,12 +6,15 @@ import WorldSim
 /// Only the app knows the city's voxel recipes. No pictures are kept in a save.
 public protocol PlaceArt {
     func tree(_ biome: Biome, variant: Int) -> (boxes: [Box], scale: Float)
+    func sapling(_ variant: Int) -> [Box]
     func shrub(_ variant: Int) -> [Box]
     func stem(_ height: Int, radius: Int, bark: UInt32) -> [Box]
     func walls(_ low: SIMD3<Int>, _ high: SIMD3<Int>, facade: UInt32) -> [Box]
     func prop(_ kind: String, variant: Int, lit: Bool, load: Int) -> [Box]
     func lightning(age: Double) -> Float
     func meteorScale(grand: Bool) -> Float
+    func meteorTrail(id: UInt64, at: SIMD3<Float>, path: SIMD3<Float>, grand: Bool, fall: Double) -> Plume
+    func bolt(id: UInt64, at: SIMD3<Float>, strength: Float) -> Plume?
     func hearth(at: SIMD3<Float>, id: UInt64, plumes: inout [Plume], lights: inout [Light])
     func blast(at: SIMD3<Float>, id: UInt64, age: Float, energy: Float) -> Plume?
 }
@@ -195,14 +198,11 @@ public final class Picture {
     private func plant(_ r: Realm, _ i: Int, _ key: UInt32, _ z: Float) { let g = Growth(rawValue: UInt8(key >> 24 & 127)) ?? .none
         let room = g == .tree || g.isRocky ? Self.full : Self.crowded
         guard key != 0, g != .none, plants[i] != 0 || plantCount < room else { if plants[i] != 0 { remove(r, plants[i]); plants[i] = 0; plantCount -= 1 }; return }
-        let b = Biome(rawValue: UInt8(key >> 16 & 255)) ?? .none, v = Int(key >> 8 & 3), stage = Int(key & 3), h = Dice.hash(UInt64(i), 91), id = "god.plant.\(g).\(b).\(v)\(g == .wheat ? ".\(stage)" : "")"
+        let b = Biome(rawValue: UInt8(key >> 16 & 255)) ?? .none, v = Int(key >> 8 & 3), stage = Int(key & 3), h = Dice.hash(UInt64(i), 91), id = "god.plant.\(g).\(b).\(v)\(g == .wheat || (g == .tree && stage == 0 && Plants.native(b)) ? ".\(stage)" : "")"
         need(r, id) {
-            if g == .tree, Plants.native(b), let art = r.placeArt {
-                let tree = art.tree(b, variant: v)
-                treeScales[id] = tree.scale
-                return Kit(boxes: tree.boxes)
-            }
-            return Plants.model(g, b, v, stage, art: r.placeArt)
+            let kit = Plants.model(g, b, v, stage, art: r.placeArt)
+            if g == .tree { treeScales[id] = kit.scale }
+            return kit
         }
         let off = Self.plantOffset(g, i), ratio = treeScales[id] ?? 1, scale = Self.plantScale(g, stage) * ratio
         var x = Instance(model: id, position: SIMD3(r.land.middle(i) + off, z), yaw: g == .wheat ? 0 : UInt8(h >> 16 & 3) * 64, scale: scale); x.solid = false; x.castsShadow = g != .grass && g != .wheat
@@ -234,7 +234,7 @@ public final class Picture {
         for ref in r.structures.keys.sorted() { let x = r.structures[ref]!; guard x.picture == 0 else { continue }; let l = Self.look(x), yaw = Self.yaw(x), at = SIMD3(x.middle, foot(r, x)), lit = x.isAwake && x.done >= 0.999 && x.health > 0, old = built[ref]
             if Self.boats.contains(x.kind) { boatsAfloat.append(ref) }
             if !whole, let o = old, o.look == l, o.lit == lit { if o.at != at || o.yaw != yaw { move(r, ref, at, yaw) }; continue }
-            let changesLight = l.kind == "house" && l.tier == 0 || ["fire", "lamp", "infirmary", "ferryBoat"].contains(l.kind)
+            let changesLight = l.kind == "house" && l.tier == 0 || ["fire", "lamp", "market", "stall", "tradeBoat", "infirmary", "ferryBoat"].contains(l.kind)
             let id = "god.house.\(l.kind).\(l.tier).\(l.people).\(l.w)x\(l.d).\(l.stage).\(l.wear).\(l.seed).\(l.extra)" + (changesLight && lit ? ".lit" : "")
             if whole || old?.model != id {
                 need(r, id) {

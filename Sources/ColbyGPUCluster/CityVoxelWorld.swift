@@ -1136,6 +1136,9 @@ struct CityPlaceArt: PlaceArt {
     }
     return (species.build().engineBoxes(), Float(species.scale(t)))
   }
+  func sapling(_ variant: Int) -> [VoxelEngine.Box] {
+    Voxels.sculpt { CityVoxelTree.sapling(&$0, x: 0, y: 0, z: 0, size: 23 + 6 * variant) }.engineBoxes()
+  }
   func shrub(_ variant: Int) -> [VoxelEngine.Box] { CityVoxelTree.shrub(variant: variant).engineBoxes() }
   func stem(_ height: Int, radius: Int, bark: UInt32) -> [VoxelEngine.Box] {
     CityVoxelTree.stem(height, radius: radius, bark: bark).engineBoxes()
@@ -1155,6 +1158,13 @@ struct CityPlaceArt: PlaceArt {
         }
       }
     case "lamp": stack = Props.lantern(emission: lit ? 145 : 0, blackedOut: !lit)
+    case "stall", "market":
+      let cart = Props.vendorCart(frame: 0, lantern: lit ? 145 : 0)
+      if kind == "stall" { stack = cart } else {
+        stack = .sculpt { s in
+          for x in [-24, 24] { for y in [-17, 17] { s.add(cart, at: XYZ(Float(x), Float(y), 0), reversed: y < 0) } }
+        }
+      }
     case "infirmary":
       var ward = CityVoxelCivic.hospital(.init(occupancy: lit ? 1 : 0, doorOpen: lit ? 1 : 0))
       // A village infirmary has two tiles, the city's full hospital twelve.
@@ -1181,14 +1191,18 @@ struct CityPlaceArt: PlaceArt {
   func hearth(at foot: XYZ, id: UInt64, plumes: inout [Plume], lights: inout [Light]) {
     let p = foot + XYZ(0, 0, Float(Props.campfireCoalHeight))
     CityEngineFeed.flames(p, size: 0.39, strength: 1, lean: 0) { kind, base, reach, r0, r1, strength, rate in
-      plumes.append(Plume(id: kind == .fire ? id : id + 1, kind: kind, base: base, reach: reach, radius: [Float(r0), Float(r1)], strength: Float(strength), rate: Float(rate)))
+      if let p = CityEngineFeed.effect(kind == .fire ? id : id + 1, kind, base, reach, r0, r1, strength: strength, rate: rate) { plumes.append(p) }
     }
     lights.append(Light(position: p, color: 0xFFA040, radius: 4.5, intensity: 0.7))
   }
   func blast(at: XYZ, id: UInt64, age: Float, energy: Float) -> Plume? {
-    let intensity = CityEngineFeed.blastIntensity(age, energy)
-    guard intensity > 0.015 else { return nil }
-    return Plume(id: id, kind: .glow, base: at, reach: [0, 0, 0.6], radius: [0.6, 2], strength: Float(intensity), rate: 0, color: 0xFFC98E, age: min(1, age / 0.35))
+    CityEngineFeed.blastFlash(id, at, age, energy, hot: false)
+  }
+  func meteorTrail(id: UInt64, at: XYZ, path: XYZ, grand: Bool, fall: Double) -> Plume {
+    CityEngineFeed.meteorTrail(id, at: at, path: path, size: CityVoxelFantasy.fallSize(grand), fall: fall)
+  }
+  func bolt(id: UInt64, at: XYZ, strength: Float) -> Plume? {
+    CityEngineFeed.effect(id, .glow, at, [0.1, 0.1, 9], 0.16, 0.3, strength: Double(strength), rate: 0, color: 0xE8F0FF)
   }
   func lightning(age: Double) -> Float { Float(CityWeatherFX.lightningPulse(age)) }
   func meteorScale(grand: Bool) -> Float { Float(CityVoxelFantasy.fallSize(grand) * Scale.meteorScale) }
