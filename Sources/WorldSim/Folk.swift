@@ -296,10 +296,13 @@ final class Folk {
         let hard = -c.lift[i]; c.height[i] = under; c.lift[i] = 0; c.velocity[i] *= 0.2; c.flags[i].remove(.airborne); e.pointee.level = isSea ? t.z[k] : under; e.pointee.home = q; e.pointee.turns = 0
         if isSea { e.pointee.due |= Due.splash; e.pointee.isSwimming = true; if c.posture[i] == .down { c.timer[i] = 10 } } else { e.pointee.fall = hard; e.pointee.due |= Due.landed; if c.posture[i] == .down || c.posture[i] == .staggered { c.posture[i] = .down; c.timer[i] = UInt16(20 + f.keyed.bits(i, c.generation[i], f.step, .linger) % 40) } else { c.posture[i] = .standing } } }
 
-    /// How it looks beside what it does: what its hands are at, and no blood where none is wanted.
+    /// How it looks beside what it does: its own colours, size and light, what its hands are at, and no blood where none is wanted.
     @inline(__always) func present(_ body: inout CrowdBody, _ i: Int, _ c: Columns) {
         if gore == 0 { body.flags = 0 }
-        guard let m = errants[i].tuning.manner else { return }
+        guard isKnown(i, c) else { return }; let t = errants[i].tuning
+        if t.tinted > 0 { body.tint = UInt32(min(1, t.tinted) * 255) << 24 | t.tint & 0xFFFFFF }; body.coat = t.coat; body.metal = t.metal
+        if t.size != 1 { body.size = UInt8(max(1, min(255, (t.size * 32).rounded()))) }; if t.glow > 0 { body.glow = UInt8(min(1, t.glow) * 255) }
+        guard let m = t.manner else { return }
         switch (c.posture[i], m) { case (.standing, .carrying), (.walking, .carrying), (.running, .carrying), (.standing, .working), (.standing, .seated), (.standing, .sleeping), (.standing, .feeding): body.posture = m.rawValue; default: break } }
 
     // MARK: What flies
