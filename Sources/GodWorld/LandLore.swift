@@ -98,7 +98,7 @@ extension LandDomain {
         case .clovehill: ("Garlic Wreaths", "On doors, on cradles, on the mayor.", [.health: 4], [:], [.undead: -0.3, .garlic: 0.2], Rule(.seen(.bitten), .afflict("angry", 20), .tell(.discovered)))
         case .brightgrove: ("Quick Wits", "Lessons are held at a run.", [.wits: 1], [:], [.sour: 0.2], Rule(.to(.learned), .money(2), .mood(0.06, "Ha! Obvious!")))
         case .oldServers: ("Standing Records", "What matters is written on something heavy.", [.stewardship: 1, .loyalty: 3], [:], [.stone: 0.15, .elder: 0.1], Rule(.seen(.founded), .renown(1), .need(.belief, 0.05)))
-        case .portfield: ("Back in a Minute", "Said by people who then are gone for a year.", [.spark: 5, .loyalty: -4], [:], [.magic: 0.15], Rule(.by(.left), .mood(0.1, "I will find my own way back.")))
+        case .portfield: ("Back in a Minute", "Said by people who then are gone for a year.", [.spark: 5, .loyalty: -4], [:], [.magic: 0.15], Rule(.to(.left), .mood(0.1, "I will find my own way back.")))
         case .luckyfield: ("Tossing for It", "Elections, dinner, border disputes: heads or tails.", [.critical: 0.03], [:], [.lucky: 0.2], Rule(.to(.gave), if: [.chance(0.25)], .money(10), .mood(0.15, "Heads! It is always heads!"))) }
         return Entry(.culture, b.customID, name, line) { e in e.group = "Ways of the country"; e.tags = []; e.add = add; e.times = times; e.regard = regard; e.rules = [rule, Rule(.always, if: [.biome(b), .chance(0.02)], .need(.safety, 0.05))]; e.affectedBy = ["biome.\(b)"] } }
 
@@ -149,7 +149,7 @@ extension LandDomain {
         Entry(.ground, "water", "Shallow water", "Up to the knees, and into the boots.") { $0.tags = [.wet]; $0.affectedBy = ["weather.raincloud", "landmark.ventsteam", "cover.gliderDown", "ground.bitter"]; $0.affects = ["ground.fire", "cover.solder"]
             $0.rules = [Rule(.always, .cure("burning"), .afflict("wet", 10)), Rule(.always, if: [.not(.me(.swimming)), .not(.trait("swimmer"))], .afflict("slowed", 1.5)), Rule(.always, if: [.me(.hot), .not(.me(.wet))], .health(-4, .drowning))] },
         Entry(.ground, "deepwater", "Deep water", "It goes down further than the map admits.") { $0.tags = [.wet, .dark]; $0.affectedBy = ["cover.gliderUp", "cover.solder", "ground.bitter"]; $0.affects = ["ground.fire", "cover.slag"]
-            $0.rules = [Rule(.always, .cure("burning"), .afflict("wet", 15)), Rule(.always, if: [.not(.me(.swimming)), .not(.trait("swimmer")), .me(.living)], .health(-5, .drowning), .need(.safety, -0.2), .afflict("slowed", 1.5)), Rule(.always, if: [.me(.mechanical), .not(.me(.swimming))], .health(-5, .shock))] },
+            $0.rules = [Rule(.always, .cure("burning"), .afflict("wet", 15)), Rule(.always, if: [.not(.me(.swimming)), .not(.trait("swimmer")), .me(.living)], .afflict("drowning", 2)), Rule(.always, if: [.me(.mechanical), .not(.me(.swimming))], .health(-5, .shock))] },
         Entry(.ground, "ice", "Ice", "Bears weight, not dignity.") { $0.tags = [.cold]; $0.affectedBy = ["age.deepFreeze", "weather.snowcloud", "ground.scorching"]; $0.affects = ["ground.water", "ground.deepwater"]
             $0.rules = [Rule(.always, if: [.not(.me(.cold)), .chance(0.06)], .afflict("stunned", 1.5), .mood(-0.02, "I meant to do that.")), Rule(.always, if: [.not(.me(.cold))], .need(.warmth, -0.01))] },
         Entry(.ground, "snow", "Snow", "Keeps every footprint, including the odd ones.") { $0.tags = [.cold, .wet]; $0.affectedBy = ["weather.snowcloud", "age.deepFreeze", "ground.scorching", "ground.fire"]; $0.affects = ["growth.wheat", "growth.tree"]
