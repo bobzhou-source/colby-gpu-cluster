@@ -96,7 +96,9 @@ kernel void lightTiles(constant Frame& F [[buffer(0)]], device const Scene& S [[
       // A cliff is lit as if it faced up, and it takes no snow and no ground ink. The colour is already the rock band.
       Surface m = {rgbOf(paint), min(paint >> 24, 8u), float3(0, 0, 1), 0, 0, 0, false, face != 0 || G.map.w > 0};
       float3 own = 0; float kept = 0;
-      GroundFace skin = {0, 0, 0, 0, false}; if (S.landSize.z) { skin = groundFace(p, face, paint, F, S); if (skin.own) { m.albedo = skin.rgb; m.material = skin.material; }
+      GroundFace skin = {0, 0, 0, 0, false}; if (S.landSize.z) { skin = groundFace(p, face, paint, F, S);
+        // A valley paints its own seasons and frost. A close-up blade must not inherit the city's meadow snow.
+        if (skin.own) { m.albedo = skin.rgb; m.material = skin.material == MEADOW ? 0 : skin.material; }
         if (sunny && F.sunRay.w > 0) sunny = face == 1 ? F.sunRay.x > 0 : face == 2 ? F.sunRay.y > 0 : (h.info & WATER) || !groundShades(p, F, S); }
       if (G.map.w > 0 && face == 0 && !(h.info & WATER) && !skin.own) { float4 over = fits ? ink.sample(crisp, (middle - G.map.xy) * G.map.z) : ink.sample(soft, (pp - G.map.xy) * G.map.z); own = over.rgb * 255 / max(over.a, 0.01);
         m.albedo = m.albedo * (1 - over.a) + over.rgb * 255; if (over.a > 0.5) m.material = STONE;
