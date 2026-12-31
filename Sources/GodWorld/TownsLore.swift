@@ -40,7 +40,7 @@ struct Blueprint: Sendable { enum Place: Sendable { case middle, home, near, edg
 extension Good { /// What one is worth at the market.
     var price: Int { switch self { case .grain, .berries, .wood, .stone, .bones, .manure: 1; case .fruit, .mushrooms, .herbs, .fish, .garlic, .hide, .blood: 2; case .meat, .bread, .honey, .copper, .cloth, .current: 3; case .stew, .sweets, .tea, .coffee, .silicon, .brass, .glass: 4; case .dreams, .scales, .cobalt: 7; case .gold: 10; case .moonstone, .starmetal: 16 } }
     /// Who can live on it.
-    var diet: Diet { switch self { case .grain, .bread: .grain; case .fruit, .berries: .fruit; case .honey, .sweets: [.flowers, .fruit]; case .mushrooms: .mushrooms; case .fish: .fish; case .meat: .meat; case .stew: [.meat, .mushrooms, .fish]; case .tea, .coffee, .herbs, .garlic: [.leaves, .grass, .fruit, .grain]; case .blood: .blood; case .bones: .carrion; case .wood: .wood; case .stone, .copper, .brass, .silicon, .cobalt, .gold, .moonstone, .starmetal, .glass: .minerals; case .current: .current; case .dreams: .dreams; case .hide, .scales, .cloth, .manure: [] } } }
+}
 
 extension TownsDomain {
     public static let laws: [Law] = [

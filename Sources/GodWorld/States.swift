@@ -17,7 +17,7 @@ public final class StatesDomain: Domain {
     // Worked out again from the realm.
     var alive: [GroupKind: [Ref]] = [:], armyOf: [Ref: Ref] = [:], area: [Ref: Int] = [:], touching: Set<SIMD2<Ref>> = [], shore: [Int32] = [], isListed = false
     var shelves: [Ref: [Ref]] = [:], temples: [Ref: SIMD2<Float>] = [:], yards: [Ref: SIMD2<Float>] = [:]
-    var chores: [(Chore, Ref)] = [], news: [Tiding] = [], busy: [BodyID: Double] = [:], foes: [BodyID: (BodyID, Double)] = [:], waiting: Set<Ref> = [], painter: Ref = 0, lap = 1.0, lapped = -1.0
+    var perStep = 1, chores: [(Chore, Ref)] = [], news: [Tiding] = [], busy: [BodyID: Double] = [:], foes: [BodyID: (BodyID, Double)] = [:], waiting: Set<Ref> = [], painter: Ref = 0, lap = 1.0, lapped = -1.0
     /// Armies use the same routes and ships as settlers.
     var waitingForShip: Set<Ref> = []
     /// Villages with a ferry of their own: their armies cross water.
@@ -27,7 +27,7 @@ public final class StatesDomain: Domain {
     public func begin(_ r: Realm) { r.namer = { [unowned self, unowned r] k, id in self.name(k, by: id, r) } }
     struct Kept: Codable { var tongues: [Ref: Sounds], recipes: [Ref: [Int: [String]]], rulers: [Ref: [String]], truces: [[Double]] }
     public func save(_ r: Realm) throws -> Data { try PropertyListEncoder.binary.encode(Kept(tongues: tongues, recipes: recipes, rulers: rulers, truces: truces.sorted { ($0.key.x, $0.key.y) < ($1.key.x, $1.key.y) }.map { [Double($0.key.x), Double($0.key.y), $0.value] })) }
-    public func load(_ d: Data, _ r: Realm) throws { let k = try PropertyListDecoder().decode(Kept.self, from: d); (tongues, recipes, rulers) = (k.tongues, k.recipes, k.rulers); truces = Dictionary(k.truces.map { (SIMD2(Ref($0[0]), Ref($0[1])), $0[2]) }) { a, _ in a }; isListed = false; begin(r) }
+    public func load(_ d: Data, _ r: Realm) throws { let k = try PropertyListDecoder().decode(Kept.self, from: d); (tongues, recipes, rulers) = (k.tongues, k.recipes, k.rulers); truces = Dictionary(k.truces.map { (SIMD2(Ref($0[0]), Ref($0[1])), $0[2]) }) { a, _ in a }; begin(r); list(r); shore = []; area = [:]; chores = []; busy = [:]; foes = [:]; waiting = []; waitingForShip = []; news = []; lapped = -1; lap = 1 }
 
     // MARK: Asking
     func num(_ g: Ref, _ k: String, _ r: Realm) -> Double { r.groups[g]?.numbers[k] ?? 0 }
@@ -90,11 +90,11 @@ public final class StatesDomain: Domain {
     func list(_ r: Realm) { alive = [:]; armyOf = [:]; for g in r.groups.values where g.ended == nil { alive[g.kind, default: []].append(g.id) }; for k in alive.keys { alive[k]!.sort() }; for a in all(.army) { if let v = r.groups[a]?.seat { armyOf[v] = a } }; shelves = Dictionary(grouping: all(.book)) { r.groups[$0]?.parent ?? 0 }; isListed = true }
     public func step(_ r: Realm) {
         if !isListed || r.tidings.contains(where: { $0.event == .founded || $0.event == .ended }) { list(r) }
-        if area.isEmpty, !all(.village).isEmpty { census(r) }
+        if shore.isEmpty, !all(.village).isEmpty { census(r) }
         for t in r.tidings { hear(t, r) }
         if r.tidings.contains(where: { $0.event == .month }) { plan(r) }
         // A month's work, spread over it.
-        if !chores.isEmpty { for _ in 0..<max(1, chores.count / 30) { guard let (c, g) = chores.popLast() else { break }; if lives(g, r) { work(c, g, r) } } }
+        if !chores.isEmpty { for _ in 0..<perStep { guard let (c, g) = chores.popLast() else { break }; if lives(g, r) { work(c, g, r) } } }
         if !news.isEmpty { let n = min(news.count, 80); for t in news.suffix(n) where t.who.map(r.isAlive) ?? t.other.map(r.isAlive) ?? false { r.tell(t) }; news.removeLast(n) }
         let slot = Ref(r.steps % 30); if slot == 0 { if lapped >= 0 { lap = r.time - lapped }; lapped = r.time }
         for v in all(.village) where v % 30 == slot { watch(v, r) }; for a in all(.army) where a % 30 == slot && lives(a, r) { muster(a, r) } }
@@ -102,10 +102,10 @@ public final class StatesDomain: Domain {
         // Taken from the end: kingdoms first.
         if m % 3 == 0 { for g in all(.family) { chores.append((.family, g)) } }; for g in all(.book) where Ref(m % 12) == g % 12 { chores.append((.book, g)) }
         for k in [GroupKind.culture, .religion, .language] { for g in all(k) { chores.append((.belief, g)) } }; for g in all(.clan) { chores.append((.clan, g)) }; for g in all(.plot) { chores.append((.plot, g)) }; for g in all(.alliance) { chores.append((.alliance, g)) }; for g in all(.war) { chores.append((.war, g)) }; for g in all(.village) { chores.append((.village, g)) }; for g in all(.kingdom) { chores.append((.kingdom, g)) }
-        if m % 12 == 0 { sample(r) } }
+        perStep = max(1, (chores.count + 119) / 120); if m % 12 == 0 { sample(r) } }
     private func work(_ c: Chore, _ g: Ref, _ r: Realm) { switch c { case .kingdom: govern(g, r); case .village: tend(g, r); case .war: wage(g, r); case .plot: brew(g, r); case .belief: believe(g, r); case .clan: gather(g, r); case .family: visit(g, r); case .alliance: league(g, r); case .book: gatherDust(g, r) } }
     /// Who has how much land and who touches whom; once a year, which land hangs together.
-    func census(_ r: Realm) { area = [:]; touching = []; temples = [:]; yards = [:]; harbours = []; for s in r.structures.values.sorted(by: { $0.id < $1.id }) where s.group != 0 && s.done >= 1 { if s.kind == "temple", temples[s.group] == nil { temples[s.group] = s.middle } else if s.kind == "barracks", yards[s.group] == nil { yards[s.group] = s.middle } else if s.kind == "ferryBoat" { harbours.insert(s.group) } }; let o = r.land.owner, w = r.land.width; var i = 0, last: Ref = 0, run = 0
+    func census(_ r: Realm) { area = [:]; touching = []; temples = [:]; yards = [:]; harbours = []; for s in r.structures.values.sorted(by: { $0.id < $1.id }) where s.group != 0 && s.done >= 1 && s.health > 0 { if s.kind == "temple", temples[s.group] == nil { temples[s.group] = s.middle } else if s.kind == "barracks", yards[s.group] == nil { yards[s.group] = s.middle } else if s.kind == "ferryBoat" { harbours.insert(s.group) } }; let o = r.land.owner, w = r.land.width; var i = 0, last: Ref = 0, run = 0
         while i < o.count { let a = o[i]; if a != last { if last != 0 { area[last, default: 0] += run }; last = a; run = 0 }; run += 1
             if a != 0 { if (i + 1) % w != 0, o[i + 1] != 0, o[i + 1] != a { touching.insert(pair(a, o[i + 1])) }; if i + w < o.count, o[i + w] != 0, o[i + w] != a { touching.insert(pair(a, o[i + w])) } }; i += 1 }
         if last != 0 { area[last, default: 0] += run }; if shore.isEmpty || Int(r.time / Realm.month) % 12 == 0 { islands(r) } }
@@ -145,7 +145,7 @@ public final class StatesDomain: Domain {
     func sync(_ id: BodyID, _ r: Realm) { guard let s = r.souls[id], s[.village] != 0, let v = r.groups[s[.village]] else { return }
         if v.parent != 0, s[.kingdom] != v.parent, s.office != "king" { r.join(id, .kingdom, v.parent) }; if s[.army] != 0, r.groups[s[.army]]?.seat != v.id { r.join(id, .army, 0) }
         for k in [GroupKind.culture, .language, .religion] where s[k] == 0 { let o = official(k, of: v.id, r); if o != 0, thinks(id, r) { r.join(id, k, o) } } }
-    private func newborn(_ id: BodyID, _ r: Realm) { guard let s = r.souls[id] else { return }; let up = [s.mother, s.father].compactMap { $0 }.filter { r.souls[$0] != nil }
+    private func newborn(_ id: BodyID, _ r: Realm) { guard r.isAlive(id), let s = r.souls[id] else { return }; let up = [s.mother, s.father].compactMap { $0 }.filter { r.souls[$0] != nil }
         for k in [GroupKind.village, .kingdom, .culture, .language, .religion] where r.souls[id]![k] == 0 { if let g = up.lazy.compactMap({ r.souls[$0]![k] }).first(where: { lives($0, r) }) { r.join(id, k, g) } }
         // Rulers' blood: the king's clan before a leader's, and any clan before none.
         if !up.isEmpty { let p = up.filter { r.souls[$0]![.clan] != 0 }.sorted { (seniority($0, r), $1) > (seniority($1, r), $0) }.first, c = p.map { r.souls[$0]![.clan] } ?? 0; if c != s[.clan] { r.join(id, .clan, c != 0 && hasRoom(c, r) ? c : 0) } }
@@ -167,14 +167,14 @@ public final class StatesDomain: Domain {
     func grudge(_ k: Ref, against o: Ref, _ what: String, _ r: Realm) { set(k, "grudge.\(what).\(o)", r.years, r) }
 
     // MARK: Offices
-    func office(_ id: BodyID, _ o: String, _ r: Realm) { guard r.souls[id] != nil, r.souls[id]!.office != o else { return }; r.souls[id]!.office = o; if o == "king" || o == "leader", r.souls[id]![.army] != 0 { r.join(id, .army, 0) }; if !o.isEmpty, o != "captain", r.souls[id]!.job == "soldier" { r.souls[id]!.job = "" }; r.renew(id) }
+    func office(_ id: BodyID, _ o: String, _ r: Realm) { guard r.souls[id] != nil, r.souls[id]!.office != o else { return }; r.souls[id]!.office = o; if !o.isEmpty, o != "captain", r.souls[id]![.army] != 0 { r.join(id, .army, 0) }; if !o.isEmpty, o != "captain", r.souls[id]!.job == "soldier" { r.souls[id]!.job = "" }; r.renew(id) }
     func close(_ k: Ref, _ how: String, _ r: Realm) { if let n = rulers[k]?.indices.last { rulers[k]![n] += " to \(Int(r.years)): \(how)" } }
     public func crown(_ id: BodyID, _ k: Ref, _ r: Realm, _ how: String = "is crowned") { guard lives(k, r), isHere(id, r), r.groups[k]!.leader != id || r.souls[id]!.office != "king" else { return }
-        if let old = r.groups[k]!.leader, r.souls[old] != nil { office(old, "", r); if r.isAlive(old) { close(k, "was put aside", r); r.tell(Tiding(.dethroned, old, by: id, at: r.place(old), subject: .group(k))) } }
+        if let old = r.groups[k]!.leader, old != id, r.souls[old] != nil { office(old, "", r); if r.isAlive(old) { close(k, "was put aside", r); r.tell(Tiding(.dethroned, old, by: id, at: r.place(old), subject: .group(k))) } }
         if let o = r.souls[id]?[.kingdom], o != 0, o != k, r.groups[o]?.leader == id { abdicate(o, "left for another crown", r) }
         if let v = r.souls[id]?[.village], r.groups[v]?.leader == id { r.groups[v]!.leader = nil }
         r.join(id, .kingdom, k); let seat = r.groups[k]!.seat; if seat != 0, r.souls[id]![.village] != seat { r.join(id, .village, seat) }
-        r.groups[k]!.leader = id; if r.groups[k]!.heir == id { r.groups[k]!.heir = nil }; office(id, "king", r); set(k, "crowned", r.years, r); set(k, "vacant", nil, r); christen(id, r)
+        r.groups[k]!.leader = id; if r.groups[k]!.heir == id { r.groups[k]!.heir = nil; set(k, "heirByGod", nil, r) }; office(id, "king", r); set(k, "crowned", r.years, r); set(k, "vacant", nil, r); christen(id, r)
         if r.souls[id]![.clan] == 0 { newClan(id, r) }; let c = r.souls[id]![.clan], was = Ref(num(k, "clan", r)); if c != was { set(k, "clan", Double(c), r); if was != 0 { r.record("\(title(c, r)) now rules \(title(k, r)); \(title(was, r)) has moved to the smaller rooms.", 0xF3CF55, at: middle(k, r), in: .houses, of: .group(k)) } }
         rulers[k, default: []].append("\(r.souls[id]!.name), year \(Int(r.years))"); r.tell(Tiding(.crowned, id, at: r.place(id), word: r.souls[id]!.name, subject: .group(k)))
         r.record(r.dice.pick(["\(r.souls[id]!.name) \(how) in \(title(k, r)). The hat fits.", "\(title(k, r)) has a new king: \(r.souls[id]!.name).", "\(r.souls[id]!.name) \(how). \(title(k, r)) claps."])!, 0xF3CF55, at: middle(k, r), in: .rulers, of: .group(k)) }
@@ -193,7 +193,7 @@ public final class StatesDomain: Domain {
 
     // MARK: Kingdoms
     /// A village that belongs to nobody declares itself a kingdom, with ways, words and a ruling house of its own.
-    func newKingdom(_ v: Ref, _ r: Realm) { let grown = adults(v, r).filter { thinks($0, r) }; guard let id = ruler(v, r) ?? merit(grown, r) else { return }
+    func newKingdom(_ v: Ref, _ r: Realm) { let grown = adults(v, r).filter { thinks($0, r) }; guard let id = ruler(v, r).flatMap({ grown.contains($0) ? $0 : nil }) ?? merit(grown, r) else { return }
         for k in [GroupKind.culture, .language] where r.souls[id]![k] == 0 { think(up: k, by: id, r) }
         let k = r.found(.kingdom, name(.kingdom, by: id, r), by: id) { $0.seat = v }; r.groups[v]!.parent = k; isListed = false; list(r); complete(k, r); adoptWays(k, of: id, r); adoptWays(v, of: id, r)
         for x in r.members[v] ?? [] { r.join(x, .kingdom, k); sync(x, r) }; crown(id, k, r, "puts on a hat and calls it a crown"); r.record("\(title(k, r)) begins at \(title(v, r)).", r.groups[k]!.banner.colour, at: middle(v, r), in: .places, of: .group(k)) }
@@ -201,13 +201,14 @@ public final class StatesDomain: Domain {
     private func settle(_ v: Ref, _ r: Realm) { let k = r.groups[v]!.parent; guard lives(k, r) else { r.groups[v]!.parent = 0; return newKingdom(v, r) }; for x in [GroupKind.culture, .language, .religion] { set(v, "\(x)", Double(official(x, of: k, r)), r) }; set(v, "joined", r.years, r); if let id = r.groups[v]!.leader, r.souls[id]?.office != "king" { appoint(id, v, r) }; for x in r.members[v] ?? [] { sync(x, r) } }
     func adoptWays(_ g: Ref, of id: BodyID, _ r: Realm) { guard let s = r.souls[id] else { return }; for x in [GroupKind.culture, .language, .religion] where s[x] != 0 && s[x] != Ref(num(g, "\(x)", r)) { set(g, "\(x)", Double(s[x]), r) } }
     /// Every month: is there a king, is there a capital, who comes next, what do we think of the others.
-    private func govern(_ k: Ref, _ r: Realm) { let vs = villages(of: k, r)
+    private func govern(_ k: Ref, _ r: Realm) { let vs = villages(of: k, r), every = all(.village).count
+        if every >= 4, vs.count * 10 >= every * 7 { if r.groups[k]?.numbers["alone"] == nil { set(k, "alone", r.years, r) } } else { set(k, "alone", nil, r) }
         guard !vs.isEmpty else { // In exile: weak, proud, and not for ever.
             if r.groups[k]!.numbers["exiled"] == nil { set(k, "exiled", r.years, r); r.groups[k]!.seat = 0; refreshWars(r) }; if folk(k, r).isEmpty || r.years - num(k, "exiled", r) > 6 { fall(k, r) }; return }
         set(k, "exiled", nil, r); if !vs.contains(r.groups[k]!.seat) { newSeat(k, r) }
         if ruler(k, r) == nil || r.souls[r.groups[k]!.leader!]?[.kingdom] != k { if r.groups[k]!.numbers["vacant"] == nil { set(k, "vacant", r.years, r); r.groups[k]!.leader = nil }; if r.years - num(k, "vacant", r) > 0.2 { succeed(k, r) } }
         guard lives(k, r) else { return }
-        if let id = ruler(k, r) { let h = heir(of: k, r), was = r.groups[k]!.heir; if h != was { if let was, r.souls[was]?.office == "heir" { office(was, "", r) }; r.groups[k]!.heir = h }; if let h, r.souls[h]?.office == "" { office(h, "heir", r) }
+        if let id = ruler(k, r) { let h = heir(of: k, r), was = r.groups[k]!.heir; if h != was { set(k, "heirByGod", nil, r); if let was, r.souls[was]?.office == "heir" { office(was, "", r) }; r.groups[k]!.heir = h }; if let h, r.souls[h]?.office == "" { office(h, "heir", r) }
             if r.souls[id]![.clan] != 0 { set(k, "clan", Double(r.souls[id]![.clan]), r) }
             // Sooner or later the realm does as the king does.
             if r.dice.roll() < 0.1 { adoptWays(k, of: id, r) }; if r.dice.roll() < 0.3 { scheme(by: id, r) }; if Int(r.time / Realm.month) % 12 == 0 { r.souls[id]!.experience += 6; r.souls[id]!.renown += 2 } }
@@ -260,5 +261,5 @@ public final class StatesDomain: Domain {
         guard let to, got > 0 else { return }; let on = king != nil && king != to ? Int(Double(got) * up) : 0; r.souls[to]!.money += got - on; if on > 0 { r.souls[king!]!.money += on; r.groups[k]!.money += on }; r.tell(Tiding(.gave, lead ?? to, by: king, at: middle(v, r), amount: Float(got), word: "tax")) }
     /// At war, the stronger side moves the fence at night.
     private func steal(_ v: Ref, _ r: Realm) { guard r.isLaw("states.steal"), let a = armyOf[v] else { return }; let k = r.groups[v]!.parent, mine = r.members[a]?.count ?? 0; guard mine > 0, let u = touching.sorted(by: { ($0.x, $0.y) < ($1.x, $1.y) }).lazy.compactMap({ $0.x == v ? $0.y : $0.y == v ? $0.x : nil }).first(where: { r.isAtWar(k, r.groups[$0]?.parent ?? 0) && (armyOf[$0].flatMap { r.members[$0]?.count } ?? 0) < mine }) else { return }
-        var left = Int(3 * way(.claims, v, r)); for i in r.land.owner.indices where r.land.owner[i] == u && left > 0 && simd_distance(r.land.middle(i), middle(u, r)) > 3 { var isEdge = false; r.land.around(i) { if r.land.owner[$0] == v { isEdge = true } }; if isEdge { r.land.owner[i] = v; left -= 1 } } }
+        var left = Int(3 * way(.claims, v, r)); for i in r.land.owner.indices where r.land.owner[i] == u && simd_distance(r.land.middle(i), middle(u, r)) > 3 { var isEdge = false; r.land.around(i) { if r.land.owner[$0] == v { isEdge = true } }; if isEdge { r.land.owner[i] = v; left -= 1; if left == 0 { break } } } }
 }
