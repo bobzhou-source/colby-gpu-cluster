@@ -21,6 +21,7 @@ extension Font { static let small = Font.system(size: 11), plain = Font.system(s
         let palette = w == 24 ? PowerArt.palette : Icon.palette
         let p = rows.flatMap { r in let c = r.map { palette[$0].map { $0 == 0 ? 0 : $0 | 0xFF00_0000 } ?? 0 }; return c + .init(repeating: 0, count: w - c.count) }; let i = image(p, w); icons[rows] = i; return i }
     static var giant: ((String) -> [Box]?)?
+    static var actionPoses: [BodyKind: CrowdCostume] = [:]
     static var portraits: [String: CGImage] = [:]
     static var withoutPortrait: Set<String> = []
     static func portrait(_ id: String) -> CGImage? {
@@ -28,7 +29,13 @@ extension Font { static let small = Font.system(size: 11), plain = Font.system(s
         if withoutPortrait.contains(id) { return nil }
         let boxes: [Box]?
         if id.hasPrefix("hand.spawn.") {
-            boxes = giant?(String(id.dropFirst("hand.spawn.".count)))
+            let species = String(id.dropFirst("hand.spawn.".count))
+            if let kind = Lore.species[species]?.kind, let pose = actionPoses[kind],
+               let image = figure(pose, look: 0, frame: 0) {
+                portraits[id] = image
+                return image
+            }
+            boxes = giant?(species)
         } else {
             boxes = PowerModels.boxes(for: id)
         }
@@ -44,7 +51,11 @@ extension Font { static let small = Font.system(size: 11), plain = Font.system(s
     static func boxes(_ c: [SceneChange]) -> [ModelID: [Box]] { var all: [ModelID: [Box]] = [:]; for case let .define(id, b) in c { all[id] = b }; return all }
     static func first(_ c: [CrowdCostume]) -> [UInt8: CrowdCostume] { Dictionary(c.filter { $0.posture == 0 }.map { ($0.kind, $0) }, uniquingKeysWith: { a, _ in a }) }
     static func figure(_ k: BodyKind, look: UInt16 = 0, frame: Int = 0) -> CGImage? {
-        guard let c = costumes[k.rawValue], !c.frames.isEmpty else { return nil }; let build = c.frames[Int(look >> 8) % c.frames.count]; guard !build.isEmpty else { return nil }
+        guard let c = costumes[k.rawValue] else { return nil }
+        return figure(c, look: look, frame: frame)
+    }
+    private static func figure(_ c: CrowdCostume, look: UInt16, frame: Int) -> CGImage? {
+        guard !c.frames.isEmpty else { return nil }; let build = c.frames[Int(look >> 8) % c.frames.count]; guard !build.isEmpty else { return nil }
         let id = build[frame % build.count], key = "\(id).\(look & 255)"; if let i = figures[key] { return i }
         guard let b = models[id] else { return nil }; let cloth = c.cloth.isEmpty ? SIMD2<UInt32>(0x6E7F99, 0x3E4657) : c.cloth[Int(look & 255) % c.cloth.count]
         let i = raster(b, cloth); figures[key] = i; return i }
@@ -66,7 +77,15 @@ extension Font { static let small = Font.system(size: 11), plain = Font.system(s
         return image(out, w)?.cropping(to: CGRect(x: x0, y: y0, width: x1 - x0 + 1, height: y1 - y0 + 1)) }
 }
 /// Pictures of the city's own beings, for the panel to show.
-@MainActor public func lendFigures(_ models: [SceneChange], _ costumes: [CrowdCostume]) { Pictures.models.merge(Pictures.boxes(models)) { a, _ in a }; Pictures.costumes.merge(Pictures.first(costumes)) { a, _ in a } }
+@MainActor public func lendFigures(_ models: [SceneChange], _ costumes: [CrowdCostume]) {
+    Pictures.models.merge(Pictures.boxes(models)) { _, city in city }
+    Pictures.costumes.merge(Pictures.first(costumes)) { _, city in city }
+    // These two share their standing poses with the rifleman and slow zombie.
+    // Pick their actual action frames instead of painting different uniforms.
+    Pictures.actionPoses[.heavy] = costumes.first { $0.kind == BodyKind.heavy.rawValue && $0.posture == Posture.aiming.rawValue }
+    Pictures.actionPoses[.runner] = costumes.first { $0.kind == BodyKind.runner.rawValue && $0.posture == Posture.running.rawValue }
+    Pictures.withoutPortrait.removeAll()
+}
 
 /// Rigged giants live in the app rather than in the crowd costume book.
 @MainActor public func lendPowerModels(_ model: @escaping (String) -> [Box]?) {
@@ -118,7 +137,7 @@ struct PowerPicture: View { let power: Power, size: CGFloat, isWalking: Bool
         guard id.hasPrefix(prefix), let kind = Lore.species[String(id.dropFirst(prefix.count))]?.kind,
               Pictures.costumes[kind.rawValue] != nil else { return nil }
         switch id {
-        case "hand.spawn.wyrm", "hand.spawn.greatWyrm", "hand.spawn.yellowKing", "hand.spawn.deepOne":
+        case "hand.spawn.greatWyrm", "hand.spawn.yellowKing", "hand.spawn.deepOne":
             return isWalking ? kind : nil
         default: return kind
         }
