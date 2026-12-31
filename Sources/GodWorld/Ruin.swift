@@ -3,9 +3,61 @@ import simd
 import VoxelEngine
 import WorldSim
 
+/// Everything that breaks things: what falls, what lies in wait, what creeps, what blows and what the years bring by themselves.
+/// It works through the ground's fields wherever it can, so that fire finds the parcel and rain finds the foundry without either knowing.
 public final class RuinDomain: Domain {
-    public static let name = "ruin", powers: [Power] = []
+    public static let name = "ruin"
+    /// What is kept with the world.
+    struct Kept: Codable { var falling: [Faller] = [], due: [Due] = [], whirls: [Whirl] = [], troubles: [Trouble] = [], sleighs: [Sleigh] = [], nests: [Ref: Nest] = [:], creep: [Int: Ref] = [:]
+        var memories: [Ref: Memories] = [:], flock: [BodyID: Follower] = [:], next = 3.0, drawn: [String: Int] = [:], ratKing = -9.0, seen: [String] = [] }
+    var kept = Kept()
+    /// Only for the eye: bursts that fade, and whether the models are known to the picture.
+    struct Flash { var id: UInt64, at: SIMD3<Float>, radius: Float, born, lasts: Double, colour: UInt32, kind: Plume.Kind }
+    var flashes: [Flash] = [], isModelled = false, nextFlash: UInt64 = 0
+    /// Nests, irresistible things and fallen stars, so that nobody has to look through all houses for them.
+    var ours: [Ref] = []
     public init() {}
-    public func step(_ r: Realm) {}
-    public func wield(_ s: Stroke, _ r: Realm) -> String? { nil }
+
+    public func step(_ r: Realm) {
+        now = r.time; listen(r); fall(r); fuses(r); blow(r); shake(r); fly(r); scan(r); grow(r); tempt(r); remember(r)
+        if r.years >= kept.next { draw(r) }; if r.steps % 30 == 7 { silent(r) }
+        flashes.removeAll { r.time - $0.born > $0.lasts } }
+
+    /// What others told.
+    private func listen(_ r: Realm) { for t in r.tidings { switch t.event {
+        case .blast: explode(t, r)
+        case .struck: if let p = t.at { struck(p, r) }
+        case .rite: if let p = t.at { rite(t.word, p, r) }
+        case .ruined: if case let .structure(s)? = t.subject { fell(s, by: t.who, r) }
+        case .killed: rage(t, r)
+        case .learned: if let w = t.who, let p = t.at, r.has(w, "unlucky") || r.has(status: "cursed", w), r.isLaw("ruin.other"), r.dice.roll() < 0.05 { call("reader", at: p, r) }
+        case .born: if let w = t.who, let p = t.at { bornOnCreep(w, p, r) }
+        default: break } } }
+
+    /// Every tile once a second, a thirtieth of them a step.
+    private func scan(_ r: Realm) { let n = r.land.tiles.count; var i = Int(r.steps % 30); let isBaked = r.age == .longNoon && r.isLaw("ruin.other"), popping = r.isLaw("ruin.mushrooms")
+        while i < n { let t = r.land[i]
+            if t.cover.isCharge { watch(i, t, r) } else if t.cover.isCreep { tend(i, t, r) } else if t.cover == .bitrot { rot(i, t, r) }
+            if isBaked, t.char > 150, r.dice.roll() < 0.0004 { ember(i, r) }
+            if popping, t.growth == .mushroom { var someone = false; r.people.near(r.land.middle(i), 0.6) { someone = !$0.isDead; return !someone }; if someone { r.land.edit(i) { $0.growth = .none; $0.stage = 0 }; detonate("popper", at: r.land.middle(i), r) } }
+            i += 30 } }
+
+    public func save(_ r: Realm) throws -> Data { try PropertyListEncoder.binary.encode(kept) }
+    public func load(_ d: Data, _ r: Realm) throws { kept = try PropertyListDecoder().decode(Kept.self, from: d); func now(_ x: BodyID?) -> BodyID? { x.flatMap { r.reborn[$0] } }
+        for i in kept.falling.indices { kept.falling[i].picture = 0; kept.falling[i].by = now(kept.falling[i].by) }; for i in kept.sleighs.indices { kept.sleighs[i].picture = 0 }
+        for k in kept.nests.keys { kept.nests[k]!.brood = kept.nests[k]!.brood.compactMap(now) }; kept.flock = Dictionary(uniqueKeysWithValues: kept.flock.compactMap { k, v in now(k).map { ($0, v) } }) }
+
+    // MARK: Helpers of all its files
+    /// Runs an entry's rules at a place where nobody stands: only what they do to the ground, or bring, comes true.
+    static let nobody = BodyID(index: .max, generation: 0)
+    func bare(_ r: Realm) -> Bool { r.isLaw("ruin.mercy") }
+    /// Height of the ground, for things that fall on it.
+    func floor(_ p: SIMD2<Float>, _ r: Realm) -> Float { r.people.footing(near: p)?.z ?? r.land.index(p).map { Float(r.land[$0].rise) * 0.25 } ?? 0 }
+    var now = 0.0
+    func flash(_ p: SIMD3<Float>, _ radius: Float, _ colour: UInt32 = 0, _ kind: Plume.Kind = .fire, lasts: Double = 0.8) { nextFlash += 1; flashes.append(Flash(id: nextFlash, at: p, radius: radius, born: now, lasts: lasts, colour: colour, kind: kind)); if flashes.count > 60 { flashes.removeFirst() } }
+    func villages(_ r: Realm) -> [Group] { r.groups.values.filter { $0.kind == .village && $0.ended == nil && !(r.members[$0.id] ?? []).isEmpty }.sorted { $0.id < $1.id } }
+    func isPlaceable(_ i: Int, _ r: Realm) -> Bool { let t = r.land[i]; return !t.soil.isSea && !t.isBuilt && !t.isBarred }
+    func everybody(_ p: SIMD2<Float>, _ radius: Float, _ r: Realm, living: Bool = true) -> [Being] { var all: [Being] = []; r.people.near(p, radius) { if !living || !$0.isDead { all.append($0) }; return true }; return all }
+    func inside(_ s: Structure, _ p: SIMD2<Float>, _ slack: Float = 0) -> Float { let q = simd_clamp(p, s.low, s.high); return simd_distance(q, p) - slack }
+    func near(_ r: Realm, _ p: SIMD2<Float>) -> String { villages(r).min { simd_distance($0.middle, p) < simd_distance($1.middle, p) }.flatMap { simd_distance($0.middle, p) < 24 ? " near \($0.name)" : nil } ?? "" }
 }
