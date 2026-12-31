@@ -30,6 +30,11 @@ final class ContractTests: XCTestCase {
     func testASeedAlwaysTellsTheSameStory() { func story() -> [SIMD3<Float>] { let t = Trial(seed: 4); for k in 0..<30 { t.r.create(k % 6 == 0 ? "wolf" : "human", at: [Float(10 + k), Float(10 + k * 7 % 40)]) { $0.needs[0] = 0.3 } }; t.run(20); return t.hamlet.bodies.map(\.b.place) }; XCTAssertEqual(story(), story()) }
     func testAVillageWithoutPeopleKeepsItsName() { let t = Trial(), a = t.r.create("human", at: [9, 9])!, v = t.r.found(.village, "Rackham", by: a); t.r.join(a, .village, v); t.r.erase(a); XCTAssertEqual(t.r.members[v], []); XCTAssertEqual(t.r.groups[v]?.name, "Rackham") }
 
+    func testUndoTakesBackWhatAStrokeMadeAndNothingElse() throws { let t = Trial(), a = t.r.create("human", at: [9, 9])!; let s = Stroke("land.none", at: [9, 9])
+        t.r.beforehand(s); let g = t.r.found(.village, "Mistake", by: a); t.r.join(a, .village, g); let sword = t.r.ref(); t.r.items[sword] = Item(id: sword, kind: "sword", slot: .weapon, name: "Oops", material: "slag", holder: .ground(0)); t.r.give(sword, to: a); let c = t.r.ref(); t.r.clouds[c] = Cloud(id: c, kind: "rain", at: .zero, drift: .zero, size: 3, left: 60); t.r.afterwards(s)
+        let later = t.r.found(.village, "Its own idea"); _ = t.r.undo()
+        XCTAssertNil(t.r.groups[g]); XCTAssertNil(t.r.items[sword]); XCTAssertNil(t.r.clouds[c]); XCTAssertEqual(t.r.souls[a]?[.village], 0); XCTAssertEqual(t.r.souls[a]?.items[.weapon], nil); XCTAssertNotNil(t.r.groups[later], "the world's own village must stay"); XCTAssertNil(t.r.groups[later]?.ended) }
+
     /// Rows a world cannot do without: who is tied to nothing. The full book must pass at the end; until then this names what is missing.
     func testLonersAreFound() { let a = Entry(.trait, "x", "X", ""), b = Entry(.status, "burning", "", "") { $0.rules = [Rule(.always, if: [.ground(.water, above: 0)], .cure("wet"))] }; XCTAssertEqual(Lore.loners([a, b]).count, 2)
         let missing = Lore.entries.flatMap { $0.affects + $0.affectedBy }.filter { Lore.byKey[$0] == nil }; XCTAssertEqual(missing, [], "named but not written"); print("LONERS \(Lore.loners().count) of \(Lore.entries.count)"); Lore.loners().prefix(400).forEach { print("LONER", $0) } }
