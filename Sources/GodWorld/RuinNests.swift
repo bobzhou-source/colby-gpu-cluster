@@ -32,7 +32,13 @@ extension RuinDomain {
     func erect(_ kind: String, at p: SIMD2<Float>, side: Int, _ r: Realm) -> Ref? { let low = SIMD2((p.x - Float(side - 1) / 2).rounded(.down), (p.y - Float(side - 1) / 2).rounded(.down)), high = low + Float(side)
         guard r.people.isFree(low, high), !r.structures.values.contains(where: { all($0.low .< high) && all($0.high .> low) }) else { return nil }
         for y in 0..<side { for x in 0..<side { guard let i = r.land.index(low + SIMD2(Float(x), Float(y)) + 0.5), isPlaceable(i, r) else { return nil } } }
-        let s = Structure(id: r.ref(), kind: kind, low: low, high: high); r.structures[s.id] = s; ours.append(s.id); r.tell(Tiding(.built, at: s.middle, word: kind, subject: .structure(s.id))); return s.id }
+        let s = Structure(id: r.ref(), kind: kind, low: low, high: high); r.structures[s.id] = s; ours.append(s.id); r.tell(Tiding(.built, at: s.middle, word: kind, subject: .structure(s.id)))
+        let ref = s.id
+        r.onUndo { [weak self] r in
+            self?.kept.nests[ref] = nil; self?.kept.memories[ref] = nil
+            for id in r.souls.keys where r.souls[id]?.maker == ref { r.souls[id]?.maker = 0 }
+        }
+        return ref }
     func under(_ s: Structure, _ r: Realm) -> [Int] { var all: [Int] = []; var y = s.low.y + 0.5; while y < s.high.y { var x = s.low.x + 0.5; while x < s.high.x { if let i = r.land.index([x, y]) { all.append(i) }; x += 1 }; y += 1 }; return all }
 
     // MARK: Nests
@@ -42,6 +48,13 @@ extension RuinDomain {
     /// Sand and salt are a fence for all of them; nothing creeps over water, walls or the city's own streets.
     func canCreep(_ i: Int, _ k: NestKind, _ r: Realm) -> Bool { let t = r.land[i]; return isPlaceable(i, r) && t.soil != .sand && t.cover != .saltsand && t.cover != .solder && t.cover != .bitrot && !t.cover.isCharge && !(k.cover == .tracks && t.water > 40) && t.water < 140 && t.fire < 30 }
 
+    /// A roaming worker may extend its own nest, not start one across the sea.
+    func extend(_ ref: Ref, onto i: Int, _ r: Realm) {
+        guard !bare(r), let n = kept.nests[ref], let k = NestKind.all[n.kind], canCreep(i, k, r), r.land[i].cover == .none else { return }
+        var touches = false
+        r.land.around(i) { j in if kept.creep[j] == ref && r.land[j].cover == k.cover { touches = true } }
+        if touches { claim(i, k, ref, r) }
+    }
     func grow(_ r: Realm) { guard !kept.nests.isEmpty else { return }
         for ref in kept.nests.keys.sorted() { guard var n = kept.nests[ref], let k = NestKind.all[n.kind] else { continue }
             guard let s = r.structures[ref] else { kept.nests[ref] = nil; continue }; guard s.health > 0 else { continue }
