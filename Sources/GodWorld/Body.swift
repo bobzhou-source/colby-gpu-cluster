@@ -64,7 +64,7 @@ public final class BodyDomain: Domain {
         let isBorn = Lore.species[s.species].map { $0.birth != .made && $0.birth != .none } ?? false, isPerson = r.has(id, tag: .person), hasHunger = r.isLaw("body.hunger"); var m = more[id] ?? More(birthday: Int(r.years - s.born))
         // Food, blood and current: whoever lives on one of them alone does without the others.
         let drain = asleep ? (r.isMade(id, "dreamsaver") ? 0 : 0.4) : Float(1), was = s.needs
-        if let l = s.lover, !r.isAlive(l) || r.souls[l]?.lover != id { s.lover = nil; r.souls[id]!.lover = nil }
+        if let l = s.lover, !r.isAlive(l) || (r.souls[l]?.lover.map { $0 != id } ?? false) { s.lover = nil; r.souls[id]!.lover = nil }
         if isPerson, s.isGrown {
             if m.preference == nil { m.preference = preference(id) }
             if s.lover != nil || s.statuses["mourning"] != nil { m.singleSince = nil }
