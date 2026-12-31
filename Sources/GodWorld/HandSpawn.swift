@@ -104,21 +104,22 @@ public struct SpawnGround: Sendable {
 
 /// The preview and the actual stroke use the same distribution, colours and facing.
 public struct SpawnPlan: Sendable, Equatable {
-    public let place: SIMD3<Float>, look: UInt16, yaw, size: Float, failure: String?
+    public let place: SIMD3<Float>, look: UInt16, yaw, size: Float, sex: Sex, failure: String?
     static func lifespan(_ species: String) -> Double {
         let e = Lore.find(.species, species)
         return max(1, Double((Stats.plain[.lifespan] + (e?.add[.lifespan] ?? 0)) * (e?.times[.lifespan] ?? 1)))
     }
-    public static func make(_ species: String, stroke s: Stroke, on ground: SpawnGround, seed: UInt64) -> [Self] {
+    public static func make(_ species: String, stroke s: Stroke, on ground: SpawnGround, seed: UInt64,
+                            starts: [SIMD2<Float>]? = nil) -> [Self] {
         guard let k = Lore.species[species] else { return [] }
         let count = s.value?["count"]?.number.map { Int($0.rounded()) }
         let n: Int
-        switch s.power {
+        if let starts { n = starts.count } else { switch s.power {
         case "hand.family": n = 2 + min(20, max(0, count ?? 3))
         case "hand.army": n = min(200, max(1, count ?? 12))
         case "hand.village", "hand.kingdom": n = min(200, max(2, count ?? (s.power == "hand.village" ? 12 : 24)))
         default: n = min(200, max(1, s.isFirst ? s.amount : s.amount / 10))
-        }
+        } }
         let entry = Lore.find(.species, species)
         var add = entry?.add[.size] ?? 0, times = entry?.times[.size] ?? 1
         for trait in Set(k.traits + (s.value?["traits"]?.picks ?? [])).sorted() {
@@ -140,8 +141,18 @@ public struct SpawnPlan: Sendable, Equatable {
             let room = scale == size ? adult : BodyRoom(k.kind, size: scale)
             var look = Figures.look(UInt16(truncatingIfNeeded: bits >> 16), k.kind, stage)
             if let x = s.value?["look"]?.number, x >= 0 { look = look & 0xff00 | UInt16(x.rounded().truncatingRemainder(dividingBy: 256)) }
+            let sex: Sex
+            if k.birth != .live && k.birth != .eggs { sex = .none }
+            else if s.power == "hand.family" && j < 2 { sex = j == 0 ? .female : .male }
+            else if s.value?["sex"]?.pick == "female" { sex = .female }
+            else if s.value?["sex"]?.pick == "male" { sex = .male }
+            else { sex = bits >> 63 == 0 ? .female : .male }
+            if FiguresPeoples.byKind[k.kind] != nil {
+                let wear = Figures.plainWear(sex, stage == .grown, look)
+                look = UInt16(wear.byte) << 8 | look & 0xff
+            }
             var p = centre
-            if n > 1 {
+            if let starts { p = starts[j] } else if n > 1 {
                 let a = start + Float(j) * 2.3999632, u = SIMD2(cos(a), sin(a))
                 var r = radius * ((Float(j) + 0.5) / Float(n)).squareRoot()
                 switch s.brush.shape {
@@ -153,7 +164,7 @@ public struct SpawnPlan: Sendable, Equatable {
                 p += u * r
             }
             let place = ground.spot(p, k, room, avoiding: out), modelScale: Float = k.kind == .kaiju || k.kind == .golem ? 4 : 1
-            out.append(Self(place: place ?? SIMD3(p, 0), look: look, yaw: yaw, size: modelScale * scale,
+            out.append(Self(place: place ?? SIMD3(p, 0), look: look, yaw: yaw, size: modelScale * scale, sex: sex,
                             failure: place != nil ? nil : k.habitat == .water ? "No water nearby." : "No room nearby."))
         }
         return out

@@ -115,7 +115,9 @@ public final class Realm {
             guard let at = start, let born = people.spawn(s.kind, at: at, look: arrival?.look ?? Figures.look(UInt16(truncatingIfNeeded: dice.next()), s.kind)) else { return nil }
             id = born
         }
-        var soul = Soul(species: species); soul.born = years; soul.traits = Set(s.traits); soul.sex = s.birth == .live || s.birth == .eggs ? (dice.roll() < 0.5 ? .female : .male) : .none; shape?(&soul); enrol(id, soul); tell(Tiding(.born, id, at: p)); return id }
+        var soul = Soul(species: species); soul.born = years; soul.traits = Set(s.traits)
+        soul.sex = arrival?.sex ?? (s.birth == .live || s.birth == .eggs ? (dice.roll() < 0.5 ? .female : .male) : .none)
+        shape?(&soul); enrol(id, soul); tell(Tiding(.born, id, at: p)); return id }
     func enrol(_ id: BodyID, _ soul: Soul) { before?.born.append(id); souls[id] = soul; part(LifeDomain.self).census[soul.species, default: 0] += 1
         // A founder’s constitution belongs to it, not the row assigned on reload or undo.
         if soul.immunityGene == nil { let gene = immunityGene(id); souls[id]!.immunityGene = gene }
