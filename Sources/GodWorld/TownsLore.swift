@@ -63,7 +63,7 @@ extension TownsDomain {
         Urge("towns.sit", "By the fire", "The same story, with a bigger fish.", .idle, weight: 2, rest: 25, if: [.belongs(.village)]), Urge("towns.stroll", "Strolling in town", "Hands behind the back.", .idle, weight: 1.5, rest: 10, if: [.belongs(.village)]),
         Urge("towns.drink", "At the well", "News travels by bucket.", .idle, rest: 40, if: [.belongs(.village)]), Urge("towns.shop", "At the market", "Just looking.", .idle, rest: 45, if: [.belongs(.village)]),
         Urge("towns.study", "In the library", "Shh.", .idle, weight: 0.8, rest: 60, if: [.belongs(.village), .not(.stat(.wits, above: 30))]), Urge("towns.train", "Hitting the dummy", "It never learns either.", .idle, weight: 0.4, rest: 30, if: [.belongs(.village), .not(.me(.child))])]
-        + jobs.compactMap { j in j.id == "firefighter" ? nil : Urge("towns.\(j.id)", j.task, j.line, .daily, weight: 5, rest: 1.5, common: false, if: [.belongs(.village)]) }
+        + jobs.compactMap { j in j.id == "firefighter" ? nil : Urge("towns.\(j.id)", j.task, j.line, ["builder", "woodcutter", "farmer", "gatherer"].contains(j.id) ? .wish : .daily, weight: 5, rest: 1.5, common: false, if: [.belongs(.village)]) }
 
     /// A trade: what it is called while at work, and its entry.
     struct Job: Sendable { let id, name, task, line: String, takes, gives: [Good: Int], tie: [String], rules: [Rule], add: [Stat: Float] }

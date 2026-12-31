@@ -57,7 +57,7 @@ extension BodyDomain {
     public func mayBear(_ id: BodyID, _ r: Realm) -> Bool { guard r.isAlive(id), let s = r.souls[id], s.isGrown, !s.isEgg, let k = Lore.species[s.species], k.birth != .made, k.birth != .none, s[.food] >= 0.5, r.isLaw(k.isSapient ? "body.births" : "body.littleones"), !["afterglow", "pregnant", "budding", "rooting"].contains(where: { r.has(status: $0, id) }), more[id]?.due == nil else { return false }
         guard s.turnsBack == nil, s.children < Self.most(id, r), r.years - s.born < Double(r.stats(id)[.lifespan]) * 0.75, crowd[s.species, default: 0] < k.limit, r.souls.count < 23_000 else { return false }
         if let m = r.groups[s[.make]], let x = m.make, (r.members[m.id] ?? []).count >= x.limit { return false }
-        if let room = r.groups[s[.village]]?.numbers["room"], room <= 0 { return false }; return true }
+        return true }
     /// Two have got together, or one alone has. Some makes need time: then nothing comes back and the young arrive by themselves.
     @discardableResult public func bear(_ mother: BodyID, _ father: BodyID?, _ r: Realm) -> [BodyID] { guard mayBear(mother, r), let s = r.souls[mother], let k = Lore.species[s.species] else { return [] }; let make = r.groups[s[.make]]?.traits ?? [], full = Float(crowd[s.species, default: 0]) / Float(max(1, k.limit))
         if let f = father { guard f != mother, r.isAlive(f), let x = r.souls[f], x.isGrown, !x.isEgg, x.turnsBack == nil, r.stats(f)[.fertility] > 0, !Self.isKin(mother, f, r) else { return [] } }
