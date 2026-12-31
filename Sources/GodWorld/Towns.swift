@@ -8,6 +8,7 @@ final class Town { let id: Ref; var beat: Int
     var zone: [Int] = [], fields: [Int] = [], tillable: [Int] = [], trees: [Int] = [], fruit: [Int] = [], herbs: [Int] = [], ores: [Int] = [], shore: [Int] = [], edge: [Int] = [], roads = Set<Int>(), flames: [Int] = [], flowers = 0
     /// Standing and unfinished buildings and ruins; boats apart. Fields with muck on them; tiles that still want a road.
     var builds: [Ref] = [], boats: [Ref] = [], rich = Set<Int>(), paths: [Int] = [], beds = 0, wantFields = 4, isAlarmed = false, hasFoes = false
+    var surveyed = false
     init(_ id: Ref) { self.id = id; beat = Int(id % 5) } }
 /// What somebody is at right now, for one urge.
 struct Doing { var urge: UrgeID, began, seen: Double, tile = -1, thing: Ref = 0, body: BodyID?, phase = 0, until = 0.0
@@ -25,6 +26,7 @@ extension Tile {
 public final class TownsDomain: Domain {
     public static let name = "towns"
     var towns: [Ref: Town] = [:], order: [Ref] = [], all: [Ref] = []
+    var occupants: [Ref: Set<BodyID>] = [:]
     var doing: [BodyID: Doing] = [:], loads: [BodyID: Load] = [:], inside: [BodyID: (thing: Ref, urge: UrgeID)] = [:], taken: [Int: BodyID] = [:]
     var boats: [Ref: Boat] = [:], journeys: [Journey] = []
     /// How full of fish the sea is, by squares of eight tiles; missing: full.
@@ -49,11 +51,11 @@ public final class TownsDomain: Domain {
         var last: Ref = 0, town: Town?; for i in r.land.owner.indices where r.land.owner[i] != 0 { let o = r.land.owner[i]; if o != last { last = o; town = towns[o] }; if let town { town.zone.append(i) } else { r.land.owner[i] = 0 } }
         all = r.structures.keys.sorted(); for s in all { let x = r.structures[s]!; if Blueprint.boats[x.kind] != nil { towns[x.group]?.boats.append(s); if boats[s] == nil { boats[s] = Boat(kind: x.kind) } } else if isMine(x) { towns[x.group]?.builds.append(s) } }
         for b in boats.keys where r.structures[b] == nil { boats[b] = nil }
-        for v in order { let t = towns[v]!; if t.trees.isEmpty && t.shore.isEmpty && t.tillable.isEmpty { survey(t, r) } } }
+        for v in order { let t = towns[v]!; if !t.surveyed { survey(t, r) } } }
     /// Land for a village: everything free in a square.
     func grant(_ v: Ref, around c: Int, _ reach: Int, _ r: Realm) { for i in r.land.under(r.land.middle(c), Brush(radius: reach, shape: .square)) where r.land.owner[i] == 0 && !r.land[i].soil.isSea { r.land.owner[i] = v; towns[v]?.zone.append(i) } }
     /// What there is to do and to find in and around the village.
-    func survey(_ t: Town, _ r: Realm) { guard let first = t.zone.first else { return }; let w = r.land.width, h = r.land.depth; var x0 = first % w, x1 = x0, y0 = first / w, y1 = y0; for i in t.zone { x0 = min(x0, i % w); x1 = max(x1, i % w); y0 = min(y0, i / w); y1 = max(y1, i / w) }
+    func survey(_ t: Town, _ r: Realm) { t.surveyed = true; guard let first = t.zone.first else { t.fields = []; t.tillable = []; t.edge = []; t.paths = []; t.roads = []; return }; let w = r.land.width, h = r.land.depth; var x0 = first % w, x1 = x0, y0 = first / w, y1 = y0; for i in t.zone { x0 = min(x0, i % w); x1 = max(x1, i % w); y0 = min(y0, i / w); y1 = max(y1, i / w) }
         (t.fields, t.tillable, t.trees, t.fruit, t.herbs, t.ores, t.shore, t.edge, t.roads, t.flowers) = ([], [], [], [], [], [], [], [], [], 0)
         let mill = r.structures[t.builds.first { r.structures[$0]?.kind == "mill" && works($0, r) } ?? 0]?.middle ?? r.groups[t.id]!.middle
         for y in max(0, y0 - 12)...min(h - 1, y1 + 12) { for x in max(0, x0 - 12)...min(w - 1, x1 + 12) { let i = y * w + x, o = r.land.owner[i]; guard o == t.id || o == 0 else { continue }; let g = r.land[i]; guard g.isFirm else { continue }
@@ -100,12 +102,12 @@ public final class TownsDomain: Domain {
         for k in l.under(p, Brush(radius: 7, shape: .square)) { let t = l[k]; if l.owner[k] != 0 { return nil }; if t.takesHouse { room += 1 }; if t.isFertile { good += 0.3 }; if home.contains(t.biome) { good += 0.3 }; switch t.growth { case .tree: good += 0.5; case .fruit, .mushroom: good += 1; default: if t.isOre { good += 0.6 } }; if t.soil.isSea { good += 0.25 }; if t.isWoe { good -= 3 } }
         return room < 60 ? nil : good }
     /// The one way a village begins: `founder` lights a fire at `p`. `mother`: the village the settlers came from.
-    @discardableResult public func settle(_ founder: BodyID?, at p: SIMD2<Float>, mother: Ref = 0, _ r: Realm) -> Ref? { guard let c = r.land.index(p), r.land[c].takesHouse else { return nil }
+    @discardableResult public func settle(_ founder: BodyID?, at p: SIMD2<Float>, mother: Ref = 0, _ r: Realm) -> Ref? { guard let c = r.land.index(p), r.land.owner[c] == 0, r.land[c].takesHouse, r.people.isFree(r.land.middle(c) - 0.5, r.land.middle(c) + 0.5) else { return nil }
         let species = founder.flatMap { r.souls[$0]?.species } ?? "human", crown = r.groups[mother]?.parent ?? 0
         let v = r.found(.village, r.christen(.village, by: founder), by: founder) { g in g.middle = r.land.middle(c); g.parent = crown; g.goods = [.wood: 14, .grain: 14, .stone: 4]; g.numbers = ["people": Double((Lore.species[species]?.kind ?? .civilian).rawValue), "founded by": Double(mother)] }
         towns[v] = Town(v); order.append(v); grant(v, around: c, 6, r)
         // Whatever fell to ruin here before belongs to them now.
-        var old = false; for s in all { if let x = r.structures[s], isMine(x), r.groups[x.group]?.ended != nil || x.group == 0, let i = r.land.index(x.middle), r.land.owner[i] == v { r.structures[s]!.group = v; towns[v]!.builds.append(s); old = true } }
+        var old = false; for s in all { if let x = r.structures[s], isMine(x), r.groups[x.group]?.ended != nil || x.group == 0, let i = r.land.index(x.middle), r.land.owner[i] == v { r.heed(.structure(s)); r.structures[s]!.group = v; towns[v]!.builds.append(s); old = true } }
         if let f = raise("fire", c, v, done: 1, r) { towns[v]!.builds.append(f) }; if let founder { r.join(founder, .village, v) }; survey(towns[v]!, r)
         let who = founder.flatMap { r.souls[$0]?.name }.flatMap { $0.isEmpty ? nil : $0 } ?? "Somebody"; r.record(old ? "\(who) lit a fire among old ruins and called it \(r.groups[v]!.name)." : "\(who) lit a fire and called the place \(r.groups[v]!.name).", 0xF3CF55, at: p, in: .places, of: .group(v)); return v }
 
@@ -114,19 +116,19 @@ public final class TownsDomain: Domain {
     @discardableResult func raise(_ kind: String, _ c: Int, _ v: Ref, tier: Int = 0, done: Float = 0, _ r: Realm) -> Ref? { guard let b = Blueprint.all[kind], let tiles = plot(c, b.size, r), tiles.allSatisfy({ r.land[$0].takesHouse }) else { return nil }; let low = r.land.middle(c) - 0.5, high = low + SIMD2(Float(b.size.x), Float(b.size.y)); guard r.people.isFree(low, high) else { return nil }
         var x = Structure(id: r.ref(), kind: kind, low: low, high: high); x.group = v; x.tier = min(tier, b.tiers.count - 1); x.done = done; x.numbers["people"] = r.groups[v]?.numbers["people"] ?? Double(BodyKind.civilian.rawValue); if b.place == .shore { x.numbers["sea"] = Double(water(beside: c, b.size, r)?.side ?? 0) }
         let level = Int8(clamping: tiles.reduce(0) { $0 + Int(r.land[$1].rise) } / tiles.count); for i in tiles { r.land.edit(i) { $0.isBuilt = true; $0.growth = .none; $0.stage = 0; $0.cover = .none; $0.depth = 0; $0.water = 0; $0.rise = level } }
-        r.structures[x.id] = x; if done >= 1 { finish(x.id, nil, r) }; return x.id }
+        r.structures[x.id] = x; all.append(x.id); if done >= 1 { finish(x.id, nil, r) }; return x.id }
     func finish(_ s: Ref, _ by: BodyID?, _ r: Realm) { guard var x = r.structures[s] else { return }; r.heed(.structure(s)); x.done = 1; x.numbers["open"] = nil; let town = r.groups[x.group]?.name ?? "nowhere"
         if x.kind == "statue" { x.numbers["design"] = Double(r.dice.below(12)); let hero = people(x.group, r).max { (r.souls[$0]!.renown, $1) < (r.souls[$1]!.renown, $0) }.flatMap { r.souls[$0]?.name } ?? ""; x.name = hero.isEmpty ? "Statue of the First One Here" : "Statue of \(hero)" }
         r.structures[s] = x; r.tell(Tiding(.built, by, at: x.middle, word: x.kind, subject: .structure(s))); if x.kind == "house", x.tier > 0 { for id in x.residents { r.cheer(id, 0.12, "A bigger house. The neighbours have noticed.") } }
         if ["hall", "temple", "library", "statue", "dock", "mine"].contains(x.kind), x.group != 0 { r.record("\(town) has \(x.tier > 0 ? "a finer" : "a") \(x.name.isEmpty ? Lore.find(.building, x.kind)!.name.lowercased() : x.name).", at: x.middle, of: .group(x.group)) } }
     /// It fell: what is left is a ruin, until somebody clears it or builds on it.
     func fall(_ s: Ref, _ by: BodyID?, _ r: Realm) { guard var x = r.structures[s] else { return }; if boats[s] != nil { sink(s, r); return }; guard isMine(x), x.numbers["fell"] == nil else { return }
-        for id in inside.keys.sorted() where inside[id]!.thing == s { leave(id, r); r.harm(id, 25, .crush, by: by) }
+        for id in occupants[s]?.sorted() ?? [] { leave(id, r); r.harm(id, 25, .crush, by: by) }
         for id in x.residents where r.isAlive(id) { r.souls[id]!.home = 0; r.cheer(id, -0.3, "We lost the house.") }
         if x.done >= 1, x.kind == "store" || x.kind == "hall", r.groups[x.group] != nil { for g in Good.allCases { if let n = r.groups[x.group]!.goods[g] { r.groups[x.group]!.goods[g] = n * 3 / 4 } }; r.record("The \(x.kind) of \(r.groups[x.group]!.name) is gone, and a quarter of everything with it.", 0xD1493F, at: x.middle, in: .disasters, of: .group(x.group)) }
         x.residents = []; x.health = 0; x.fire = 0; x.isAwake = false; x.numbers["open"] = nil; x.numbers["fell"] = r.years; r.structures[s] = x }
     /// Taken away without a trace.
-    func clear(_ s: Ref, _ r: Realm) { guard let x = r.structures[s] else { return }; r.heed(.structure(s)); for id in x.residents { r.heed(.being(id)) }; if let b = boats[s] { for id in b.riders where r.isAlive(id) { r.heed(.being(id)); r.people.hide(id, false); r.souls[id]?.urge = "" }; for i in journeys.indices where journeys[i].boat == s { journeys[i].boat = 0 } }; for id in inside.keys.sorted() where inside[id]!.thing == s { leave(id, r) }; for id in x.residents { r.souls[id]?.home = 0 }; for i in covers(x, r) where boats[s] == nil { r.land.edit(i) { $0.isBuilt = false } }; boats[s] = nil; r.structures[s] = nil; towns[x.group]?.builds.removeAll { $0 == s }; towns[x.group]?.boats.removeAll { $0 == s } }
+    func clear(_ s: Ref, _ r: Realm) { guard let x = r.structures[s] else { return }; r.heed(.structure(s)); for id in x.residents { r.heed(.being(id)) }; if let b = boats[s] { for id in b.riders where r.isAlive(id) { r.heed(.being(id)); r.people.hide(id, false); r.souls[id]?.urge = "" }; for i in journeys.indices where journeys[i].boat == s { journeys[i].boat = 0 } }; for id in occupants[s]?.sorted() ?? [] { leave(id, r) }; for id in x.residents { r.souls[id]?.home = 0 }; for i in covers(x, r) where boats[s] == nil { r.land.edit(i) { $0.isBuilt = false } }; occupants[s] = nil; boats[s] = nil; r.structures[s] = nil; towns[x.group]?.builds.removeAll { $0 == s }; towns[x.group]?.boats.removeAll { $0 == s } }
     /// Which side of a site is open water, and which water.
     func water(beside c: Int, _ size: SIMD2<Int>, _ r: Realm) -> (side: Int, tile: Int)? { let w = r.land.width, x = c % w, y = c / w; for side in 0..<4 { var cells: [Int] = []; switch side { case 0: guard x + size.x < w else { continue }; cells = (0..<size.y).map { c + size.x + $0 * w }; case 1: guard y + size.y < r.land.depth else { continue }; cells = (0..<size.x).map { c + size.y * w + $0 }
         case 2: guard x > 0 else { continue }; cells = (0..<size.y).map { c - 1 + $0 * w }; default: guard y > 0 else { continue }; cells = (0..<size.x).map { c - w + $0 } }; if cells.allSatisfy({ $0 < r.land.tiles.count && r.land[$0].soil.isSea }) { return (side, cells[0]) } }; return nil }
@@ -139,7 +141,7 @@ public final class TownsDomain: Domain {
             case 11: return at(dy, 3) == 0 && at(dx + at(down(dy, 3), 2) * 2, 5) == 0; case 12: return Dice.hash(UInt64(bitPattern: Int64(down(dx, 3))), UInt64(bitPattern: Int64(down(dy, 3)))) % 2 == 0; case 13: return at(dx, 3) == 0 && at(dy + at(down(dx, 3), 2) * 2, 5) == 0; case 14: return at(dx, 4) == 0
             case 15: return Int(simd_distance(r.land.middle(i), r.land.origin + SIMD2(Float(w), Float(r.land.depth)) / 2)) % 6 < 2; case 16: return at(dx, 4) == 0 && at(dy + [0, 1, 2, 1][at(down(dx, 4), 4)], 4) == 0; case 17: return at(dx, 4) < 2 && at(dy, 4) < 2; default: return true } }
     /// Where the village would put it: the low corner.
-    func spot(_ kind: String, _ t: Town, _ r: Realm) -> Int? { guard let b = Blueprint.all[kind] else { return nil }; let l = r.land, w = l.width, mid = r.groups[t.id]!.middle; var best: [(Float, Int)] = []; let sea = b.place == .shore ? charted(r) : nil
+    func spot(_ kind: String, _ t: Town, _ r: Realm) -> Int? { guard let b = Blueprint.all[kind] else { return nil }; let l = r.land, w = l.width, mid = r.groups[t.id]!.middle; var best: (Float, Int)?; let sea = b.place == .shore ? charted(r) : nil
         next: for c in t.zone { guard l[c].takesHouse, let tiles = plot(c, b.size, r) else { continue }; var n = Float(Dice.hash(UInt64(c), UInt64(t.id)) % 100) / 70
             for i in tiles { guard l.owner[i] == t.id, l[i].takesHouse else { continue next }; if l[i].cover == .field { n += 2 }; if l[i].cover == .road { n += 3 }; if l[i].growth == .tree || l[i].growth == .fruit { n += 0.4 } }
             // A lane is left free all around.
@@ -148,13 +150,15 @@ public final class TownsDomain: Domain {
             switch b.place { case .middle: n += far; case .home: n += far * 0.6 + (fits(c, t.id, r) ? 0 : 5); case .near: n += abs(far - 4.5); case .edge: n -= far; case .quiet: n -= far * 0.6
                 case .shore: guard let s = water(beside: c, b.size, r), sea!.sizes[sea!.sea[s.tile], default: 0] >= 40 else { continue }; n += far * 0.3
                 case .rock: n += far * 0.4; for i in l.under(l.middle(c), Brush(radius: 4)) { if l[i].isOre { n -= 1.5 }; if l[i].soil == .hills || l[i].soil == .mountain { n -= 0.2 } } }
-            best.append((n, c)) }
-        return best.min { ($0.0, $0.1) < ($1.0, $1.1) }?.1 }
+            if let best, (n, c) >= best { continue }
+            let low = l.middle(c) - 0.5
+            if r.people.isFree(low, low + SIMD2(Float(b.size.x), Float(b.size.y))) { best = (n, c) } }
+        return best?.1 }
 
     // MARK: Keeping
     struct Kept: Codable { var boats: [Ref: Boat], journeys: [Journey], loads: [BodyID: Load], shoals: [Int: Float] }
     public func save(_ r: Realm) throws -> Data { try PropertyListEncoder.binary.encode(Kept(boats: boats, journeys: journeys, loads: loads, shoals: shoals)) }
     public func load(_ d: Data, _ r: Realm) throws { let k = try PropertyListDecoder().decode(Kept.self, from: d); func now(_ x: [BodyID]) -> [BodyID] { x.compactMap { r.reborn[$0] } }
         boats = k.boats.mapValues { var b = $0; b.riders = now(b.riders); return b }; journeys = k.journeys.map { var j = $0; j.people = now(j.people); return j }; loads = Dictionary(uniqueKeysWithValues: k.loads.compactMap { a, b in r.reborn[a].map { ($0, b) } }); shoals = k.shoals
-        (towns, doing, inside, taken, shores) = ([:], [:], [:], [:], nil); for b in boats.values { for id in b.riders { r.people.hide(id, true) } }; rezone(r) }
+        occupants = [:]; (towns, doing, inside, taken, shores) = ([:], [:], [:], [:], nil); for b in boats.values { for id in b.riders { r.people.hide(id, true) } }; rezone(r) }
 }

@@ -40,7 +40,7 @@ public enum Naming {
         let trains = recipe.split(separator: "*or", omittingEmptySubsequences: true).map(Array.init); guard let train = dice.pick(trains) else { return sounds.word(&dice, 2) }
         let boxes = train.filter { !$0.hasPrefix("*") }; var out = "", last = "", next = "", isLoud = false
         func piece(_ w: String, _ d: inout Dice) -> String { switch w { case "<head>": d.pick(sounds.heads) ?? ""; case "<heart>": d.pick(sounds.hearts) ?? ""; case "<tail>": d.pick(sounds.tails) ?? ""; case "<word>": sounds.word(&d, 1 + d.below(2)); default: d.pick(w.split(separator: "/", omittingEmptySubsequences: false).map(String.init)) ?? "" } }
-        func isOpen(_ c: Character) -> Bool { open.contains(Character(c.lowercased())) }; func isHard(_ c: Character) -> Bool { c.isLetter && !isOpen(c) }
+        func isOpen(_ c: Character) -> Bool { c.lowercased().first.map { open.contains($0) } ?? false }; func isHard(_ c: Character) -> Bool { c.isLetter && !isOpen(c) }
         func word() -> String { String(out.reversed().prefix { !" -|".contains($0) }.reversed()) }
         func put(_ p: String) { let p = word().isEmpty ? p : p.lowercased(); out += p; last = p }
         func between(_ test: (Character) -> Bool, _ p: String) { let c = Array(out); guard let i = c.indices.dropFirst().first(where: { test(c[$0 - 1]) && test(c[$0]) }) else { return }; out = String(c[..<i]) + p.lowercased() + String(c[i...]) }
@@ -141,7 +141,7 @@ public enum Heraldry {
     public static let badges: [(name: String, rows: UInt64)] = [("Crown", 0x0099_BDFF_FF7E_7E00), ("Cog", 0x5AFF_66C3_C366_FF5A), ("Bulb", 0x3C7E_7E7E_3C00_3C18), ("Fan", 0x6070_3B1F_F8DC_0E06), ("Key", 0x3C24_3C18_181C_181E), ("Moon", 0x1C38_7070_7078_3E1C), ("Waves", 0x0066_9900_6699_0000), ("Tree", 0x183C_7EFF_7EFF_1818), ("Hammer", 0x7E7E_7E18_1818_1818), ("Eye", 0x003C_4299_9942_3C00), ("Bell", 0x183C_3C7E_7EFF_0018), ("Star", 0x1818_FF7E_3C7E_6642),
         ("Fish", 0x0039_7FFF_7F39_0000), ("Cup", 0x007E_7B7B_7E3C_3C7E), ("Plug", 0x2424_7E7E_7E3C_1818), ("Heart", 0x0066_FFFF_7E3C_1800), ("Sword", 0x0307_0E5C_3830_5880), ("Tower", 0xA5FF_7E66_7E7E_6666), ("Bee", 0x2418_DBFF_DB3C_2418), ("Snowflake", 0x185A_3CE7_E73C_5A18), ("Flame", 0x1018_3C3C_7E6E_663C), ("Book", 0x0066_FFDB_DBDB_FF66), ("Paw", 0x2466_6600_3C7E_7E3C), ("Hand", 0x5454_5557_7F7E_3C3C), ("Umbrella", 0x183C_7EFF_1010_1408), ("Drop", 0x1018_3C7E_7E7E_3C00)]
     /// 8 by 8 colours, row by row from the top. The badge is light on dark cloth and dark on light.
-    public static func picture(_ b: Banner) -> [UInt32] { let p = patterns[abs(b.pattern) % patterns.count].rows, g = badges[abs(b.badge) % badges.count].rows
+    public static func picture(_ b: Banner) -> [UInt32] { let p = patterns[abs(b.pattern % patterns.count)].rows, g = badges[abs(b.badge % badges.count)].rows
         return (0..<64).map { i in let bit = UInt64(1) << UInt64(63 - i); if g & bit != 0 { return light(b.colour) > 0.55 ? 0x1B1F2A : 0xF9F4DF }; return p[i / 8] & (0x80 >> UInt8(i % 8)) != 0 ? b.second : b.colour } }
     static func light(_ c: UInt32) -> Float { (Float(c >> 16 & 255) * 0.3 + Float(c >> 8 & 255) * 0.59 + Float(c & 255) * 0.11) / 255 }
     static func colour(hue: Float, _ s: Float, _ v: Float) -> UInt32 { func f(_ n: Float) -> UInt32 { let k = (n + hue * 6).truncatingRemainder(dividingBy: 6); return UInt32((v - v * s * max(0, min(1, min(k, 4 - k)))) * 255) }; return f(5) << 16 | f(3) << 8 | f(1) }

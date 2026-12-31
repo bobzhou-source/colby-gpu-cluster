@@ -160,7 +160,7 @@ extension TownsDomain {
         let ways = r.part(StatesDomain.self).ways(v, r)
         if ways.contains("openhouse") { return true }
         if ways.contains("closedhouse") { return s.species == host.species && s[.culture] == host[.culture] }
-        return s.species == host.species || s.traits.contains("friendly")
+        return s.species == host.species || s.traits.contains("generous")
     }
 
     func canTrade(_ v: Ref, _ o: Ref, _ r: Realm) -> Bool {
