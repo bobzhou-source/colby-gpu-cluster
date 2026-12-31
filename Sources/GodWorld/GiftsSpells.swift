@@ -36,6 +36,8 @@ extension GiftsDomain {
         let here = SIMD2(from.x, from.y), aim = target.flatMap(r.place) ?? p ?? here; guard target.map(r.isAlive) ?? !x.isHostile, simd_distance(here, aim) <= x.range + 0.5 else { return false }
         // Stray magic in the ground pays for part of it.
         let n = r.stats(id), tile = r.land.index(here), stray = tile.map { Float(r.land[$0].magic) / 255 } ?? 0, price = x.cost * (1 - stray * 0.5) / max(5, n[.spark]); guard s.spark >= price else { return false }
+        if spell == "tornado" || spell == "lightning", let target, let loc = r.people.being(target)?.place,
+           (r.people as? CrowdWorld)?.safeArea(loc, radius: spell == "tornado" ? 2.2 : 0.8, by: id, target: target) == false { return false }
         let works = r.dice.roll() < 0.65 + n[.wits] * 0.02 + Float(s.level) * 0.01 + (s.statuses["sparkling"] != nil ? 0.3 : 0)
         if works, let shot = x.shot, let t = target, !toss(shot, spell, id, t, r) { return false }
         r.souls[id]!.spark -= price; if stray > 0.05, let tile { r.land.edit(tile) { $0.magic = UInt8(max(0, Int($0.magic) - 12)) } }

@@ -75,7 +75,7 @@ public final class Realm {
 
     public init(land: Land, people: any Populace, plan: WorldPlan) {
         (self.land, self.people, self.plan) = (land, people, plan); dice = Dice(seed: plan.seed); laws = Dictionary(uniqueKeysWithValues: Self.lawBook.map { ($0.id, $0.isOnAtFirst) })
-        parts = Self.kinds.map { $0.init() }; byName = Dictionary(uniqueKeysWithValues: parts.map { (type(of: $0).name, $0) }); refreshUrges() }
+        parts = Self.kinds.map { $0.init() }; byName = Dictionary(uniqueKeysWithValues: parts.map { (type(of: $0).name, $0) }); refreshUrges(); (people as? CrowdWorld)?.seeShots(self) }
     /// Another part, when an event will not do: `r.part(LandDomain.self)`.
     public func part<D: Domain>(_ d: D.Type) -> D { byName[d.name] as! D }
 

@@ -72,9 +72,27 @@ final class ShotTests: XCTestCase {
     func testCover() {
         for roof in [false, true] { for shot in [Shot.arrow, .bullet] {
             let f = Field(), w = f.w, foe = f.person(5, camp: 2); f.wall(roof); f.beat()
-            w.shoot(shot, from: [0, 0, 0.5], to: [5, 0, 0.35], by: nil, harm: 0.2); f.beat(65)
+            w.shoot(shot, from: [0, 0, roof && shot == .arrow ? 2.4 : 0.5], to: [5, 0, 0.35], by: nil, harm: 0.2); f.beat(65)
             XCTAssertEqual(w.being(foe)!.health < 1, roof == (shot == .bullet), "\(shot), roof: \(roof)")
         } }
+    }
+
+    func testChildAndGrievance() throws {
+        let f = Field(), w = f.w
+        var plan = WorldPlan(); plan.shape = .blank
+        let r = Realm(land: Land(origin: [-12, -12], width: 24, depth: 24), people: w, plan: plan)
+        let a = try XCTUnwrap(r.create("human", at: [0, 0]) { $0.name = "Gunner"; $0.born = -23 }), b = try XCTUnwrap(r.create("human", at: [1, 0]) { $0.name = "Child"; $0.isGrown = false }), c = try XCTUnwrap(r.create("human", at: [5, 0]))
+        let home = r.found(.kingdom, "Home"), away = r.found(.kingdom, "Away")
+        r.join(a, .kingdom, home); r.join(b, .kingdom, away)
+        _ = r.stats(a); _ = r.stats(b); _ = r.stats(c)
+        for id in [a, b, c] { w.order(id, .stay) }; f.beat()
+        XCTAssertFalse(r.send(.bullet, by: a, at: c) { _, _, _, _ in XCTFail("unsafe shot") })
+        r.afflict(a, "mad", for: Realm.year); _ = r.stats(a)
+        var hit: BodyID?
+        XCTAssertTrue(r.send(.bullet, by: a, at: c) { r, who, _, _ in hit = who; if let who { r.harm(who, 10, .bullet, by: a) } })
+        f.beat(8); XCTAssertTrue(r.part(StatesDomain.self).opinion(of: away, about: home, r).contains { $0.text.contains("shot one of ours") && $0.weight < 0 })
+        XCTAssertLessThan(r.souls[b]?.feelings[a] ?? 0, 0)
+        for arrival in r.landings { arrival(r) }; XCTAssertEqual(hit, b); XCTAssertLessThan(w.being(b)!.health, 1); XCTAssertEqual(w.being(c)!.health, 1)
     }
 
     func testLeadsRunnerAndHoldsBomb() {
