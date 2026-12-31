@@ -65,13 +65,13 @@ import GodWorld
         var seen: [Data: String] = [:]
         for power in powers {
             let picture = PowerPicture(power, size: 28)
-            if picture.kind == nil {
+            if picture.kind == nil && Pictures.portrait(power.id) == nil {
                 let rows = picture.rows
                 XCTAssertNotEqual(rows, Art.tab(power.tab), power.id)
                 let palette = rows.count == 24 ? PowerArt.palette : Icon.palette
                 XCTAssertTrue(rows.allSatisfy { $0.count == rows.first?.count && $0.allSatisfy { palette[$0] != nil } }, power.id)
             }
-            let renderer = ImageRenderer(content: picture.frame(width: 32, height: 32))
+            let renderer = ImageRenderer(content: picture.frame(width: 32, height: 32).environment(\.displayScale, 2))
             renderer.scale = 2
             let image = try XCTUnwrap(renderer.cgImage, power.id)
             let pixels = try XCTUnwrap(image.dataProvider?.data, power.id) as Data

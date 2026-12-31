@@ -20,6 +20,25 @@ extension Font { static let small = Font.system(size: 11), plain = Font.system(s
     static func icon(_ rows: [String]) -> CGImage? { if let i = icons[rows] { return i }; let w = rows.map(\.count).max() ?? 0; guard w > 0 else { return nil }
         let palette = w == 24 ? PowerArt.palette : Icon.palette
         let p = rows.flatMap { r in let c = r.map { palette[$0].map { $0 == 0 ? 0 : $0 | 0xFF00_0000 } ?? 0 }; return c + .init(repeating: 0, count: w - c.count) }; let i = image(p, w); icons[rows] = i; return i }
+    static var giant: ((String) -> [Box]?)?
+    static var portraits: [String: CGImage] = [:]
+    static var withoutPortrait: Set<String> = []
+    static func portrait(_ id: String) -> CGImage? {
+        if let image = portraits[id] { return image }
+        if withoutPortrait.contains(id) { return nil }
+        let boxes: [Box]?
+        if id.hasPrefix("hand.spawn.") {
+            boxes = giant?(String(id.dropFirst("hand.spawn.".count)))
+        } else {
+            boxes = PowerModels.boxes(for: id)
+        }
+        guard let boxes, let image = raster(boxes, [0x6E7F99, 0x3E4657]) else {
+            withoutPortrait.insert(id)
+            return nil
+        }
+        portraits[id] = image
+        return image
+    }
     /// The city's own figures, which the app knows.
     static var models: [ModelID: [Box]] = boxes(Figures.models), costumes: [UInt8: CrowdCostume] = first(Figures.costumes)
     static func boxes(_ c: [SceneChange]) -> [ModelID: [Box]] { var all: [ModelID: [Box]] = [:]; for case let .define(id, b) in c { all[id] = b }; return all }
@@ -48,6 +67,13 @@ extension Font { static let small = Font.system(size: 11), plain = Font.system(s
 }
 /// Pictures of the city's own beings, for the panel to show.
 @MainActor public func lendFigures(_ models: [SceneChange], _ costumes: [CrowdCostume]) { Pictures.models.merge(Pictures.boxes(models)) { a, _ in a }; Pictures.costumes.merge(Pictures.first(costumes)) { a, _ in a } }
+
+/// Rigged giants live in the app rather than in the crowd costume book.
+@MainActor public func lendPowerModels(_ model: @escaping (String) -> [Box]?) {
+    Pictures.giant = model
+    Pictures.portraits.removeAll()
+    Pictures.withoutPortrait.removeAll()
+}
 
 struct PixelIcon: View { var rows: [String], size: CGFloat = 24
     @Environment(\.displayScale) private var scale
@@ -81,7 +107,10 @@ struct PowerPicture: View { let power: Power, size: CGFloat, isWalking: Bool
         default: 0 } }
     var rows: [String] { PowerArt.art[power.id] ?? (power.icon.isEmpty ? Art.tab(power.tab) : power.icon) }
     var body: some View {
-        if let kind { FigureView(kind: kind, look: look, size: size + 6, isWalking: isWalking) }
+        if let image = Pictures.portrait(power.id) {
+            Image(decorative: image, scale: 1).interpolation(.high).resizable()
+                .aspectRatio(contentMode: .fit).frame(width: size, height: size)
+        } else if let kind { FigureView(kind: kind, look: look, size: size, isWalking: isWalking) }
         else { PixelIcon(rows: rows, size: size) } } }
 struct Monogram: View { let name: String, size: CGFloat; @Environment(\.god) private var god
     var body: some View { let n = name.unicodeScalars.reduce(UInt32(7)) { $0 &* 31 &+ $1.value }, tones: [UInt32] = [0x9A6A43, 0x4E9A45, 0x3E7BD1, 0xA35BC9, 0xD1493F, 0x2C6140, 0xE88A3A]
