@@ -6,7 +6,7 @@ extension Creature {
         Creature(kind, name, line, rank: rank, diet, tags, biomes, health: health, damage: damage, years: years, pace: pace, habitat) { $0.s.birth = .made; $0.s.limit = 60; $0.e.tags.insert(.monster); $0.e.regard = [.person: -0.7, .beast: -0.1]; $0.urge("life.feud", "life.raid"); shape(&$0)
             if tags.contains(.undead), tags.contains(.infected) || kind == .skeleton || kind == .mummy {
                 // A full stomach or a sentry's post takes precedence over the usual monster raid.
-                $0.e.urges = ["horror.dead": 1, "life.defend": 0, "life.hunt": 0, "life.scavenge": 0, "gore.follow": 0, "body.forage": 0]
+                $0.e.urges = ["horror.dead": 1, "life.defend": 0, "gifts.fight": 0, "life.hunt": 0, "life.scavenge": 0, "gore.follow": 0, "body.forage": 0]
                 $0.e.regard = [.holy: -0.5]; $0.e.affects += ["urge.horror.dead", "status.onthehunt"]
                 if tags.contains(.infected) { $0.e.times[.hunger] = 1 }
                 if kind == .mummy { $0.e.regard[.thief] = -0.8 }

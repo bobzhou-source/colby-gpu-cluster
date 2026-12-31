@@ -94,7 +94,7 @@ public final class HorrorDomain: Domain {
     @discardableResult func arm(_ id: BodyID, _ kind: String, _ slot: Item.Slot, _ material: String, _ r: Realm) -> Ref { let n = r.ref(); var i = Item(id: n, kind: kind, slot: slot, name: Lore.find(.item, kind)?.name ?? kind, material: material, holder: .being(id)); i.maker = r.say(id); i.made = r.years; r.items[n] = i; r.give(n, to: id); return n }
     /// Rope, bait and a bell, where something is known to walk.
     func snare(at p: SIMD2<Float>, by id: BodyID, _ r: Realm) { guard let i = r.land.index(p), !r.land[i].isBuilt, !r.land[i].soil.isSea, !r.structures.values.contains(where: { $0.kind == "snare" && simd_distance($0.middle, p) < 5 }), r.structures.values.reduce(0, { $0 + ($1.kind == "snare" ? 1 : 0) }) < 40 else { return }
-        let n = r.ref(); var s = Structure(id: n, kind: "snare", low: p - 0.4, high: p + 0.4); s.group = r.souls[id]?[.village] ?? 0; s.name = "Snare"; r.structures[n] = s }
+        let n = r.ref(); var s = Structure(id: n, kind: "snare", low: p - 0.4, high: p + 0.4); s.group = r.souls[id]?[.village] ?? 0; s.name = "Snare"; r.structures[n] = s; ringBell(n, at: p, r) }
     private func snares(_ r: Realm) { for (n, s) in r.structures.filter({ $0.value.kind == "snare" }).sorted(by: { $0.key < $1.key }) { for (id, _) in r.around(s.middle, 0.8, most: 4) where r.isAlive(id) && r.has(id, tag: .monster) && !r.has(id, tag: .spirit) { r.afflict(id, "snared", for: 8); r.harm(id, 8, .claw); if let v = r.souls[id]?.species { r.record("The bell rings: \((Lore.find(.species, v)?.name ?? v).lowercased()) in the snare.", 0xF3CF55, at: s.middle, in: .horrors, of: .being(id)) }; r.structures[n] = nil; break } } }
 
     // MARK: Once a second for everybody

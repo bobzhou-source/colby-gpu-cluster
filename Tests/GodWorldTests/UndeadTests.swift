@@ -19,7 +19,7 @@ final class UndeadTests: XCTestCase {
         var eating = false
         for _ in 0..<60 { t.run(0.1); if case .feed(cow)? = t.hamlet.bodies[Int(z.index)].errand { eating = true } }
         XCTAssertTrue(eating); XCTAssertFalse(r.isAlive(cow)); XCTAssertGreaterThan(r.souls[z]![.food], 0.65); XCTAssertEqual(r.people.being(machine)?.health, 1)
-        let next = r.create("cow", at: r.place(z)!)!; r.driven.insert(next); t.run(3)
+        let next = r.create("cow", at: r.place(z)!)!; r.driven.append(next); t.run(3)
         XCTAssertEqual(r.people.being(next)?.health, 1); XCTAssertNil(r.part(HorrorDomain.self).aim[z])
     }
     func testTheHerdRuns() {
@@ -41,13 +41,13 @@ final class UndeadTests: XCTestCase {
         h.makeVampire(a, by: nil, r); h.makeVampire(b, by: a, r)
         r.souls[a]![.blood] = 0.08; r.souls[b]![.blood] = 0.08; t.run(4)
         XCTAssertEqual(r.people.being(a)?.health, 1); XCTAssertEqual(r.people.being(b)?.health, 1); XCTAssertNil(h.bites[a]); XCTAssertNil(h.bites[b])
-        let p = r.place(a)!, cow = r.create("cow", at: p + [3, 0])!, z = walker(r, p + [0.5, 0]); r.driven.insert(cow)
+        let p = r.place(a)!, cow = r.create("cow", at: p + [3, 0])!, z = walker(r, p + [0.5, 0]); r.driven.append(cow)
         t.run(6); XCTAssertTrue(!r.isAlive(z) || r.far(z, cow) > 4 || (r.people.being(z)?.health ?? 1) < 0.8)
         XCTAssertLessThan(r.regard(a, z), 0); XCTAssertLessThan(r.regard(b, z), 0)
     }
     func testOathAndRelease() {
         let t = field(), r = t.r, h = r.part(HorrorDomain.self), lord = r.create("lich", at: [20, 20])!, guardID = r.create("skeleton", at: [25, 20])!
-        r.driven.insert(lord); t.run(4); XCTAssertEqual(h.risen[guardID]?.master, lord); XCTAssertLessThan(r.far(guardID, lord), 3)
+        r.driven.append(lord); t.run(4); XCTAssertEqual(h.risen[guardID]?.master, lord); XCTAssertLessThan(r.far(guardID, lord), 3)
         r.harm(lord, 9999, .hand); t.run(1); XCTAssertNil(h.risen[guardID]?.master); XCTAssertTrue(r.isAlive(guardID))
     }
     func testYearsSinceRisingNotYearsBeforeDeath() throws {
@@ -59,7 +59,7 @@ final class UndeadTests: XCTestCase {
     }
     func testVeteranWaitsAndLeadsAcrossSave() throws {
         let t = field(), r = t.r, h = r.part(HorrorDomain.self), old = walker(r, [18, 20], veteran: true), young = walker(r, [13, 20])
-        let cow = r.create("cow", at: [25, 20])!; r.driven.insert(cow); t.run(3)
+        let cow = r.create("cow", at: [25, 20])!; r.driven.append(cow); t.run(3)
         XCTAssertEqual(r.souls[old]?.task, "Waiting for night"); XCTAssertEqual(h.risen[young]?.leader, old); XCTAssertLessThan(r.far(young, old), 4)
         let (s, l) = try Realm.read(r.saved()), u = field(); try u.r.open(s, l)
         let leader = try XCTUnwrap(u.r.reborn[old]), follower = try XCTUnwrap(u.r.reborn[young]), after = u.r.part(HorrorDomain.self)
@@ -70,7 +70,7 @@ final class UndeadTests: XCTestCase {
         for kind in ["fresh", "dim", "veteran"] {
             let t = field(), r = t.r; r.setAge(.blackout)
             let z = walker(r, [18.5, 20.5], veteran: kind != "fresh"), cow = r.create("cow", at: [24.5, 20.5])!
-            if kind == "dim" { r.gain(z, "dim") }; r.driven.insert(cow)
+            if kind == "dim" { r.gain(z, "dim") }; r.driven.append(cow)
             let fire = r.land.index([21.5, 20.5])!; r.land.edit(fire) { $0.fire = 220 }
             var crossed = false
             for _ in 0..<80 { t.run(0.1); if let p = r.place(z), r.land.index(p) == fire { crossed = true } }
@@ -81,8 +81,12 @@ final class UndeadTests: XCTestCase {
 }
 
 final class UndeadWatch: XCTestCase {
-    func testEightValleys() throws {
-        for seed in 1...8 {
+    func testNorth() throws { try watch(1...2) }
+    func testEast() throws { try watch(3...4) }
+    func testSouth() throws { try watch(5...6) }
+    func testWest() throws { try watch(7...8) }
+    private func watch(_ seeds: ClosedRange<Int>) throws {
+        for seed in seeds {
             let t = Trial(side: 48, seed: UInt64(seed)), r = t.r
             let town = try XCTUnwrap(r.part(TownsDomain.self).settle(nil, at: [24, 24], r))
             for j in 0..<16 { let id = r.create("human", at: [Float(22 + j % 4), Float(22 + j / 4)])!; r.join(id, .village, town) }

@@ -14,6 +14,7 @@ extension HorrorDomain {
         var post: SIMD2<Float>, since: Double, oldKills = 0, stage = 0
         var master, leader, foe: BodyID?
         var noise, turn: SIMD2<Float>?
+        var bell: Ref?
         var wounded = false
     }
     func rise(_ id: BodyID, _ p: SIMD2<Float>, by other: BodyID?, was s: Soul, _ r: Realm) {
@@ -37,7 +38,7 @@ extension HorrorDomain {
         case .died:
             guard let id = t.who else { return }; risen[id] = nil
             var count = 0
-            for x in risen.keys.sorted() where risen[x]?.master == id {
+            for x in risen.keys.filter({ risen[$0]?.master == id }).sorted() {
                 risen[x]?.master = nil; risen[x]?.foe = nil; risen[x]?.post = r.place(x) ?? .zero; count += 1
                 r.cheer(x, 0.3, "The voice has stopped. Where shall I go?")
             }
@@ -49,14 +50,39 @@ extension HorrorDomain {
                 if t.amount > 0.06, t.cause != .hunger { d.wounded = true }
                 risen[id] = d
             }
-            if let by = t.other, let p = t.at, r.isAlive(by), !Self.lesser.contains(r.souls[id]!.species) {
+            if let by = t.other, let p = t.at, r.isAlive(by), r.has(id, tag: .mage) {
                 r.people.near(p, 9) { b in if self.risen[b.id]?.master == id && by != b.id && self.risen[by]?.master != id { self.risen[b.id]?.foe = by }; return true }
+            }
+        case .hunted:
+            guard let hunter = t.other, let victim = t.who, let s = r.souls[victim], let p = r.place(victim),
+                  let kind = r.souls[hunter]?.species, Self.eaters.contains(kind) else { return }
+            let village = s[.village] == 0 ? r.owner(at: p) : s[.village]
+            guard village != 0 else { return }
+            for (x, _) in r.around(p, 6) where r.isAlive(x) {
+                guard let neighbour = r.souls[x] else { continue }
+                if neighbour.species == "dog", !r.has(status: "angry", x) {
+                    r.part(LifeDomain.self).grudge(x, hunter, r)
+                } else if neighbour[.village] == village, !isNightKin(x, r),
+                          !r.has(status: "hushedhouse", x), !neighbour.traits.contains("brave"),
+                          r.stats(x)[.wits] >= 5 || dread(of: village) > 1 {
+                    r.afflict(x, "hushedhouse", for: Realm.month * 2)
+                    r.cure(x, "singing"); r.cheer(x, -0.05, "Shh. They follow the noise.")
+                }
             }
         case .blast, .struck, .battle, .feasted, .built:
             if let p = t.at { call(at: p, within: t.event == .blast ? 30 : 14, r) }
         case .killed:
             if let by = t.other, let p = t.at, (risen[by]?.stage ?? 0) >= 2 { call(at: p, within: 16, r) }
         default: break
+        }
+    }
+    func ringBell(_ n: Ref, at p: SIMD2<Float>, _ r: Realm) {
+        guard !risen.isEmpty else { return }
+        for (id, _) in r.around(p, 16) {
+            guard let d = risen[id], d.stage < 2, d.master == nil, let s = r.souls[id],
+                  Self.eaters.contains(s.species), s[.food] < 0.65 else { continue }
+            risen[id]?.bell = n; aim[id] = nil
+            r.cheer(id, 0, "The dinner bell.")
         }
     }
     private func call(at p: SIMD2<Float>, within radius: Float, _ r: Realm) {
@@ -125,12 +151,12 @@ extension HorrorDomain {
         r.people.order(id, .go(SIMD3(goal, 0), run: run))
     }
     private func meat(_ id: BodyID, _ r: Realm) -> Bool {
-        guard let s = r.souls[id], !s.isEgg, !s.traits.contains("vampirism"), let tags = r.build(id)?.tags else { return false }
+        guard !r.held.contains(id), let s = r.souls[id], !s.isEgg, !s.traits.contains("vampirism"), let tags = r.build(id)?.tags else { return false }
         return tags.contains(.living) && !tags.meets([.machine, .mechanical, .stone, .plant, .spirit, .undead, .rotten]) && (tags.meets([.person, .beast, .meat, .fish]) || Lore.species[s.species]?.drops[.meat] != nil)
     }
     func fightOverBody(_ id: BodyID, _ p: SIMD2<Float>, _ r: Realm) -> Pursuit? {
         let ghoul = r.souls[id]?.species == "ghoul"
-        guard let x = r.part(GoreDomain.self).nearest(p, within: 2, { $0.meat > 0 && $0.rot < 0.35 }),
+        guard let x = r.part(GoreDomain.self).nearest(p, within: 2, { $0.meat > 0 && $0.rot < 0.35 && $0.body.map { !r.held.contains($0) } == true }),
               let rival = r.around(x.at, 2).first(where: { other, _ in
                   guard let s = r.souls[other], r.isAlive(other) else { return false }
                   return ghoul ? Self.eaters.contains(s.species) && s[.food] < 0.65 : s.species == "ghoul"
@@ -163,19 +189,23 @@ extension HorrorDomain {
             r.souls[id]?.task = s.job.isEmpty ? "Keeping watch" : "Back on duty: \(s.job)"
             if simd_distance(p, home) > 1.5 { walkDead(id, p, to: home, run: false, r) } else { r.people.order(id, .stay) }; return .going
         }
-        guard hungry else { aim[id] = nil; risen[id]?.leader = nil; return drift(id, p, r) }
+        guard hungry || (aim[id].map { !r.isAlive($0) } == true && s[.food] < 1) else { aim[id] = nil; risen[id]?.leader = nil; return drift(id, p, r) }
         if let dispute = fightOverBody(id, p, r) { return dispute }
         let gore = r.part(GoreDomain.self), sight = max(8, r.stats(id)[.sight] + 4)
         if let x = gore.nearest(p, within: sight, { $0.meat > 0 && $0.rot < 0.35 && $0.body.map { self.meat($0, r) } == true }), let b = x.body {
-            aim[id] = nil
+            aim[id] = b
             if simd_distance(p, x.at) > 1.1 { r.souls[id]?.task = "Following fresh blood"; walkDead(id, p, to: x.at, r); return .going }
             r.souls[id]?.task = "Eating \(r.say(b))"; r.people.order(id, .feed(b))
             let bite = min(0.25, x.meat)
             if x.meat == 1, x.isPerson || r.stats(b)[.wits] > 7 { r.part(BodyDomain.self).teach(id, .wits, r) }
             gore.devour(x.id, bite, r); r.souls[id]?[.food] += bite * 0.8; r.tell(Tiding(.ate, id, by: b, at: p, word: "carrion")); return .going
         }
+        if !hungry { aim[id] = nil; return drift(id, p, r) }
         if d.stage >= 2, !r.isNight, !isOvercast(r), s[.food] > 0.15 {
             r.people.order(id, .stay); r.souls[id]?.task = "Waiting for night"; aim[id] = nil; return .going
+        }
+        if let n = d.bell, let bell = r.structures[n]?.middle, d.stage < 2, simd_distance(p, bell) > 0.6 {
+            walkDead(id, p, to: bell, r); r.souls[id]?.task = "Following the dinner bell"; return .going
         }
         let near = r.around(p, sight)
         if d.master == nil, let leader = near.first(where: { v, _ in
@@ -189,8 +219,10 @@ extension HorrorDomain {
         var prey: BodyID?, cost = Float.infinity, hosts = 0
         for (v, distance) in near where v != id && v != d.master && r.isAlive(v) && meat(v, r) {
             guard let x = r.souls[v], let b = r.people.being(v), !b.isIndoors else { continue }
-            if r.has(v, tag: .person) { hosts += 1 }
+            if r.has(v, tag: .person) { if r.isLaw("life.peace") { continue }; hosts += 1 }
             var n = distance - x[.warmth] - (r.has(v, tag: .loud) ? 3 : 0) - (x.statuses["bleeding"] != nil ? 5 : 0)
+            if x.statuses["hushedhouse"] != nil, distance > 3, x.statuses["bleeding"] == nil { continue }
+            if d.stage > 0, r.has(v, tag: .bright) { n += sight; if s[.food] > 0.15 { continue } }
             if d.stage >= 2 { n += Float(company(v, r)) * 2 - (1 - b.health) * 6 }
             if d.stage == 3 && !r.has(v, tag: .person) { n -= 5 }
             if let leader = risen[id]?.leader, aim[leader] == v { n -= sight }
@@ -198,6 +230,7 @@ extension HorrorDomain {
         }
         if d.stage == 3, hosts <= 2, let v = prey, r.has(v, tag: .person), s[.food] > 0.15 { prey = nil }
         if prey == nil, s[.food] <= 0 { prey = near.first { v, _ in v != id && r.isAlive(v) && Self.eaters.contains(r.souls[v]!.species) }?.id }
+        if let prey, aim[id] != prey { r.tell(Tiding(.hunted, prey, by: id, at: p)) }
         aim[id] = prey
         if let prey, let q = r.place(prey) {
             r.souls[id]?.task = "Hunting \(r.say(prey))"
