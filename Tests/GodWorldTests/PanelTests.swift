@@ -109,7 +109,7 @@ import XCTest
         host.cacheDisplay(in: host.bounds, to: rep); try XCTUnwrap(rep.representation(using: .png, properties: [:])).write(to: URL(filePath: folder).appending(path: name + ".png")) }
 
     /// A village's worth of sample words for the windows. TEST DATA.
-    static func fill(_ s: Sitting) -> [BodyID] { let ids = (0..<24).map { i in s.add(20 + Float(i % 6) * 3, 22 + Float(i / 6) * 4, i % 5 == 0 ? .dog : .civilian) }
+    static func fill(_ s: Sitting) -> [BodyID] { let ids = (0..<24).map { (i: Int) -> BodyID in let column = Float(i % 6), row = Float(i / 6), kind: BodyKind = i % 5 == 0 ? .dog : .civilian; return s.add(20 + column * 3, 22 + row * 4, kind) }
         s.desk.mail.withLockUnchecked { m in var v = m.view; v.year = 42; v.hour = 17.4; v.canUndo = true; v.age = .greatRain; v.plan.name = "Maple Hollow"; v.width = 64
             v.ground = (0..<4096).map(Self.soil)
             v.zones = (0..<4096).map { i -> UInt32 in let g = v.ground[i]; if g == 0x2F5E8E || g == 0x4C8DB4 { return 0 }; if i % 64 < 30 { return 0xD1493F }; return i / 64 < 30 ? 0x3E7BD1 : 0xE88A3A }
