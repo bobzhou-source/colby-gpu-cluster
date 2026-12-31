@@ -19,19 +19,20 @@ static GroundCell gCells(float2 p, float loose, uint salt) { int2 c = int2(floor
 static inline float gLit(float2 d) { return -(d.x * 0.25 + d.y * 0.97); }
 // The large shapes stay put as the art pixel grows. Small marks come in little groups,
 // never a new scattering at each zoom. Plants and ore have their own models above this.
-static GroundFace gPattern(uint kind, float2 t, float q, float3 base, float3 A, float3 B, float lush) {
-  int2 a = int2(floor(t / q)); float2 u = (float2(a) + 0.5) * q;
-  float broad = gNoise(u / 104, 3) * 0.77 + gNoise(u / 39, 5) * 0.23;
+static GroundFace gPattern(uint kind, float2 u, float q, float3 base, float3 A, float3 B, float lush) {
+  // u already comes from projectedOf, the same art pixel that hits a roof or a face.
+  // A second square grid in world space would turn those pixels into diamonds.
+  float broad = gNoise(u / 83, 3) * 0.58 + gNoise(u / 27, 5) * 0.29 + gNoise(u / 6, 9) * 0.13;
   float3 lo = base * 0.96, hi = min(255.0, base * 1.035 + 1);
-  GroundFace o = {broad < 0.29 ? lo : broad > 0.68 ? hi : base, 0, 0, 0, true};
+  GroundFace o = {broad < 0.40 ? lo : broad > 0.60 ? hi : base, 0, 0, 0, true};
   bool near = q <= 4;
   switch (kind) {
   case 1: case 2: case 3: case 11: case 14: case 27: case 30: { // turf, moss, marsh, night, rings, fallen petals, clover
     o.material = 7;
     if (!near) break;
-    float4 seed = gFour(int2(floor(u / 54)), 11);
-    if (seed.x > lush * 0.72 || broad < 0.48) break;
-    float2 d = fract(u / 54) * 54 - (14 + seed.yz * 26);
+    float4 seed = gFour(int2(floor(u / 32)), 11);
+    if (seed.x > 0.18 + lush * 0.52 || broad < 0.41) break;
+    float2 d = fract(u / 32) * 32 - (9 + seed.yz * 14);
     float2 p = float2(d.x - d.y, d.x + d.y);
     if (kind == 3) { // reed tips
       if ((abs(p.x) < 1.6 && abs(p.y) < 7) || (abs(p.x - 5) < 1.6 && abs(p.y - 2) < 4)) o.rgb = mix(base, A, 0.48);
@@ -43,7 +44,8 @@ static GroundFace gPattern(uint kind, float2 t, float q, float3 base, float3 A, 
         o.rgb = mix(base, A, 0.6);
         if (kind == 11) { o.light = B; o.glow = 0.42; }
       }
-    } else if (kind == 2 ? length(d) < 4 : abs(abs(p.x) + p.y * 0.55 - 2) < 1.5 && abs(p.y) < 4) o.rgb = mix(base, A, 0.56);
+    } else if (kind == 2 ? length(d) < 4 : abs(abs(p.x) + p.y * 0.55 - 2) < 1.3 && abs(p.y) < 4) o.rgb = mix(base, A, 0.77);
+    else if (abs(p.x) < 4 && abs(p.y - 4) < 1.5) o.rgb = base * 0.89;
     break; }
   case 4: { // a long, shallow windward edge
     float drift = fract((u.y + 0.3 * u.x + 28 * gNoise(u / 83, 51)) / 72);
@@ -104,7 +106,7 @@ static GroundFace gPattern(uint kind, float2 t, float q, float3 base, float3 A, 
 
 // What has been spilt, burnt or snowed upon it. Each grows from its middle outwards as it gets stronger, so an edge is never a square.
 constant uint gSpilt[8] = {0x8E1419, 0x3E8A2A, 0x1C1826, 0x2456B8, 0xD9A032, 0xE6E4DE, 0xE0609A, 0x7A36B0};
-static void gLayers(thread GroundFace& o, uint z, uint w, float2 t, float q, float top) { if (z == 0) return; int2 a = int2(floor(t / q)); float2 u = (float2(a) + 0.5) * q; float d = (gUnit(a, 331) - 0.5) * 0.14, n = gNoise(u / 15, 333) * 0.62 + gNoise(u / 6, 335) * 0.38 + d;
+static void gLayers(thread GroundFace& o, uint z, uint w, float2 u, float q, float top) { if (z == 0) return; int2 a = int2(floor(u / q)); float d = (gUnit(a, 331) - 0.5) * 0.14, n = gNoise(u / 15, 333) * 0.62 + gNoise(u / 6, 335) * 0.38 + d;
   auto over = [&](uint shift, float reach) { float k = float((z >> shift) & 15) / 15; return k <= 0 ? -1.0 : k * reach + 0.12 - n; }; float grey = dot(o.rgb, float3(0.3, 0.59, 0.11));
   float taint = over(16, 0.9); if (taint > 0) { o.rgb = mix(o.rgb, float3(92, 70, 112) * (0.5 + grey / 260), taint > 0.12 ? 0.72 : 0.42); if (gUnit(a >> 1, 337) < 0.05) { o.rgb = float3(196, 96, 214); o.light = o.rgb; o.glow = max(o.glow, 0.7); } o.glow *= 0.8; }
   float wet = over(24, 0.9); if (wet > 0) { o.rgb *= 0.78; if (gNoise(u / float2(13, 5), 339) > 0.74) o.rgb = min(255.0, o.rgb * 1.2 + float3(22, 34, 44)); }
@@ -133,40 +135,24 @@ static inline bool gHas(int2 c, device const Scene& S) { return all(c >= 0) && a
 static inline float2 gAt(int2 c, device const Scene& S) { return S.ground[c.y * int(S.landSize.x) + c.x]; }
 // Whose ground this art pixel shows. The seam between two kinds wanders, so fields of tiles look grown and not cut.
 static int2 gOwner(int2 c, float2 u, device const Scene& S) { uint4 k = S.skin[c.y * int(S.landSize.x) + c.x]; if ((k.x >> 24) == 0 || (k.w >> 24 & 1)) return c; float2 here = gAt(c, S);
-  float2 off = (float2(gNoise(u / 28, 401), gNoise(u / 28, 403)) - 0.5) * 18; int2 o = int2(floor((u + off - S.land.xy) * S.land.z)); if (all(o == c) || !gHas(o, S)) return c;
+  float2 off = (float2(gNoise(u / 19, 401), gNoise(u / 19, 403)) - 0.5) * 20
+             + (float2(gNoise(u / 5, 405), gNoise(u / 5, 407)) - 0.5) * 6;
+  int2 o = int2(floor((u + off - S.land.xy) * S.land.z)); if (all(o == c) || !gHas(o, S)) return c;
   uint4 n = S.skin[o.y * int(S.landSize.x) + o.x]; float2 there = gAt(o, S); if ((n.x >> 24) == 0 || (n.w >> 24 & 1) || abs(there.x - here.x) > 12 || (there.y >= there.x) != (here.y >= here.x)) return c; return o; }
 static inline float gGrain(constant Frame& F) { float x = F.cam.z * 36 / 5.5 * float(F.origin.z) * 0.8; return F.cam.w > 0 ? max(2.0, round(F.cam.w * 36 / 5.5)) : x <= 2 ? 2 : exp2(ceil(log2(x))); }
 
 static GroundFace groundFace(float3 p, uint face, uint paint, constant Frame& F, device const Scene& S) {
   float2 at = p.xy - (face == 1 ? float2(1, 0) : face == 2 ? float2(0, 1) : float2(0)); int2 size = int2(S.landSize.xy), c = clamp(int2(floor((at - S.land.xy) * S.land.z)), 0, size - 1); uint4 k = S.skin[c.y * size.x + c.x]; GroundFace o = {gRGB(paint), paint >> 24, 0, 0, false}; float q = gGrain(F);
   if (face) { if ((k.x >> 24) == 0) return o; // a cliff: a lip of what grows on top, then earth and stone in bands
-    float top = gAt(c, S).x, down = top - p.z, along = face == 1 ? p.y : p.x; int2 a = int2(floor(float2(along, p.z) / q)); float2 u = (float2(a) + 0.5) * q; float3 rock = gRGB(k.w & 0xFFFFFF); if ((k.w & 0xFFFFFF) == 0) rock = float3(134, 104, 82); float3 sod = gRGB(S.paint[c.y * size.x + c.x] & 0xFFFFFF);
+    float top = gAt(c, S).x, down = top - p.z, along = face == 1 ? p.y : p.x; float2 u = float2(along, p.z); float3 rock = gRGB(k.w & 0xFFFFFF); if ((k.w & 0xFFFFFF) == 0) rock = float3(134, 104, 82); float3 sod = gRGB(S.paint[c.y * size.x + c.x] & 0xFFFFFF);
     float lip = 3.4 + 4.2 * gNoise(float2(u.x / 5, float(c.x + c.y)), 411), band = floor((u.y + 5 * gNoise(u / 24, 413)) / 9), tone = gUnit(int2(int(band), 0), 415); GroundCell s = gCells(float2(u.x / 15, u.y / 9), 0.8, 417);
     o.own = true; o.material = 1; o.rgb = rock * (0.86 + 0.22 * tone) * (gUnit(s.id, 419) > 0.62 ? 1.07 : 0.98); if (s.seam < 0.07) o.rgb *= 0.74; if (fract((u.y + 5 * gNoise(u / 24, 413)) / 9) < 0.16) o.rgb *= 0.86; if (gUnit(s.id, 421) < 0.07 && s.r < 0.3) o.rgb = min(255.0, rock * 1.3 + 14);
     o.rgb *= 1 - 0.3 * saturate(down / 160); if (down < lip) o.rgb = down < 1.6 ? min(255.0, sod * 1.08) : sod * 0.84; else if (down < lip + 2.4) o.rgb *= 0.66;
     uint kind = k.x >> 24; if ((kind == 21 || kind == 5) && gNoise(float2(u.x / 5, u.y / 26), 423) > 0.7) { o.rgb = gRGB(k.y & 0xFFFFFF); o.light = o.rgb; o.glow = 0.9; }
     o.rgb *= face == 1 ? 0.92 : 0.74; uint4 lay = k; lay.z &= 0x000F0FFF; if (lay.z) gLayers(o, lay.z, k.w, u * float2(1, 1.7), q, down < 7 ? 1 : 0); return o; }
-  int2 a = int2(floor(p.xy / q)); float2 u = (float2(a) + 0.5) * q; int2 w = gOwner(c, u, S); uint4 n = S.skin[w.y * size.x + w.x]; uint kind = n.x >> 24;
+  float2 u = p.xy; int2 w = gOwner(c, u, S); uint4 n = S.skin[w.y * size.x + w.x]; uint kind = n.x >> 24;
   if (kind) { uint body = S.paint[w.y * size.x + w.x] & 0x1FFFFFFF; o = gPattern(kind, p.xy, q, gRGB(body), gRGB(n.x), gRGB(n.y), float(n.y >> 24) / 255); float2 me = gAt(c, S);
     if (me.y >= me.x) { o.glow = 0; return o; }
-    // At map scale the footprint covers several art pixels. Keep the relief,
-    // but let the local ground colour take over from the individual flecks.
-    if (q >= 8 && !(n.w >> 24 & 1)) {
-      float3 ground = gRGB(body);
-      float2 at = (p.xy - S.land.xy) * S.land.z;
-      int2 side = c + int2(sign(fract(at) - 0.5)) * 2;
-      int2 adjacent[2] = {int2(side.x, c.y), int2(c.x, side.y)};
-      for (int i = 0; i < 2; i++) {
-        int2 e = adjacent[i];
-        if (!gHas(e, S)) continue;
-        int j = e.y * size.x + e.x;
-        uint4 skin = S.skin[j];
-        if (!(skin.x >> 24) || (skin.w >> 24 & 1)) continue;
-        float2 level = gAt(e, S);
-        if (level.y < level.x && abs(level.x - me.x) <= 12) ground = mix(ground, gRGB(S.paint[j]), 0.23);
-      }
-      o.rgb = mix(o.rgb, ground, smoothstep(5.0, 24.0, q) * 0.86);
-    }
     // Every step in the land has a dark foot and a bright rim.
     float2 r = p.xy - (S.land.xy + float2(c) / S.land.z); float cell = 1 / S.land.z; const int2 way[4] = {int2(-1, 0), int2(0, -1), int2(1, 0), int2(0, 1)}; float off[4] = {r.x, r.y, cell - r.x, cell - r.y}; float dark = 0;
     for (int i = 0; i < 4; i++) { int2 e = c + way[i]; if (!gHas(e, S)) { if (off[i] < 2.4 && i > 1) o.rgb = min(255.0, o.rgb * 1.1 + 8); continue; } float2 h = gAt(e, S); float rise = max(h.x, h.y) - me.x; if (rise > 4) { float deep = min(9.0, 2 + rise * 0.22) * (i < 2 ? 1.0 : 0.55); if (off[i] < deep) dark = max(dark, off[i] < deep * 0.45 ? 0.36 : 0.2); }
@@ -179,7 +165,7 @@ static inline bool groundShades(float3 p, constant Frame& F, device const Scene&
 // Water with a skin: how deep it is tells its tone, the shore a pale hem. Colours 0...1.
 struct GroundWater { float3 c; float bed; bool own; };
 static GroundWater groundWater(float3 p, float shore, constant Frame& F, device const Scene& S) { int2 size = int2(S.landSize.xy), c = clamp(int2(floor((p.xy - S.land.xy) * S.land.z)), 0, size - 1); uint4 k = S.skin[c.y * size.x + c.x]; GroundWater o = {0, 0, false}; if ((k.x >> 24) == 0) return o; o.own = true;
-  float q = gGrain(F); int2 a = int2(floor(p.xy / q)); float2 u = (float2(a) + 0.5) * q, sway = (float2(gNoise(u / 21, 441), gNoise(u / 21, 443)) - 0.5) * 26; float deep = 0; const float2 way[5] = {float2(0), float2(15, 9), float2(-9, 15), float2(-15, -9), float2(9, -15)};
+  float2 u = p.xy, sway = (float2(gNoise(u / 21, 441), gNoise(u / 21, 443)) - 0.5) * 26; float deep = 0; const float2 way[5] = {float2(0), float2(15, 9), float2(-9, 15), float2(-15, -9), float2(9, -15)};
   for (int i = 0; i < 5; i++) { int2 e = clamp(int2(floor((u + sway + way[i] - S.land.xy) * S.land.z)), 0, size - 1); float2 h = gAt(e, S); deep += h.y >= h.x ? (h.y - h.x) / TEXELS : 0; } deep /= 5;
   float wave = gNoise(u / float2(108, 64), 445) - 0.5, f = saturate((deep - 0.08) / 0.66 + wave * 0.1);
   f = round(f * 8) / 8;
