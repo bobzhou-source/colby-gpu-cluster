@@ -77,7 +77,7 @@ public enum Cover: UInt8, Sendable, CaseIterable, Codable { case none, solder, s
     public var isCharge: Bool { (Cover.parcel.rawValue...Cover.rockets.rawValue).contains(rawValue) } }
 public enum Biome: UInt8, Sendable, CaseIterable, Codable { case none, meadow, mosswood, blossom, reedmarsh, cableJungle, coolantFen, emberfield, fanDunes, toadstool, glasswood, frostrack, cloudbed, clockOrchard, lanternHollow, nightGarden, carcosa, abyssShore, rustland
     case drywire, copperleaf, sweetworks, clovehill, brightgrove, oldServers, portfield, luckyfield }
-public enum Growth: UInt8, Sendable, CaseIterable, Codable { case none, grass, bush, fruit, flower, mushroom, tree, wheat, stone, copper, silicon, gold, cobalt, moonstone, bones }
+public enum Growth: UInt8, Sendable, CaseIterable, Codable { case none, grass, bush, fruit, flower, mushroom, tree, wheat, stone, copper, silicon, gold, cobalt, moonstone, bones, coral }
 /// One tile is one world unit square. Plain bytes: worlds are saved as they lie in memory, so add at the end and raise `Realm.format`.
 public struct Tile: Sendable, Equatable { public var soil = Soil.soil, cover = Cover.none, depth: UInt8 = 0, biome = Biome.none, growth = Growth.none
     /// Age of the growth, or how much is left of an ore; and which biome's plant it is, for strangers in a foreign land.

@@ -21,7 +21,7 @@ public extension Cover {
 public extension Growth {
     var isOre: Bool { switch self { case .stone, .copper, .silicon, .gold, .cobalt, .moonstone: true; default: false } }
     var isFungus: Bool { self == .mushroom }
-    var isPlant: Bool { switch self { case .none, .bones: false; default: !isOre } }
+    var isPlant: Bool { switch self { case .none, .bones, .coral: false; default: !isOre } }
     /// 0 never burns ... 1 like paper.
     var burns: Float { switch self { case .wheat: 0.8; case .tree: 0.55; case .grass: 0.5; case .bush, .fruit: 0.45; case .flower: 0.35; case .mushroom: 0.15; default: 0 } } }
 
@@ -49,7 +49,7 @@ public extension Tile {
         case .tree: return stage < 100 ? [.wood: 1] : b.timber
         case .wheat: return stage >= Self.ripe ? [.grain: 3] : [:]
         case .stone: return [.stone: 1]; case .copper: return [.copper: 1]; case .silicon: return [.silicon: 1]; case .gold: return [.gold: 1]; case .cobalt: return [.cobalt: 1]; case .moonstone: return [.moonstone: 1]
-        case .bones: return [.bones: 1] } } }
+        case .bones: return [.bones: 1]; case .coral: return [.stone: 1] } } }
 
 public extension Land {
     /// Makes the ground of this soil, with its height. Water stays, and finds its new level.

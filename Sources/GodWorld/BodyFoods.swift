@@ -45,6 +45,6 @@ enum BodyFoods {
         if t.cover == .solder, d.contains(.solder) { return "copper" }; if d.contains(.insects), t.growth != .none { return "meat" }; if d.contains(.earth), t.soil == .soil, t.cover == .none { return "manure" }; return nil }
     /// What is left of the tile.
     static func bitten(_ t: inout Tile, _ d: Diet, as food: String) { switch t.growth { case .fruit, .bush: if food != "herbs" { t.stage = 0 } else if d.contains(.leaves) { t.stage = t.stage / 2 }; case .wheat, .mushroom: t.growth = .none; case .flower: if !d.contains(.nectar) { t.growth = .none }; case .grass: if food == "herbs" { t.growth = .none }; case .tree: if food == "wood" { t.growth = .none }
-            case .stone, .copper, .silicon, .gold, .cobalt, .moonstone, .bones: if ["stone", "copper", "silicon", "gold", "cobalt", "moonstone", "bones"].contains(food) { t.stage = t.stage > 40 ? t.stage - 40 : 0; if t.stage == 0 { t.growth = .none } }; case .none: if food == "manure" { t.rise = max(-8, t.rise - 1); t.biome = .none } }
+            case .stone, .copper, .silicon, .gold, .cobalt, .moonstone, .bones: if ["stone", "copper", "silicon", "gold", "cobalt", "moonstone", "bones"].contains(food) { t.stage = t.stage > 40 ? t.stage - 40 : 0; if t.stage == 0 { t.growth = .none } }; case .coral: break; case .none: if food == "manure" { t.rise = max(-8, t.rise - 1); t.biome = .none } }
         if t.cover == .solder, d.contains(.solder), food == "copper" { t.depth = t.depth > 0 ? t.depth - 1 : 0; if t.depth == 0 { t.cover = .none } }; t.isTouched = true }
 }
