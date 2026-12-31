@@ -149,18 +149,21 @@ public final class Realm {
     // MARK: Undo
     /// What a stroke is about to change. Time that has passed since is not taken back.
     struct Before { var firstRef: Ref
+        /// Groups, items, buildings and clouds that came with it.
+        var made: Set<Ref> = []
         var tiles: [Int: Tile] = [:], souls: [BodyID: (Soul, SIMD3<Float>, BodyKind, UInt16)] = [:], groups: [Ref: Group] = [:], items: [Ref: Item] = [:], structures: [Ref: Structure] = [:], born: [BodyID] = [] }
-    private func beforehand(_ s: Stroke) -> Before { var b = Before(firstRef: nextRef); land.before = [:]
+    func beforehand(_ s: Stroke) -> Before { var b = Before(firstRef: nextRef); land.before = [:]
         for id in s.beings + (s.from.flatMap { if case let .being(i) = $0 { [i] } else { nil } } ?? []) { if let x = souls[id], let y = people.being(id) { b.souls[id] = (x, y.place, y.kind, y.look); for i in x.items.values { b.items[i] = items[i] } } }
         for x in [s.hit, s.from] { switch x { case let .group(g)?: b.groups[g] = groups[g]; case let .item(i)?: b.items[i] = items[i]; case let .structure(i)?: b.structures[i] = structures[i]; default: break } }
         return b }
-    private func afterwards(_ was: Before, _ s: Stroke) { var b = was; b.tiles = land.before ?? [:]; land.before = nil; b.born = told.filter { $0.event == .born }.compactMap(\.who)
-        guard !b.tiles.isEmpty || !b.souls.isEmpty || !b.born.isEmpty || !b.groups.isEmpty || !b.items.isEmpty || !b.structures.isEmpty else { return }
+    func afterwards(_ was: Before, _ s: Stroke) { var b = was; b.tiles = land.before ?? [:]; land.before = nil; b.born = told.filter { $0.event == .born }.compactMap(\.who); b.made = Set((b.firstRef..<nextRef).filter { groups[$0] != nil || items[$0] != nil || structures[$0] != nil || clouds[$0] != nil })
+        guard !b.tiles.isEmpty || !b.souls.isEmpty || !b.born.isEmpty || !b.groups.isEmpty || !b.items.isEmpty || !b.structures.isEmpty || !b.made.isEmpty else { return }
         // A drag is one deed.
-        if !s.isFirst, var l = undone.popLast() { l.tiles.merge(b.tiles) { a, _ in a }; l.souls.merge(b.souls) { a, _ in a }; l.groups.merge(b.groups) { a, _ in a }; l.items.merge(b.items) { a, _ in a }; l.structures.merge(b.structures) { a, _ in a }; l.born += b.born; undone.append(l) } else { undone.append(b); if undone.count > 30 { undone.removeFirst() } } }
+        if !s.isFirst, var l = undone.popLast() { l.tiles.merge(b.tiles) { a, _ in a }; l.souls.merge(b.souls) { a, _ in a }; l.groups.merge(b.groups) { a, _ in a }; l.items.merge(b.items) { a, _ in a }; l.structures.merge(b.structures) { a, _ in a }; l.born += b.born; l.made.formUnion(b.made); undone.append(l) } else { undone.append(b); if undone.count > 30 { undone.removeFirst() } } }
     func undo() -> String { guard let b = undone.popLast() else { return "There is nothing to take back." }
         for (i, t) in b.tiles.sorted(by: { $0.key < $1.key }) { land.edit(i) { $0 = t } }; for id in b.born { erase(id) }
-        for r in groups.keys.filter({ $0 >= b.firstRef && b.tiles.isEmpty && b.born.isEmpty && !b.groups.isEmpty }) { end(r) }
+        for n in b.made.sorted() { if let g = groups[n] { for id in members[n] ?? [] { join(id, g.kind, 0) }; groups[n] = nil; members[n] = nil }
+            if let i = items.removeValue(forKey: n), case let .being(id) = i.holder { souls[id]?.items[i.slot] = nil; renew(id) }; structures[n] = nil; clouds[n] = nil }
         for (id, x) in b.souls.sorted(by: { $0.key < $1.key }) where people.being(id) != nil && souls[id] != nil { for k in GroupKind.allCases where souls[id]![k] != x.0[k] { join(id, k, x.0[k]) }; if people.being(id)!.kind != x.2 { people.turn(id, into: x.2, look: x.3) }; souls[id] = x.0; people.place(id, at: x.1); renew(id) }
         groups.merge(b.groups) { $1 }; items.merge(b.items) { $1 }; structures.merge(b.structures) { $1 }; for g in b.groups.keys { for id in members[g] ?? [] { renew(id) } }; return "Taken back." }
 
