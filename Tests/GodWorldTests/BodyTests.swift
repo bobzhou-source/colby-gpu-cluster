@@ -196,14 +196,32 @@ final class BodyTests: XCTestCase {
     func testTheMindPagesAnswer() { let t = garden(), a = t.r.create("human", at: [9, 9])!; t.run(3); XCTAssertEqual(t.r.mindBoard(a).count, 3); t.r.hush(a, "body.stroll", true); XCTAssertTrue(t.r.souls[a]!.hushed.contains("body.stroll")); XCTAssertNotNil(t.r.clone(a)); XCTAssertFalse(t.r.traitChoices.isEmpty); XCTAssertFalse(t.r.makeTraits(t.r.souls[a]![.make]).isEmpty) }
 
     /// The long run: neither the end of everybody nor everybody everywhere, and never two opposites in one head.
-    func testAHundredYears() { let t = garden(48, seed: 3)
+    func testAHundredYears() throws { let t = Trial(side: 48, seed: 3)
+        // A bush feeds a passer-by but is not harvestable by gatherers. The
+        // village needs an orchard, timber for houses and stone for a mill.
+        func harvest() {
+            for i in stride(from: 0, to: t.r.land.tiles.count, by: 7) {
+                let tile = t.r.land[i]
+                guard !tile.isBuilt, tile.cover == .none, tile.growth == .bush || tile.growth == .none || tile.growth == .fruit else { continue }
+                t.r.land.edit(i) { $0.growth = .fruit; $0.stage = 200 }
+            }
+        }
+        harvest()
+        for i in t.r.land.tiles.indices where t.r.land[i].growth == .none {
+            let h = Dice.hash(UInt64(i), 3) % 100
+            if h < 12 { t.r.land.edit(i) { $0.growth = h < 10 ? .tree : .stone; $0.stage = 200 } }
+        }
         // Control for the haunted valleys: a peaceful meadow, no imported people,
         // monsters or disasters. Survival has to come from the founders’ children.
         t.r.ages.isHeld = true
         for law in ["ruin.natural", "ruin.other", "life.giants", "sky.weather", "horror.visitors", "gore.risen", "towns.migrants", "states.diplomacy", "states.armies", "states.rebellions", "life.arrivals", "life.uplift"] { t.r.setLaw(law, false) }
-        for k in 0..<24 { t.r.create("human", at: [Float(16 + k % 6 * 2), Float(16 + k / 6 * 2)]) }; var line: [Int] = [], why: [String: Int] = [:]
+        let village = try XCTUnwrap(t.r.part(TownsDomain.self).settle(nil, at: [22, 22], t.r))
+        for k in 0..<24 {
+            let id = try XCTUnwrap(t.r.create("human", at: [Float(16 + k % 6 * 2), Float(16 + k / 6 * 2)]))
+            t.r.join(id, .village, village)
+        }; var line: [Int] = [], why: [String: Int] = [:]
         var hazards = HumanHazards()
-        for y in 0..<100 { for step in 1...600 { t.hamlet.walk(0.1); t.r.step(0.1); hazards.events(t.r); if step % 50 == 0 { hazards.sample(t.r) }; for e in t.r.tidings { why["\(e.event)" + (e.event == .died ? " \(e.cause)" : ""), default: 0] += 1 } }; fruit(t); line.append(living(t).filter { t.r.souls[$0]?.species == "human" }.count); if line.last! == 0 || line.last! > 1500 { break }
+        for y in 0..<100 { for step in 1...600 { t.hamlet.walk(0.1); t.r.step(0.1); hazards.events(t.r); if step % 50 == 0 { hazards.sample(t.r) }; for e in t.r.tidings { why["\(e.event)" + (e.event == .died ? " \(e.cause)" : ""), default: 0] += 1 } }; harvest(); line.append(living(t).filter { t.r.souls[$0]?.species == "human" }.count); if line.last! == 0 || line.last! > 1500 { break }
             if y % 10 == 9 { for id in living(t) { let s = t.r.souls[id]!; for x in s.traits { let e = Lore.find(.trait, x); XCTAssertTrue(e.map { $0.against.allSatisfy { o in !s.traits.contains(o) } } ?? true, "\(x) in \(s.traits)") } }; for g in t.r.groups.values where g.kind == .make { for x in g.traits { XCTAssertTrue(Lore.find(.make, x).map { $0.against.allSatisfy { o in !g.traits.contains(o) } } ?? true, "\(x) in \(g.traits)") } } } }
         print("YEARS", line, why.sorted { $0.key < $1.key }, "makes", t.r.groups.values.filter { $0.kind == .make && $0.ended == nil }.count); print("TALLY", t.r.tally.sorted { $0.key < $1.key }.map { "\($0.key) \($0.value)" }.joined(separator: ", ").prefix(3000))
         hazards.report("garden")

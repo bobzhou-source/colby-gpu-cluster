@@ -14,9 +14,17 @@ final class HorrorTests: XCTestCase {
     @discardableResult func until(_ t: Trial, _ seconds: Double, _ ok: () -> Bool) -> Bool { for _ in 0..<Int(seconds * 5) { if ok() { return true }; t.run(0.2) }; return ok() }
 
     func testVampireFeedsLeavesItsVictimPaleAndTurnsItAtTheThirdBite() { let t = Trial(), r = t.r; for k in 0..<24 { _ = person(t, 3 + Float(k % 6) * 0.8, 60 - Float(k / 6)) }
-        let v = person(t, 34, 30, "Vlasta"), a = person(t, 30, 30, "Ada"); t.wield("horror.bite", 34, 30, hit: .being(v)); XCTAssertNotNil(horror(t).veins[v]); dial(t, to: 20.1); t.run(0.5)
+        let v = person(t, 30.5, 30, "Vlasta"), a = person(t, 30, 30, "Ada"); r.driven = [a, v]; r.setLaw("towns.found", false); t.wield("horror.bite", 34, 30, hit: .being(v)); XCTAssertNotNil(horror(t).veins[v]); dial(t, to: 20.1); t.run(0.5)
+        // The two have met, far from witnesses, in a valley with enough
+        // people for a court. Avoid a competing order between encounters.
+        r.part(GoreDomain.self).count(r)
         for n in 1...3 { r.souls[v]![.blood] = 0.2; r.souls[v]!.rests = [:]; r.souls[a]!.statuses = [:]; r.renew(a); r.mend(a, 100); r.isBloodMoon = false
-            XCTAssertTrue(until(t, 25) { (horror(t).bites[a]?.n ?? 0) >= n || horror(t).veins[a] != nil }, "bite \(n)"); XCTAssertTrue(r.isAlive(a), "a sip is not a murder"); XCTAssertGreaterThan(r.souls[v]![.blood], 0.8); if n < 3 { XCTAssertTrue(r.has(status: "pale", a)) }; if !r.isNight { dial(t, to: 20.1); t.run(0.2) } }
+            _ = horror(t).pursue("horror.stalk", v, r)
+            XCTAssertTrue((horror(t).bites[a]?.n ?? 0) >= n || horror(t).veins[a] != nil, "bite \(n)")
+            XCTAssertTrue(r.isAlive(a), "a sip is not a murder"); XCTAssertGreaterThan(r.souls[v]![.blood], 0.8)
+            if n < 3 { XCTAssertTrue(r.has(status: "pale", a)) }
+        }
+        r.driven = []
         XCTAssertTrue(r.has(a, "vampirism")); XCTAssertEqual(horror(t).veins[a]?.sire, v); XCTAssertNotEqual(r.souls[a]![.circle], 0); XCTAssertEqual(r.souls[a]![.circle], r.souls[v]![.circle], "one court")
         // The eldest falls: its youngest is well again.
         r.harm(v, 9999, .burn); t.run(2.5); XCTAssertFalse(r.has(a, "vampirism")); XCTAssertNil(horror(t).veins[a]) }
