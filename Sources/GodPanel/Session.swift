@@ -161,7 +161,7 @@ public struct Key: Equatable, Sendable { public enum Code: Equatable, Sendable {
         if p.id.hasPrefix("tales.") { return view.switches.contains(String(p.id.dropFirst(6))) }
         return p.use == .toggle ? view.laws[p.id] ?? lasting.contains(p.id) : power?.id == p.id || host.cityPowers.contains(p) && host.cityState() == p.id }
     private func use(_ p: Power) { if p.id.hasPrefix("city.") { host.cityDeed(p.id, nil); return }
-        var s = Stroke(p.id, at: pointer ?? host.middle() ?? middle, brush: brush); s.isLast = true; s.amount = amount; s.hit = subject; s.value = p.use == .toggle ? .switched(!isOn(p)) : nil; desk.wield(s); life.used += 1 }
+        var s = Stroke(p.id, at: pointer ?? host.middle() ?? middle, brush: brush); s.isLast = true; s.amount = p.takesAmount ? amount : 1; s.hit = subject; s.value = p.use == .toggle ? .switched(!isOn(p)) : nil; desk.wield(s); life.used += 1 }
     private var middle: SIMD2<Float> { usher.land.origin + SIMD2(Float(usher.land.width), Float(usher.land.depth)) / 2 }
     private func remember(_ p: Power) { recent.removeAll { $0 == p.id }; recent.insert(p.id, at: 0); recent = Array(recent.prefix(12)); store?.set(recent, forKey: "godBox.recent") }
     /// Lays down what is in the hand.
@@ -188,7 +188,7 @@ public struct Key: Equatable, Sendable { public enum Code: Equatable, Sendable {
     // MARK: The pointer
 
     private func stroke(_ p: Power, _ spot: Spot, first: Bool = true, last: Bool = false) -> Stroke { var s = Stroke(p.id, at: spot.ground, brush: brush, isFirst: first)
-        s.isLast = last; s.amount = amount; if p.use == .basket { s.value = .fields(baskets[p.id] ?? [:]) }; return s }
+        s.isLast = last; s.amount = p.takesAmount ? amount : 1; if p.use == .basket { s.value = .fields(baskets[p.id] ?? [:]) }; return s }
     private func send(_ p: Power, _ spot: Spot, at: CGPoint, first: Bool = true, last: Bool = false) {
         if p.id.hasPrefix("city.") { if first { host.cityDeed(p.id, at) }; return }
         life.used += first ? 1 : 0; usher.hand(stroke(p, spot, first: first, last: last), seat: spot.seat, reach: p.use == .brush ? 0 : spot.reach) }
@@ -277,7 +277,7 @@ public struct Key: Equatable, Sendable { public enum Code: Equatable, Sendable {
         case "f": follow()
         case "g": possess()
         case "b": pick(.loop)
-        case "m": showsMap.toggle()
+        case "m": toggleMap()
         case "x", "z": let all = Self.colours, i = all.firstIndex(of: layer) ?? 0; show(all[(i + (c == "x" ? 1 : all.count - 1)) % all.count])
         case "l": toggle(.laws)
         case "j": toggle(.chronicle)
@@ -308,7 +308,7 @@ public struct Key: Equatable, Sendable { public enum Code: Equatable, Sendable {
     /// Up on the screen is away from both axes of the ground.
     static func heading(x: Float, y: Float) -> SIMD2<Float> { let d = SIMD2(x + y, y - x); return d == .zero ? .zero : simd_normalize(d) }
     private func steer(_ deeds: [Drive.Deed] = []) { var d = Drive(); d.walk = Self.heading(x: (pressed.contains(.right) ? 1 : 0) - (pressed.contains(.left) ? 1 : 0), y: (pressed.contains(.down) ? 1 : 0) - (pressed.contains(.up) ? 1 : 0)); if let pointer { lastAim = pointer }; d.aim = lastAim; d.deeds = deeds; desk.drive(d) }
-    func act(_ deed: Drive.Deed) { steer([deed]) }
+    func act(_ deed: Drive.Deed) { changed = true; steer([deed]) }
     func possess() { guard isAnybodyChosen else { say("Choose somebody first."); return }; var s = Stroke("hand.possess", hit: chosenBeing.map(Subject.being)); s.chosen = view.chosen.isEmpty ? chosenBeing.map { [$0] } ?? [] : view.chosen; s.isLast = true; desk.wield(s); following = true; drop(); tab = nil; if room == .page { room = nil } }
     func follow() { if following { following = false } else if !view.driven.isEmpty || isAnybodyChosen { following = true } else if let p = pointer ?? host.middle() { usher.ask(at: p, seat: nil, reach: 12) { who in Task { @MainActor [weak self] in if let who { self?.open(who); self?.following = true } } } } }
     /// Whom the camera goes after, and where that is now.
@@ -320,7 +320,7 @@ public struct Key: Equatable, Sendable { public enum Code: Equatable, Sendable {
     /// The page of what is looked at, as soon as the world has written it.
     var page: Page? { view.page.flatMap { $0.subject == subject ? $0 : nil } }
     public func open(_ s: Subject, tab: String = "") {
-        if room == .list { desk.list(nil) }
+        self.tab = nil; isSearching = false
         if trail.last != s { trail.append(s); if trail.count > 40 { trail.removeFirst() } }
         if case let .being(id) = s, !view.chosen.isEmpty, !view.chosen.contains(id) { desk.choose([]) }
         pageTab = tab; room = .page; desk.look(at: s) }
@@ -333,6 +333,10 @@ public struct Key: Equatable, Sendable { public enum Code: Equatable, Sendable {
     public func visit(_ r: Room) { if room != r, room == .page || room == .list { close() }; tab = nil; isSearching = false; room = r; if r == .shelf || r == .start { refreshWorlds() }; if r == .list { desk.list(listed) } }
     func list(_ l: Layer) { listed = l; desk.list(l); desk.look(at: nil); comparing = []; compared = [:]; room = .list }
     static let colours = Layer.allCases.filter { ![.books, .items].contains($0) }
+    func toggleMap() {
+        if room != nil || tab != nil || isSearching { close(); tab = nil; isSearching = false; showsMap = true }
+        else { showsMap.toggle() }
+    }
     func show(_ l: Layer) { layer = l; desk.show(l); if l != .none { showsMap = true }; say(l == .none ? "Map colours are off." : "The map shows \(l.rawValue.lowercased()).") }
     func turnTab(_ by: Int) { guard let page else { return }; let all = page.tabs; guard all.count > 1, let i = all.firstIndex(of: pageTab) ?? all.indices.first else { return }; pageTab = all[(i + by + all.count) % all.count] }
     func pickTab(_ t: String) { pageTab = t }
@@ -384,6 +388,7 @@ public struct Key: Equatable, Sendable { public enum Code: Equatable, Sendable {
     func leaveAnyway() { let s = stuck; forgive(); s?() }
     func forgive() { stuck = nil; note = nil }
     /// Nothing was done here and it was never kept: there is nothing to lose.
+    public func createdWorld() { changed = true }
     private var isUntouched: Bool { !changed && kept == nil && life.used == usedBefore && view.year < 1 && !view.canUndo }
     /// Keeps the world first; whatever comes next waits for that.
     public func depart(_ next: @escaping () -> Void) { life.minutes += clock / 60; waited -= clock; (clock, lastAutosave, hoverDue) = (0, 0, 0); drop(); keepLife(); if isUntouched && !isSaving { next(); return }; autosave(then: next) }

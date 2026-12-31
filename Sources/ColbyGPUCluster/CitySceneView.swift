@@ -335,7 +335,7 @@ enum CitySceneChoice: String, CaseIterable {
         var host = GodHost(); if !g.isWild { host.cityPowers = CityPower.kind.map { $0.power("Kindness to the city") } + CityPower.cruel.map { $0.power("Trouble for the city") } }
         let s = GodSession(desk: opened ?? Desk(map: g.land, plan: plan), host: host, kept: kept)
         if opened != nil, !isWild, g.isWild { s.say("This version of the app lays your city out differently, so the land stands without it.") }
-        (ground, session) = (g, s); feeder.life.join(s.usher); if greets { s.visit(.start) } }
+        (ground, session) = (g, s); feeder.join(s.desk); feeder.life.join(s.usher); if greets { s.visit(.start) } else if opened == nil { s.createdWorld() } }
     /// The city's own time. It stops with the world and never runs faster than the clock on the wall.
     var now: Date { let t = CACurrentMediaTime(); date += min(t - seen, 1.5) * min(1, session?.desk.haste ?? 1); seen = t; return date }
     /// What the sky shows, 0..<24.
@@ -1418,7 +1418,7 @@ final class CityEngine: @unchecked Sendable { // immutable
 struct Unshared<T>: @unchecked Sendable { let value: T; init(_ value: T) { self.value = value } }
 final class EngineFeeder: @unchecked Sendable { // `feed` belongs to the lane that calls `step`; the rest is behind the lock
     typealias Target = (target: CityHitTarget, id: String)
-    private struct Box { var veil: GroundVeil?, targets: [UInt32: CityHitTarget] = [:], restart = false, touched, followed: Followed?, crowd: CrowdSteps?, world: EngineRenderer?, hosts: [String] = [], jobs: [UInt64: String] = [:], fight = FightMarks(), walls = WallChunks(), cars: [InstanceID: SIMD3<Float>] = [:] }
+    private struct Box { var desk: Desk?, veil: GroundVeil?, targets: [UInt32: CityHitTarget] = [:], restart = false, touched, followed: Followed?, crowd: CrowdSteps?, world: EngineRenderer?, hosts: [String] = [], jobs: [UInt64: String] = [:], fight = FightMarks(), walls = WallChunks(), cars: [InstanceID: SIMD3<Float>] = [:] }
     /// A clicked thing and the point its bubble hangs on. The first of its parts to stir carries the point along.
     private struct Followed { let tag: UInt32; var at: SIMD3<Float>, part: (id: InstanceID, at: SIMD3<Float>)? = nil, person: (row: Int, generation: UInt8)? = nil }
     private let feed = CityEngineFeed(), box: OSAllocatedUnfairLock<Box>
@@ -1445,11 +1445,14 @@ final class EngineFeeder: @unchecked Sendable { // `feed` belongs to the lane th
         life = SimDriver(hooks, automatic: clock == nil) }
     /// Whose land is whose, over the ground of a God Box.
     var veil: GroundVeil? { get { box.withLockUnchecked { $0.veil } } set { box.withLockUnchecked { $0.veil = newValue } } }
+    func join(_ desk: Desk) { box.withLockUnchecked { $0.desk = desk } }
     /// Where the people are drawn.
-    func populate(_ world: any VoxelRenderer) { world.costumes = CityWardrobe.shared.costumes + (figures ? Figures.costumes : []); let part = Unshared((world.crowd, world as? EngineRenderer)); box.withLockUnchecked { ($0.crowd, $0.world) = part.value } }
+    func populate(_ world: any VoxelRenderer) { world.costumes = CityWardrobe.shared.costumes + (figures ? Figures.costumes : []); let part = Unshared((world.crowd, world as? EngineRenderer)); box.withLockUnchecked { b in
+        if figures, b.world != nil, b.world !== part.value.1 { b.restart = true }
+        (b.crowd, b.world) = part.value } }
     func step(_ input: CityEngineFeed.Input) {
         let restart = box.withLockUnchecked { b in defer { b.restart = false }; return b.restart }
-        if restart { feed.reset() }
+        if restart { feed.reset(); if figures { dressed = false; box.withLockUnchecked { $0.desk }?.redraw() } }
         feed.road = life.road
         let changes = feed.update(input), targets = feed.targets, cars = feed.drawnCars
         life.drive(feed.movers, over: input.reduceMotion ? 0 : input.interval); life.warn(CityEngineFeed.perils(input))
@@ -1482,7 +1485,7 @@ final class EngineFeeder: @unchecked Sendable { // `feed` belongs to the lane th
     func take() -> [SceneChange] { life.drain() }
     func target(_ tag: UInt32) -> CityHitTarget? { box.withLockUnchecked { $0.targets[tag] } }
     /// The engine forgot its world. The next step sends all of it again.
-    func restart() { box.withLockUnchecked { $0 = Box(veil: $0.veil, restart: true, crowd: $0.crowd, world: $0.world) } }
+    func restart() { box.withLockUnchecked { $0 = Box(desk: $0.desk, veil: $0.veil, restart: true, crowd: $0.crowd, world: $0.world) } }
 }
 /// What one engine frame shows. The view and the harness fill in the same thing.
 struct EngineScene {
