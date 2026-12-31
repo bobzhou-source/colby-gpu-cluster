@@ -48,14 +48,14 @@ enum BodyMakes {
 
     private static func tables(_ p: inout Pen) {
         for c in caps { p(.make, c.id, c.name, c.line, "How many", urges: ["body.mate": 1], against: caps.map(\.id).filter { $0 != c.id }, affects: ["urge.body.solo"]) }
-        for d in diets { p(.make, d.id, d.name, d.line, "Diet", tags: d.tag.map { [$0] } ?? [], urges: [d.urge: 1], [Rule(.by(.ate), .need(.safety, 0.02))], affectedBy: ["make.stomach"]) }
+        for d in diets { p(.make, d.id, d.name, d.line, "Diet", tags: d.tag.map { [$0] } ?? [], urges: [d.urge: 1], [Rule(.to(.ate), .need(.safety, 0.02))], affectedBy: ["make.stomach"]) }
         for c in carrying { p(.make, c.id, c.name, c.line, "Waiting", against: carrying.map(\.id).filter { $0 != c.id }, affects: ["make.carries", "make.budding"], affectedBy: ["make.pairs"]) }
         for e in eggs { p(.make, e.id, e.name, e.line, "Eggs", e.months > 4.5 ? .rare : .common, tags: [], against: eggs.map(\.id).filter { $0 != e.id }, affectedBy: ["make.lays"]) }
         for h in homely { p(.make, h.id, h.name, h.line, "Ground", .rare, tags: h.tags, urges: ["body.stroll": 1.1], [Rule(.always, if: [.biome(h.biome)], .health(1, .hand), .need(.warmth, 0.05), .need(.safety, 0.02))], affectedBy: ["biome.\(h.biome)"]) }
         for c in coats { p(.make, c.id, c.name, c.line, "Coat", urges: ["body.court": 1], [Rule(.always, if: [.biome(c.biome)], .need(.safety, 0.02))], against: coats.map(\.id).filter { $0 != c.id }, affectedBy: ["biome.\(c.biome)"]) }
         for s in strange { p(.make, s.id, s.name, s.line, "Strange body", .epic, tags: s.tags, add: [.charm: -2, .will: 3], urges: ["body.court": 1], against: strange.map(\.id).filter { $0 != s.id }, affectedBy: ["biome.\(s.biome)"]) }
         for (id, name, line, g) in [("leavesgems", "Drops moonstones", "Worth following with a small bag.", Good.moonstone), ("leavesgold", "Drops gold", "The family silver is not silver.", .gold), ("leavesstone", "Drops stones", "Built half the garden wall, unasked.", .stone), ("leavesmushrooms", "Drops mushrooms", "Do not ask where the soup came from.", .mushrooms)] {
-            p(.make, id, name, line, "Leavings", .rare, urges: ["body.leave": 1.6], [Rule(.by(.ate), if: [.chance(0.1)], .drop(g, 1), .mood(0.02, "That is better."))], against: leavings.keys.filter { $0 != id }.sorted(), affectedBy: ["make.stomach"]) } }
+            p(.make, id, name, line, "Leavings", .rare, urges: ["body.leave": 1.6], [Rule(.to(.ate), if: [.chance(0.1)], .drop(g, 1), .mood(0.02, "That is better."))], against: leavings.keys.filter { $0 != id }.sorted(), affectedBy: ["make.stomach"]) } }
 
     private static func mind(_ p: inout Pen) { let b = "Mind", g = "Ways"
         p(.make, "reason", "Reason", "Looks at a stick and sees a chair.", b, .epic, add: [.wits: 1], urges: ["body.court": 1, "body.fight": 1, "body.hitback": 1, "body.potter": 1, "body.kick": 1], [Rule(.by(.learned), .mood(0.03, "Aha."))])
@@ -75,7 +75,7 @@ enum BodyMakes {
 
     private static func frame(_ p: inout Pen) { let g = "Body"
         p(.make, "stomach", "Has a stomach", "And therefore a schedule.", g, tags: [.living], urges: ["body.leave": 1], [Rule(.always, if: [.need(.food, below: 0.15)], .mood(-0.01, "My stomach is writing letters."))])
-        p(.make, "bigstomach", "Two stomachs", "One for lunch, one for in case.", g, times: [.hunger: 0.55], urges: ["body.nap": 1.3], [Rule(.by(.ate), .need(.food, 0.1))], against: ["ravenous"])
+        p(.make, "bigstomach", "Two stomachs", "One for lunch, one for in case.", g, times: [.hunger: 0.55], urges: ["body.nap": 1.3], [Rule(.to(.ate), .need(.food, 0.1))], against: ["ravenous"])
         p(.make, "ravenous", "Ravenous", "Looks at you, then at the salt.", g, add: [.damage: 2], times: [.hunger: 1.8], urges: ["body.forage": 1.5, "body.scavenge": 1.5], [Rule(.always, if: [.need(.food, below: 0.2)], .mood(-0.01, "Is that edible? Are you?"))])
         p(.make, "quickhealing", "Birthdays heal", "Every year it hands in last year's wounds.", g, .rare, add: [.healing: 0.5], urges: ["body.hitback": 1.2], [Rule(.to(.year), .health(1000, .hand), .cure("sick"), .cure("infected"), .cure("bleeding"))], against: ["badgenes"])
         p(.make, "badgenes", "Patched too often", "Warranty void since grandfather.", g, add: [.mutation: 0.03, .health: -5], urges: ["body.nap": 1.2], [Rule(.to(.year), if: [.chance(0.04)], .gain("limping")), Rule(.to(.year), if: [.chance(0.04)], .gain("nearsighted")), Rule(.to(.year), if: [.chance(0.03)], .gain("fragile"))])
@@ -124,7 +124,7 @@ enum BodyMakes {
         p(.make, "carries", "Carries its young", "Eats for two, complains for three.", g, tags: [.living], urges: ["body.trail": 1.2], [Rule(.always, if: [.status("pregnant")], .need(.food, -0.001))], affects: ["status.pregnant"])
         way("pairs", "Two sweethearts", "A lamp glows in the window.", .common, [], ["body.mate": 1, "body.court": 1.2], [Rule(.to(.fellInLove), .mood(0.1, "It was the way they held the spoon."))], ["urge.body.mate", "status.inlove"])
         way("anytwo", "Any two will do", "The dance has only one step.", .common, [], ["body.mate": 1.3, "body.court": 1.3], [Rule(.to(.mated), .mood(0.05, "Which of us was it?"))], ["urge.body.mate"])
-        way("spores", "Sneezes children", "One sneeze, then several small people.", .rare, [.plant], ["body.solo": 1], [Rule(.by(.ate), if: [.chance(0.1)], .mood(0.02, "I feel a sneeze coming."))], ["urge.body.solo"])
+        way("spores", "Sneezes children", "One sneeze, then several small people.", .rare, [.plant], ["body.solo": 1], [Rule(.to(.ate), if: [.chance(0.1)], .mood(0.02, "I feel a sneeze coming."))], ["urge.body.solo"])
         way("budding", "Grows a passenger", "It rides on the shoulder until it can pay rent.", .rare, [.plant], ["body.solo": 1], [Rule(.always, if: [.status("budding")], .need(.company, 0.02))], ["status.budding"])
         way("division", "Splits in two", "They disagree at once about who is who.", .rare, [.wet], ["body.solo": 1], [Rule(.to(.mated), .mood(0.05, "We feel lighter."))], ["urge.body.solo"])
         way("alone", "Out of the photocopier", "Steps out slightly faded, asks for a stapler.", .rare, [], ["body.solo": 1], [Rule(.to(.mated), .mood(0.05, "Who needs the other half?"))], ["urge.body.solo"])
