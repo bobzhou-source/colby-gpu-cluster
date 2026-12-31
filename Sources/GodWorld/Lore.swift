@@ -110,10 +110,16 @@ public enum Lore {
 
     /// What an entry listens to and what it changes, as words two entries can share.
     static func ties(_ e: Entry) -> (reads: Set<String>, writes: Set<String>) { var i = Set<String>(), o = Set<String>()
-        func see(_ c: Rule.If) { switch c { case let .me(t), let .other(t): i.insert("tag.\(t)"); case let .trait(t): i.insert("trait." + t); case let .status(s): i.insert("status." + s); case let .need(n, _): i.insert("need.\(n)"); case let .ground(f, _): i.insert("field.\(f)"); case let .biome(b): i.insert("biome.\(b)"); case let .age(a): i.insert("age." + a.rawValue); case .night: i.insert("event.dusk"); case let .not(x): see(x); default: break } }
+        func see(_ c: Rule.If) { switch c { case let .me(t), let .other(t): i.insert("tag.\(t)"); case let .trait(t): i.insert("trait." + t); case let .status(s): i.insert("status." + s); case let .need(n, _): i.insert("need.\(n)"); case let .ground(f, _): i.insert("field.\(f)"); case let .biome(b): i.insert("biome.\(b)"); case let .age(a): i.insert("age." + a.rawValue); case .mood: i.insert("mood"); case .likesOther, .hatesOther: i.insert("feeling"); case let .stat(s, _): i.insert("stat.\(s)"); case .night: i.insert("event.dusk"); case let .not(x): see(x); default: break } }
         func act(_ t: Rule.Then) { switch t { case let .need(n, _): o.insert("need.\(n)"); case .health: o.insert("event.hurt"); case let .afflict(s, _): o.insert("status." + s); case let .cure(s): o.insert("status." + s); case let .gain(x), let .lose(x): o.insert("trait." + x); case let .ground(f, _, _): o.insert("field.\(f)"); case let .biome(b, _): o.insert("biome.\(b)"); case .mood: o.insert("mood"); case .feel: o.insert("feeling"); case let .turn(s, _), let .spawn(s): o.insert("species." + s); case let .drop(g, _): o.insert("good.\(g)"); case let .tell(e): o.insert("event.\(e)"); case .renown, .money: break; case let .other(x): act(x); case let .near(t, _, x): if let t { i.insert("tag.\(t)") }; act(x) } }
         for r in e.rules { if let v = r.when.event { i.insert("event.\(v)") }; r.ifs.forEach(see); r.thens.forEach(act) }
         e.ending.forEach(act); for t in e.tags.all { o.insert("tag.\(t)") }; for t in e.regard.keys { i.insert("tag.\(t)") }; for u in e.urges.keys { o.insert("urge." + u) }
+        for s in e.add.keys { o.insert("stat.\(s)") }; for s in e.times.keys { o.insert("stat.\(s)") }
+        if !e.regard.isEmpty { o.insert("feeling") }
+        if e.kind == .species, let s = species[e.id] { for g in s.drops.keys { o.insert("good.\(g)") } }
+        if e.kind == .age { let slots = AgeClock().slots
+            for (n, a) in slots.enumerated() where a.rawValue == e.id { o.insert("age." + slots[(n + 1) % slots.count].rawValue) }
+        }
         for g in e.takes.keys { i.insert("good.\(g)") }; for g in e.gives.keys { o.insert("good.\(g)") }
         if let u = e.kind == .urge ? urge[e.id] : nil { u.ifs.forEach(see) }
         i.insert(e.key); i.formUnion(e.affectedBy.map { "to." + $0 }); return (i, o) }
@@ -121,6 +127,15 @@ public enum Lore {
     public static func links(_ all: [Entry] = entries) -> [String: (from: Int, to: Int)] {
         var readers: [String: Set<String>] = [:], writers: [String: Set<String>] = [:]; let t = all.map { ($0, ties($0)) }
         for (e, x) in t { for w in x.reads { readers[w, default: []].insert(e.key) }; for w in x.writes { writers[w, default: []].insert(e.key) } }
+        // Some executable pursuits have no separate book page. They still read the same signals.
+        for u in urges where byKey["urge." + u.id] == nil {
+            let e = Entry(.urge, u.id, u.name, u.line)
+            for w in ties(e).reads { readers[w, default: []].insert(e.key) }
+        }
+        // The status basket and custom spawn both enumerate the entire status catalogue.
+        for power in HandDomain.powers where power.id == "hand.statuses" || power.id == "hand.made" {
+            for e in all where e.kind == .status { writers[e.key, default: []].insert("power." + power.id) }
+        }
         var from: [String: Set<String>] = [:], to: [String: Set<String>] = [:]
         for (e, x) in t { for w in x.reads { from[e.key, default: []].formUnion(writers[w] ?? []) }; for w in x.writes { to[e.key, default: []].formUnion(readers[w] ?? []) }
             // A body with a tag feels whatever is aimed at that tag.

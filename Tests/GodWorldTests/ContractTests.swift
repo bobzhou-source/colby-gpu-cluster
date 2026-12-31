@@ -41,7 +41,9 @@ final class ContractTests: XCTestCase {
 
     /// Rows a world cannot do without: who is tied to nothing. The full book must pass at the end; until then this names what is missing.
     func testLonersAreFound() { let a = Entry(.trait, "x", "X", ""), b = Entry(.status, "burning", "", "") { $0.rules = [Rule(.always, if: [.ground(.water, above: 0)], .cure("wet"))] }; XCTAssertEqual(Lore.loners([a, b]).count, 2)
-        let missing = Lore.entries.flatMap { $0.affects + $0.affectedBy }.filter { Lore.byKey[$0] == nil }; XCTAssertEqual(missing, [], "named but not written"); print("LONERS \(Lore.loners().count) of \(Lore.entries.count)"); Lore.loners().prefix(400).forEach { print("LONER", $0) } }
+        let signals = Set(Event.allCases.map { "event.\($0)" } + Field.allCases.map { "field.\($0)" } + Need.allCases.map { "need.\($0)" })
+        let missing = Lore.entries.flatMap { $0.affects + $0.affectedBy }.filter { Lore.byKey[$0] == nil && !signals.contains($0) }; XCTAssertEqual(missing, [], "named but not written")
+        let loners = Lore.loners(); print("LONERS \(loners.count) of \(Lore.entries.count)"); loners.forEach { print("LONER", $0) }; XCTAssertEqual(loners, []) }
     /// 5,000 souls thinking. A measurement: prints, and fails only when it is hopeless.
     func testCostOfFiveThousand() { let t = Trial(side: 200); for k in 0..<5000 { t.r.create(k % 20 == 0 ? "wolf" : "human", at: [Float(k % 199) + 0.5, Float(k / 199 * 7 % 199) + 0.5]) }; t.run(0.5); let a = Date(); for _ in 0..<60 { t.r.step(1.0 / 30) }; let ms = Date().timeIntervalSince(a) / 60 * 1000; print("COST \(ms) ms a step, 5000 souls"); XCTAssertLessThan(ms, 100) }
 }

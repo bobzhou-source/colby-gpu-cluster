@@ -440,6 +440,12 @@ public struct Key: Equatable, Sendable { public enum Code: Equatable, Sendable {
         if isSaving, pending != nil, clock - waited > 6 { trouble("The world did not answer, so it was not saved.") }
         if clock - lastAutosave > 300, !isSaving, speed > 0 { lastAutosave = clock; autosave(); keepLife() } }
     public func refresh() { let v = desk.view
+        for (old, new) in desk.takeRestorations() {
+            for i in trail.indices where trail[i] == .being(old) { trail[i] = .being(new) }
+            for i in comparing.indices where comparing[i] == .being(old) { comparing[i] = .being(new) }
+            compared[.being(old)] = nil
+            if flight == .being(old) { flight = .being(new) }
+        }
         if v.reply != view.reply, let s = v.said { say(s) }
         if v.error != view.error, let f = v.failure { trouble(f) }
         if v.driven.isEmpty != view.driven.isEmpty {
