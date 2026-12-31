@@ -13,7 +13,9 @@ final class PopulaceTests: XCTestCase {
         static func wall(_ id: InstanceID, _ low: SIMD2<Float>, _ size: SIMD3<Float>) -> [SceneChange] { let m = "wall\(id)"; return [.define(m, [Box(low: .zero, high: size * 36, color: 0x808080, material: .stone)]), .put(id, Instance(model: m, position: SIMD3(low.x, low.y, 0)))] }
         init(seed: UInt64 = 5, capacity: Int = 2000, threads: Int = 1, walls: Bool = true) { solids.apply([Self.ground()] + (walls ? Self.wall(1, [10, 30], [20, 1, 2]) : [])); solids.tick()
             w = CrowdWorld(solids: solids, low: .zero, high: SIMD2(80, 80), streets: [], seed: seed, capacity: capacity, threads: threads) }
-        func run(_ n: Int, _ each: (Int) -> Void = { _ in }) { for k in 0..<n { solids.tick(); w.step(input); events += w.events; each(k) } }
+        /// What happened by hand between two steps counts too.
+        private var counted = 0
+        func run(_ n: Int, _ each: (Int) -> Void = { _ in }) { for k in 0..<n { events += w.events.dropFirst(counted); solids.tick(); w.step(input); events += w.events; counted = w.events.count; each(k) } }
         func add(_ k: BodyKind, _ x: Float, _ y: Float) -> BodyID { w.spawn(k, at: SIMD3(x, y, 0), look: 0)! }
         func at(_ id: BodyID) -> SIMD2<Float> { let p = w.being(id)!.place; return [p.x, p.y] }
         func fell(_ id: BodyID) -> Int { events.filter { $0 == .fell(id) }.count } }
