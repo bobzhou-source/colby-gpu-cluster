@@ -62,7 +62,17 @@ extension LandDomain {
     private func frost(_ i: Int, _ t: Tile, _ w: Float, _ x: Rules, _ r: Realm) {
         if w < -20, t.frost < 192, t.cover != .solder, t.fire == 0 { var beside = 0.06 as Float; r.land.around(i) { if r.land[$0].frost > 100 { beside += 0.07 } }
             if r.dice.roll() < beside { r.land.edit(i) { $0.frost = UInt8(min(255, Int($0.frost) + 64)) }; if t.water >= 60, t.frost <= 128, t.frost > 64 { tell(.frozen, i, r) } } }
-        else if t.frost > 0, w > -8, !x.noThaw || t.heat > 20, r.dice.roll() < (w > 15 ? 0.4 : 0.15) { r.land.edit(i) { $0.frost -= min($0.frost, 64) }; if t.isIce, !r.land[i].isIce { water.add(i); tell(.thawed, i, r) } } }
+        else if t.frost > 0, w > -8, !x.noThaw || t.heat > 20, r.dice.roll() < (w > 15 ? 0.4 : 0.15) { melt(i, min(64, Int(t.frost)), r) } }
+
+    /// Snow on land runs off; sea ice is already counted in the water below.
+    func melt(_ i: Int, _ snow: Int, _ r: Realm) {
+        let ice = r.land[i].isIce
+        r.land.edit(i) { t in
+            t.frost -= UInt8(snow)
+            if !t.soil.isSea, !t.isBuilt { t.water = UInt8(clamping: Int(t.water) + (snow + 7) / 8) }
+        }
+        if ice, !r.land[i].isIce { water.add(i); tell(.thawed, i, r) }
+    }
 
     /// What covers do as time goes by.
     private func age(_ i: Int, _ t: Tile, _ w: Float, _ r: Realm) { switch t.cover {
