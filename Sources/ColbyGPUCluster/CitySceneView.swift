@@ -398,7 +398,7 @@ extension CityPower {
     fileprivate func start(_ s: GodStart, copying: ClusterSnapshot) { do { preview = CityScenePreview(.godBox, copying: copying, box: try GodBox(s)) } catch { preview?.box?.session?.say("That world could not be opened: \(error.localizedDescription)") } }
     fileprivate func leave() { preview = nil; window?.close() }
     /// The world is kept before it goes out of sight.
-    func windowShouldClose(_ sender: NSWindow) -> Bool { guard let s = preview?.box?.session, !s.isStuck else { return true }; s.depart { [weak self] in self?.window?.close() }; return false }
+    func windowShouldClose(_ sender: NSWindow) -> Bool { guard let s = preview?.box?.session else { return true }; if s.isStuck { s.visit(.shelf); return false }; s.depart { [weak self] in self?.window?.close() }; return false }
     func windowWillClose(_ n: Notification) { window?.contentViewController = nil; window = nil }
 }
 private struct GodBoxWindow: View { @ObservedObject var home: GodBoxHome; let store: ClusterStore
