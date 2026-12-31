@@ -1,0 +1,88 @@
+import simd
+import VoxelEngine
+import WorldSim
+
+/// Eating: everything comes off a real tile, a real body or a real flower.
+extension LifeDomain {
+    /// What a mouthful of this tile is worth to somebody.
+    static func worth(_ t: Tile, _ d: Diet) -> Float { var n: Float = 0
+        switch t.growth { case .none: break; case .grass: if d.contains(.grass) { n = 0.25 }; case .bush: if d.contains(.leaves) { n = 0.3 }; case .fruit: if d.contains(.fruit) { n = 0.5 } else if d.contains(.leaves) { n = 0.2 }
+        case .flower: if d.contains(.flowers) { n = 0.3 }; case .mushroom: if d.contains(.mushrooms) { n = 0.4 }; case .tree: if d.contains(.wood) { n = 0.4 } else if d.contains(.leaves) { n = 0.25 }; case .wheat: if d.meets([.grain, .grass]) { n = 0.45 }
+        case .stone, .copper, .silicon, .gold, .cobalt, .moonstone: if d.contains(.minerals) { n = 0.5 }; case .bones: if d.contains(.carrion) { n = 0.25 } }
+        if d.contains(.solder), t.cover == .solder { n = max(n, 0.5) }; if d.contains(.solder), t.heat > 30 { n = max(n, 0.15) }; if d.contains(.algae), t.soil == .shallows || t.soil == .ocean || t.water > 60 || t.biome == .reedmarsh || t.biome == .coolantFen || t.biome == .abyssShore { n = max(n, 0.2) }
+        // Bare ground still has something for a patient mouth, though nobody grows fat on it.
+        if n == 0, t.growth == .none, t.biome != .none, t.cover == .none, t.char < 80 { if d.meets([.grass, .leaves, .flowers, .grain, .mushrooms]) { n = 0.07 } else if d.contains(.minerals) { n = 0.1 } else if d.contains(.wood) { n = 0.05 } }; return n }
+    static func good(_ t: Tile, _ d: Diet) -> Good { switch t.growth { case .fruit: .fruit; case .mushroom: .mushrooms; case .wheat: .grain; case .tree: d.contains(.wood) ? .wood : .herbs; case .stone: .stone; case .bones: .bones; default: d.contains(.minerals) ? .stone : .herbs } }
+    func ate(_ id: BodyID, _ much: Float, _ what: Good, by other: BodyID? = nil, _ r: Realm) { r.souls[id]?[.food] += much; r.tell(Tiding(.ate, id, by: other, at: r.place(id), amount: much, word: what.rawValue)) }
+
+    func graze(_ v: Life, _ r: Realm) -> Pursuit { let d = diet(v.id, r)
+        guard var a = aim(v.id, v.urge, r, { tile(near: v.p, 9, r) { t in Self.worth(t, d) * (t.fire > 0 ? 0 : 1) }.map { i in let q = r.land.middle(i); return Aim(urge: v.urge, until: r.time + 9, at: q, tile: i) } }) else { return .failed }
+        if a.phase == 0 { if simd_distance(v.p, a.at) > 1.1 { return go(v.id, a.at, r) ? .going : finish(v.id, .failed) }; a.phase = 1; a.next = r.time + 1; aims[v.id] = a; r.people.order(v.id, .stay); return .going }
+        if r.time < a.next { return .going }; let t = r.land[a.tile], n = Self.worth(t, d); guard n > 0 else { return finish(v.id, .failed) }
+        r.land.edit(a.tile) { t in switch t.growth { case .none: if t.cover == .solder, d.contains(.solder) { if t.depth > 1 { t.depth -= 1 } else { t.cover = .none; t.depth = 0 } }
+            case .stone, .copper, .silicon, .gold, .cobalt, .moonstone, .bones: if d.meets([.minerals, .carrion]) { if t.stage > 24 { t.stage -= 24 } else { t.growth = .none; t.stage = 0 } }
+            default: if n > 0.07 { if t.stage > 60 { t.stage -= 60 } else { t.growth = .none; t.stage = 0 } } } }
+        ate(v.id, n, Self.good(t, d), r)
+        // What goes in comes out, and the next plant along is glad of it.
+        if r.dice.roll() < 0.12 { var next: Int?; r.land.around(a.tile) { if next == nil, r.land[$0].growth != .none, r.land[$0].growth.rawValue <= Growth.wheat.rawValue { next = $0 } }; if let next { r.land.edit(next) { $0.stage = UInt8(min(200, Int($0.stage) + 40)) } } }
+        return finish(v.id) }
+
+    /// Smaller, edible, and not a friend.
+    func isPrey(_ x: BodyID, _ o: Soul, _ v: Life, _ d: Diet, _ r: Realm) -> Bool { guard let k = Creature.of[o.species] ?? nil else { return false }; let isOwn = o.species == v.s.species, hunger = v.s[.food]
+        if isOwn { return hunger < 0.12 && d.contains(.ownKind) && !(o[.family] != 0 && o[.family] == v.s[.family]) }
+        guard (o.isEgg ? 0 : k.s.rank) < v.c.s.rank, !v.c.friends.contains(o.species), !buried.contains(x) else { return false }; let tags = k.e.tags
+        if k.s.isSapient { guard hunger < 0.25, !r.isLaw("life.peace"), d.contains(.meat), !tags.contains(.outcast) || v.c.s.rank > 5 else { return false }; return true }
+        if tags.contains(.insect) { guard d.contains(.insects) else { return false } } else if tags.contains(.fish) { guard d.contains(.fish) else { return false } } else { guard d.contains(.meat), tags.contains(.living) else { return false } }
+        // The last few of a kind know every hiding place.
+        if !o.isEgg, census[o.species] ?? 9 < 5 { return Dice.hash(UInt64(x.index), UInt64(r.time / 20)) % 8 == 0 }; return true }
+
+    func hunt(_ v: Life, _ r: Realm) -> Pursuit { let d = diet(v.id, r)
+        guard let a = aim(v.id, v.urge, r, { nearest(v.id, r.stats(v.id)[.sight], r) { isPrey($0, $1, v, d, r) }.map { r.tell(Tiding(.hunted, $0, by: v.id, at: v.p)); return Aim(urge: v.urge, until: r.time + 14, who: $0) } }) else { return .failed }
+        guard let prey = a.who, let q = r.place(prey) else { return finish(v.id, .failed) }
+        if a.phase == 1 { if r.time < a.next { r.people.order(v.id, .feed(prey)); return .going }; return finish(v.id) }
+        guard r.isAlive(prey) else { return finish(v.id, .failed) }
+        if simd_distance(v.p, q) > 1 && !go(v.id, q, run: true, r) { return finish(v.id, .failed) }; r.people.order(v.id, .attack(prey)); let rank = Float(creature(prey, r)?.s.rank ?? 1)
+        guard strike(v, prey, r) else { return .going }; if r.isAlive(prey) { r.souls[v.id]?[.food] += 0.04; return .going }
+        eaten[prey, default: 0] += 1; ate(v.id, 0.35 + rank * 0.15, creature(prey, r)?.e.tags.contains(.fish) == true ? .fish : .meat, by: prey, r)
+        // The pack eats with whoever caught it.
+        if v.s[.family] != 0 { for x in r.members[v.s[.family]] ?? [] where x != v.id && far(x, q, r) < 7 { ate(x, 0.15 + rank * 0.08, .meat, by: prey, r) } }
+        aims[v.id]?.phase = 1; aims[v.id]?.next = r.time + 2.5; aims[v.id]?.until = r.time + 5; return .going }
+
+    /// One blow, if it is close enough and has got its breath back; true when it landed. From afar if it can.
+    @discardableResult func strike(_ v: Life, _ prey: BodyID, _ r: Realm, _ times: Float = 1, _ w: Wound? = nil) -> Bool { guard (ready[v.id] ?? 0) <= r.time, let a = r.people.being(v.id), let b = r.people.being(prey) else { return false }; let d = simd_distance(SIMD2(a.place.x, a.place.y), SIMD2(b.place.x, b.place.y)), x = r.stats(v.id), size = max(1, x[.size]); let isNear = d < 1.1 * size
+        guard isNear || (v.c.shot != nil && d < 8 + x[.reach]) else { return false }; ready[v.id] = r.time + 0.8 / Double(max(0.3, x[.quickness]))
+        if !isNear, let s = v.c.shot { r.people.shoot(s, from: a.place + [0, 0, 0.6 * size], to: b.place + [0, 0, 0.4], by: v.id, harm: 0); guard r.dice.roll() < 0.6 else { return false }; hit(s, prey, r) }
+        let how = w ?? (isNear ? v.c.e.tags.contains(.beast) || v.c.e.tags.contains(.undead) ? .bite : v.c.e.tags.contains(.blunt) ? .crush : .claw : v.c.shot == .fireball ? .burn : v.c.shot == .acid ? .etch : v.c.shot == .ice || v.c.shot == .snowball ? .frost : .bullet)
+        r.harm(prey, x[.damage] * times * (isNear ? 1 : 0.6), how, by: v.id); if how == .bite { r.tell(Tiding(.bitten, prey, by: v.id, at: SIMD2(b.place.x, b.place.y), cause: .bite)) }; return true }
+    /// What a shot does besides hurting.
+    func hit(_ s: Shot, _ id: BodyID, _ r: Realm) { switch s { case .fireball: r.afflict(id, "burning", for: 4); if let q = r.place(id), let i = r.land.index(q) { r.land.edit(i) { $0.fire = max($0.fire, 60) } }
+        case .ice, .snowball: r.afflict(id, "slowed", for: 4); case .acid: r.afflict(id, "poisoned", for: 6); case .web, .bubble: r.afflict(id, "slowed", for: 5); default: break } }
+
+    /// Those that wait at the water's edge; what they catch was never a soul of its own.
+    func fish(_ v: Life, _ r: Realm) -> Pursuit { guard var a = aim(v.id, v.urge, r, { tile(near: v.p, 12, 20, r) { isWet($0) && $0.taint < 60 ? 1 : 0 }.map { Aim(urge: v.urge, until: r.time + 12, at: r.land.middle($0), tile: $0) } }) else { return .failed }
+        if a.phase == 0 { if simd_distance(v.p, a.at) > 1.6 { if go(v.id, a.at, r) { return .going }; var bank: SIMD2<Float>?; r.land.around(a.tile) { if bank == nil, !isWet(r.land[$0]), !r.land[$0].isBarred { bank = r.land.middle($0) } }; guard let bank else { return finish(v.id, .failed) }; if simd_distance(v.p, bank) > 0.8 { return go(v.id, bank, r) ? .going : finish(v.id, .failed) } }; a.phase = 1; a.next = r.time + 2.5; aims[v.id] = a; r.people.order(v.id, .stay) }
+        if r.time < a.next { return .going }; if r.dice.roll() < 0.6 { ate(v.id, 0.45, .fish, r) }; return finish(v.id) }
+    func scavenge(_ v: Life, _ r: Realm) -> Pursuit { guard var a = aim(v.id, v.urge, r, { if let x = nearest(v.id, r.stats(v.id)[.sight] + 5, dead: true, r, { x, s in !(Creature.of[s.species]?.e.tags.contains(.machine) ?? true) && s.species != v.s.species && eaten[x] ?? 0 < 3 + (Creature.of[s.species]?.s.rank ?? 0) }), let q = r.place(x) { return Aim(urge: v.urge, until: r.time + 14, who: x, at: q) }
+            return tile(near: v.p, 10, r) { $0.growth == .bones ? 1 : 0 }.map { Aim(urge: v.urge, until: r.time + 10, at: r.land.middle($0), tile: $0) } }) else { return .failed }
+        if simd_distance(v.p, a.at) > 1.1 { return go(v.id, a.at, r) ? .going : finish(v.id, .failed) }; if a.phase == 0 { a.phase = 1; a.next = r.time + 2; aims[v.id] = a }
+        if let x = a.who { r.people.order(v.id, .feed(x)) }; if r.time < a.next { return .going }
+        if let x = a.who { guard r.souls[x] != nil else { return finish(v.id, .failed) }; eaten[x, default: 0] += 1; ate(v.id, 0.35, .meat, by: x, r); if let i = r.land.index(a.at) { r.land.edit(i) { $0.blood = $0.blood > 40 ? $0.blood - 40 : 0 } } } else { r.land.edit(a.tile) { $0.growth = .none; $0.stage = 0 }; ate(v.id, 0.3, .bones, r) }
+        return finish(v.id) }
+    /// Flower to flower to hive. Every third visit to a flower sets a new one beside it.
+    func sip(_ v: Life, _ r: Realm) -> Pursuit { guard var a = aim(v.id, v.urge, r, { tile(near: v.p, 10, 20, r) { $0.growth == .flower ? 1 : $0.growth == .fruit ? 0.4 : 0 }.map { Aim(urge: v.urge, until: r.time + 14, at: r.land.middle($0), tile: $0) } }) else { return .failed }
+        if a.phase == 0 { if simd_distance(v.p, a.at) > 0.9 { return go(v.id, a.at, r) ? .going : finish(v.id, .failed) }; let t = r.land[a.tile]; guard t.growth == .flower || t.growth == .fruit else { return finish(v.id, .failed) }; ate(v.id, 0.25, .honey, r)
+            nectar[a.tile, default: 0] += 1; if nectar[a.tile]! >= 3 { nectar[a.tile] = nil; var free: [Int] = []; r.land.around(a.tile) { i in let n = r.land[i]; if n.growth == .none, n.cover == .none, !n.soil.isSea, !n.isBuilt, n.biome != .none { free.append(i) } }; if let i = r.dice.pick(free) { r.land.edit(i) { $0.growth = .flower; $0.stage = 20; $0.strain = t.strain }; r.tell(Tiding(.sprouted, by: v.id, at: r.land.middle(i), subject: .tile(i))) } }
+            guard v.s.maker != 0, let h = r.structures[v.s.maker], h.kind == "beehive" else { return finish(v.id) }; a.phase = 1; a.at = h.middle; a.until = r.time + 14; aims[v.id] = a; return .going }
+        if simd_distance(v.p, a.at) > 1.5 { return go(v.id, a.at, r) ? .going : finish(v.id, .failed) }; r.structures[v.s.maker]?.numbers["nectar", default: 0] += 1; return finish(v.id) }
+    /// Sockets, tracks, magic: wherever a current leaks.
+    func charge(_ v: Life, _ r: Realm) -> Pursuit { guard let a = aim(v.id, v.urge, r, { tile(near: v.p, 12, 18, r) { t in t.isBuilt || t.cover == .tracks || t.cover == .tangle ? 1 : t.magic > 25 ? 0.8 : [.cableJungle, .drywire, .portfield, .oldServers, .clockOrchard].contains(t.biome) ? 0.5 : 0 }.map { Aim(urge: v.urge, until: r.time + 10, at: r.land.middle($0), tile: $0) } }) else { return .failed }
+        if simd_distance(v.p, a.at) > 1.5 { return go(v.id, a.at, r) ? .going : finish(v.id, .failed) }; r.souls[v.id]?[.food] += 0.35; r.souls[v.id]?[.current] += 0.6; if r.dice.roll() < 0.2 { r.land.edit(a.tile) { $0.magic = $0.magic > 20 ? $0.magic - 20 : 0 } }; return finish(v.id) }
+    func dream(_ v: Life, _ r: Realm) -> Pursuit { guard let a = aim(v.id, v.urge, r, { (nearest(v.id, 14, r) { x, s in !isBeast(s) && (r.has(status: "asleep", x) || r.has(status: "dreaming", x) || s[.sleep] < 0.35) && s.species != v.s.species }).map { Aim(urge: v.urge, until: r.time + 12, who: $0) } }) else {
+            // With nobody asleep it makes do with stray magic.
+            if let i = r.land.index(v.p), r.land[i].magic > 10 || [.carcosa, .lanternHollow, .oldServers, .nightGarden, .abyssShore].contains(r.land[i].biome) { r.souls[v.id]?[.food] += 0.08 }; return .failed }
+        guard let x = a.who, let q = r.place(x), r.isAlive(x) else { return finish(v.id, .failed) }; if simd_distance(v.p, q) > 1.3 { return go(v.id, q, r) ? .going : finish(v.id, .failed) }
+        r.souls[v.id]?[.food] += 0.5; r.cheer(x, -0.15, "I was dreaming of something. It is gone."); r.tell(Tiding(.stole, x, by: v.id, at: q, word: "dream")); return finish(v.id) }
+    func honey(_ v: Life, _ r: Realm) -> Pursuit { guard let a = aim(v.id, v.urge, r, { hive(near: v.p, 18, r) { $0.goods[.honey] ?? 0 > 0 }.map { Aim(urge: v.urge, until: r.time + 14, at: $0.middle, tile: Int($0.id)) } }), let h = r.structures[Ref(a.tile)] else { return finish(v.id, .failed) }
+        if simd_distance(v.p, a.at) > 1.8 { return go(v.id, a.at, r) ? .going : finish(v.id, .failed) }; let n = h.goods[.honey] ?? 0; r.structures[h.id]?.goods[.honey] = 0; r.batter(h.id, 0.15, by: v.id); ate(v.id, 0.2 * Float(n), .honey, r); for b in h.residents where r.isAlive(b) { r.afflict(b, "angry", for: 10); grudges[b] = (v.id, r.time + 10) }; return finish(v.id) }
+    func hive(near p: SIMD2<Float>, _ reach: Float, _ r: Realm, _ fits: (Structure) -> Bool) -> Structure? { r.structures.values.filter { $0.kind == "beehive" && simd_distance($0.middle, p) < reach && fits($0) }.min { (simd_distance($0.middle, p), $0.id) < (simd_distance($1.middle, p), $1.id) } }
+}
