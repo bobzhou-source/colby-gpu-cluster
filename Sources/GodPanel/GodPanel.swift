@@ -3,6 +3,7 @@ import SwiftUI
 
 /// The desk of the god: clock, drawers of powers, map and windows over the scene. It speaks only to the `Desk`, through its session.
 public struct GodPanel: View { @Bindable var session: GodSession; let theme: GodTheme
+    @State private var over: Power?
     public init(_ s: GodSession, theme: GodTheme) { (session, self.theme) = (s, theme) }
     public var body: some View { GeometryReader { g in let isLarge = g.size.width >= 760
             ZStack(alignment: .topLeading) {
@@ -34,14 +35,14 @@ public struct GodPanel: View { @Bindable var session: GodSession; let theme: God
             }.frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topTrailing)
             .overlay(alignment: .bottomLeading) {
                 if room == nil || isLarge {
-                    WordLine(session: session).padding(.leading, 10).padding(.bottom, 8)
+                    WordLine(session: session, over: session.browsing ? over ?? session.candidate : nil).padding(.leading, 10).padding(.bottom, 8)
                         .padding(.trailing, room == nil ? 54 : 510)
                 }
             }
             if isLarge || room == nil {
                 if !session.view.driven.isEmpty { DrivePlate(session: session).padding(10).frame(maxWidth: .infinity).background(theme.surface) }
                 else {
-                    PowerDesk(session: session, width: min(size.width, 980), isLarge: isLarge)
+                    PowerDesk(session: session, width: min(size.width, 980), isLarge: isLarge, over: $over)
                         .frame(maxWidth: .infinity).background(theme.surface).overlay(alignment: .top) { Rectangle().fill(theme.line).frame(height: 1) }
                 }
             }
@@ -50,7 +51,8 @@ public struct GodPanel: View { @Bindable var session: GodSession; let theme: God
     private func window(_ r: GodSession.Room) -> some View { VStack(spacing: 0) {
         if r != .page {
             HStack(spacing: 8) {
-                PixelIcon(rows: Art.room(r), size: 22)
+                if r == .basket, let p = session.power { PowerPicture(p, size: 20) }
+                else { PixelIcon(rows: r == .start ? Art.tab(.world) : Art.room(r), size: 22) }
                 Text(r == .basket ? session.power?.name ?? r.title : r.title).font(.head).foregroundStyle(theme.ink)
                 Spacer()
                 if r == .basket { Button("Paint with it") { session.shut() }.buttonStyle(.desk(isOn: true)) }
@@ -82,7 +84,7 @@ struct ZoomPlate: View { let session: GodSession
     var body: some View { VStack(spacing: 0) {
         SignButton("plus", "Zoom in (+)") { session.host.zoom(1.25) }
         SignButton("minus", "Zoom out (−)") { session.host.zoom(0.8) }
-        Button("Fit") { session.fit() }.buttonStyle(.plain).frame(width: 28, height: 28).help("Fit the whole world")
+        Button { session.fit() } label: { Text("Fit").frame(width: 28, height: 28).contentShape(.rect) }.buttonStyle(.plain).help("Fit the whole world")
     }.padding(3) }
 }
 struct MapPlate: View { let session: GodSession, width: CGFloat; @Environment(\.god) private var god
@@ -90,14 +92,15 @@ struct MapPlate: View { let session: GodSession, width: CGFloat; @Environment(\.
     var body: some View { VStack(spacing: 6) { MapView(session: session, width: width); HStack(spacing: 6) { ChoiceMenu(name: "Colours", all: GodSession.colours.map { ($0.rawValue, $0 == .none ? "Plain" : $0.rawValue) }, now: session.layer.rawValue) { session.show(Layer(rawValue: $0)!) }; Spacer(minLength: 0)
             Menu { ForEach(Self.marks, id: \.0) { k, n in Toggle(n, isOn: Binding { session.marksShown.contains(k) } set: { session.setMark(k, $0) }) } } label: { Text("Marks").font(.plain).foregroundStyle(god.ink).padding(.horizontal, 10).frame(minHeight: 28).background(god.raised.opacity(0.7), in: .rect(cornerRadius: 6)).overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(god.line)) }.menuStyle(.button).buttonStyle(.plain).menuIndicator(.hidden).fixedSize() }.frame(width: width) }.padding(8) } }
 /// One line of words above the drawer: what would happen here, or what just did.
-struct WordLine: View { let session: GodSession; @Environment(\.god) private var god
+struct WordLine: View { let session: GodSession, over: Power?
     var words: String? { if session.saidAt.timeIntervalSinceNow > -4, let s = session.said { return s }; if session.tool == .loop { return "Draw a line around those you mean." }; if session.first != nil { return "Now the second one." }; if session.pointer != nil, let power = session.power, session.view.foretold == nil { return power.hint }; return session.pointer == nil ? nil : session.view.foretold }
     var body: some View {
         VStack(alignment: .leading, spacing: 3) {
-            if let w = words { Text(w).lineLimit(2) }
+            if let over { Text(over.name + " · " + over.hint).lineLimit(2) }
+            else if let w = words { Text(w).lineLimit(2) }
             if session.needsGuide { Text("Pick something below, then click the land.") }
         }.font(.plain).foregroundStyle(.white).padding(.horizontal, 10).padding(.vertical, 5)
-            .background(words != nil || session.needsGuide ? Color.black.opacity(0.78) : .clear, in: .rect(cornerRadius: 7))
+            .background(over != nil || words != nil || session.needsGuide ? Color.black.opacity(0.78) : .clear, in: .rect(cornerRadius: 7))
             .allowsHitTesting(false).accessibilityElement(children: .combine)
     }
 }
@@ -109,7 +112,7 @@ struct PowerDesk: View {
     @Bindable var session: GodSession
     let width: CGFloat, isLarge: Bool
     @Environment(\.god) private var god
-    @State private var over: Power?
+    @Binding var over: Power?
     private var cellHeight: CGFloat { isLarge ? 72 : 58 }
 
     var body: some View {
@@ -177,14 +180,6 @@ struct PowerDesk: View {
             }
         }.frame(height: cellHeight * 2 + 4).padding(.horizontal, 12)
         .onDisappear { over = nil }
-        .overlay(alignment: .top) {
-            if let p = over ?? session.candidate {
-                Text(p.name + " · " + p.hint).font(.plain).lineLimit(2).fixedSize(horizontal: false, vertical: true)
-                    .foregroundStyle(god.ink).padding(8).background(god.surface, in: .rect(cornerRadius: 8))
-                    .frame(maxWidth: .infinity, alignment: .leading).padding(.leading, 12).padding(.trailing, 54)
-                    .alignmentGuide(.top) { $0[.bottom] + (session.isSearching ? 80 : 46) }.allowsHitTesting(false)
-            }
-        }
     }
     private var chosen: some View { HStack(spacing: 6) { Text("\(session.view.chosen.count) chosen").font(.plain.weight(.semibold)).monospacedDigit().foregroundStyle(god.ink); Text("Right-click to send them.").font(.small).foregroundStyle(god.soft); Spacer(); Button("Step in") { session.possess() }.buttonStyle(.desk); Button("Let go") { session.desk.choose([]) }.buttonStyle(.desk) }.padding(.horizontal, 12).padding(.vertical, 6).overlay(alignment: .bottom) { Rectangle().fill(god.line).frame(height: 1) } }
     private func hand(_ p: Power) -> some View {

@@ -40,7 +40,7 @@ struct FilterRow: View {
     @Environment(\.god) private var god
     @State private var position = ScrollPosition(idType: String.self)
     @State private var edges = Edges()
-    private struct Edges: Equatable { var left = false, right = false }
+    private struct Edges: Equatable { var x: CGFloat = 0, right = false }
     private var selected: String { selection.flatMap { names.contains($0) ? $0 : nil } ?? "All" }
 
     var body: some View {
@@ -52,17 +52,17 @@ struct FilterRow: View {
                 }
                 .scrollIndicators(.hidden).scrollPosition($position)
                 .onScrollGeometryChange(for: Edges.self) { s in
-                    Edges(left: s.visibleRect.minX > 1, right: s.visibleRect.maxX < s.contentSize.width - 1)
+                    Edges(x: s.visibleRect.minX.rounded(), right: s.visibleRect.maxX < s.contentSize.width - 1)
                 } action: { _, e in edges = e }
                 .onChange(of: selected, initial: true) { _, name in position.scrollTo(id: name, anchor: .center) }
-                .overlay(alignment: .leading) { if edges.left { arrow(false, g.size.width) } }
+                .overlay(alignment: .leading) { if edges.x > 1 { arrow(false, g.size.width) } }
                 .overlay(alignment: .trailing) { if edges.right { arrow(true, g.size.width) } }
             }.frame(height: 28)
         }
     }
     private func arrow(_ forward: Bool, _ width: CGFloat) -> some View {
         SignButton(forward ? "chevron.right" : "chevron.left", forward ? "More filters" : "Previous filters") {
-            position.scrollBy(x: (forward ? 1 : -1) * (width - 100))
+            position.scrollTo(x: max(0, edges.x + (forward ? 1 : -1) * (width - 100)))
         }
         .frame(width: 46, alignment: forward ? .trailing : .leading)
         .background(LinearGradient(stops: [.init(color: god.surface, location: 0.6), .init(color: .clear, location: 1)],
