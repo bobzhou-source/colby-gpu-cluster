@@ -257,7 +257,8 @@ final class BodyTests: XCTestCase {
         print("CENTURY seed=\(seed) years=\(line.count) people=\(line.last ?? 0) peak=\(line.max() ?? 0) \(result)")
         hazards.report("garden-\(seed)"); hazards.checkDeaths()
         XCTAssertEqual(why["battle", default: 0], 0, "An army reached the peaceful control")
-        XCTAssertLessThan(line.max() ?? 0, 400, "seed \(seed)")
+        let limit = try XCTUnwrap(Lore.species["human"]?.limit)
+        XCTAssertLessThanOrEqual(line.max() ?? 0, limit, "seed \(seed)")
         return line.count == 100 && living(t).contains { t.r.souls[$0]?.species == "human" && (t.r.souls[$0]?.generation ?? 0) > 2 }
     }
     func testMyEntriesAreNotAlone() { let mine = Set(BodyDomain.entries.map(\.key)), l = Lore.loners(); for x in l where mine.contains(String(x.split(separator: ":")[0])) || mine.contains(x.components(separatedBy: ": ")[0]) { print("LONER-BODY", x) } }
