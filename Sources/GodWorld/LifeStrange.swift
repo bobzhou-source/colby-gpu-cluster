@@ -64,7 +64,7 @@ extension LifeDomain {
     func ascend(_ id: BodyID, _ r: Realm) { guard r.isAlive(id), let s = r.souls[id], isBeast(s), beasts[id] == nil, walks[id] == nil else { return }; r.heed(.being(id)); if let k = Lore.species[s.species]?.uplifted, r.dice.roll() < 0.6 { r.turn(id, into: k) } else { r.gain(id, r.dice.pick(Self.strange)!.id); r.gain(id, "awake"); if r.souls[id]!.name.isEmpty { r.souls[id]!.name = "Subject \(r.dice.below(900) + 100)" } }
         // A herd is no place for somebody with questions.
         if s[.family] != 0 { r.join(id, .family, 0) }; r.cheer(id, 0.6, "I should like to discuss the rent."); r.tell(Tiding(.evolved, id, at: r.place(id))); r.record("A \(Creature.of[s.species]?.e.name.lowercased() ?? s.species) stood up and asked who is in charge.", 0x5FC9D6, at: r.place(id), in: .places, of: .being(id)) }
-    /// A house fallen in gives up its rats.
+    /// What it leaves behind here once it is dead.
     func ended(_ id: BodyID, _ s: Soul, _ t: Tiding, _ r: Realm) { if beasts[id] != nil { fell(id, s, t, r) }; aims[id] = nil; grudges[id] = nil; frights[id] = nil; if buried.remove(id) != nil { r.people.hide(id, false) } }
 
     // MARK: Turning up
