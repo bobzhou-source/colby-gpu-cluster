@@ -119,7 +119,7 @@ extension GiftsDomain {
     /// Onto a shelf of a village or the ground, out of whoever's hands it was in.
     func lay(_ item: Ref, _ to: Item.Holder, _ r: Realm) { guard var i = r.items[item] else { return }; r.heed(.item(item)); if case let .being(o) = i.holder, r.souls[o]?.items[i.slot] == item { r.souls[o]!.items[i.slot] = nil; r.renew(o) }; i.holder = to; r.items[item] = i; shelve(item, r) }
     private func shelve(_ item: Ref, _ r: Realm) { switch r.items[item]?.holder { case let .ground(t)?: lying[t, default: []].append(item); case let .group(g)?: shelves[g, default: []].append(item); default: break } }
-    /// Once a second: where everything is, and what nobody missed rusts away.
+    /// Once a second: where everything is, and what the weather is wearing away.
     func tidy(_ r: Realm, age: Bool = false) { barracks.removeAll(keepingCapacity: true)
         for x in r.structures.values where x.group != 0 && x.kind == "barracks" && x.health > 0 && x.done >= 1 {
             if x.id < barracks[x.group] ?? .max { barracks[x.group] = x.id }
@@ -129,7 +129,23 @@ extension GiftsDomain {
         for g in shelves.keys { shelves[g]!.sort() }
         for k in lost.sorted() { guard let i = r.items[k] else { continue }; var at: Int?; switch i.holder { case let .being(b): at = r.place(b).flatMap(r.land.index) ?? r.souls[b]?.lastTile; case let .group(g): at = r.groups[g].flatMap { r.land.index($0.middle) }; case .ground: break }
             if i.isLasting, let at { r.items[k]!.holder = .ground(at); loose.append(k) } else { r.items[k] = nil } }
-        for k in loose.sorted() { guard let i = r.items[k], case let .ground(t) = i.holder else { continue }; if age, !i.isLasting, r.dice.roll() < 0.004 { r.items[k] = nil } else { lying[t, default: []].append(k) } } }
+        for k in loose.sorted() { guard let i = r.items[k], case let .ground(t) = i.holder else { continue }
+            if age, !i.isLasting, let damage = weathering(r.land[t]) {
+                if i.wear <= damage.loss {
+                    r.items[k] = nil; r.counts[damage.cause, default: 0] += 1
+                    r.record("\(i.name) \(damage.cause).", 0xB98254, at: r.land.middle(t), in: .places)
+                    continue
+                }
+                r.items[k]!.wear -= damage.loss
+            }
+            lying[t, default: []].append(k) } }
+
+    private func weathering(_ tile: Tile) -> (loss: Float, cause: String)? {
+        if tile.cover == .etchant { return (0.25, "dissolved in etchant") }
+        if tile.cover == .solder { return (0.2, "melted in solder") }
+        if tile.fire >= 40 { return (Float(tile.fire) / 1024, "burned away") }
+        if tile.water >= 8, !tile.isIce { return (0.008, "crumbled under water") }
+        return nil }
 
     /// What somebody would give for having it in his hand now: a broken one is worth little.
     func value(_ item: Ref?, _ r: Realm) -> Float { item.flatMap { r.items[$0] }.map { Float($0.worth) * (0.15 + 0.85 * $0.wear) } ?? 0 }
@@ -193,6 +209,7 @@ extension GiftsDomain {
     // MARK: Pages
     func itemPage(_ k: Ref, _ r: Realm) -> [Page.Section] { guard let i = r.items[k] else { return [] }; let kind = Lore.find(.item, i.kind), stuff = Lore.find(.material, i.material); var at: Page.Line
         switch i.holder { case let .being(b): at = .init("Carried by", r.souls[b]?.name ?? "somebody", link: .being(b)); case let .group(g): at = .init("Stored in", r.groups[g]?.name ?? "a village", link: .group(g)); case let .ground(t): at = .init("Lies on the ground", link: .tile(t)) }
+        if case let .ground(t) = i.holder, !i.isLasting, weathering(r.land[t]) != nil { at = .init("Wearing away outside", link: .tile(t)) }
         let grades = ["common", "rare", "epic", "legendary"], kinds = Lore.all(.item).filter { $0.group == i.slot.rawValue }.map { (id: $0.id, name: $0.name) }
         let cells = Lore.all(.quality).filter { Things.fits($0.id, i.slot) }.map { q in Page.Cell(q.id, q.name + (i.qualities[q.id].map { Things.graded.contains(q.id) ? " \($0)" : "" } ?? ""), q.line, colour: i.qualities[q.id] == nil ? 0x4F5561 : Things.graded.contains(q.id) ? 0x5FC9D6 : 0xA35BC9, glow: i.qualities[q.id] == nil ? 0 : 1) }
         var numbers: [Page.Line] = []; for s in Stat.allCases { let n = (kind?.add[s] ?? 0) + (i.slot.takes(s) ? stuff?.add[s] ?? 0 : 0) + i.qualities.reduce(0) { $0 + (Lore.find(.quality, $1.key)?.add[s] ?? 0) * Float($1.value) }; if n != 0 { numbers.append(.init("\(s)".capitalized, (n > 0 ? "+" : "") + String(format: abs(n) < 1 ? "%.2f" : "%.0f", n))) } }

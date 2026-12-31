@@ -19,7 +19,9 @@ public final class Realm {
     public internal(set) var nights = 0, isBloodMoon = false
     public var plan: WorldPlan, dice: Dice, land: Land
     public internal(set) var age = Age.morning; public var ages = AgeClock()
-    public var souls: [BodyID: Soul] = [:], groups: [Ref: Group] = [:], items: [Ref: Item] = [:], structures: [Ref: Structure] = [:], clouds: [Ref: Cloud] = [:]
+    public var souls: [BodyID: Soul] = [:], groups: [Ref: Group] = [:], structures: [Ref: Structure] = [:], clouds: [Ref: Cloud] = [:]
+    public var items: [Ref: Item] = [:] { didSet { itemsChanged = true } }
+    var itemsChanged = false
     /// Who belongs to a group, in the order they came. Changed by `join` and by death.
     public internal(set) var members: [Ref: [BodyID]] = [:]
     public internal(set) var laws: [String: Bool] { didSet { refreshUrges() } }

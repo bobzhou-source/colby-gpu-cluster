@@ -55,6 +55,10 @@ public final class Picture {
         if whole || !redo.isEmpty && r.steps == lastDraw || r.steps % 4 == 0 || r.structures.count != lastStructureCount { stand(r) } else { sail(r) }
         if changedFeet && !reopening { (r.people as? CrowdWorld)?.clearObstacles() }
         changedFeet = false
+        r.part(GiftsDomain.self).loose.draw(r, whole: whole, terrainChanged: !redo.isEmpty) { i in
+            let c = shown[i].cells
+            return c.heights.x.isNaN ? 0 : max(c.water, c.heights.max())
+        }
         lastDraw = r.steps; whole = false }
 
     // MARK: Ground
