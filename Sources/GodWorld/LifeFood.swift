@@ -8,7 +8,7 @@ extension LifeDomain {
     static func worth(_ t: Tile, _ d: Diet) -> Float { var n: Float = 0
         switch t.growth { case .none: break; case .grass: if d.contains(.grass) { n = 0.25 }; case .bush: if d.contains(.leaves) { n = 0.3 }; case .fruit: if d.contains(.fruit) { n = 0.5 } else if d.contains(.leaves) { n = 0.2 }
         case .flower: if d.contains(.flowers) { n = 0.3 }; case .mushroom: if d.contains(.mushrooms) { n = 0.4 }; case .tree: if d.contains(.wood) { n = 0.4 } else if d.contains(.leaves) { n = 0.25 }; case .wheat: if d.meets([.grain, .grass]) { n = 0.45 }
-        case .stone, .copper, .silicon, .gold, .cobalt, .moonstone: if d.contains(.minerals) { n = 0.5 }; case .bones: if d.contains(.carrion) { n = 0.25 } }
+        case .stone, .copper, .silicon, .gold, .cobalt, .moonstone: if d.contains(.minerals) { n = 0.5 }; case .bones: if d.contains(.carrion) { n = 0.25 }; case .coral: if d.contains(.algae) { n = 0.3 } }
         if d.contains(.solder), t.cover == .solder { n = max(n, 0.5) }; if d.contains(.solder), t.heat > 30 { n = max(n, 0.15) }; if d.contains(.algae), t.soil == .shallows || t.soil == .ocean || t.water > 60 || t.biome == .reedmarsh || t.biome == .coolantFen || t.biome == .abyssShore { n = max(n, 0.2) }
         // Bare ground still has something for a patient mouth, though nobody grows fat on it.
         if n == 0, t.growth == .none, t.biome != .none, t.cover == .none, t.char < 80 { if d.meets([.grass, .leaves, .flowers, .grain, .mushrooms]) { n = 0.07 } else if d.contains(.minerals) { n = 0.1 } else if d.contains(.wood) { n = 0.05 } }; return n }
