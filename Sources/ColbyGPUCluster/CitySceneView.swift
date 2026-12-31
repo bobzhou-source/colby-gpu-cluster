@@ -791,7 +791,7 @@ private struct CitySceneWorld: View { let store: ClusterStore, palette: AppPalet
             if box == nil { interactionSurface(scape, viewport: viewport, date: date) }
             else if live, let session = box?.session { let theme = palette.god
                 GodPad(session) { factor, anchor in holdZoom(); zoom(by: factor, anchor: anchor, viewport: viewportSize) }
-                GodOverlay(session, theme: theme)
+                GodOverlay(session, theme: theme).onChange(of: session.view.zones, initial: true) { _, z in let v = session.view; feeder.veil = session.layer == .none || z.isEmpty ? nil : GroundVeil(origin: v.origin, width: v.width, zones: z) }
                 GodPanel(session, theme: theme) }
             if live, let id = selectedPlotID, let plot = scape.plots.first(where: { $0.id == id }) {
                 hud(for: plot, isStale: refreshState == .stale || refreshState == .unavailable,
@@ -1416,7 +1416,7 @@ final class CityEngine: @unchecked Sendable { // immutable
 struct Unshared<T>: @unchecked Sendable { let value: T; init(_ value: T) { self.value = value } }
 final class EngineFeeder: @unchecked Sendable { // `feed` belongs to the lane that calls `step`; the rest is behind the lock
     typealias Target = (target: CityHitTarget, id: String)
-    private struct Box { var targets: [UInt32: CityHitTarget] = [:], restart = false, touched, followed: Followed?, crowd: CrowdSteps?, world: EngineRenderer?, hosts: [String] = [], jobs: [UInt64: String] = [:], fight = FightMarks(), walls = WallChunks(), cars: [InstanceID: SIMD3<Float>] = [:] }
+    private struct Box { var veil: GroundVeil?, targets: [UInt32: CityHitTarget] = [:], restart = false, touched, followed: Followed?, crowd: CrowdSteps?, world: EngineRenderer?, hosts: [String] = [], jobs: [UInt64: String] = [:], fight = FightMarks(), walls = WallChunks(), cars: [InstanceID: SIMD3<Float>] = [:] }
     /// A clicked thing and the point its bubble hangs on. The first of its parts to stir carries the point along.
     private struct Followed { let tag: UInt32; var at: SIMD3<Float>, part: (id: InstanceID, at: SIMD3<Float>)? = nil, person: (row: Int, generation: UInt8)? = nil }
     private let feed = CityEngineFeed(), box: OSAllocatedUnfairLock<Box>
@@ -1441,6 +1441,8 @@ final class EngineFeeder: @unchecked Sendable { // `feed` belongs to the lane th
         }
         hooks.cache = Self.ground; hooks.dress = CityWindowWear.model
         life = SimDriver(hooks, automatic: clock == nil) }
+    /// Whose land is whose, over the ground of a God Box.
+    var veil: GroundVeil? { get { box.withLockUnchecked { $0.veil } } set { box.withLockUnchecked { $0.veil = newValue } } }
     /// Where the people are drawn.
     func populate(_ world: any VoxelRenderer) { world.costumes = CityWardrobe.shared.costumes + (figures ? Figures.costumes : []); let part = Unshared((world.crowd, world as? EngineRenderer)); box.withLockUnchecked { ($0.crowd, $0.world) = part.value } }
     func step(_ input: CityEngineFeed.Input) {
@@ -1478,7 +1480,7 @@ final class EngineFeeder: @unchecked Sendable { // `feed` belongs to the lane th
     func take() -> [SceneChange] { life.drain() }
     func target(_ tag: UInt32) -> CityHitTarget? { box.withLockUnchecked { $0.targets[tag] } }
     /// The engine forgot its world. The next step sends all of it again.
-    func restart() { box.withLockUnchecked { $0 = Box(restart: true, crowd: $0.crowd, world: $0.world) } }
+    func restart() { box.withLockUnchecked { $0 = Box(veil: $0.veil, restart: true, crowd: $0.crowd, world: $0.world) } }
 }
 /// What one engine frame shows. The view and the harness fill in the same thing.
 struct EngineScene {
@@ -1585,6 +1587,8 @@ extension EngineScene {
     /// Hand the world its changes. An empty list means nothing moved, and no frame is due.
     func apply(_ changes: [SceneChange]) { if !changes.isEmpty { world.apply(changes); worldChanged = true; populated = true } }
     private(set) var populated = false
+    /// True: it is another than before, so a frame is due.
+    func lay(_ v: GroundVeil?) -> Bool { guard let w = world as? EngineRenderer, w.veil != v else { return false }; w.veil = v; worldChanged = true; return true }
     func isStale(_ scene: EngineScene) -> Bool { worldChanged || scene.ground?.display !== paved || sky.key != scene.skyKey || tags.key != scene.tagKey }
     /// Sky and labels have been drawn at least once.
     var isInked: Bool { sky.key != nil && tags.key != nil }
@@ -1820,6 +1824,7 @@ private struct EngineCity: NSViewRepresentable {
             if !changes.isEmpty { log?.count(changes); let begun = CACurrentMediaTime()
                 stage.apply(changes); dirty = true
                 costs.apply = (CACurrentMediaTime() - begun) * 1000; costs.changes = changes.count }
+            if stage.lay(feeder?.veil) { dirty = true }
             guard dirty && stage.isStale(scene) || tick < moving else { dirty = false; return }
             let asked = CACurrentMediaTime(), drawable = revealed ? metal.nextDrawable() : nil
             costs.drawable = (CACurrentMediaTime() - asked) * 1000

@@ -18,6 +18,11 @@ extension LandDomain {
         if !agrees(t) { r.land.edit(i) { t in if t.soil.isSea, t.rise > t.soil.rise { t.rise = t.soil.rise } else { Land.settle(&t, raised: t.rise < 0) }; t.isTouched = true }; t = r.land[i]; water.add(i); r.land.around(i) { water.add($0) } }
         if stood[i], t.growth == .none, t.char == 0, !t.isBuilt, x.bites { bite(back: i, r) }; stood[i] = t.growth == .tree && t.stage > 100
         if t.fire > 0 { fires.add(i) }; if t.cover == .solder || t.cover == .etchant { molten.add(i) } else if t.cover == .gliderUp || t.cover == .gliderDown { cells.add(i) }
+        if t.biome == .emberfield, t.cover == .none, t.fire == 0, t.char == 0, !t.isBuilt, r.dice.roll() < 0.00015, !r.isLaw("ruin.mercy") {
+            var neighbours = 0
+            r.land.around(i) { if r.land[$0].biome == .emberfield { neighbours += 1 } }
+            if neighbours >= 3 { ignite(i, r) }
+        }
         if t.heat != 0 { warm(i, t, r); t = r.land[i] }
         let w = Float(t.heat) + t.biome.warmth + x.climate.warmth - (t.soil == .summit ? 30 : t.soil == .mountain ? 14 : 0)
         if t.water > 0 { wet(i, t, w, r) }
@@ -39,7 +44,10 @@ extension LandDomain {
         if h > 70, t.cover != .solder, !t.isBuilt, !t.cover.isWall, r.dice.roll() < 0.35 { switch t.soil { case .soil: if t.water == 0 { r.land.edit(i) { t in t.soil = .sand; t.biome = .none; if t.growth.isPlant { t.growth = .none }; t.isTouched = true } }; case .sand, .hills: if h > 85 { pour(.solder, i, 2, r) }; case .mountain, .summit: if h > 94 { r.land.lift(i, -1); pour(.solder, i, 1, r) }; default: break } }
         r.land.edit(i) { $0.heat = Int8(h > 0 ? h - step : h + step) } }
 
-    private func wet(_ i: Int, _ t: Tile, _ w: Float, _ r: Realm) { guard t.frost <= 128 else { return }; let s = t.surface; var runs = false; r.land.around(i) { j in let u = r.land[j]; if s - u.surface > 1, !u.cover.isWall, !u.isBuilt || u.soil.isSea { runs = true } }; if runs { water.add(i) }
+    private func wet(_ i: Int, _ t: Tile, _ w: Float, _ r: Realm) { guard t.frost <= 128 else { return }; let s = t.surface; var runs = false; r.land.around(i) { j in
+            guard !runs else { return }; let u = r.land[j]
+            if u.water < 255, s - u.surface > 1, !u.cover.isWall, !u.isBuilt || u.soil.isSea, u.frost <= 128 || u.water == 0 { runs = true }
+        }; if runs { water.add(i) }
         // Puddles soak away; what is really hot steams.
         if t.heat > 35 { r.land.edit(i) { $0.water -= min($0.water, 20) }; if r.dice.roll() < 0.1 { puff(i, r) } } else if !t.soil.isSea, r.dice.roll() < (w > 20 ? 0.8 : 0.35) { r.land.edit(i) { $0.water -= min($0.water, 4) } } }
 
