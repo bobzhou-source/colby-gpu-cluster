@@ -69,13 +69,13 @@ extension HorrorDomain {
     private func serve(_ id: BodyID, _ r: Realm) -> Pursuit { guard let lord = bites[id]?.by, r.isAlive(lord), veins[lord] != nil, r.far(id, lord) < 45 else { r.cure(id, "enthralled"); return .done }; if r.far(id, lord) > 2 { r.people.order(id, .follow(lord)); return .going }; r.souls[lord]!.money += min(2, r.souls[id]!.money); r.souls[id]!.money -= min(2, r.souls[id]!.money); return .done }
 
     // MARK: Full moon
-    private func moon(_ id: BodyID, _ p: SIMD2<Float>, _ r: Realm) -> Pursuit { guard r.souls[id]?.species == "werewolf" else { return .done }; if !r.isBloodMoon, (calm[id] ?? 0) > r.time, (work[id] ?? 0) >= 2 { return .failed }; let s = r.souls[id]!
+    private func moon(_ id: BodyID, _ p: SIMD2<Float>, _ r: Realm) -> Pursuit { guard r.souls[id]?.species == "werewolf" else { return .done }; if (calm[id] ?? 0) > r.time, (work[id] ?? 0) >= (r.isBloodMoon ? 2 : 1) { return .failed }; let s = r.souls[id]!
         return chase(id, p, r, sight: 16) { v in guard let b = r.build(v), b.tags.contains(.living), !b.tags.contains(.wolfish), !b.tags.contains(.tiny), r.souls[v]!.isGrown, !r.has(v, "lycanthropy") else { return nil }; if s.lover == v, !r.isBloodMoon { return nil }; return r.has(v, tag: .silicon) ? 6 : r.has(v, tag: .person) ? 2 : 0
-        } touch: { v in guard strike(id, v, 1, .bite, r) else { return .going }; if r.isNight { r.people.order(id, .feed(v)) }; r.remember(id, Memory(event: .killed, other: v, name: r.say(v), year: r.years, weight: 0.8)); aim[id] = nil; work[id, default: 0] += 1; if work[id]! >= 2 { calm[id] = r.time + 100 }; return .done } }
+        } touch: { v in guard strike(id, v, 1, .bite, r) else { return .going }; if r.isNight { r.people.order(id, .feed(v)) }; r.remember(id, Memory(event: .killed, other: v, name: r.say(v), year: r.years, weight: 0.8)); aim[id] = nil; work[id, default: 0] += 1; if work[id]! >= (r.isBloodMoon ? 2 : 1) { calm[id] = r.time + 120 }; return .done } }
 
     // MARK: The others
     /// How long each has had enough after a deed. This is what keeps the world alive.
-    private static let pause: [String: Double] = ["wendigo": 26, "ghoul": 30, "shapeshifter": 40, "hoppingVampire": 45, "foxSpirit": 60, "headlessRider": 70, "fleshGolem": 40, "lich": 45, "scarecrow": 60, "hag": 30, "yeti": 40, "kraken": 45, "gorgon": 30, "mothman": 30, "krampus": 8, "wraith": 5, "plagueDoctor": 25]
+    private static let pause: [String: Double] = ["wendigo": 120, "ghoul": 75, "shapeshifter": 100, "hoppingVampire": 120, "foxSpirit": 120, "headlessRider": 140, "fleshGolem": 120, "lich": 120, "scarecrow": 120, "hag": 75, "yeti": 120, "kraken": 45, "gorgon": 30, "mothman": 30, "krampus": 8, "wraith": 5, "plagueDoctor": 25]
     private func prowl(_ id: BodyID, _ p: SIMD2<Float>, _ r: Realm) -> Pursuit { let s = r.souls[id]!, k = s.species; guard r.time > (calm[id] ?? 0) else { return .failed }; guard let pause = Self.pause[k] else { return .failed }; if buried.remove(id) != nil { r.people.hide(id, false) }
         func far() -> Pursuit { rest(id, pause, r) }; let here = r.land.index(p).map { r.land[$0] } ?? Tile()
         /// Kills it, then rests.

@@ -65,7 +65,7 @@ extension BodyDomain {
         let rest = Self.grownAt(Double(r.stats(mother)[.lifespan])) * 0.12 * Double(1 + 3 * full) * Realm.year; if !make.contains("carries") || make.contains("lays") { r.afflict(mother, "afterglow", for: rest) }; if let f = father { r.afflict(f, "afterglow", for: 20) }
         r.souls[mother]![.food] -= 0.15; r.tell(Tiding(.mated, mother, by: father, at: r.place(mother)))
         // The due date, not a second expiry racing the rota, ends gestation. Pregnancy excludes afterglow.
-        let n = brood(mother, r); func wait(_ kind: Due, _ status: StatusID, _ months: Double) { more[mother, default: More()].due = r.time + months * Realm.month; more[mother]!.kind = kind; more[mother]!.sire = father; more[mother]!.lastBirth = r.time + rest; r.afflict(mother, status, for: 0) }
+        let n = brood(mother, r); func wait(_ kind: Due, _ status: StatusID, _ months: Double) { crowd[s.species, default: 0] += 1; more[mother, default: More()].due = r.time + months * Realm.month; more[mother]!.kind = kind; more[mother]!.sire = father; more[mother]!.lastBirth = r.time + rest; r.afflict(mother, status, for: 0) }
         if father == nil { if make.contains("spores") { return young(mother, nil, n + 1, r) }; if make.contains("budding") { wait(.bud, "budding", 6); return [] }; if make.contains("rooting") { wait(.root, "rooting", 3); return [] }
             if make.contains("division") { r.harm(mother, r.stats(mother)[.health] * (r.people.being(mother)?.health ?? 1) * 0.4, .hand); r.souls[mother]?[.food] *= 0.5; return young(mother, nil, 1, r) } }
         if make.contains("lays") { let eggs = young(mother, father, n, r, isEgg: true); if !eggs.isEmpty { r.afflict(mother, "brooding", for: 15) }; return eggs }
@@ -73,7 +73,7 @@ extension BodyDomain {
         return young(mother, father, n, r) }
     private func brood(_ id: BodyID, _ r: Realm) -> Int { let l = r.stats(id)[.litter]; return max(1, Int(l) + (r.dice.roll() < l - Float(Int(l)) ? 1 : 0) + (r.dice.roll() < 0.02 ? 1 : 0)) }
     /// The time has come.
-    func arrive(_ id: BodyID, _ kind: Due, _ sire: BodyID?, _ r: Realm) { switch kind {
+    func arrive(_ id: BodyID, _ kind: Due, _ sire: BodyID?, _ r: Realm) { if kind == .belly || kind == .bud || kind == .root, let species = r.souls[id]?.species { crowd[species] = max(0, (crowd[species] ?? 0) - 1) }; switch kind {
         case .egg: hatch(id, r)
         case .belly: guard r.has(status: "pregnant", id) else { return }; r.cure(id, "pregnant")
             if let until = more[id]?.lastBirth, until > r.time { r.afflict(id, "afterglow", for: until - r.time) }
@@ -92,7 +92,7 @@ extension BodyDomain {
         let q = p + SIMD2(r.dice.roll() - 0.5, r.dice.roll() - 0.5) * 1.6, look = r.dice.roll() < 0.5 || father == nil ? r.people.being(mother)?.look : father.flatMap { r.people.being($0)?.look }, dad = father
         let at: SIMD2<Float>
         if let i = r.land.index(q), !r.land[i].isBarred {
-            let wet = r.land[i].soil.isSea || r.land[i].water > 30
+            let wet = r.part(LifeDomain.self).isWet(r.land[i])
             switch k.habitat { case .water: at = wet ? q : p; case .land: at = !wet && r.people.footing(near: q) != nil ? q : p; default: at = q }
         } else { at = p }
         guard let id = r.create(m.species, at: at, shape: { s in s.traits = t; s.mother = mother; s.father = dad; s.isGrown = false; s.isEgg = isEgg; s.generation = max(m.generation, f?.generation ?? 0) + 1; if let sex { s.sex = sex }; s.needs[Need.food.rawValue] = 0.8 }) else { return nil }
