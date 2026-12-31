@@ -234,12 +234,10 @@ public struct Key: Equatable, Sendable { public enum Code: Equatable, Sendable {
         desk.wield(Stroke("hand.world.kept", hit: .world, value: .text(String(i))))
     }
     /// Takes a power into the hand, or does it at once.
-    public func take(_ p: Power) { take(p, setup: nil) }
-    func take(_ p: Power, setup: Int?) {
+    public func take(_ p: Power) {
         if let f = family(of: p) { variants[f.id] = p.id }
         choosing = nil
         if p.use != .instant && p.use != .toggle {
-            if p.id == "hand.kept", let setup { selectSetup(setup) }
             searchOrigin = isSearching ? (query, searchTab, catalogue) : nil
         }
         remember(p); tool = .hand; drop(keepsPower: true)
@@ -371,6 +369,7 @@ public struct Key: Equatable, Sendable { public enum Code: Equatable, Sendable {
     // MARK: Keys
 
     public func key(_ k: Key, isDown: Bool = true) -> Bool {
+        if isDown, k.code == .escape, isHidden || room != nil { return back() }
         if !view.driven.isEmpty, !k.command, driveKey(k, isDown) { return true }
         guard isDown else { return false }
         switch k.code {
@@ -379,7 +378,7 @@ public struct Key: Equatable, Sendable { public enum Code: Equatable, Sendable {
         case .enter:
             if k.option, let enlarge = host.enlarge { enlarge() }
             else if isSearching { chooseResult() }
-            else if let candidate { take(candidate) }
+            else if let candidate, let family = family(of: candidate) { take(family) }
             else if let p = power ?? recent.first.flatMap(power(named:)), p.use == .instant || p.use == .toggle { take(p) } else { return false }
         case .tab: if !view.chosen.isEmpty { cycle(k.shift ? -1 : 1) } else { nextTab(k.shift ? -1 : 1) }
         case .delete:
@@ -419,9 +418,18 @@ public struct Key: Equatable, Sendable { public enum Code: Equatable, Sendable {
     private func nextTab(_ by: Int) { let all = tabs; guard !all.isEmpty else { return }; tab = tab.flatMap(all.firstIndex(of:)).map { all[($0 + by + all.count) % all.count] } ?? all[0] }
     /// One step back: the first of two, the power, the loop, the window, the drawer. False: nothing was open.
     public func back() -> Bool {
-        if choosing != nil { choosing = nil }
+        if isHidden { isHidden = false }
+        else if choosing != nil { choosing = nil }
         else if isSearching { if query.isEmpty { isSearching = false } else { query = "" } }
-        else if first != nil { first = nil; usher.forget() } else if power != nil || tool != .hand { drop(); tool = .hand } else if following { following = false } else if room != nil { close() } else if tab != nil { tab = nil } else if isAnybodyChosen { letGo() } else if isHidden { isHidden = false } else { return false }; return true }
+        else if room != nil { goBack() }
+        else if first != nil { first = nil; usher.forget() }
+        else if power != nil || tool != .hand { drop(); tool = .hand }
+        else if following { following = false }
+        else if tab != nil { tab = nil }
+        else if isAnybodyChosen { letGo() }
+        else { return false }
+        return true
+    }
 
     // MARK: In somebody's shoes
 
@@ -464,8 +472,12 @@ public struct Key: Equatable, Sendable { public enum Code: Equatable, Sendable {
     func link(_ s: Subject) { flight = s; open(s) }
     func goBack() { guard room == .page, trail.count > 1 else { close(); return }; trail.removeLast(); pageTab = ""; desk.look(at: trail.last) }
     public func close() { if room == .page || room == .list { trail = []; desk.look(at: nil); desk.list(nil); flight = nil }; if room == .basket { power = nil }; room = nil; comparing = []; compared = [:] }
-    /// Closes the basket's window and keeps the power in the hand.
-    func shut() { room = nil }
+    /// Return to the strip without losing the selected being or the prepared basket.
+    func shut() {
+        let basket = room == .basket
+        room = nil
+        if basket, let power { tab = family(of: power)?.tab ?? power.tab }
+    }
     func toggle(_ r: Room) { if room == r { close() } else { visit(r) } }
     public func visit(_ r: Room) { if room != r, room == .page || room == .list { close() }; tab = nil; isSearching = false; room = r; if r == .shelf || r == .start { refreshWorlds() }; if r == .list { desk.list(listed) } }
     func list(_ l: Layer) { listed = l; desk.list(l); desk.look(at: nil); comparing = []; compared = [:]; room = .list }

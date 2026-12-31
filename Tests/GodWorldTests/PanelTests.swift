@@ -50,6 +50,7 @@ import XCTest
             let down = try mouse(.leftMouseDown)
             NSApp.postEvent(try mouse(.leftMouseUp), atStart: true)
             sendEvent(down)
+            if let up = NSApp.nextEvent(matching: .leftMouseUp, until: .distantPast, inMode: .default, dequeue: true) { sendEvent(up) }
             settle()
         }
         func type(_ text: String) throws {
@@ -200,6 +201,13 @@ import XCTest
         XCTAssertTrue(s.session.key(Key(.up))); XCTAssertLessThan(simd_distance(drive()!.walk, simd_normalize([-1, -1])), 0.001, "up on the screen is away along both axes"); _ = s.session.key(Key(.right)); XCTAssertLessThan(simd_distance(drive()!.walk, [0, -1]), 0.001)
         _ = s.session.key(Key(.up), isDown: false); _ = s.session.key(Key(.right), isDown: false); XCTAssertEqual(drive()!.walk, .zero); _ = s.session.key(Key(.space)); XCTAssertEqual(drive()!.deeds, [.jump]); s.session.down(.zero); XCTAssertEqual(drive()!.deeds, [.strike]) }
     func testSearchPutsNamesFirst() { let s = Sitting(); XCTAssertEqual(s.session.found("s").map(\.name).prefix(2), ["Sheep", "Spark"]); XCTAssertEqual(s.session.found("bees").map(\.name), ["Meadow"]); XCTAssertTrue(s.session.found("teapot").isEmpty); s.take("t.hold"); XCTAssertEqual(s.session.found("").map(\.name), ["Growing blast"]) }
+    func testEscapeRestoresDeskThenStepsThroughPages() {
+        let s = Sitting(), g = s.session
+        g.open(.world); g.open(.group(7)); g.isHidden = true
+        XCTAssertTrue(g.key(Key(.escape))); XCTAssertFalse(g.isHidden); XCTAssertEqual(g.subject, .group(7))
+        XCTAssertTrue(g.key(Key(.escape))); XCTAssertEqual(g.subject, .world); XCTAssertEqual(g.room, .page)
+        XCTAssertTrue(g.key(Key(.escape))); XCTAssertNil(g.room); XCTAssertNil(g.subject)
+    }
 
     // MARK: Pages
 

@@ -65,6 +65,7 @@ struct ClockPlate: View { let session: GodSession; @Environment(\.god) private v
             HStack(spacing: 0) { SignButton(session.speed == 0 ? "play.fill" : "pause.fill", session.speed == 0 ? "Play (Space)" : "Pause (Space)", isOn: session.speed == 0) { session.pause() }
                 ForEach(GodSession.speeds, id: \.self) { s in Button { session.setSpeed(s) } label: { Text(s == 0.5 ? "½×" : "\(Int(s))×").font(.plain).monospacedDigit().foregroundStyle(session.speed == s ? god.brass : god.soft).frame(width: 30, height: 28).background(session.speed == s ? god.brass.opacity(0.16) : .clear, in: .rect(cornerRadius: 6)).contentShape(.rect) }.buttonStyle(.plain).accessibilityLabel("\(s.formatted()) times as fast").accessibilityAddTraits(session.speed == s ? .isSelected : []) } }.padding(.horizontal, 4).padding(.bottom, 4) } } }
 struct ToolPlate: View { let session: GodSession
+    @Environment(\.godViewMenu) private var viewMenu
     var body: some View { HStack(spacing: 0) {
         SignButton("arrow.uturn.backward", "Undo (U)") { session.desk.undo() }.disabled(!session.view.canUndo).opacity(session.view.canUndo ? 1 : 0.4)
         SignButton("map", "Map (M)", isOn: session.showsMap && session.room == nil && !session.browsing) { session.toggleMap() }
@@ -73,9 +74,10 @@ struct ToolPlate: View { let session: GodSession
             Button("This world") { session.open(.world) }
             Divider()
             ForEach(GodSession.Room.shelfOrder, id: \.self) { r in Button(r.title) { session.toggle(r) }.help(r.hint) }
-            if let e = session.host.enlarge { Divider(); Button("Open in its own window", action: e) }
+            if viewMenu == nil, let e = session.host.enlarge { Divider(); Button("Open in its own window", action: e) }
         } label: { Text("More").padding(.horizontal, 6).frame(height: 28) }
         .menuStyle(.button).buttonStyle(.plain).menuIndicator(.hidden).fixedSize().help("Choose many, worlds and settings")
+        if let viewMenu { viewMenu.menuStyle(.button).buttonStyle(.plain).menuIndicator(.hidden).fixedSize().padding(.horizontal, 4) }
         Button("Live city") { session.leave() }.buttonStyle(.desk(isOn: true)).padding(.leading, 4)
             .help("Save and return to the live city").deskID("Live city").disabled(session.isSaving)
     }.fixedSize().padding(4) }
@@ -90,9 +92,15 @@ struct ZoomPlate: View { let session: GodSession
 struct MapPlate: View { let session: GodSession, width: CGFloat; @Environment(\.god) private var god
     static let marks: [(Mark.Kind, String)] = [(.name, "Names"), (.king, "Kings"), (.leader, "Leaders"), (.army, "Armies"), (.battle, "Battles"), (.boat, "Boats"), (.plot, "Plots"), (.favourite, "Favourites"), (.mood, "Moods"), (.task, "What they do"), (.speech, "Talk"), (.coin, "Trade"), (.arrow, "Where they go"), (.species, "Species"), (.status, "Conditions"), (.capture, "Captures"), (.love, "Love"), (.family, "Families"), (.fight, "Fights")]
     var body: some View { VStack(spacing: 6) { MapView(session: session, width: width); HStack(spacing: 6) { ChoiceMenu(name: "Colours", all: GodSession.colours.map { ($0.rawValue, $0 == .none ? "Plain" : $0.rawValue) }, now: session.layer.rawValue) { session.show(Layer(rawValue: $0)!) }; Spacer(minLength: 0)
-            Menu { ForEach(Self.marks, id: \.0) { k, n in Toggle(n, isOn: Binding { session.marksShown.contains(k) } set: { session.setMark(k, $0) }) } } label: { Text("Marks").font(.plain).foregroundStyle(god.ink).padding(.horizontal, 10).frame(minHeight: 28).background(god.raised.opacity(0.7), in: .rect(cornerRadius: 6)).overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(god.line)) }.menuStyle(.button).buttonStyle(.plain).menuIndicator(.hidden).fixedSize() }.frame(width: width) }.padding(8) } }
+            Menu {
+                ForEach(Self.marks, id: \.0) { k, n in Toggle(n, isOn: Binding { session.marksShown.contains(k) } set: { session.setMark(k, $0) }) }
+                if let p = session.power(named: "tales.unknown") {
+                    Divider()
+                    Toggle(p.name, isOn: Binding { session.isOn(p) } set: { _ in session.take(p) }).help(p.hint)
+                }
+            } label: { Text("Marks").font(.plain).foregroundStyle(god.ink).padding(.horizontal, 10).frame(minHeight: 28).background(god.raised.opacity(0.7), in: .rect(cornerRadius: 6)).overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(god.line)) }.menuStyle(.button).buttonStyle(.plain).menuIndicator(.hidden).fixedSize() }.frame(width: width) }.padding(8) } }
 struct DrivePlate: View { let session: GodSession; @Environment(\.god) private var god
-    var body: some View { VStack(spacing: 8) { Text(session.view.driven.count == 1 ? "You are walking in somebody's shoes." : "You lead \(session.view.driven.count) of them.").font(.plain).foregroundStyle(god.ink); Flow { ForEach([("Strike", Drive.Deed.strike), ("Shoot", .shoot), ("Jump", .jump), ("Dash", .dash), ("Spring back", .back), ("Talk", .talk), ("Take", .take), ("Shout", .shout), ("Spell", .spell)], id: \.0) { n, d in Button(n) { session.act(d) }.buttonStyle(.desk) }; if let id = session.view.driven.first { Button("Inspect") { session.open(.being(id)) }.buttonStyle(.desk) }; Button("Leave them") { session.act(.leave) }.buttonStyle(.desk(isOn: true)) } } } }
+    var body: some View { VStack(spacing: 8) { Text(session.view.driven.count == 1 ? "You are walking in somebody's shoes." : "You lead \(session.view.driven.count) of them.").font(.plain).foregroundStyle(god.ink); Flow { ForEach([("Strike", Drive.Deed.strike), ("Shoot", .shoot), ("Jump", .jump), ("Dash", .dash), ("Spring back", .back), ("Talk", .talk), ("Take", .take), ("Shout", .shout), ("Spell", .spell)], id: \.0) { n, d in Button(n) { session.act(d) }.buttonStyle(.desk) }; if let id = session.view.driven.first { Button("Inspect") { session.open(.being(id), tab: "Who") }.buttonStyle(.desk) }; Button("Leave them") { session.act(.leave) }.buttonStyle(.desk(isOn: true)) } } } }
 
 /// Hover, the hand and its variants share a single line above two rows of pictures.
 struct PowerDesk: View {
