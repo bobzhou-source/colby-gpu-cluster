@@ -53,14 +53,29 @@ struct PixelIcon: View { var rows: [String], size: CGFloat = 24
 struct FigureView: View { var kind: BodyKind, look: UInt16 = 0, size: CGFloat = 32, isWalking = false
     var body: some View { let n = Pictures.frames(kind, look: look); if isWalking, n > 1 { TimelineView(.periodic(from: .now, by: 0.14)) { t in still(Int(t.date.timeIntervalSinceReferenceDate / 0.14) % n) } } else { still(0) } }
     @ViewBuilder private func still(_ f: Int) -> some View { if let i = Pictures.figure(kind, look: look, frame: f) { Image(decorative: i, scale: 1).interpolation(.high).resizable().aspectRatio(contentMode: .fit).frame(width: size, height: size) } } }
-/// A power's own picture, its creature, or the first letters of its name.
 extension Power {
     var takesAmount: Bool { id.hasPrefix("hand.spawn.") || ["hand.made", "hand.kept", "hand.unpack"].contains(id) }
 }
-struct PowerPicture: View { let power: Power, size: CGFloat, isWalking: Bool; @Environment(\.god) private var god
+struct PowerPicture: View { let power: Power, size: CGFloat, isWalking: Bool
     init(_ p: Power, size: CGFloat = 26, isWalking: Bool = false) { (power, self.size, self.isWalking) = (p, size, isWalking) }
-    var kind: BodyKind? { power.id.split(separator: ".").last.flatMap { Lore.species[String($0)]?.kind }.flatMap { Pictures.costumes[$0.rawValue] == nil ? nil : $0 } }
-    var body: some View { if power.icon.isEmpty || power.tab == .life || power.tab == .peoples, let kind { FigureView(kind: kind, size: size + 6, isWalking: isWalking) } else if !power.icon.isEmpty { PixelIcon(rows: power.icon, size: size) } else { PixelIcon(rows: Art.tab(power.tab), size: size) } } }
+    // A plot of a dog is not the dog one can bring to life. Some giants also
+    // share an ordinary creature's costume; give each its own still portrait.
+    var kind: BodyKind? {
+        let prefix = "hand.spawn."
+        guard power.id.hasPrefix(prefix), let kind = Lore.species[String(power.id.dropFirst(prefix.count))]?.kind,
+              Pictures.costumes[kind.rawValue] != nil else { return nil }
+        switch kind {
+        case .wyrm, .courtier, .tidespawn: return isWalking ? kind : nil
+        default: return kind
+        } }
+    private var look: UInt16 { switch power.id {
+        case "hand.spawn.greatWyrm": 2
+        case "hand.spawn.deepOne", "hand.spawn.yellowKing": 1
+        default: 0 } }
+    var rows: [String] { PowerArt.art[power.id] ?? (power.icon.isEmpty ? Art.tab(power.tab) : power.icon) }
+    var body: some View {
+        if let kind { FigureView(kind: kind, look: look, size: size + 6, isWalking: isWalking) }
+        else { PixelIcon(rows: rows, size: size) } } }
 struct Monogram: View { let name: String, size: CGFloat; @Environment(\.god) private var god
     var body: some View { let n = name.unicodeScalars.reduce(UInt32(7)) { $0 &* 31 &+ $1.value }, tones: [UInt32] = [0x9A6A43, 0x4E9A45, 0x3E7BD1, 0xA35BC9, 0xD1493F, 0x2C6140, 0xE88A3A]
         Text(name.split(separator: " ").prefix(2).compactMap { $0.first.map(String.init) }.joined()).font(.system(size: size * 0.42, weight: .bold, design: .rounded)).foregroundStyle(.white).frame(width: size, height: size).background(Color(rgb: tones[Int(n) % tones.count]), in: .rect(cornerRadius: 4)) } }
