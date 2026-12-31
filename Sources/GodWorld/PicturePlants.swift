@@ -108,7 +108,35 @@ enum Plants {
         for (i, p) in [(8, 1, 9), (2, 10, 8), (-2, -1, 13), (13, 8, 4), (5, 7, 11), (-8, 12, 3)].enumerated() { let w = 4 + (i + v) % 3; if m == .glass { k.block(p.0, p.1, p.2, w, w, w + 6, c, m, glow: glow); k.block(p.0, p.1, p.2 + w + 6, w - 2, w - 2, 3, Kit.up(c, 0.4), m, glow: glow) } else { k.block(p.0, p.1, p.2, w + 1, w + 1, w, c, m, glow: glow); k.block(p.0 + 1, p.1 + 1, p.2 + w, 2, 2, 1, Kit.up(c, 0.5), m, glow: glow) } }; return k }
     static func bones(_ v: Int) -> Kit { var k = Kit(); let c: C = 0xF0E8D2; if v == 0 { k.block(8, 4, 0, 11, 10, 9, c); k.box(13, 1, 3, 14, 4, 6, 0x2E2630); k.box(13, 6, 3, 14, 9, 6, 0x2E2630); k.box(12, 2, 0, 15, 8, 2, Kit.up(c)); k.line(SIMD3(0, 2, 1), SIMD3(-14, -2, 1), 3, c, .matte); for i in 0..<4 { k.box(-3 - i * 3, -8, 0, -2 - i * 3, 9, 5 - i % 2, Kit.up(c)) } } else { for i in 0..<5 { let x = i * 6 - 12; k.box(x, -9, 0, x + 2, -7, 11 - abs(i - 2) * 2, c); k.box(x, 7, 0, x + 2, 9, 11 - abs(i - 2) * 2, c); k.box(x, -8, 10 - abs(i - 2) * 2, x + 2, 8, 12 - abs(i - 2) * 2, Kit.up(c)) }; k.box(-15, -2, 0, 14, 1, 3, Kit.down(c, 0.08)) }; return k }
 
-    static func model(_ g: Growth, _ b: Biome, _ v: Int, _ stage: Int, art: (any PlaceArt)?) -> Kit { switch g {
+    enum Condition: UInt8, CaseIterable {
+        case healthy, tainted, charred, smouldering
+        init(_ t: Tile) {
+            if t.growth == .tree && (t.char >= 32 || t.fire >= 40) { self = t.fire > 0 ? .smouldering : .charred }
+            else { self = t.taint >= 32 ? .tainted : .healthy }
+        }
+    }
+    static func model(_ g: Growth, _ b: Biome, _ v: Int, _ stage: Int, _ condition: Condition = .healthy, art: (any PlaceArt)?) -> Kit {
+        if g == .tree, condition == .charred || condition == .smouldering {
+            var k = Kit()
+            let h = 25 + 4 * v, bark = GroundLook.mix(crown(b).trunk, 0x56443F, 0.8)
+            k.block(0, 0, 0, 8, 8, 6, Kit.down(bark), .wood)
+            k.block(0, 0, 5, 6, 6, h - 5, bark, .wood)
+            k.block(0, 0, h, 5, 5, 2, 0xAD9581, .wood)
+            for i in 0..<3 {
+                let a = 2.1 * Float(i) + Float(v), z = Float(h - 14 + 4 * i)
+                let fork = SIMD3(10 * cos(a), 10 * sin(a), z + 5)
+                k.line([0, 0, z], fork, 3, Kit.up(bark), .wood)
+                k.line(fork, fork + [cos(a), sin(a), 7], 2, bark, .wood)
+                k.line(fork, fork + [5 * cos(a), 5 * sin(a), 2], 2, 0x978070, .wood)
+            }
+            if condition == .smouldering {
+                k.box(3, -1, 6, 4, 1, 13, 0xEB642F, glow: 175)
+                k.box(-1, 3, 12, 1, 4, 16, 0xFFAE48, glow: 200)
+                k.block(0, 0, h + 2, 3, 3, 1, 0xF57738, glow: 185)
+            }
+            return k
+        }
+        var k: Kit = switch g {
         case .none: Kit()
         case .grass: grass(b, v)
         case .bush: bush(b, v, fruit: false, art: art)
@@ -119,7 +147,17 @@ enum Plants {
         case .wheat: wheat(stage, v)
         case .stone, .copper, .silicon, .gold, .cobalt, .moonstone: ore(g, b, v)
         case .bones: bones(v % 2)
-        case .coral: coral(v) } }
+        case .coral: coral(v) }
+        if condition == .tainted {
+            // Dry tips and patches of rot, without losing the underlying species' palette.
+            for i in k.boxes.indices where k.boxes[i].material != .wood {
+                let patch = Kit.chance(i, v), colour = k.boxes[i].color
+                k.boxes[i].color = GroundLook.mix(colour, patch < 0.14 ? 0x874676 : 0xBC9948, patch < 0.14 ? 0.78 : 0.48)
+                k.boxes[i].emission /= 3
+            }
+        }
+        return k
+    }
     /// Grows from the sea floor; only the tips look out of the water.
     static func coral(_ v: Int) -> Kit { var k = Kit(); let c: [C] = [[0xFF7A8E, 0xFFB45E, 0xB46AE0], [0xFF9A5A, 0xF06AB0, 0x58D8C8], [0xE85A9E, 0x6AC8F0, 0xFFD46A]][v]
         k.ball(0, 0, -4, 11, 0xC8A898, .stone, high: 0.7, step: 3)

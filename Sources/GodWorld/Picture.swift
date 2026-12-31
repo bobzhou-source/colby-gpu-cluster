@@ -92,7 +92,9 @@ public final class Picture {
                 if t.blood >= 8, let c = blood?(i) { s.cells.skin.blood = Self.vein(c) }
                 if t.growth != .none, !t.isBuilt { let h = Dice.hash(UInt64(i), 77), v = UInt32(h % 3), strain = t.strain == .none ? t.biome : t.strain; let shy = t.growth == .grass ? h >> 8 % 7 != 0 : t.growth == .flower ? h >> 8 % 5 > 1 : false
                     if !shy { let of = t.growth == .stone || t.growth.isRocky || t.growth == .wheat || t.growth == .bones ? (t.growth == .stone ? t.biome : .none) : t.growth == .coral ? .none : strain; let stage: UInt32 = t.growth.isRocky || t.growth == .bones ? 2 : t.stage < 70 ? 0 : t.stage < 150 ? 1 : 2
-                        s.plant = 1 << 31 | UInt32(t.growth.rawValue) << 24 | UInt32(of.rawValue) << 16 | v << 8 | stage } }
+                        s.plant = 1 << 31 | UInt32(t.growth.rawValue) << 24 | UInt32(of.rawValue) << 16 | v << 8 | stage
+                        if t.growth.isPlant { s.plant |= UInt32(Plants.Condition(t).rawValue) << 2 }
+                        if t.growth == .tree { s.plant |= UInt32(t.frost >> 4) << 4 } } }
                 if t.cover.isWall || Self.hasThing(t.cover, i) { s.loose = 1 << 31 | UInt32(t.cover.rawValue) << 8 | UInt32(t.cover.isWall || t.cover == .tracks ? links(i, t.cover) : 0) }
                 if t.fire >= 40 || t.cover == .solder { hot.insert(i) } else { hot.remove(i) }
                 guard whole || s != shown[i] else { return }
@@ -198,14 +200,16 @@ public final class Picture {
     private func plant(_ r: Realm, _ i: Int, _ key: UInt32, _ z: Float) { let g = Growth(rawValue: UInt8(key >> 24 & 127)) ?? .none
         let room = g == .tree || g.isRocky ? Self.full : Self.crowded
         guard key != 0, g != .none, plants[i] != 0 || plantCount < room else { if plants[i] != 0 { remove(r, plants[i]); plants[i] = 0; plantCount -= 1 }; return }
-        let b = Biome(rawValue: UInt8(key >> 16 & 255)) ?? .none, v = Int(key >> 8 & 3), stage = Int(key & 3), h = Dice.hash(UInt64(i), 91), id = "god.plant.\(g).\(b).\(v)\(g == .wheat || (g == .tree && stage == 0 && Plants.native(b)) ? ".\(stage)" : "")"
+        let condition = Plants.Condition(rawValue: UInt8(key >> 2 & 3)) ?? .healthy
+        let b = Biome(rawValue: UInt8(key >> 16 & 255)) ?? .none, v = Int(key >> 8 & 3), stage = Int(key & 3), h = Dice.hash(UInt64(i), 91), id = "god.plant.\(g).\(b).\(v)\(g == .wheat || (g == .tree && stage == 0 && Plants.native(b)) ? ".\(stage)" : "")" + (condition == .healthy ? "" : ".\(condition)")
         need(r, id) {
-            let kit = Plants.model(g, b, v, stage, art: r.placeArt)
+            let kit = Plants.model(g, b, v, stage, condition, art: r.placeArt)
             if g == .tree { treeScales[id] = kit.scale }
             return kit
         }
         let off = Self.plantOffset(g, i), ratio = treeScales[id] ?? 1, scale = Self.plantScale(g, stage) * ratio
         var x = Instance(model: id, position: SIMD3(r.land.middle(i) + off, z), yaw: g == .wheat ? 0 : UInt8(h >> 16 & 3) * 64, scale: scale); x.solid = false; x.castsShadow = g != .grass && g != .wheat
+        x.snow = UInt8(key >> 4 & 15)
         // The root is the same one the spawn brush tested, regardless of canopy size.
         if plants[i] == 0 { plants[i] = r.instance(); plantCount += 1 }; put(r, plants[i], &x, Self.trunk(g, b, v).map { $0 / ratio }) }
     private var treeScales: [ModelID: Float] = [:]
