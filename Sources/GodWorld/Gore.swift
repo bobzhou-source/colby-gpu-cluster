@@ -47,7 +47,7 @@ public final class GoreDomain: Domain {
     /// Counts of the living by species, and of people, renewed every month.
     private(set) var census: [String: Int] = [:], persons = 0
     public init() {}
-    public func begin(_ r: Realm) { fit(r); count(r) }
+    public func begin(_ r: Realm) { fit(r); count(r); r.people.setGore(UInt8(r.gore.rawValue)) }
     private func fit(_ r: Realm) { let n = r.land.tiles.count; if scent.count != n { scent = .init(repeating: 0, count: n); juice = .init(repeating: 0, count: n) } }
     @inline(__always) func smell(_ i: Int) -> Float { i < scent.count ? Float(scent[i]) / 255 : 0 }
     func count(_ r: Realm) { census = [:]; persons = 0; for (id, s) in r.souls where r.isAlive(id) { census[s.species, default: 0] += 1; if Lore.species[s.species]?.isSapient == true { persons += 1 } } }
@@ -216,7 +216,7 @@ public final class GoreDomain: Domain {
     public func pursue(_ urge: UrgeID, _ id: BodyID, _ r: Realm) -> Pursuit { switch urge { case "gore.bury": bury(id, r); case "gore.follow": follow(id, r); default: .failed } }
 
     // MARK: A step
-    public func step(_ r: Realm) { fit(r); settle(r)
+    public func step(_ r: Realm) { r.people.setGore(UInt8(r.gore.rawValue)); fit(r); settle(r)
         for t in r.tidings { switch t.event { case .born: if let id = t.who, let k = r.souls[id]?.species { census[k, default: 0] += 1; if Lore.species[k]?.isSapient == true { persons += 1 } }
             case .hurt, .bitten: hurt(t, r); case .died: fell(t, r)
             case .maimed: if let id = t.who, r.souls[id] != nil, let p = t.at { limp(id, r); spill(r, at: p, 0.6, juice(id, r)); if r.isAlive(id), juice(id, r) != .none { r.afflict(id, "bleeding", for: 35); r.cheer(id, -0.4, "I am sure I had two of those.") } }
@@ -230,7 +230,7 @@ public final class GoreDomain: Domain {
     private func weather(_ r: Realm) { for i in stride(from: Int(r.steps % 300), to: r.land.tiles.count, by: 300) where r.land[i].growth == .bones && r.dice.roll() < 0.05 { let v = r.land.owner[i]; if v != 0, r.groups[v] != nil { r.groups[v]!.goods[.bones, default: 0] += 1; r.land.edit(i) { $0.growth = .none } } else { r.land.edit(i) { $0.growth = $0.biome == .none ? .none : .flower; $0.stage = 0 } } } }
     /// One of three, always.
     private func rule(_ id: String, _ r: Realm) { let three = ["gore.off", "gore.some", "gore.full"]; guard three.contains(id) else { return }; if r.isLaw(id) { for x in three where x != id { r.setLaw(x, false) } } else if !three.contains(where: r.isLaw) { r.setLaw(id == "gore.full" ? "gore.off" : "gore.full", true) }
-        let now = r.gore; guard now != shown else { return }; for i in scent.indices where scent[i] > 0 || r.land[i].blood > 0 { set(r, i, max(scent[i], shown == .some ? 0 : r.land[i].blood)) }
+        let now = r.gore; r.people.setGore(UInt8(now.rawValue)); guard now != shown else { return }; for i in scent.indices where scent[i] > 0 || r.land[i].blood > 0 { set(r, i, max(scent[i], shown == .some ? 0 : r.land[i].blood)) }
         for (id, s) in r.souls where s.lost != 0 { for p in Part.allCases where s.lost & p.mark != 0 { if now == .off { r.people.restore(id, p) } else if shown == .off { r.people.sever(id, p, velocity: .zero) } }; r.renew(id) }; shown = now }
 
     // MARK: The god's hand
@@ -270,5 +270,5 @@ public final class GoreDomain: Domain {
     // MARK: Keeping
     public func save(_ r: Realm) throws -> Data { try PropertyListEncoder.binary.encode(Kept(scent: Data(scent), juice: Data(juice), remains: remains, graves: graves, stirs: stirs, next: next)) }
     public func load(_ d: Data, _ r: Realm) throws { let k = try PropertyListDecoder().decode(Kept.self, from: d); func now(_ x: BodyID?) -> BodyID? { x.flatMap { r.reborn[$0] } }
-        (scent, juice, graves, next) = ([UInt8](k.scent), [UInt8](k.juice), k.graves, k.next); remains = k.remains.map { var x = $0; (x.body, x.killer) = (now(x.body), now(x.killer)); return x }; stirs = k.stirs.compactMap { x in now(x.body).map { Stir(body: $0, into: x.into, at: x.at) } }; shown = r.gore; fit(r); count(r) }
+        (scent, juice, graves, next) = ([UInt8](k.scent), [UInt8](k.juice), k.graves, k.next); remains = k.remains.map { var x = $0; (x.body, x.killer) = (now(x.body), now(x.killer)); return x }; stirs = k.stirs.compactMap { x in now(x.body).map { Stir(body: $0, into: x.into, at: x.at) } }; shown = r.gore; r.people.setGore(UInt8(shown.rawValue)); fit(r); count(r) }
 }

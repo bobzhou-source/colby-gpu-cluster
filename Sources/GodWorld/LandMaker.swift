@@ -26,7 +26,7 @@ extension LandDomain {
             var n = shape(plan, uv, q, noise, cell: 8 + Int(amount("cell") * 16)); let own = plan.shape == .maze || plan.shape == .rooms || plan.shape == .chessboard
             n += (noise.hills(q / 22, 1, octaves: detail) - 0.5) * rough * (own ? 0.35 : 1); for (c, s, up) in lumpy where simd_distance(c, uv) < s { n += up * (1 - simd_distance(c, uv) / s) }
             n -= wet * (own ? 0.3 : 1); if on("lowGround") { n -= 0.06 }; if on("highGround") { n += 0.09 }
-            if on("middleLake") { n -= max(0, 0.32 - simd_length(uv)) * 1.6 }; if on("middleLand") { n += max(0, 0.36 - simd_length(uv)) * 0.9 }
+            if on("middleLake") { n -= max(0, 0.4 - simd_length(uv)) * 3 }; if on("middleLand") { n += max(0, 0.36 - simd_length(uv)) * 0.9 }
             let edge = max(abs(uv.x), abs(uv.y)); if on("mountainEdge") { n += max(0, edge - 0.86) * 4.2 }; if on("waterEdge") { n -= max(0, edge - 0.78) * 2.6 }
             if n > 0.6, !own { n = 0.6 + (n - 0.6) * steep }; if on("noMountains") { n = min(n, 0.76) }
             if isCity { let d = Float(toCity[i]), k = min(1, max(0, (d - 4) / 10)); n = 0.5 + (n - 0.5) * k }

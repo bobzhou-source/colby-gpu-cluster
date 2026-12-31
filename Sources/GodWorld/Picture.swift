@@ -28,15 +28,16 @@ public final class Picture {
         if r.steps % 4 == 0 || r.structures.count != built.count { stand(r) } else { sail(r) } }
 
     // MARK: Ground
-    private func ground(_ r: Realm, _ first: [Int], _ blood: ((Int) -> UInt32)?) { let w = r.land.width, d = r.land.depth, old = shown; var list: [Int] = [], seen = Set<Int>(minimumCapacity: first.count * 2)
+    private func ground(_ r: Realm, _ first: [Int], _ blood: ((Int) -> UInt32)?) { let w = r.land.width, d = r.land.depth; var list: [Int] = [], edges: [Int] = []
         let all = first.count == shown.count
         r.land.tiles.withUnsafeBufferPointer { tiles in
             func rise(_ x: Int, _ y: Int) -> Int? { guard x >= 0, y >= 0, x < w, y < d else { return nil }; let t = tiles[y * w + x]; return t.water >= 8 || t.soil == .summit || t.cover.isWall ? nil : Int(t.rise) }
             func links(_ i: Int, _ c: Cover) -> Int { let x = i % w, y = i / w; func same(_ x: Int, _ y: Int) -> Bool { guard x >= 0, y >= 0, x < w, y < d else { return false }; let o = tiles[y * w + x].cover; return c.isWall ? o.isWall : o == c }; return (same(x + 1, y) ? 1 : 0) | (same(x - 1, y) ? 2 : 0) | (same(x, y + 1) ? 4 : 0) | (same(x, y - 1) ? 8 : 0) }
             func paint(_ i: Int) { let t = tiles[i]; if !isNew, t.isBuilt, !t.isTouched, !t.isMarked, shown[i] == Shown() { return }
                 let x = i % w, y = i / w, was = before[i]; var s = Shown()
-                let bare = !isNew && t.soil == was.soil && t.biome == was.biome && t.cover == .none && t.water == was.water && t.rise == was.rise
-                if bare { s.cells = GroundCells(loose: t) } else { s.cells = GroundCells(t, fresh: isNew && t == Tile()) { rise(x + $0, y + $1) }; if !isNew, t.rise == was.rise, t.water == was.water, t.cover != .solder, t.cover != .etchant { s.cells.heights = SIMD4(repeating: .nan) } }
+                let original = !isNew && t.rise == was.rise && t.water == was.water && !t.isIce
+                let bare = original && t.soil == was.soil && t.biome == was.biome && t.cover == .none
+                if bare { s.cells = GroundCells(loose: t) } else { s.cells = GroundCells(t, fresh: isNew && t == Tile()) { rise(x + $0, y + $1) }; if original, t.cover != .solder, t.cover != .etchant { s.cells.heights = SIMD4(repeating: .nan) } }
                 if t.blood >= 8, let c = blood?(i) { s.cells.skin.blood = Self.vein(c) }
                 if t.growth != .none, !t.isBuilt, !bare || t.isTouched || was.growth != t.growth { let h = Dice.hash(UInt64(i), 77), v = UInt32(h % 3), strain = t.strain == .none ? t.biome : t.strain; let shy = t.growth == .grass ? h >> 8 % 7 != 0 : t.growth == .flower ? h >> 8 % 5 > 1 : false
                     if !shy { let of = t.growth == .stone || t.growth.isRocky || t.growth == .wheat || t.growth == .bones ? (t.growth == .stone ? t.biome : .none) : t.growth == .coral ? .none : strain; let stage: UInt32 = t.growth.isRocky || t.growth == .bones ? 2 : t.stage < 70 ? 0 : t.stage < 150 ? 1 : 2
@@ -45,14 +46,16 @@ public final class Picture {
                 if t.fire >= 40 || t.cover == .solder { hot.insert(i) } else { hot.remove(i) }
                 guard s != shown[i] else { return }
                 if s.cells != shown[i].cells { list.append(i) }
-                let z = Float(t.rise) * 0.25 + (s.cells.heights[3].isNaN ? 0 : (s.cells.heights.sum() / 4 - Float(t.rise) * 0.25)), moved = !s.cells.isLevel(with: shown[i].cells)
+                let z = s.cells.heights.x.isNaN ? Float(t.rise) * 0.25 : s.cells.heights.sum() / 4, moved = !s.cells.sameHeight(as: shown[i].cells)
+                if !all, moved || s.cells.water != shown[i].cells.water || s.loose != shown[i].loose { edges.append(i) }
                 if s.plant != shown[i].plant || moved && s.plant != 0 { plant(r, i, s.plant, z) }
                 if s.loose != shown[i].loose || moved && s.loose != 0 { loose(r, i, s.loose, z) }
                 shown[i] = s }
-            for i in first { paint(i); seen.insert(i) }
-            guard !all else { return }
-            // A hill leans on its neighbours and a wall runs on into the next one.
-            for i in first { let a = old[i], b = shown[i]; guard !a.cells.isLevel(with: b.cells) || a.cells.water != b.cells.water || a.loose != b.loose else { continue }; let x = i % w, y = i / w
+            for i in first { paint(i) }
+            guard !edges.isEmpty else { return }
+            // Only the original changes propagate; repainting a neighbour cannot move its own soil.
+            var seen = Set(first)
+            for n in edges.indices { let i = edges[n], x = i % w, y = i / w
                 for yy in max(0, y - 1)...min(d - 1, y + 1) { for xx in max(0, x - 1)...min(w - 1, x + 1) { let k = yy * w + xx; if isNew || tiles[k].isTouched || tiles[k].isMarked, seen.insert(k).inserted { paint(k) } } } } }
         tell(r, list.sorted(), w) }
     /// Neighbours in a row, and equal rows under one another, go as one patch.

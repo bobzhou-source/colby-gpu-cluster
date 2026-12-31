@@ -94,9 +94,9 @@ struct GroundLook {
 /// Everything a tile shows on the ground: four cells of height, one paint, one skin.
 struct GroundCells: Equatable { var heights = SIMD4<Float>.zero, paint: UInt32 = 0, water: Float = -9999, skin = GroundSkin() }
 extension GroundCells {
-    /// Heights left alone are NaN, and those are equal too: otherwise such a tile and all around it would be drawn again at every touch.
-    static func == (a: Self, b: Self) -> Bool { a.isLevel(with: b) && a.paint == b.paint && a.water == b.water && a.skin == b.skin }
-    func isLevel(with o: Self) -> Bool { (0..<4).allSatisfy { heights[$0].bitPattern == o.heights[$0].bitPattern } }
+    // NaN means the height the city had there. Two such patches have the same height.
+    func sameHeight(as other: Self) -> Bool { heights == other.heights || heights.x.isNaN && other.heights.x.isNaN }
+    static func == (a: Self, b: Self) -> Bool { a.paint == b.paint && a.water == b.water && a.skin == b.skin && a.sameHeight(as: b) }
     /// `rise` of the eight neighbours, or nil where water stands or the map ends: a slope climbs over the half tiles along its foot, so whoever walks there takes two small steps and not one big one.
     init(_ t: Tile, fresh: Bool, rises: (Int, Int) -> Int?) { let look = GroundLook.ground(t, fresh: fresh), own = Float(t.rise) * 0.25, solder: Float = t.cover == .solder || t.cover == .etchant ? min(0.5, Float(max(1, t.depth)) * 0.1) : 0
         let wet = t.water >= 8, ice = wet && t.frost > 128, surface = own + Float(t.water) / 255 * 0.75

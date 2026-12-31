@@ -17,7 +17,7 @@ struct Creature: Sendable { var s: Species, e: Entry
     /// The habits that follow from what it eats and how it lives.
     private mutating func settle() { var u: [UrgeID: Float] = [:]
         if diet.contains(.sunlight) { e.rules.append(Rule(.always, if: [.not(.night)], .need(.food, 0.03))) }
-        if !s.isSapient, !Self.workers.contains(s.id) { u["life.wander"] = 1; u["life.defend"] = 1; if isTimid { u["life.flee"] = 1 }
+        if !s.isSapient, !Self.workers.contains(s.id) { u["life.wander"] = 1; u["life.defend"] = 1; u["life.mad"] = 1; if isTimid { u["life.flee"] = 1 }
             if diet.meets(Self.browse) { u["life.graze"] = 1 }; if diet.meets([.meat, .fish, .insects, .ownKind]) { u["life.hunt"] = 1 }; if diet.contains(.fish) { u["life.fish"] = 1 }; if diet.contains(.carrion) { u["life.scavenge"] = 1 }
             if diet.contains(.current) { u["life.charge"] = 1 }; if diet.contains(.dreams) { u["life.dream"] = 1 }
             if [.live, .eggs, .budding, .division, .spores].contains(s.birth) { u["life.mate"] = 1 }; if s.isHerd { u["life.follow"] = 1 }; if !s.biomes.isEmpty { u["life.home"] = 1 }; if s.habitat == .water { u["life.gasp"] = 1 } }

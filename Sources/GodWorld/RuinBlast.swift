@@ -59,7 +59,7 @@ extension RuinDomain {
         let tint: UInt32 = b.id == "bath" ? 0x5FC9D6 : e0 ? 0xF4F1E6 : 0; flash(SIMD3(p, z + 0.3), b.radius, tint, b.id == "bath" ? .spray : e0 ? .glow : .fire); flash(SIMD3(p, z), b.radius * 1.3, 0, .dust, lasts: 1.8); if b.force.contains(.waste) { flash(SIMD3(p, z + b.radius * 0.6), b.radius, 0xE88A3A, .smoke, lasts: 5) }
         // The city's own houses stand on ground of theirs: they catch fire.
         if b.strength >= 2, b.harm > 0 || b.force.contains(.fire), let i = tiles.first(where: { r.land[$0].isBuilt }) { r.news.cues.append(.fire(at: SIMD3(r.land.middle(i), z))) }
-        if b.id == "hermit" { scuttle(p, z, r) } }
+    }
 
     private func ground(_ b: Bomb, _ e: Entry?, _ p: SIMD2<Float>, _ tiles: [Int], _ share: (SIMD2<Float>) -> Float, _ r: Realm) {
         for i in tiles { let f = share(r.land.middle(i)), t = r.land[i]; guard f > 0 else { continue }; if t.cover == .wallLight { continue }; if t.cover.isWall, Float(t.depth) > Float(b.strength) * 60 * f { if !b.force.isDisjoint(with: [.harm, .ground]) { r.land.edit(i) { $0.depth -= UInt8(Float(b.strength) * 60 * f) } }; continue }
@@ -67,7 +67,7 @@ extension RuinDomain {
             r.land.edit(i) { if t.cover.isWall { $0.cover = .none; $0.depth = 0 }; if isGone { $0.cover = .none; $0.depth = 0; $0.biome = .none; $0.growth = .none; $0.water = 0; $0.blood = 0; $0.fire = 0 }
                 if dug > 0, !$0.cover.isWall, !$0.cover.isCharge { $0.cover = .none; $0.depth = 0 }; if f > 0.25, b.harm > 0 { $0.growth = .none; $0.stage = 0 }
                 if b.force.contains(.fire), !$0.soil.isSea, $0.water < 40, !$0.cover.isWall { $0.fire = UInt8(min(255, Float($0.fire) + 60 + 150 * f)) }
-                if b.force.contains(.waste), f > 0.2, !$0.isBuilt, !$0.soil.isSea { $0.cover = .etched; $0.depth = 1; $0.biome = .none; if Dice.hash(UInt64(i), 77) % 19 == 0 { $0.growth = .flower; $0.stage = 1; $0.strain = .nightGarden } }
+                if b.force.contains(.waste), f > 0.2, !$0.isBuilt, !$0.soil.isSea { if !$0.cover.isCharge { $0.cover = .etched; $0.depth = 1 }; $0.biome = .rustland; if Dice.hash(UInt64(i), 77) % 19 == 0 { $0.growth = .flower; $0.stage = 1; $0.strain = .nightGarden } }
                 // How deep it may go below the plain; the land part makes soil and water of the new height.
                 if dug > 0, !$0.isBuilt { $0.rise = min($0.rise, max(Self.deepest[b.strength], $0.rise - Int8(dug))) }; $0.isTouched = true } }
         guard let e else { for i in tiles { let f = share(r.land.middle(i)); r.land.edit(i) { $0[.char] += 0.5 * f; $0[.heat] += 0.3 * f } }; return }
@@ -76,7 +76,7 @@ extension RuinDomain {
     /// Does a wall that stands lie between the two?
     func isBehind(_ walls: Set<Int>, from a: SIMD2<Float>, to b: SIMD2<Float>, _ r: Realm) -> Bool { let n = max(1, Int(simd_distance(a, b) * 2)); for k in 1...n { if let i = r.land.index(a + (b - a) * Float(k) / Float(n)), walls.contains(i) { return true } }; return false }
     /// The pieces run off on little legs; now and then one is a whole one again.
-    private func scuttle(_ p: SIMD2<Float>, _ z: Float, _ r: Realm) { let old = lastHermit; guard old < 4 else { return }
+    private func scuttle(_ p: SIMD2<Float>, _ z: Float, generation old: Int, _ r: Realm) { guard old < 4 else { return }
         for k in 0..<5 { let a = Float(k) * 1.2566 + r.dice.roll(), again = r.dice.roll() < 0.08; drop(again ? "hermit" : "shell", at: SIMD3(p, z + 0.5), velocity: SIMD3(cos(a), sin(a), 0) * (2 + 2 * r.dice.roll()) + SIMD3(0, 0, 4), generation: old + 1, r) }
         if r.dice.roll() < 0.2 { r.create("crab", at: p) } }
 
@@ -95,10 +95,8 @@ extension RuinDomain {
         case "marble": detonate("thumper", at: p, by: f.by, r)
         case "present": if r.dice.roll() < 0.33 { detonate("popper", at: p, r) } else { unwrap(p, r) }
         case "meteor", "pebble": detonate(f.what, at: p, r); crater(p, isGreat: f.what == "meteor", r)
-        case "hermit": lastHermit = f.generation; detonate("hermit", at: p, by: f.by, r)
+        case "hermit": detonate("hermit", at: p, by: f.by, r); scuttle(p, f.at.z, generation: f.generation, r)
         default: detonate(f.what, at: p, by: f.by, r) } }
-    /// The generation of the last hermit that landed: `Tiding` has no room for it, and they land one at a time.
-    var lastHermit: Int { get { kept.drawn["hermit.generation"] ?? 0 } set { kept.drawn["hermit.generation"] = newValue } }
     /// What the smiths have been waiting for.
     private func crater(_ p: SIMD2<Float>, isGreat: Bool, _ r: Realm) { guard let i = r.land.index(p), !r.land[i].soil.isSea, !r.land[i].isBuilt else { return }; let low = SIMD2(p.x.rounded(.down), p.y.rounded(.down))
         var s = Structure(id: r.ref(), kind: "meteorstone", low: low, high: low + 1); s.goods = [.starmetal: isGreat ? 4 : 2]; r.structures[s.id] = s; ours.append(s.id)
