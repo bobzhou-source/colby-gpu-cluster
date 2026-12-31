@@ -46,9 +46,9 @@ public final class TownsDomain: Domain {
     // MARK: Looking around
     func isMine(_ s: Structure) -> Bool { Blueprint.all[s.kind] != nil }
     /// Whose land is what: the owners may have been changed by anybody.
-    func rezone(_ r: Realm) { order = r.groups.values.filter { $0.kind == .village && $0.ended == nil }.map(\.id).sorted(); for v in towns.keys where r.groups[v]?.ended != nil || r.groups[v] == nil { towns[v] = nil }
-        for v in order { if towns[v] == nil { let t = Town(v); towns[v] = t; if !r.land.owner.contains(v), r.members[v]?.isEmpty == false, let i = r.land.index(r.groups[v]!.middle) { grant(v, around: i, 6, r) } }; towns[v]!.zone.removeAll(keepingCapacity: true); towns[v]!.builds = []; towns[v]!.boats = [] }
-        var last: Ref = 0, town: Town?; for i in r.land.owner.indices where r.land.owner[i] != 0 { let o = r.land.owner[i]; if o != last { last = o; town = towns[o] }; if let town { town.zone.append(i) } else { r.land.owner[i] = 0 } }
+    func rezone(_ r: Realm, restoring: Bool = false) { order = r.groups.values.filter { $0.kind == .village && $0.ended == nil }.map(\.id).sorted(); for v in towns.keys where r.groups[v]?.ended != nil || r.groups[v] == nil { towns[v] = nil }
+        for v in order { if towns[v] == nil { let t = Town(v); towns[v] = t; if !restoring, !r.land.owner.contains(v), r.members[v]?.isEmpty == false, let i = r.land.index(r.groups[v]!.middle) { grant(v, around: i, 6, r) } }; towns[v]!.zone.removeAll(keepingCapacity: true); towns[v]!.builds = []; towns[v]!.boats = [] }
+        var last: Ref = 0, town: Town?; for i in r.land.owner.indices where r.land.owner[i] != 0 { let o = r.land.owner[i]; if o != last { last = o; town = towns[o] }; if let town { town.zone.append(i) } else if !restoring { r.land.owner[i] = 0 } }
         all = r.structures.keys.sorted(); for s in all { let x = r.structures[s]!; if Blueprint.boats[x.kind] != nil { towns[x.group]?.boats.append(s); if boats[s] == nil { boats[s] = Boat(kind: x.kind) } } else if isMine(x) { towns[x.group]?.builds.append(s) } }
         for b in boats.keys where r.structures[b] == nil { boats[b] = nil }
         for v in order { let t = towns[v]!; if !t.surveyed { survey(t, r) } } }
@@ -160,5 +160,5 @@ public final class TownsDomain: Domain {
     public func save(_ r: Realm) throws -> Data { try PropertyListEncoder.binary.encode(Kept(boats: boats, journeys: journeys, loads: loads, shoals: shoals)) }
     public func load(_ d: Data, _ r: Realm) throws { let k = try PropertyListDecoder().decode(Kept.self, from: d); func now(_ x: [BodyID]) -> [BodyID] { x.compactMap { r.reborn[$0] } }
         boats = k.boats.mapValues { var b = $0; b.riders = now(b.riders); return b }; journeys = k.journeys.map { var j = $0; j.people = now(j.people); return j }; loads = Dictionary(uniqueKeysWithValues: k.loads.compactMap { a, b in r.reborn[a].map { ($0, b) } }); shoals = k.shoals
-        occupants = [:]; (towns, doing, inside, taken, shores) = ([:], [:], [:], [:], nil); for b in boats.values { for id in b.riders { r.people.hide(id, true) } }; rezone(r) }
+        occupants = [:]; (towns, doing, inside, taken, shores) = ([:], [:], [:], [:], nil); for b in boats.values { for id in b.riders { r.people.hide(id, true) } }; rezone(r, restoring: true) }
 }
