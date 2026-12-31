@@ -82,7 +82,7 @@ extension BodyDomain {
         case .root: guard r.has(status: "rooting", id) else { return }; r.cure(id, "rooting"); young(id, nil, brood(id, r) + 1, r); muse(id, "birth", r)
         case .marked, .swapped: guard let s = sire.flatMap({ r.souls[$0] }), let was = r.souls[id]?.species, was != s.species else { return }; let g = s[.make]; r.turn(id, into: s.species, by: sire); r.join(id, .make, r.groups[g]?.ended == nil ? g : 0); r.gain(id, "changed"); if kind == .swapped { for p in [r.souls[id]?.mother, r.souls[id]?.father] { if let p { muse(p, "changeling", r) } } } } }
     @discardableResult func young(_ mother: BodyID, _ father: BodyID?, _ n: Int, _ r: Realm, isEgg: Bool = false) -> [BodyID] { (0..<n).compactMap { _ in child(mother, father, r, isEgg: isEgg) } }
-    @discardableResult func child(_ mother: BodyID, _ father: BodyID?, _ r: Realm, isEgg: Bool = false, sex: Sex? = nil) -> BodyID? { guard let m = r.souls[mother], let p = r.place(mother), let k = Lore.species[m.species] else { return nil }; let f = father.flatMap { r.souls[$0] }, line = m[.make] != 0 ? m[.make] : f?[.make] ?? 0, change = r.stats(mother)[.mutation]
+    @discardableResult func child(_ mother: BodyID, _ father: BodyID?, _ r: Realm, isEgg: Bool = false, sex: Sex? = nil) -> BodyID? { guard let m = r.souls[mother], let p = r.place(mother), let k = Lore.species[m.species], crowd[m.species, default: 0] < k.limit else { return nil }; let f = father.flatMap { r.souls[$0] }, line = m[.make] != 0 ? m[.make] : f?[.make] ?? 0, change = r.stats(mother)[.mutation]
         let g = splitOff(line, change, mother, r) ?? line, make = r.groups[g], isTwin = make?.traits.contains("mirror") ?? false
         // First what its make gives everybody, then what the parents hand down, then chance.
         var t = Set(k.traits); for x in make?.make?.newborn.sorted() ?? [] where Self.fits(x, t) { t.insert(x) }
@@ -90,7 +90,12 @@ extension BodyDomain {
         if !isTwin { t = drawn(from: t, max(0, change / 0.05) * 0.6, r) }
         if father == nil, make?.traits.contains("alone") == true, Self.fits("photocopy", t) { t.insert("photocopy") }
         let q = p + SIMD2(r.dice.roll() - 0.5, r.dice.roll() - 0.5) * 1.6, look = r.dice.roll() < 0.5 || father == nil ? r.people.being(mother)?.look : father.flatMap { r.people.being($0)?.look }, dad = father
-        guard let id = r.create(m.species, at: r.people.footing(near: q) == nil ? p : q, shape: { s in s.traits = t; s.mother = mother; s.father = dad; s.isGrown = false; s.isEgg = isEgg; s.generation = max(m.generation, f?.generation ?? 0) + 1; if let sex { s.sex = sex }; s.needs[Need.food.rawValue] = 0.8 }) else { return nil }
+        let at: SIMD2<Float>
+        if let i = r.land.index(q), !r.land[i].isBarred {
+            let wet = r.land[i].soil.isSea || r.land[i].water > 30
+            switch k.habitat { case .water: at = wet ? q : p; case .land: at = !wet && r.people.footing(near: q) != nil ? q : p; default: at = q }
+        } else { at = p }
+        guard let id = r.create(m.species, at: at, shape: { s in s.traits = t; s.mother = mother; s.father = dad; s.isGrown = false; s.isEgg = isEgg; s.generation = max(m.generation, f?.generation ?? 0) + 1; if let sex { s.sex = sex }; s.needs[Need.food.rawValue] = 0.8 }) else { return nil }
         if let look, let kind = r.people.being(id)?.kind { r.people.turn(id, into: kind, look: look) }
         r.join(id, .make, g); if g == 0 { welcome(id, r) }; for x in [GroupKind.village, .kingdom] where m[x] != 0 { r.join(id, x, m[x]) }
         r.souls[id]!.favouriteFood = r.dice.roll() < 0.4 ? m.favouriteFood : favourite(id, r); r.souls[mother]!.children += 1; if let father { r.souls[father]?.children += 1 }; more[id] = More(); crowd[m.species, default: 0] += 1
