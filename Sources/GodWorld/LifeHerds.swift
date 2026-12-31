@@ -54,9 +54,9 @@ extension LifeDomain {
             // A herd that stands its ground does so together.
             if c.s.isHerd, !c.isTimid, s[.family] != 0 { for x in r.members[s[.family]] ?? [] where x != id && r.isAlive(x) && grudges[x] == nil && far(x, q ?? .zero, r) < 10 { grudge(x, by, r) } }
         case .died: guard let id = t.who, let s = r.souls[id] else { return }; ended(id, s, t, r)
-        case .killed: guard let by = t.other, let k = r.souls[by], let id = t.who, let o = r.souls[id], let c = Creature.of[o.species] else { return }
+        case .killed: guard let by = t.other, let k = r.souls[by], let id = t.who, let o = r.souls[id], let prey = Lore.species[o.species] else { return }
             // Somebody with a village brings the hide home.
-            if k[.village] != 0, !c.s.isSapient, r.groups[k[.village]] != nil { for g in c.s.drops.keys.sorted(by: { $0.rawValue < $1.rawValue }) { r.groups[k[.village]]!.goods[g, default: 0] += c.s.drops[g]! } }
+            if k[.village] != 0, !prey.isSapient, r.groups[k[.village]] != nil { for (good, count) in prey.drops { r.groups[k[.village]]!.goods[good, default: 0] += count } }
         case .converted, .rite: if t.word == "ascension", let id = t.who { ascend(id, r) }
         case .ruined: if case let .structure(x)? = t.subject { for b in r.structures[x]?.residents ?? [] where r.isAlive(b) && r.souls[b]?.species == "bee" { r.souls[b]?.maker = 0 } }
             // A house fallen in gives up its rats.
