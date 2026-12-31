@@ -115,11 +115,12 @@ private func pinned<T>(_ dayFraction: Double, dayOfYear: Double = CityPalette.mi
             FileHandle.standardError.write(Data("\(command): \(error.localizedDescription)\n".utf8))
             return 1 } }
     /// --render-god DIR [--seed N --side N --shape islands --years Y --steps N --hour H]
-    /// [--power id@x,y ...] [--view whole|x,y[,z]|village|fight|boat ...] [--layer kingdoms]
+    /// [--law id=on|off ...] [--radius R --amount N --power id@x,y ...] [--view whole|x,y[,z]|village|fight|boat ...] [--layer kingdoms]
     /// [--frames N --step N --city-size WxH --city-scale N --city-camera-scale N --city-scenario colby]
     /// Positions are world coordinates, not tile indices. An explicit hour pins the lighting, not the simulation.
     private struct GodOptions {
         var plan = WorldPlan(), views = [String](), strokes = [Stroke](), layer = Layer.none
+        var laws: [(String, Bool)] = []
         let city: Options, frames, step, advance: Int, hour: Double?
         static func point(_ text: String) throws -> SIMD3<Float> {
             let parts = text.split(separator: ",", omittingEmptySubsequences: false)
@@ -142,6 +143,10 @@ private func pinned<T>(_ dayFraction: Double, dayOfYear: Double = CityPalette.mi
                     plan.shape = shape
                 case "--layer":
                     guard let l = Layer.allCases.first(where: { $0.rawValue.lowercased() == value.lowercased() }) else { throw ArgumentError("Unknown layer \(value)") }; layer = l
+                case "--law":
+                    let parts = value.split(separator: "=", omittingEmptySubsequences: false)
+                    guard parts.count == 2, ["on", "off"].contains(String(parts[1])), Realm.lawBook.contains(where: { $0.id == parts[0] }) else { throw ArgumentError("Expected a known law id=on|off: \(value)") }
+                    laws.append((String(parts[0]), parts[1] == "on"))
                 case "--radius": brush.radius = try integer(key, value, 0...64)
                 case "--amount": amount = try integer(key, value, 1...100)
                 case "--power":
@@ -203,6 +208,7 @@ private func pinned<T>(_ dayFraction: Double, dayOfYear: Double = CityPalette.mi
         let tracking = g.views.contains("village") || g.views.contains("boat")
         feed.populate(stage.world); feed.life.show(); defer { feed.life.hide() }
         desk.show(g.layer)
+        for (id, on) in g.laws { desk.setLaw(id, on) }
         for s in g.strokes {
             guard ground.land.index(s.at) != nil else { throw ArgumentError("\(s.at) outside \(ground.bounds)") }
             desk.wield(s)
@@ -221,14 +227,18 @@ private func pinned<T>(_ dayFraction: Double, dayOfYear: Double = CityPalette.mi
             clock.withLock { $0 += SimDriver.dt }
             feed.life.stepOnce(); stage.apply(feed.take())
         }
+        if tracking && g.advance == 0 { desk.requestSave() }
         tick(0)
         guard desk.view.width > 0 else { throw ArgumentError("God Box simulation did not start") }
         if let said = desk.view.said { print(said) }
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         for frame in 0..<g.frames {
             var n = frame == 0 ? g.advance : g.step
-            while n > 0 { let k = min(n, frame == 0 && n > 30 ? 10 : 1); tick(k); n -= k }
-            if tracking { desk.requestSave(); tick(0) }
+            while n > 0 {
+                if tracking && n == 1 { desk.requestSave() }
+                let k = frame == 0 && n > 30 ? 10 : 1
+                tick(k); n -= k
+            }
             let subjects = try desk.takeSaved().map { try PropertyListDecoder().decode(Subjects.self, from: $0) }
             let view = desk.view, time = clock.withLock { $0 }, p = publish(o.date + Double(frame * g.step) * SimDriver.dt)
             feed.veil = g.layer == .none || view.zones.isEmpty ? nil : GroundVeil(origin: view.origin, width: view.width, zones: view.zones)
