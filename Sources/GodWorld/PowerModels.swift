@@ -7,7 +7,7 @@ public enum PowerModels {
         if id.hasPrefix("land.plant.") || id == "life.coral" {
             let name = id == "life.coral" ? "coral" : String(id.dropFirst("land.plant.".count))
             guard let growth = Growth.allCases.first(where: { String(describing: $0) == name }) else { return nil }
-            return Plants.model(growth, .meadow, Int(growth.rawValue) % 3, 3).boxes
+            return Plants.model(growth, .meadow, Int(growth.rawValue) % 3, 2).boxes
         }
         let kind: String
         if id.hasPrefix("towns.raise.") { kind = String(id.dropFirst("towns.raise.".count)) }
