@@ -114,7 +114,7 @@ extension RuinDomain {
         case .clock: if t.depth <= 1 { light(i, after: 0, r) } else { r.land.edit(i) { $0.depth -= 1 } }
         default: break } }
     /// Lightning of our own sending: rites and storms.
-    func bolt(_ p: SIMD2<Float>, isGreat: Bool, _ r: Realm) { r.tell(Tiding(.struck, at: p, amount: isGreat ? 3 : 1)) }
+    func bolt(_ p: SIMD2<Float>, isGreat: Bool, _ r: Realm) { r.part(SkyDomain.self).strike(p, isGreat ? 3 : 1, r) }
     func fuses(_ r: Realm) { guard !kept.due.isEmpty else { return }; let now = kept.due.filter { $0.at <= r.time }; guard !now.isEmpty else { return }; kept.due.removeAll { $0.at <= r.time }
         for i in Set(now.map(\.tile)).sorted() { goOff(i, r) } }
     private func goOff(_ i: Int, _ r: Realm) { let c = r.land[i].cover; guard c.isCharge else { return }; let p = r.land.middle(i); r.land.edit(i) { $0.cover = .none; $0.depth = 0 }

@@ -21,7 +21,7 @@ extension Realm {
     func sources(_ id: BodyID) -> [(Entry, Float)] { guard let s = souls[id] else { return [] }; var from: [(Entry, Float)] = []; func take(_ k: Entry.Kind, _ n: String, _ much: Float = 1) { if let e = Lore.find(k, n) { from.append((e, much)) } }
         take(.species, s.species); for t in s.traits.sorted() { take(.trait, t) }; for t in s.statuses.keys.sorted() { take(.status, t) }; if !s.job.isEmpty { take(.job, s.job) }; if !s.office.isEmpty { take(.job, s.office) }
         for slot in Item.Slot.allCases { if let i = s.items[slot].flatMap({ items[$0] }), i.wear > 0 { take(.item, i.kind); take(.material, i.material); for q in i.qualities.keys.sorted() { take(.quality, q, Float(i.qualities[q]!)) } } }
-        for k in GroupKind.allCases { if let t = k.traits, let g = groups[s[k]] { for x in g.traits.sorted() { take(t, x) } } } 
+        for k in GroupKind.allCases { if let t = k.traits, let g = groups[s[k]] { for x in g.traits.sorted() { take(t, x) } } }; take(.age, age.rawValue)
         return from }
     func build(_ id: BodyID) -> Build? { if let b = builds[id] { return b }; guard let s = souls[id] else { return nil }; let b = Build(); builds[id] = b
         // Always in the same order: float sums depend on it.

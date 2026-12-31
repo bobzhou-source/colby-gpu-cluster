@@ -59,7 +59,9 @@ extension RuinDomain {
 
     /// Rites of the faithful end here.
     func rite(_ word: String, _ p: SIMD2<Float>, _ r: Realm) { switch word {
-        case "stormfront", "thunderstorm": for k in 0..<10 { let a = r.dice.roll() * 6.28, q = p + SIMD2(cos(a), sin(a)) * r.dice.roll() * 8; kept.troubles.append(Trouble(kind: k == 0 && word == "thunderstorm" ? "greatbolt" : "bolt", at: k == 0 ? p : q, radius: 0, left: Float(k) * (word == "stormfront" ? 2 : 0.4), isGentle: true)) }
+        case "stormfront": for k in 0..<10 { r.part(SkyDomain.self).send("thundercloud", at: p + SIMD2(Float(k % 5) * 5 - 10, Float(k / 5) * 6 - 3), r, seconds: 40) }
+        case "embers": for k in 0..<4 { r.part(SkyDomain.self).send("embercloud", at: p + SIMD2(Float(k % 2) * 6 - 3, Float(k / 2) * 6 - 3), r, seconds: 30) }
+        case "thunderstorm": for k in 0..<10 { let a = r.dice.roll() * 6.28, q = p + SIMD2(cos(a), sin(a)) * r.dice.roll() * 8; kept.troubles.append(Trouble(kind: k == 0 ? "greatbolt" : "bolt", at: k == 0 ? p : q, radius: 0, left: Float(k) * 0.4, isGentle: true)) }
         case "meteor": for _ in 0..<4 { call("meteor", at: p + SIMD2(r.dice.roll() - 0.5, r.dice.roll() - 0.5) * 12, isNatural: true, r) }
         default: if Calamity.all.contains(where: { $0.id == word }) { call(word, at: p, isNatural: true, r) } } }
 

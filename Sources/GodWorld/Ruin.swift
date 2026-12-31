@@ -35,11 +35,10 @@ public final class RuinDomain: Domain {
         default: break } } }
 
     /// Every tile once a second, a thirtieth of them a step.
-    private func scan(_ r: Realm) { let n = r.land.tiles.count; var i = Int(r.steps % 30); let isBaked = r.age == .longNoon && r.isLaw("ruin.other"), popping = r.isLaw("ruin.mushrooms")
+    private func scan(_ r: Realm) { let n = r.land.tiles.count; var i = Int(r.steps % 30); let isBaked = r.age == .longNoon && r.isLaw("ruin.other")
         while i < n { let t = r.land[i]
             if t.cover.isCharge { watch(i, t, r) } else if t.cover.isCreep { tend(i, t, r) } else if t.cover == .bitrot { rot(i, t, r) }
             if isBaked, t.char > 150, r.dice.roll() < 0.0004 { ember(i, r) }
-            if popping, t.growth == .mushroom { var someone = false; r.people.near(r.land.middle(i), 0.6) { someone = !$0.isDead; return !someone }; if someone { r.land.edit(i) { $0.growth = .none; $0.stage = 0 }; detonate("popper", at: r.land.middle(i), r) } }
             i += 30 } }
 
     public func save(_ r: Realm) throws -> Data { try PropertyListEncoder.binary.encode(kept) }

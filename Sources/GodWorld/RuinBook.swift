@@ -10,8 +10,7 @@ extension RuinDomain {
         Law("ruin.other", "Disasters", "Other disasters", "So do visitors, nests and strange ideas.", true),
         Law("ruin.rats", "Disasters", "Rat king", "Enough rats in one place elect somebody.", true),
         Law("ruin.mercy", "Ruin", "Unbreakable ground", "No blast, fire, nest or disaster changes the land. The people on it are another matter.", false),
-        Law("ruin.creep", "Ruin", "Creep stays for good", "Ground that a nest took never heals by itself.", false),
-        Law("ruin.mushrooms", "Ruin", "Exploding mushrooms", "Walkers beware. Foragers especially.", false)]
+        Law("ruin.creep", "Ruin", "Creep stays for good", "Ground that a nest took never heals by itself.", false)]
 
     private static func pic(_ s: String) -> [String] { s.split(separator: "/").map(String.init) }
     private static func p(_ id: String, _ group: String, _ name: String, _ hint: String, _ use: Power.Use, _ icon: String) -> Power { Power("ruin." + id, .ruin, group, name, hint, use, icon: pic(icon)) }
