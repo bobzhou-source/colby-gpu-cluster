@@ -10,7 +10,7 @@ extension StatesDomain {
     /// Round the village, a corner at a time.
     private func patrol(_ id: BodyID, _ r: Realm) -> Pursuit { guard let v = r.souls[id]?[.village], v != 0, let p = r.place(id) else { return .done }; let a = Float(id.index % 11) + Float(Int(r.time / 9)) * 0.9, to = middle(v, r) + SIMD2(cos(a), sin(a)) * min(9, 3 + Float(area[v] ?? 0).squareRoot() / 3); if simd_distance(p, to) < 1.5 { need(r, id, .safety, 0.05); return .done }; let since = busy[id] ?? r.time; busy[id] = since; if r.time - since > 20 { busy[id] = nil; return .done }; go(id, to, run: false, r); return .going }
     /// Hits the dummy; every so often something is learnt from it.
-    private func drill(_ id: BodyID, _ r: Realm) -> Pursuit { guard let v = r.souls[id]?[.village], v != 0, let p = r.place(id) else { return .done }; let at = r.structures.values.filter { $0.group == v && $0.kind == "barracks" && $0.done >= 1 }.min { $0.id < $1.id }?.middle ?? middle(v, r), to = at + SIMD2(Float(id.index % 4) * 0.9 - 1.3, 2.6 + Float(id.index % 3) * 0.8); if simd_distance(p, to) > 1.5 { let since = busy[id] ?? r.time; busy[id] = since; if r.time - since > 25 { busy[id] = nil; return .done }; go(id, to, run: false, r); return .going }
+    private func drill(_ id: BodyID, _ r: Realm) -> Pursuit { guard let v = r.souls[id]?[.village], v != 0, let p = r.place(id) else { return .done }; let at = yards[v] ?? middle(v, r), to = at + SIMD2(Float(id.index % 4) * 0.9 - 1.3, 2.6 + Float(id.index % 3) * 0.8); if simd_distance(p, to) > 1.5 { let since = busy[id] ?? r.time; busy[id] = since; if r.time - since > 25 { busy[id] = nil; return .done }; go(id, to, run: false, r); return .going }
         r.people.order(id, .stay); if r.dice.roll() < 0.06 { r.souls[id]!.experience += 2; busy[id] = nil; return .done }; return .going }
 
     // MARK: Powers
@@ -33,6 +33,15 @@ extension StatesDomain {
         case "states.scissors": paint(s, 0, r); return nil
         default: guard s.power.hasPrefix("states.dust.") else { return nil }; let what: [GroupKind] = switch s.power.dropFirst(12) { case "all": [.village, .kingdom, .clan, .family, .culture, .language, .religion]; case "words": [.language]; case "kin": [.family, .clan]; case "crown": [.village, .kingdom]; case "ways": [.culture]; default: [.religion] }
             for id in s.beings.isEmpty ? near(s.at, reach(s), r) : s.beings { forget(id, what, r) }; return nil } }
+    /// Shown beside the pointer before anything is done.
+    public func foretell(_ s: Stroke, _ r: Realm) -> String? { guard s.power.hasPrefix("states."), isListed else { return nil }; let k = meant(s.hit, .kingdom, at: s.at, r), name = lives(k, r) ? title(k, r) : nil; switch s.power {
+        case "states.war", "states.ally": guard let name else { return nil }; let a = s.from == nil ? 0 : meant(s.from, .kingdom, at: s.at, r); guard a != k, lives(a, r) else { return "\(name): \(soldiers(k, r)) soldiers" }; let why = opinion(of: a, about: k, r), sum = why.reduce(0) { $0 + $1.weight }, most = why.max { abs($0.weight) < abs($1.weight) }?.text; return r.isAtWar(a, k) ? "At war already" : "\(title(a, r)) thinks \(Wording.signed(sum)) of \(name)" + (most.map { ", mostly: \($0)" } ?? "")
+        case "states.peace": let n = wars(of: k, r).count; return name.map { n == 0 ? "\($0) is at peace" : "\($0): \(n == 1 ? "a war" : "\(n) wars") to end" }
+        case "states.spite": return name.map { "\($0) against \(max(0, all(.kingdom).count - 1)) others" }
+        case "states.discord": return name.map { n in let t = r.groups[k]!.parent; return t == 0 ? "\(n) sits at no table" : "Ends \(title(t, r))" }
+        case "states.breakaway": let v = meant(s.hit, .village, at: s.at, r); return lives(v, r) ? "\(title(v, r)), loyalty \(Wording.signed(loyalty(v, r).reduce(0) { $0 + $1.weight }))" : nil
+        case "states.hush": let n = near(s.at, reach(s), r).filter { (r.souls[$0]?[.plot] ?? 0) != 0 }.count; return n == 0 ? nil : n == 1 ? "One plotter" : "\(n) plotters"
+        default: return nil } }
     private func paint(_ s: Stroke, _ v: Ref, _ r: Realm) { for i in r.land.under(s.at, s.brush) where !r.land[i].soil.isSea { r.land.owner[i] = v } }
     private func forget(_ id: BodyID, _ what: [GroupKind], _ r: Realm) { guard let s = r.souls[id] else { return }; r.heed(.being(id)); if what.contains(.kingdom), !s.office.isEmpty { if s.office == "king", s[.kingdom] != 0 { r.heed(.group(s[.kingdom])); abdicate(s[.kingdom], "forgot that he was king", r) }; office(id, "", r); r.join(id, .army, 0) }; for k in what { r.join(id, k, 0) }; r.souls[id]?.isTouched = true; r.cheer(id, 0.05, "What was I just…?"); r.tell(Tiding(.touched, id, at: r.place(id), word: "dust")) }
     private func touch(_ g: Ref, _ r: Realm) { r.heed(.group(g)); r.groups[g]?.isTouched = true }
