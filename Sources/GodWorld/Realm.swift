@@ -23,12 +23,13 @@ public final class Realm {
     /// Who belongs to a group, in the order they came. Changed by `join` and by death.
     public internal(set) var members: [Ref: [BodyID]] = [:]
     public internal(set) var laws: [String: Bool] { didSet { refreshUrges() } }
-    var eligible: [Wish] = []
-    var pursuing: [UrgeID: any Domain] = [:], allRunning = true
+    var eligible: [Choice] = [], expiring: [StatusID] = []
+    var lawRevision: UInt64 = 0
+    var pursuing: [UrgeID: any Domain] = [:]
     private func refreshUrges() {
-        pursuing.removeAll(keepingCapacity: true); allRunning = true
+        pursuing.removeAll(keepingCapacity: true); lawRevision &+= 1
         for p in parts { let kind = type(of: p)
-            if laws["hand.run." + kind.name] == false { allRunning = false; continue }
+            if laws["hand.run." + kind.name] == false { continue }
             for u in kind.urges { pursuing[u.id] = p }
         }
     }
@@ -135,7 +136,13 @@ public final class Realm {
     public func isAlive(_ id: BodyID) -> Bool { souls[id] != nil && !dead.contains(id) }
     public func has(_ id: BodyID, _ trait: TraitID) -> Bool { souls[id]?.traits.contains(trait) ?? false }
     public func has(status: StatusID, _ id: BodyID) -> Bool { souls[id]?.statuses[status].map { $0 > time } ?? false }
-    public func has(_ id: BodyID, tag: Tag) -> Bool { build(id)?.tags.contains(tag) ?? false }
+    public func has(_ id: BodyID, tag: Tag) -> Bool {
+        if let b = builds[id] { return b.tags.contains(tag) }
+        // Tags only accumulate. Looking for nearby people should not force a complete
+        // equipment and stats rebuild just because somebody started laughing.
+        if let species = souls[id]?.species, Lore.byKind[.species]?[species]?.tags.contains(tag) == true { return true }
+        return build(id)?.tags.contains(tag) ?? false
+    }
     public func stats(_ id: BodyID) -> Stats { build(id)?.stats ?? .plain }
     /// The way to hurt somebody: remembers who did it, so that death can be told. `amount`: health as in `Stats`; armour counts, except against sickness, hunger, age and the god's hand.
     public func harm(_ id: BodyID, _ amount: Float, _ cause: Wound, by other: BodyID? = nil, push: SIMD3<Float> = .zero) { harm(id, amount, cause, by: other, push: push, isReaction: false) }
@@ -156,17 +163,38 @@ public final class Realm {
             if has(id, "immune") || has(id, i.immunity) || souls[id]?.statuses[status] != nil { return }
             if seconds > 0 { duration = illnessDuration(id, status, seconds) }
         }
-        heed(.being(id)); var changed = souls[id]!.statuses[status] == nil; for o in Lore.find(.status, status)?.against ?? [] { if souls[id]!.statuses.removeValue(forKey: o) != nil { changed = true } }
-        souls[id]!.statuses[status] = seconds <= 0 ? .greatestFiniteMagnitude : max(souls[id]!.statuses[status] ?? 0, time + duration); if changed { renew(id) } }
+        heed(.being(id))
+        let until = seconds <= 0 ? Double.greatestFiniteMagnitude : time + duration
+        func apply(_ s: inout Soul, against: [String]) -> Bool {
+            let old = s.statuses[status]
+            var changed = old == nil
+            for other in against where s.statuses[other] != nil { s.statuses[other] = nil; changed = true }
+            if old == nil || old! < until { s.statuses[status] = until }
+            return changed
+        }
+        let against = Lore.byKind[.status]?[status]?.against ?? []
+        if apply(&souls[id]!, against: against) { renew(id) }
+    }
     /// Ends it early, without its ending.
-    public func cure(_ id: BodyID, _ status: StatusID) { heed(.being(id)); if souls[id]?.statuses.removeValue(forKey: status) != nil { renew(id) } }
+    public func cure(_ id: BodyID, _ status: StatusID) { guard souls[id]?.statuses[status] != nil else { return }; heed(.being(id)); souls[id]?.statuses[status] = nil; renew(id) }
     /// Becomes another kind and stays itself: name, traits, family and all.
     public func turn(_ id: BodyID, into species: String, forSeconds s: Double = 0, by other: BodyID? = nil) { guard let k = Lore.species[species], let was = souls[id]?.species, was != species, let b = people.being(id) else { return }; heed(.being(id))
         if !dead.contains(id) { let life = part(LifeDomain.self); life.census[was, default: 0] -= 1; life.census[species, default: 0] += 1 }
         people.turn(id, into: k.kind, look: b.look); souls[id]!.was = souls[id]!.was ?? was; souls[id]!.turnsBack = s > 0 ? time + s : nil; if souls[id]!.was == species { souls[id]!.was = nil }
         for t in Lore.species[was]?.traits ?? [] where !k.traits.contains(t) { souls[id]!.traits.remove(t) }; souls[id]!.traits.formUnion(k.traits); souls[id]!.species = species; renew(id); tell(Tiding(.turned, id, by: other, at: place(id), word: was)) }
     public func remember(_ id: BodyID, _ m: Memory) { guard souls[id] != nil else { return }; heed(.being(id)); souls[id]!.memories.append(m); if souls[id]!.memories.count > 12, let i = souls[id]!.memories.indices.min(by: { souls[id]!.memories[$0].weight < souls[id]!.memories[$1].weight }) { souls[id]!.memories.remove(at: i) } }
-    public func cheer(_ id: BodyID, _ change: Float, _ thought: String) { guard souls[id] != nil else { return }; heed(.being(id)); souls[id]!.mood = max(-1, min(1, souls[id]!.mood + change)); if souls[id]!.thoughts.last?.text != thought { souls[id]!.thoughts.append(.init(text: thought, change: change, year: years)); if souls[id]!.thoughts.count > 12 { souls[id]!.thoughts.removeFirst() } } }
+    public func cheer(_ id: BodyID, _ change: Float, _ thought: String) {
+        guard souls[id] != nil else { return }
+        heed(.being(id))
+        func apply(_ s: inout Soul, _ year: Double) {
+            s.mood = max(-1, min(1, s.mood + change))
+            if s.thoughts.last?.text != thought {
+                s.thoughts.append(.init(text: thought, change: change, year: year))
+                if s.thoughts.count > 12 { s.thoughts.removeFirst() }
+            }
+        }
+        let year = years; apply(&souls[id]!, year)
+    }
     public func feel(_ id: BodyID, for other: BodyID, _ change: Float) { guard id != other, souls[id] != nil else { return }; heed(.being(id)); souls[id]!.feelings[other] = max(-1, min(1, (souls[id]!.feelings[other] ?? 0) + change))
         if souls[id]!.feelings.count > 12, let least = souls[id]!.feelings.min(by: { (abs($0.value), $0.key) < (abs($1.value), $1.key) }) { souls[id]!.feelings[least.key] = nil } }
     /// What `a` thinks of `b`, -1...1: what it lived through with it, what it thinks of its like, and what their groups think of each other.
