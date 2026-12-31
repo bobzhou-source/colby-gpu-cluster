@@ -57,6 +57,8 @@ extension TalesDomain {
         for (reason, change) in resistance.reasons {
             defenses.append(L(reason, Words.signed(change * 100) + " pts"))
         }
+        let protected = Illnesses.all.compactMap { x.traits.contains($0.immunity) ? $0.entry.name : nil }
+        if !protected.isEmpty { defenses.append(L("Protected against", Words.list(protected))) }
         out.append(S("Immunity", tab: body, defenses))
         out.append(S("Traits", tab: body, blocks: [board(.trait, x.traits, "hand.be.trait")])); out.append(S("Statuses", tab: body, blocks: [board(.status, Set(x.statuses.keys), "hand.be.status")]))
         if !Lore.all(.spell).isEmpty { let known = r.part(HandDomain.self).spells(of: id, r); out.append(S("Spells it knows", tab: body, blocks: [board(.spell, x.spells, "hand.be.spell")] + (r.driven.contains(id) && !known.isEmpty ? [.lines([pick("In your hand", "hand.be.casts", known.map { ($0, Words.name(.spell, $0)) }, r.part(HandDomain.self).chosenSpell)])] : []))) }
