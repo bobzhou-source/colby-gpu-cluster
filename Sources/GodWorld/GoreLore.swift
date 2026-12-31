@@ -19,5 +19,5 @@ extension GoreDomain {
         Entry(.landmark, "grave", "Grave", "Quiet neighbours, as a rule.") { $0.tags = [.stone]; $0.affects = ["species.ghoul", "status.gravebound", "species.lich"]; $0.affectedBy = ["species.ghoul", "status.gravebound"] }]
     public static let urges: [Urge] = [
         Urge("gore.bury", "Burying", "Nobody should lie about like that.", .wish, weight: 6, rest: 5, common: false),
-        Urge("gore.follow", "Following a smell", "Red, fresh, that way.", .wish, weight: 5, rest: 8, common: false)]
+        Urge("gore.follow", "Following a smell", "Red, fresh, that way.", .pressing, weight: 5, rest: 8, common: false)]
 }

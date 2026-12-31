@@ -54,7 +54,7 @@ public final class BodyDomain: Domain {
     private func pulse(_ id: BodyID, _ r: Realm) { guard r.isAlive(id), var s = r.souls[id] else { return }
         if s.isEgg { if more[id]?.due == nil { more[id, default: More()].due = r.time + 3 * Realm.month; more[id]!.kind = .egg }; if more[id]!.due! <= r.time { hatch(id, r) }; return }
         if s.turnsBack == nil, s[.make] == 0, let k = Lore.species[s.species], k.birth != .made, k.birth != .none { welcome(id, r); s = r.souls[id]! }
-        let st = r.stats(id), diet = r.diet(id), asleep = r.has(status: "asleep", id), p = r.place(id), t = p.flatMap(r.land.index).map { r.land[$0] }, isIn = r.people.being(id)?.isIndoors ?? false, b = Float(beat), full = max(1, st[.health])
+        let st = r.stats(id), diet = r.diet(id), asleep = r.has(status: "asleep", id), p = r.place(id), tile = p.flatMap(r.land.index), t = tile.map { r.land[$0] }, isIn = r.people.being(id)?.isIndoors ?? false, b = Float(beat), full = max(1, st[.health])
         let isBorn = Lore.species[s.species].map { $0.birth != .made && $0.birth != .none } ?? false, isPerson = r.has(id, tag: .person), hasHunger = r.isLaw("body.hunger"); var m = more[id] ?? More(birthday: Int(r.years - s.born))
         // Food, blood and current: whoever lives on one of them alone does without the others.
         let drain = asleep ? (r.isMade(id, "dreamsaver") ? 0 : 0.4) : Float(1), was = s.needs
@@ -69,7 +69,7 @@ public final class BodyDomain: Domain {
         s[.safety] += 0.02 * b
         // Mood drifts to where the needs would have it.
         if isPerson { let worst = min(s[.food], s[.sleep], s[.company] + 0.2, s[.warmth]), base = worst < 0.25 ? -0.4 : (s[.food] + s[.sleep] + s[.company]) / 3 - 0.55; s.mood += (base - s.mood) * min(1, 0.012 * b) }
-        if let t { m.dirt = min(1, m.dirt + b * (0.002 + (t.taint > 25 || p.flatMap(r.land.index).map { r.level(.blood, at: $0) > 40.0 / 255 } == true ? 0.05 : 0))) }
+        if let t { m.dirt = min(1, m.dirt + b * (0.002 + (t.taint > 25 || tile.map { r.level(.blood, at: $0) > 40.0 / 255 } == true ? 0.05 : 0))) }
         r.souls[id]!.needs = s.needs; r.souls[id]!.mood = s.mood
         if s[.food] <= 0 || s[.blood] <= 0 || s[.current] <= 0 { if was[Need.food.rawValue] > 0, s[.food] <= 0 { r.tell(Tiding(.starved, id, at: p)); muse(id, "starving", r) }; r.afflict(id, "starving", for: 3); r.harm(id, full / 60 * b, .hunger); guard r.isAlive(id) else { more[id] = m; return } }
         if s[.warmth] <= 0, !r.has(id, "frostproof") { r.harm(id, full / 80 * b, .frost); if r.dice.roll() < 0.05 { muse(id, "cold", r) }; guard r.isAlive(id) else { more[id] = m; return } }

@@ -130,7 +130,7 @@ extension HorrorDomain {
     public static let urges: [Urge] = [
         Urge("horror.stalk", "Out for a walk", "Just some air. And a snack.", .wish, weight: 6, rest: 12, common: false, if: [.night, .need(.blood, below: 0.6)]),
         Urge("horror.frenzy", "Beyond manners", "Anybody. Now.", .pressing, weight: 4, rest: 6, common: false, if: [.night, .need(.blood, below: 0.12)]),
-        Urge("horror.shelter", "Out of the light", "Down, in, under, anywhere.", .pressing, weight: 9, rest: 1, common: false, if: [.not(.night)]),
+        Urge("horror.shelter", "Out of the light", "Down, in, under, anywhere.", .now, weight: 9, rest: 1, common: false, if: [.not(.night)]),
         Urge("horror.sip", "Looking for a vein", "Just a drop. Several drops.", .daily, weight: 4, rest: 8, if: [.need(.blood, below: 0.5), .not(.trait("vampirism"))]),
         Urge("horror.held", "Cannot move", "Not by choice.", .now, weight: 9, rest: 0.1, common: false),
         Urge("horror.answer", "Following a voice", "Just past those trees.", .pressing, weight: 8, rest: 4, common: false),

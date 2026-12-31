@@ -10,7 +10,7 @@ extension HorrorDomain {
         case "horror.shelter": return shelter(id, p, r)
         case "horror.lurk": return lurk(id, p, r)
         case "horror.sip": return sip(id, p, r)
-        case "horror.held": let still = ["held", "staked", "stillness", "petrified", "basketed", "snared"].contains { r.has(status: $0, id) }; r.people.order(id, .stay); return still ? .going : .done
+        case "horror.held": let still = held(id, r); r.people.order(id, .stay); return still ? .going : .done
         case "horror.answer": guard let v = voices[id], let q = r.place(v), r.has(status: "calledout", id) else { voices[id] = nil; return .done }; r.people.order(id, .go(SIMD3(q, 0), run: false)); return .going
         case "horror.serve": return serve(id, r)
         case "horror.moon": return moon(id, p, r)
@@ -57,8 +57,9 @@ extension HorrorDomain {
         return sated(id, v, r) }
     private func sated(_ id: BodyID, _ v: BodyID, _ r: Realm) -> Pursuit { bitten(v, by: id, r); r.part(GoreDomain.self).spill(r, at: r.place(v)!, 0.12, r.part(GoreDomain.self).juice(v, r)); return done(id, v, r) }
     private func done(_ id: BodyID, _ v: BodyID, _ r: Realm) -> Pursuit { r.tell(Tiding(.drained, v, by: id, at: r.place(v))); r.cure(v, "held"); r.afflict(id, "bloodied", for: 12); aim[id] = nil; r.people.order(id, nil); frighten(r.souls[v]![.village], 0.35, at: r.place(v)!, r); return .done }
+    private func held(_ id: BodyID, _ r: Realm) -> Bool { ["held", "staked", "stillness", "petrified", "basketed", "snared"].contains { r.has(status: $0, id) } }
     /// Down into a cellar, or simply down.
-    private func shelter(_ id: BodyID, _ p: SIMD2<Float>, _ r: Realm) -> Pursuit { if r.isNight || isOvercast(r) || !r.has(id, "vampirism") { if buried.remove(id) != nil { r.people.hide(id, false) }; r.people.order(id, nil); return .done }; if buried.contains(id) { r.souls[id]![.sleep] += 0.02; r.people.order(id, .sleep); return .going }; if r.people.being(id)?.isIndoors == true { r.people.order(id, .stay); r.souls[id]![.sleep] += 0.02; return .going }
+    private func shelter(_ id: BodyID, _ p: SIMD2<Float>, _ r: Realm) -> Pursuit { if r.isNight || isOvercast(r) || !r.has(id, "vampirism") || held(id, r) || r.has(status: "frozen", id) || r.has(status: "stunned", id) { if buried.remove(id) != nil { r.people.hide(id, false) }; r.people.order(id, nil); return .done }; if buried.contains(id) { r.souls[id]![.sleep] += 0.02; r.people.order(id, .sleep); return .going }; if r.people.being(id)?.isIndoors == true { r.people.order(id, .stay); r.souls[id]![.sleep] += 0.02; return .going }
         if let h = r.structures[r.souls[id]!.home], simd_distance(h.middle, p) < 16, r.has(status: "smouldering", id) == false || simd_distance(h.middle, p) < 5 { if simd_distance(h.middle, p) > simd_length(h.high - h.low) / 2 + 0.7 { go(id, h.middle, run: true, r); return .going } } else { r.people.order(id, .stay); tries[id, default: 0] += 1; if tries[id]! < 9 { return .going } }
         tries[id] = nil; r.people.hide(id, true); buried.insert(id); r.cure(id, "smouldering"); return .going }
     private func sip(_ id: BodyID, _ p: SIMD2<Float>, _ r: Realm) -> Pursuit { guard r.diet(id).contains(.blood) else { return .failed }; let k = r.souls[id]!.species, isSmall = r.has(id, tag: .tiny)

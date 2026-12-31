@@ -62,9 +62,10 @@ extension BodyDomain {
     private func spot(_ p: SIMD2<Float>, _ radius: Int, _ r: Realm, _ fits: (Tile, Int) -> Bool) -> Int? { guard let c = r.land.index(p) else { return nil }; let x = c % r.land.width, y = c / r.land.width
         for d in 0...radius { for dy in -d...d { let yy = y + dy; guard yy >= 0, yy < r.land.depth else { continue }; for dx in stride(from: -d, through: d, by: abs(dy) == d || d == 0 ? 1 : 2 * d) { let xx = x + dx; guard xx >= 0, xx < r.land.width else { continue }; let i = yy * r.land.width + xx; if fits(r.land[i], i) { return i } } } }; return nil }
     /// Somebody near, the best by a score; nil scores do not count.
-    private func who(_ id: BodyID, _ radius: Float, _ r: Realm, _ score: (BodyID, Soul) -> Float?) -> BodyID? { guard let p = r.place(id) else { return nil }; var best: (BodyID, Float)?, n = 0, seen: [BodyID] = []
-        r.people.near(p, radius) { if $0.id != id, !$0.isDead { seen.append($0.id); n += 1 }; return n < 40 }
-        for o in seen { if let s = r.souls[o], !s.isEgg, let x = score(o, s), x > best?.1 ?? -.infinity { best = (o, x) } }; return best?.0 }
+    private func who(_ id: BodyID, _ radius: Float, _ r: Realm, _ score: (BodyID, Soul) -> Float?) -> BodyID? { guard let p = r.place(id) else { return nil }; return withUnsafeTemporaryAllocation(of: BodyID.self, capacity: 40) { seen in
+        var best: (BodyID, Float)?, n = 0
+        r.people.near(p, radius) { if $0.id != id, !$0.isDead { seen.initializeElement(at: n, to: $0.id); n += 1 }; return n < 40 }
+        for i in 0..<n { let o = seen[i]; if let s = r.souls[o], !s.isEgg, let x = score(o, s), x > best?.1 ?? -.infinity { best = (o, x) } }; return best?.0 } }
     private func isBusy(_ id: BodyID, _ r: Realm) -> Bool { r.held.contains(id) || r.driven.contains(id) || r.has(status: "asleep", id) || r.has(status: "stunned", id) || (Lore.urge[r.souls[id]?.urge ?? ""]?.layer.rawValue ?? 0) >= Urge.Layer.pressing.rawValue }
     private func isKind(_ a: BodyID, _ s: Soul, _ r: Realm) -> Bool { s.isGrown && s.species == r.souls[a]?.species && r.isAlive(a) }
 
@@ -97,7 +98,7 @@ extension BodyDomain {
         case "body.sleep", "body.doze", "body.hibernate", "body.nap": if u == "body.hibernate" { guard BodyMakes.slumbers.contains(where: { $0.value.contains(r.age) && r.isMade(id, $0.key) }) else { return false } }; guard r.has(id, tag: .living) || !r.has(id, tag: .machine) else { return false }
             if u != "body.nap", let h = r.structures[s.home], h.health > 0, simd_distance(h.middle, p) < 40 { a.goal = h.middle; a.stage = 1; head(id, h.middle, r) } else { r.people.order(id, .sleep) }; return true
         case "body.fight": guard s.mood < 0.5 || s.traits.contains("bloodthirsty") else { return false }; let f = who(id, Float(sight) * 1.5, r) { o, x in let v = r.regard(id, o); return v < -0.6 && x.isGrown && !r.has(status: "asleep", o) ? -v : nil }; guard let f, s.traits.contains("bloodthirsty") || r.dice.roll() < 0.35 - s.mood * 0.3 else { return false }; a.who = f; r.people.order(id, .attack(f)); return true
-        case "body.court": guard s.lover == nil, r.can(id, .feeling) else { return false }; return to(who(id, Float(sight) + 4, r) { o, x in guard x.lover == nil, isKind(id, x, r), r.can(o, .feeling), !Self.isKin(id, o, r), !isBusy(o, r), suits(id, s, o, x, r) else { return nil }; return charm(id, o, r) + (s.friend == o ? 0.2 : 0) })
+        case "body.court": guard s.lover == nil, r.can(id, .feeling) else { return false }; return to(who(id, Float(sight) + 4, r) { o, x in guard x.lover == nil, isKind(id, x, r), r.can(o, .feeling), !Self.isKin(id, o, r), !isBusy(o, r), suits(id, s, o, x, r), (s.feelings[o] ?? 0) > -0.4, (x.feelings[id] ?? 0) > -0.4 else { return nil }; return charm(id, o, r) + (s.friend == o ? 0.2 : 0) })
         case "body.mate": guard let l = s.lover, r.isAlive(l), let x = r.souls[l], !isBusy(l, r) else { return false }; if (s.feelings[l] ?? 0) < -0.2 { part(id, l, r); return false }
             let m = bearer(id, s, l, x, r); guard let m, mayBear(m, r), !r.has(status: "afterglow", m == id ? l : id) else { return false }; return to(l)
         case "body.solo": guard mayBear(id, r) else { return false }; let make = r.groups[s[.make]]?.traits ?? []

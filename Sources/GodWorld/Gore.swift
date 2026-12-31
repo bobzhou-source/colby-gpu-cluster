@@ -110,8 +110,9 @@ public final class GoreDomain: Domain {
     private func limp(_ id: BodyID, _ r: Realm) { guard let s = r.souls[id] else { return }; let arms = Part.leftArm.mark | Part.rightArm.mark, legs = Part.leftLeg.mark | Part.rightLeg.mark
         for (t, on) in [("onearm", s.lost & arms != 0), ("oneleg", s.lost & legs != 0), ("brassarm", s.brass & arms != 0), ("brassleg", s.brass & legs != 0)] where on != s.traits.contains(t) { if on { r.gain(id, t) } else { r.lose(id, t) } } }
     /// Once a second for each of the living.
+    private static let limbTraits: Set<String> = ["onearm", "oneleg", "brassarm", "brassleg"]
     private func tend(_ id: BodyID, _ r: Realm) { guard let s = r.souls[id], let p = r.place(id) else { return }
-        if s.lost != 0 || s.brass != 0 || !s.traits.isDisjoint(with: ["onearm", "oneleg", "brassarm", "brassleg"]) { limp(id, r)
+        if s.lost != 0 || s.brass != 0 || !s.traits.isDisjoint(with: Self.limbTraits) { limp(id, r)
             if s.lost != 0, r.dice.roll() < 0.02 { if s.traits.contains("regenerates"), let part = Self.limbs.first(where: { s.lost & $0.mark != 0 }) { restore(id, part, brass: false, r); r.cheer(id, 0.3, "It grew back. Slightly pinker.") }
                 else if let part = Self.limbs.first(where: { s.lost & $0.mark != 0 }), r.take(.brass, 2, from: s[.village]) { restore(id, part, brass: true, r); r.cheer(id, 0.3, "The new one ticks.") } } }
         if let i = r.land.index(p), i < scent.count, scent[i] > 90, s.lastTile == i, s.statuses["bloodied"] == nil { r.afflict(id, "bloodied", for: 12) }
