@@ -32,14 +32,17 @@ extension LandDomain {
             if isCity { let d = Float(toCity[i]), k = min(1, max(0, (d - 4) / 10)); n = 0.5 + (n - 0.5) * k }
             heights[i] = n }
         if on("rivers", true), ![.chessboard, .maze, .rooms, .islands, .archipelago, .spiral, .city].contains(plan.shape) { rivers(&heights, w, h, noise, 1 + Int(Float(w * h) * scale * scale / 9000)) }
-        let countries = Countries(plan, noise, anywhere: on("anyBiomes"), warmth: amount("warmth")), forest = amount("forest") * 2, ore = amount("ores") * 2
+        var countries = Countries(plan, noise, anywhere: on("anyBiomes"), warmth: amount("warmth"))
+        let forest = amount("forest") * 2, ore = amount("ores") * 2
         for i in 0..<w * h { let t = land[i]; if t.isBuilt || isCity && (toCity[i] <= 4 || t.soil.isSea) { continue }; let n = heights[i], p = SIMD2(Float(i % w) + 0.5, Float(i / w) + 0.5) * measure
             var soil: Soil = n < 0.2 ? .deep : n < 0.29 ? .ocean : n < 0.36 ? .shallows : n < 0.395 ? .sand : n < 0.64 ? .soil : n < 0.78 ? .hills : n < 0.95 ? .mountain : .summit, rise = soil.rise
             if soil == .soil { rise = n > 0.55 ? 1 : 0 }; if plan.shape == .plateau, n >= 0.395 { let step = max(0, min(5, Int((n - 0.42) / 0.075))); soil = step >= 5 ? .hills : .soil; rise = Int8(step) }
-            let isGreen = soil.isFertile, b = isGreen ? countries.at(p, height: n, shape: plan.shape) : .none, x = Dice.hash(UInt64(i), plan.seed &+ 5), roll = Float(x >> 40) / Float(1 << 24), other = Float(x & 0xFFFF) / 65536
+            let isGreen = soil.isFertile, b = isGreen ? countries.at(p, height: n, shape: plan.shape, heights: heights, width: w) : .none, x = Dice.hash(UInt64(i), plan.seed &+ 5), roll = Float(x >> 40) / Float(1 << 24), other = Float(x & 0xFFFF) / 65536
+            // Groves with clearings between, rather than a uniform sprinkling around the city.
+            let grove: Float = isCity && isGreen ? min(1.8, max(0.025, (noise.smooth(p / 9, 87) - 0.39) * 4.6)) : 1
             land.edit(i) { t in t = Tile(); t.soil = soil; t.rise = rise; t.isTouched = true; t.biome = b; if soil.isSea { t.water = UInt8(min(255, -Int(rise) * 85)) }; if soil == .summit || (b == .frostrack && soil == .hills) { t.frost = 200 }
                 guard isGreen else { return }; let c = b.info
-                if on("plants", true), roll < c.cover * 0.75 * forest { let g = weighted(c.plants, other); t.growth = g; t.stage = g.isOre ? Tile.fullOre : UInt8(60 + x >> 20 % 150) } else if on("ores", true), roll > 1 - (soil == .hills ? 0.03 : 0.006) * ore { t.growth = weighted(c.ores, other); t.stage = t.growth == .bones ? 0 : Tile.fullOre } }
+                if on("plants", true), roll < c.cover * 0.75 * forest * grove { let g = weighted(c.plants, other); t.growth = g; t.stage = g.isOre ? Tile.fullOre : UInt8(60 + x >> 20 % 150) } else if on("ores", true), roll > 1 - (soil == .hills ? 0.03 : 0.006) * ore { t.growth = weighted(c.ores, other); t.stage = t.growth == .bones ? 0 : Tile.fullOre } }
             if on("treeRing"), isGreen { let d = simd_length((SIMD2(Float(i % w) + 0.5, Float(i / w) + 0.5) - half) / half); if d > 0.6, d < 0.68 { land.edit(i) { $0.growth = .tree; $0.stage = 200 } } } }
         if !isCity { ruins(&land, noise, Int(Float(w * h) / 4096 * amount("ruins") * 3)) } }
 
@@ -91,10 +94,36 @@ private extension Int { /// Rounded down, also below nothing.
     func quotient(_ n: Int) -> Int { (self >= 0 ? self : self - n + 1) / n }; func remainder(_ n: Int) -> Int { self - quotient(n) * n } }
 
 /// Which country lies where: patches with ragged edges, warmer to one side.
-private struct Countries { let noise: Noise, sites: [Biome], anywhere: Bool, warm: Float, size: Float = 19
-    init(_ plan: WorldPlan, _ noise: Noise, anywhere: Bool, warmth: Float) { (self.noise, self.anywhere, self.warm) = (noise, anywhere, warmth); sites = Biome.real.filter { $0.info.share > 0 } }
-    func at(_ p: SIMD2<Float>, height: Float, shape: WorldPlan.Shape) -> Biome { let q = p + (SIMD2(noise.hills(p / 9, 81, octaves: 2), noise.hills(p / 9, 82, octaves: 2)) - 0.5) * 14, g = (q / size).rounded(.down); var best = Float.infinity, site = SIMD2<Int>(0, 0)
+private struct Countries { let noise: Noise, sites: [Biome], anywhere: Bool, warm: Float, size: Float
+    private var regions: [SIMD2<Int>: Biome] = [:]
+    init(_ plan: WorldPlan, _ noise: Noise, anywhere: Bool, warmth: Float) { (self.noise, self.anywhere, self.warm) = (noise, anywhere, warmth); sites = Biome.real.filter { $0.info.share > 0 }; size = plan.shape == .city ? 65 : 19 }
+    mutating func at(_ p: SIMD2<Float>, height: Float, shape: WorldPlan.Shape, heights: [Float], width: Int) -> Biome {
+        let warp: Float = shape == .city ? 26 : 9
+        let q = p + (SIMD2(noise.hills(p / warp, 81, octaves: 2), noise.hills(p / warp, 82, octaves: 2)) - 0.5) * 14, g = (q / size).rounded(.down); var best = Float.infinity, site = SIMD2<Int>(0, 0)
         for dy in -1...1 { for dx in -1...1 { let x = Int(g.x) + dx, y = Int(g.y) + dy, c = (SIMD2(Float(x), Float(y)) + SIMD2(noise.at(x, y, 83), noise.at(x, y, 84))) * size, l = simd_distance(c, q); if l < best { best = l; site = SIMD2(x, y) } } }
+        // On the city fringe, pick once per watershed. Judging the climate per tile
+        // would re-roll the whole biome lottery at each step up a hillside.
+        if shape == .city {
+            if let region = regions[site] { return region }
+            let centre = (SIMD2<Float>(site) + SIMD2(noise.at(site.x, site.y, 83), noise.at(site.x, site.y, 84))) * size
+            let x = max(0, min(width - 1, Int(centre.x))), y = max(0, min(heights.count / width - 1, Int(centre.y)))
+            let degrees = (noise.smooth(centre / 155, 85) - 0.5) * 90 + (warm - 0.5) * 90 - max(0, heights[y * width + x] - 0.6) * 60
+            var coast = false
+            for j in stride(from: max(0, y - 24), through: min(heights.count / width - 1, y + 24), by: 4) {
+                for i in stride(from: max(0, x - 24), through: min(width - 1, x + 24), by: 4) where heights[j * width + i] < 0.36 { coast = true; break }
+                if coast { break }
+            }
+            let weights = sites.map { b -> Float in
+                if anywhere { return 1 }
+                let info = b.info, delta = (info.warmth - degrees) / 15
+                let water: Float = info.tags.contains(.wet) ? (coast ? 3 : 0.18) : 1
+                return info.share * water * exp(-delta * delta)
+            }
+            var roll = weights.reduce(0, +) * noise.at(site.x, site.y, 86)
+            let result = zip(sites, weights).first { roll -= $0.1; return roll < 0 }?.0 ?? .meadow
+            regions[site] = result
+            return result
+        }
         // The warmth of the place, and of the whole world as the god asked for it.
         let degrees = (noise.smooth(SIMD2(Float(site.x), Float(site.y)) * 0.45, 85) - 0.5) * 90 + (warm - 0.5) * 90 - max(0, height - 0.6) * 60; var sum: Float = 0; let weights = sites.map { b -> Float in let x = b.info; var k = anywhere ? 1 : x.share * exp(-pow((x.warmth - degrees) / 32, 2)) + 0.004; if shape == .clouds, b == .cloudbed { k += 3 }; if b == .abyssShore, !anywhere { k *= height < 0.46 ? 2.5 : 0.2 }; if b == .oldServers, height > 0.6 { k *= 3 }; sum += k; return k }
         var x = noise.at(site.x, site.y, 86) * sum; for (b, k) in zip(sites, weights) { x -= k; if x < 0 { return b } }; return .meadow } }

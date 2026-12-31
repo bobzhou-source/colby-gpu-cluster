@@ -115,11 +115,13 @@ private func pinned<T>(_ dayFraction: Double, dayOfYear: Double = CityPalette.mi
             FileHandle.standardError.write(Data("\(command): \(error.localizedDescription)\n".utf8))
             return 1 } }
     /// --render-god DIR [--seed N --side N --shape islands --years Y --steps N --hour H]
-    /// [--law id=on|off ...] [--radius R --amount N --power id@x,y ...] [--view whole|x,y[,z]|village|fight|boat ...] [--layer kingdoms]
+    /// [--law id=on|off ...] [--at-step N --radius R --amount N --power id@x,y ...]
+    /// [--view whole|x,y[,z]|village|fight|boat ...] [--layer kingdoms] [--inspect Body]
     /// [--frames N --step N --city-size WxH --city-scale N --city-camera-scale N --city-scenario colby]
     /// Positions are world coordinates, not tile indices. An explicit hour pins the lighting, not the simulation.
     private struct GodOptions {
-        var plan = WorldPlan(), views = [String](), strokes = [Stroke](), layer = Layer.none
+        var plan = WorldPlan(), views = [String](), strokes = [Int: [Stroke]](), layer = Layer.none
+        var inspector: String?
         var laws: [(String, Bool)] = []
         let city: Options, frames, step, advance: Int, hour: Double?
         static func point(_ text: String) throws -> SIMD3<Float> {
@@ -130,7 +132,7 @@ private func pinned<T>(_ dayFraction: Double, dayOfYear: Double = CityPalette.mi
         }
         init(_ args: [String]) throws {
             let o = try Options(args, command: "--render-god"); city = o
-            var it = args.makeIterator(), brush = Brush(), amount = 1
+            var it = args.makeIterator(), brush = Brush(), amount = 1, at = 0
             func integer(_ key: String, _ value: String, _ range: ClosedRange<Int>) throws -> Int {
                 guard let x = Int(value), range.contains(x) else { throw ArgumentError("Invalid \(key): \(value)") }; return x }
             while let key = it.next() {
@@ -149,12 +151,14 @@ private func pinned<T>(_ dayFraction: Double, dayOfYear: Double = CityPalette.mi
                     laws.append((String(parts[0]), parts[1] == "on"))
                 case "--radius": brush.radius = try integer(key, value, 0...64)
                 case "--amount": amount = try integer(key, value, 1...100)
+                case "--at-step": at = try integer(key, value, 0...100000000)
+                case "--inspect": inspector = value
                 case "--power":
                     let pair = value.split(separator: "@")
                     guard pair.count == 2, Realm.powers.contains(where: { $0.id == pair[0] }) else { throw ArgumentError("Expected a known God Box power id@x,y: \(value)") }
                     let p = try Self.point(String(pair[1]))
                     var stroke = Stroke(String(pair[0]), at: [p.x, p.y], brush: brush)
-                    stroke.amount = amount; strokes.append(stroke)
+                    stroke.amount = amount; strokes[at, default: []].append(stroke)
                 case "--view":
                     if !["whole", "village", "fight", "boat"].contains(value) { _ = try Self.point(value) }
                     views.append(value)
@@ -170,10 +174,15 @@ private func pinned<T>(_ dayFraction: Double, dayOfYear: Double = CityPalette.mi
             advance = try Int((years * Realm.year / SimDriver.dt).rounded()) + integer("--steps", o.values["--steps"] ?? "0", 0...10000000)
             frames = try integer("--frames", o.values["--frames"] ?? "1", 1...100000)
             step = try integer("--step", o.values["--step"] ?? "1", 1...100000)
+            if (strokes.keys.max() ?? 0) > advance + (frames - 1) * step { throw ArgumentError("Power scheduled after the last frame") }
             if let text = o.values["--hour"] { guard let h = Double(text), (0..<24).contains(h) else { throw ArgumentError("Invalid hour") }; hour = h } else { hour = nil }
         }
     }
-    /// The public save is a consistent snapshot between beats. Only request one when tracking a town or vessel.
+    /// The public save is a consistent snapshot between beats. Only request one for tracking and inspection.
+    private struct Residents: Decodable {
+        struct Person: Decodable { let id: BodyID, health: Float }
+        let beings: [Person]
+    }
     private struct Subjects: Decodable {
         let groups: [Ref: GodWorld.Group], membership: [Ref: [BodyID]], structures: [Ref: GodWorld.Structure]
         var village: SIMD2<Float>? {
@@ -202,16 +211,16 @@ private func pinned<T>(_ dayFraction: Double, dayOfYear: Double = CityPalette.mi
             case let .wound(_, p, _, _, _): fight.withLock { $0 = p }
             default: break } }
         }
-        guard let ground = box.ground, let desk = box.session?.desk else { throw ArgumentError("World did not open") }
+        guard let ground = box.ground, let session = box.session else { throw ArgumentError("World did not open") }
+        let desk = session.desk
         let feed = box.feeder, size = o.size, scale = o.renderScale
         let whole = CityCamera.fitting(worldScreenBounds: ground.projected, in: size, margin: 16)
         let tracking = g.views.contains("village") || g.views.contains("boat")
         feed.populate(stage.world); feed.life.show(); defer { feed.life.hide() }
         desk.show(g.layer)
         for (id, on) in g.laws { desk.setLaw(id, on) }
-        for s in g.strokes {
-            guard ground.land.index(s.at) != nil else { throw ArgumentError("\(s.at) outside \(ground.bounds)") }
-            desk.wield(s)
+        for group in g.strokes.values {
+            for s in group where ground.land.index(s.at) == nil { throw ArgumentError("\(s.at) outside \(ground.bounds)") }
         }
         func publish(_ date: Date) -> CityScenePublication {
             director.watch(feed.life.road)
@@ -227,19 +236,41 @@ private func pinned<T>(_ dayFraction: Double, dayOfYear: Double = CityPalette.mi
             clock.withLock { $0 += SimDriver.dt }
             feed.life.stepOnce(); stage.apply(feed.take())
         }
-        if tracking && g.advance == 0 { desk.requestSave() }
+        var schedule = g.strokes.keys.sorted(by: >)
+        var elapsed = 0
+        func applyPowers() {
+            guard schedule.last == elapsed else { return }
+            for stroke in g.strokes[schedule.removeLast()]! { desk.wield(stroke) }
+            tick(0)
+            if let said = desk.view.said { print(said) }
+        }
         tick(0)
+        applyPowers()
         guard desk.view.width > 0 else { throw ArgumentError("God Box simulation did not start") }
-        if let said = desk.view.said { print(said) }
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         for frame in 0..<g.frames {
             var n = frame == 0 ? g.advance : g.step
             while n > 0 {
-                if tracking && n == 1 { desk.requestSave() }
-                let k = frame == 0 && n > 30 ? 10 : 1
-                tick(k); n -= k
+                var k = frame == 0 && n > 30 ? 10 : 1
+                if let next = schedule.last { k = min(k, next - elapsed) }
+                tick(k); n -= k; elapsed += k
+                applyPowers()
             }
-            let subjects = try desk.takeSaved().map { try PropertyListDecoder().decode(Subjects.self, from: $0) }
+            var subjects: Subjects?
+            if tracking || g.inspector != nil {
+                desk.requestSave(); tick(0)
+                guard let data = desk.takeSaved() else { throw ArgumentError("World unavailable for inspection") }
+                let decoder = PropertyListDecoder()
+                if tracking { subjects = try decoder.decode(Subjects.self, from: data) }
+                if let tab = g.inspector {
+                    let residents = try decoder.decode(Residents.self, from: data)
+                    guard let person = residents.beings.first(where: { $0.health > 0 }) else { throw ArgumentError("Nobody to inspect") }
+                    session.open(.being(person.id), tab: tab)
+                    for _ in 0..<8 where desk.view.page?.subject != session.subject { tick(0) }
+                    session.refresh()
+                    guard desk.view.page?.subject == session.subject else { throw ArgumentError("Inspector page unavailable") }
+                }
+            }
             let view = desk.view, time = clock.withLock { $0 }, p = publish(o.date + Double(frame * g.step) * SimDriver.dt)
             feed.veil = g.layer == .none || view.zones.isEmpty ? nil : GroundVeil(origin: view.origin, width: view.width, zones: view.zones)
             _ = stage.lay(feed.veil)
@@ -267,7 +298,20 @@ private func pinned<T>(_ dayFraction: Double, dayOfYear: Double = CityPalette.mi
                     feed.life.look(at: scene.closeUp); stage.apply(feed.take())
                     let stem = "\(index + 1)-\(name)" + (g.frames > 1 ? String(format: "-%05d", frame) : "")
                     let url = dir.appendingPathComponent(stem + ".png")
-                    try save(stage.image(scene, time: time), to: url)
+                    let image = stage.image(scene, time: time)
+                    if g.inspector != nil, let image {
+                        let content = ZStack {
+                            Image(decorative: image, scale: scale)
+                            GodPanel(session, theme: AppTheme.graphite.palette.god)
+                        }.frame(width: size.width, height: size.height).environment(\.displayScale, scale).environment(\.colorScheme, .dark)
+                        let host = NSHostingView(rootView: content)
+                        host.frame = CGRect(origin: .zero, size: size)
+                        host.layoutSubtreeIfNeeded()
+                        guard let rep = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: image.width, pixelsHigh: image.height, bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true, isPlanar: false, colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0) else { throw ArgumentError("Inspector bitmap unavailable") }
+                        rep.size = size
+                        host.cacheDisplay(in: host.bounds, to: rep)
+                        try save(rep.cgImage, to: url)
+                    } else { try save(image, to: url) }
                     print("\(url.path) year \(view.year), \(view.counts["souls"] ?? 0) souls")
                 }
             }
