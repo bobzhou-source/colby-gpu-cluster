@@ -19,10 +19,12 @@ enum Families {
     }
 
     static func short(_ power: Power) -> String {
-        String((labels[power.id] ?? power.name).prefix(12))
+        var words = (labels[power.id] ?? power.name).split(separator: " ")
+        while words.count > 1, words.joined(separator: " ").count > 12 { words.removeLast() }
+        return String(words.joined(separator: " ").prefix(12))
     }
 
-    /// The first ID is the permanent address of a button, even in a partial catalogue.
+    /// Order is place in the strip. A family's id is that of its first listed power, even if a catalogue lacks that one.
     static func all(_ powers: [Power]) -> [PowerFamily] {
         var remaining = Dictionary(uniqueKeysWithValues: powers.map { ($0.id, $0) })
         var result: [PowerFamily] = []
@@ -60,28 +62,24 @@ enum Families {
         one(.nature, "life.coral")
         one(.nature, "horror.bloodmoon")
 
-        one(.life, "hand.made")
-        one(.life, "hand.kept")
+        put(.life, ["hand.made", "hand.kept"], "Custom being", "Set somebody up first, or put down the one you kept.")
         one(.life, "life.stock")
-        one(.life, "hand.magnet")
+        put(.life, ["hand.magnet", "hand.pack", "hand.unpack"], "Pick up", "Lift a crowd, or pack it away for a better place.")
         one(.life, "hand.flick")
-        put(.life, ["hand.pack", "hand.unpack"], "Carry", "Pack a crowd, then let them out in a better place.")
+        put(.life, ["hand.kill", "hand.erase"], "Remove", "Switch them off, or rub them out without a trace.")
         one(.life, "hand.clone")
-        one(.life, "hand.erase")
         one(.life, "hand.possess")
         one(.life, "hand.favourite")
+        put(.life, ["hand.befriend", "hand.love", "hand.fight", "hand.follow", "hand.join", "hand.convert"], "Between two", "Pick one being, then the other. They take it from there.")
         put(.life, ["hand.send", "hand.gather"], "Call here", "Point to the meeting place for your selection or favourites.")
         one(.life, "hand.home")
-        put(.life, ["hand.befriend", "hand.love", "hand.fight", "hand.follow", "hand.join", "hand.convert"], "Between two", "Pick one being, then the other. They take it from there.")
+        put(.life, ["hand.revive", "gore.raise", "gore.bury"], "The dead", "Bring them back or lay them to rest.")
         put(.life, ["horror.bite", "horror.moonbite", "horror.hollow", "horror.cure"], "Night curses", "Give or cure a taste for midnight snacks.")
         one(.life, "horror.reveal")
-        put(.life, ["hand.revive", "gore.raise", "gore.bury"], "The dead", "Bring them back or lay them to rest.")
         one(.life, "life.rise")
-        put(.life, ["life.place.beehive", "life.place.anthill"], "Insect homes", "Millions of tiny feet, no stairs.")
-        put(.life, ["life.place.freezer", "life.place.kiln", "life.place.sundial"], "Towers", "Build a magic tower, guards included.")
-        put(.life, ["life.place.hummingLamp", "life.place.mutteringLamp"], "Lamps", "Light a lamp that meddles with passers-by.")
-        one(.life, "life.place.cabinet")
-        for p in powers where p.id.hasPrefix("hand.spawn.") { one(.life, p.id) }
+        put(.life, ["beehive", "anthill", "cabinet", "freezer", "kiln", "sundial", "hummingLamp", "mutteringLamp"].map { "life.place." + $0 }, "Odd places", "Put up a hive, a guarded tower or a lamp with opinions.")
+        let creatures = Dictionary(grouping: powers.filter { $0.id.hasPrefix("hand.spawn.") }, by: \.group)
+        for g in chips + creatures.keys.filter({ !chips.contains($0) }).sorted() { for p in creatures[g] ?? [] { one(.life, p.id) } }
 
         put(.peoples, ["hand.village", "hand.kingdom", "hand.family", "hand.army"], "Spawn group", "Choose who comes. They already know each other.")
         one(.peoples, "towns.found")
@@ -97,8 +95,7 @@ enum Families {
         one(.peoples, "states.hush")
         put(.peoples, ["all", "words", "kin", "crown", "ways", "faith"].map { "states.dust." + $0 }, "Forget", "Dust away a language, a loyalty or the whole lot.")
 
-        put(.ruin, ["ruin.thumper" ] )
-        for id in ["popper", "hermit", "shower", "eraser", "button", "bigbutton", "parcel", "clock", "squeaker", "bath", "wick", "rockets"] { one(.ruin, "ruin." + id) }
+        for id in ["thumper", "popper", "hermit", "shower", "eraser", "button", "bigbutton", "parcel", "clock", "squeaker", "bath", "wick", "rockets"] { one(.ruin, "ruin." + id) }
         put(.ruin, ["ruin.quake", "ruin.whirl", "ruin.meteor", "ruin.heatwave"], "Calamities", "Point to where the trouble starts.")
         put(.ruin, ["ruin.bandits", "ruin.dragon", "ruin.hexer", "ruin.interns", "ruin.frost", "ruin.necromancer", "ruin.snowmen", "ruin.saucers", "ruin.embers", "ruin.ratking"], "Invasions", "Call in uninvited guests.")
         one(.ruin, "ruin.madthoughts")
@@ -107,11 +104,11 @@ enum Families {
         one(.ruin, "ruin.bitrot")
         one(.ruin, "ruin.backup")
         put(.ruin, ["ruin.egg", "ruin.harp", "ruin.mould", "ruin.screen"], "Lures", "Place something nobody can walk past.")
+        for id in ["ruin.gust", "ruin.marble", "ruin.glass", "ruin.sleigh", "ruin.wake", "gore.blood", "gore.limb"] { one(.ruin, id) }
 
         put(.gifts, ["hand.heal", "gifts.cure", "gifts.rain", "gifts.light", "gifts.dispel", "gifts.vaccinate"], "Heal", "Put everything right or choose one remedy.")
         put(.gifts, ["gore.mend", "gore.brass"], "Limbs", "Grow back a limb or fit a brass one.")
-        put(.gifts, ["hand.traits", "hand.statuses", "hand.items", "hand.groups"], "Edit crowd", "Fill a basket, then paint changes onto a crowd.")
-        one(.gifts, "hand.turn")
+        put(.gifts, ["hand.traits", "hand.statuses", "hand.items", "hand.turn", "hand.groups"], "Edit crowd", "Fill a basket, then paint changes onto a crowd.")
         put(.gifts, ["bless", "shield", "coffee", "enlarge", "enchant", "sparks", "hide"].map { "gifts." + $0 }, "Blessings", "Give somebody an unfair advantage.")
         put(.gifts, ["gifts.nudge", "gifts.inspire", "gifts.feast", "gifts.love"], "Cheer up", "A better day, by brushfuls.")
         put(.gifts, ["gifts.feed", "gifts.coins"], "Supplies", "Fill their bellies or their pockets.")
@@ -123,19 +120,48 @@ enum Families {
         one(.gifts, "gifts.legend")
         put(.gifts, ["gifts.teach", "gifts.drill", "gifts.forget"], "Training", "Choose lessons first, or brush on a move or erase spells.")
         one(.gifts, "gifts.cast")
-        one(.gifts, "gifts.coin")
-        one(.gifts, "gifts.callback")
+        put(.gifts, ["gifts.coin", "gifts.callback"], "The coin", "Send half the living elsewhere, or call them back.")
 
         put(.world, ["city.rain", "city.snow", "city.sun", "city.storm"], "City weather", "Change the weather across the whole city.")
         for p in powers where remaining[p.id] != nil && elsewhere[p.id] == nil { one(p.tab, p.id) }
         return result
     }
 
-    private static let labels = [
-        "hand.made": "Custom spawn", "hand.kept": "Saved spawn", "hand.pack": "Pack", "hand.unpack": "Unpack", "hand.clone": "Clone", "hand.flick": "Sling", "hand.kill": "Kill", "hand.heal": "Everything", "hand.revive": "Revive", "hand.favourite": "Favourite", "hand.traits": "Traits", "hand.statuses": "Statuses", "hand.items": "Gear", "hand.groups": "Membership", "hand.turn": "Change kind",
-        "hand.befriend": "Friends", "hand.love": "Love", "hand.fight": "Fight", "hand.follow": "Follow", "hand.join": "Join village", "hand.send": "Selection", "hand.gather": "Favourites",
-        "states.crown": "Make king", "states.war": "Start war", "states.ally": "Ally", "states.peace": "End wars", "states.spite": "Attack all", "states.discord": "Leave allies", "states.breakaway": "Break away", "states.scheme": "Start plot", "states.hush": "Stop plots", "towns.found": "Found town",
-        "horror.bite": "Vampire", "horror.moonbite": "Werewolf", "horror.hollow": "Hunger", "horror.cure": "Cure", "horror.reveal": "Reveal", "gore.raise": "Raise dead", "gore.mend": "Regrow", "gore.limb": "Remove limb",
-        "gifts.coin": "Banish half", "gifts.callback": "Bring back", "gifts.cast": "Cast spell", "gifts.drop": "Drop items", "gifts.legend": "Rare item", "gifts.teach": "Teach", "gifts.drill": "Learn move", "gifts.forget": "Lose spells"
+    /// Creature chips, in order; a group nobody has listed comes after them.
+    static let chips = ["Animals", "Water animals", "Small things", "Peoples", "Monsters", "Undead", "Giants", "Characters", "Machines", "Boats"]
+
+    /// Plain words where a power's own name is a joke, a riddle or too long for a button.
+    static let labels: [String: String] = [
+        "hand.made": "New being", "hand.kept": "Kept being", "hand.magnet": "Magnet", "hand.pack": "Pack", "hand.unpack": "Unpack", "hand.clone": "Clone", "hand.flick": "Sling", "hand.kill": "Kill",
+        "hand.erase": "Erase", "hand.heal": "Everything", "hand.revive": "Revive", "hand.favourite": "Favourite", "hand.traits": "Traits", "hand.statuses": "Statuses", "hand.items": "Gear", "hand.groups": "Membership",
+        "hand.turn": "Change kind", "hand.befriend": "Friends", "hand.love": "Love", "hand.fight": "Fight", "hand.follow": "Follow", "hand.join": "Join village", "hand.send": "Selection", "hand.gather": "Favourites",
+        "hand.copy": "Copy", "hand.stamp": "Stamp", "hand.spawn.headlessRider": "Headless", "hand.spawn.hoppingVampire": "Hop vampire", "hand.spawn.mosquito": "Mosquito", "hand.spawn.plagueDoctor": "Plague doc", "hand.spawn.heavy": "Heavy guard", "hand.spawn.hazmat": "Hazmat crew",
+        "hand.spawn.armadillofolk": "Dillofolk", "hand.spawn.crocodilefolk": "Crocfolk", "hand.spawn.mycel": "Mushroom man", "hand.spawn.fireElemental": "Fire spirit", "hand.spawn.drone": "Drone", "hand.spawn.walkingHouse": "Living house", "hand.spawn.walkingTree": "Living tree", "hand.spawn.antBlue": "Blue ant",
+        "hand.spawn.antGreen": "Green ant", "hand.spawn.antBlack": "Black ant", "hand.spawn.antRed": "Red ant", "hand.spawn.handOfGod": "God's finger", "hand.spawn.yellowKing": "Yellow King", "hand.spawn.deepOne": "Deep One",
+        "land.lower": "Dig", "land.sponge": "Stains", "land.bucket": "Liquids", "land.sickle": "Plants", "land.axe": "Trees", "land.pick": "Rocks", "land.spade": "Biome", "land.wreck": "Structures",
+        "land.copy": "Copy", "land.stamp": "Stamp", "land.gliderUp": "Make hills", "land.gliderDown": "Make holes", "land.wallStone": "Stone", "land.wallPlank": "Planks", "land.wallHedge": "Hedge", "land.wallBrass": "Brass",
+        "land.wallIce": "Ice", "land.wallGlass": "Glass", "land.wallLight": "Light", "land.wallGrumbling": "Grumbling", "land.water": "Water", "land.solder": "Solder", "land.heat": "Warm", "land.cold": "Freeze",
+        "land.ventsteam": "Steam", "land.ventsolder": "Solder", "land.ventetch": "Etchant", "land.deep": "Deep sea", "land.ocean": "Sea", "land.summit": "Snowy peak", "land.seed.toadstool": "Toadstools", "land.seed.lanternHollow": "Lanterns",
+        "land.seed.clockOrchard": "Clock trees", "land.plant.stone": "Boulders", "land.plant.copper": "Copper", "land.plant.silicon": "Silicon", "land.plant.gold": "Gold", "land.plant.cobalt": "Cobalt", "land.plot.star": "Star", "land.plot.arm": "Arm",
+        "land.plot.dog": "Dog", "land.plot.snail": "Snail", "land.plot.chip": "Chip", "land.plot.castle": "Castle", "land.plot.maze": "Maze", "land.plot.eye": "Eye", "land.plot.wave": "Waves", "land.plot.key": "Key",
+        "land.plot.moon": "Moon",
+        "sky.raincloud": "Rain", "sky.thundercloud": "Thunder", "sky.snowcloud": "Snow", "sky.seedcloud": "Seeds", "sky.sootcloud": "Soot", "sky.straycloud": "Magic", "sky.tempercloud": "Anger", "sky.embercloud": "Embers",
+        "sky.etchcloud": "Etchant", "sky.soldercloud": "Solder", "sky.lightning": "Small", "sky.great": "Great",
+        "states.crown": "Make king", "states.war": "Start war", "states.ally": "Ally", "states.peace": "End wars", "states.spite": "Attack all", "states.discord": "End alliance", "states.breakaway": "Break away", "states.scheme": "Start plot",
+        "states.hush": "Stop plots", "states.paint": "Paint border", "states.scissors": "Cut border", "states.dust.all": "Everything", "states.dust.words": "Language", "states.dust.kin": "Family", "states.dust.crown": "Kingdom", "states.dust.ways": "Customs",
+        "states.dust.faith": "Faith",
+        "towns.found": "New village", "towns.claim": "To nearest", "towns.cut": "No owner", "towns.wake": "Bring alive", "towns.burn": "Set alight", "towns.raze": "Take down", "towns.raise.fire": "Campfire", "towns.raise.dummy": "Dummy",
+        "life.stock": "Add wildlife", "life.rise": "Make smart", "life.place.cabinet": "Mind cabinet", "life.place.freezer": "Ice tower", "life.place.kiln": "Fire tower", "life.place.sundial": "Sleep tower", "life.place.hummingLamp": "Bug lamp", "life.place.mutteringLamp": "Daze lamp",
+        "horror.bite": "Vampire", "horror.moonbite": "Werewolf", "horror.hollow": "Wendigo", "horror.cure": "Cure", "horror.reveal": "Reveal",
+        "gore.raise": "Raise dead", "gore.mend": "Regrow", "gore.limb": "Remove limb",
+        "ruin.popper": "Small bomb", "ruin.eraser": "Erase bomb", "ruin.hermit": "Crab bomb", "ruin.shower": "Solder rain", "ruin.button": "Red button", "ruin.bigbutton": "Huge button", "ruin.clock": "Time bomb", "ruin.squeaker": "Land mine",
+        "ruin.rockets": "Fireworks", "ruin.dragon": "Dragon", "ruin.hexer": "Wild mage", "ruin.frost": "Frostlings", "ruin.madthoughts": "Mad thoughts", "ruin.snowmen": "Snowmen", "ruin.foundry": "Foundry", "ruin.backup": "Memory stone",
+        "ruin.fate": "Random", "ruin.glass": "Magnifier", "ruin.sleigh": "Gift sleigh", "ruin.wake": "Wake trees",
+        "gifts.coin": "Banish half", "gifts.callback": "Bring back", "gifts.cast": "Cast spell", "gifts.drop": "Drop items", "gifts.legend": "Rare item", "gifts.teach": "Teach", "gifts.drill": "Learn move", "gifts.forget": "Lose spells",
+        "gifts.bless": "Blessing", "gifts.shield": "Shield", "gifts.coffee": "Speed", "gifts.enlarge": "Grow", "gifts.enchant": "Enchant", "gifts.sparks": "More magic", "gifts.hide": "Invisible", "gifts.nudge": "Work harder",
+        "gifts.inspire": "Inspire", "gifts.feast": "Party", "gifts.love": "Fall in love", "gifts.feed": "Feed", "gifts.coins": "Money", "gifts.curse": "Weaken", "gifts.mad": "Madness", "gifts.anger": "Anger",
+        "gifts.fear": "Fear", "gifts.sleep": "Sleep", "gifts.silence": "Silence", "gifts.slow": "Slow", "gifts.stun": "Stun", "gifts.confuse": "Confuse", "gifts.ignite": "Ignite", "gifts.freeze": "Freeze",
+        "gifts.charge": "Charge", "gifts.poison": "Poison", "gifts.cure": "Illness", "gifts.rain": "Healing rain", "gifts.light": "Purify", "gifts.dispel": "Remove magic", "gifts.vaccinate": "Vaccinate", "gifts.arm": "Arm",
+        "gifts.mend": "Repair", "gifts.disarm": "Disarm", "gifts.give-rust": "Rust"
     ]
 }
