@@ -29,7 +29,7 @@ struct BasketRoom: View { let session: GodSession; @State private var tab = ""; 
 /// All there are of one sort, and several of them side by side.
 struct ListRoom: View { let session: GodSession; @State private var query = ""; @State private var order = Order.given; @State private var isComparing = false; @Environment(\.god) private var god
     enum Order: String, CaseIterable { case given = "As they come", name = "By name", value = "By number" }
-    static let layers = Layer.allCases.filter { $0 != .none && $0 != .warmth && $0 != .biomes && $0 != .sickness && $0 != .crowds }
+    static let layers = Layer.allCases.filter { $0 != .none }
     static func sorted(_ l: [Page.Line], _ query: String, _ order: Order) -> [Page.Line] { let l = query.isEmpty ? l : l.filter { $0.label.localizedStandardContains(query) || $0.value.localizedStandardContains(query) }
         func number(_ s: String) -> Double { Double(s.prefix { $0.isNumber || $0 == "." || $0 == "-" || $0 == "," }.replacingOccurrences(of: ",", with: "")) ?? -.infinity }
         switch order { case .given: return l; case .name: return l.sorted { $0.label.localizedStandardCompare($1.label) == .orderedAscending }; case .value: return l.sorted { number($0.value) > number($1.value) } } }

@@ -40,7 +40,7 @@ public final class TalesDomain: Domain {
         x["mood"] = r.souls.isEmpty ? 0 : (mood / Float(r.souls.count) * 100).rounded(); for (k, e) in [("born", "event.born"), ("died", "died")] { let n = r.counts[e] ?? 0; x[k] = Float(n - (r.counts["told.\(k)"] ?? 0)); r.counts["told.\(k)"] = n }
         for s in Self.series { for l in s.lines { world[l.id, default: []].append(x[l.id] ?? 0); if world[l.id]!.count > 1200 { world[l.id]!.removeFirst(200) } } } }
     /// A sample a year of every group worth a graph.
-    private func yearly(_ r: Realm) { count(r); for k in [GroupKind.village, .kingdom, .clan, .culture, .religion, .language, .alliance] { for g in alive[k] ?? [] { let ids = people(of: g, r); var kills = 0, mood: Float = 0, purse = 0; for id in ids { if let s = r.souls[id] { kills += s.kills; mood += s.mood; purse += s.money } }
+    private func yearly(_ r: Realm) { count(r); for k in GroupKind.allCases { for g in alive[k] ?? [] { let ids = people(of: g, r); var kills = 0, mood: Float = 0, purse = 0; for id in ids { if let s = r.souls[id] { kills += s.kills; mood += s.mood; purse += s.money } }
         var y = r.groups[g]!.years; func add(_ n: String, _ v: Float) { y[n, default: []].append(v); if y[n]!.count > 400 { y[n]!.removeFirst(100) } }; add("people", Float(ids.count)); add("kills", Float(kills)); add("mood", ids.isEmpty ? 0 : (mood / Float(ids.count) * 100).rounded()); add("money", Float(r.groups[g]!.money + purse)); if k == .village || k == .kingdom { add("land", Float(land[g] ?? 0)) }; r.groups[g]!.years = y } } }
 
     func title(_ s: Subject, _ r: Realm) -> String { switch s { case let .being(id): name(id, r); case let .group(g): r.groups[g]?.name ?? "something gone"; case let .item(i): r.items[i]?.name ?? "something lost"; case let .structure(b): r.structures[b].map(called) ?? "a ruin"; case let .cloud(c): r.clouds[c].map { Words.name(.weather, $0.kind) } ?? "clear sky"; case let .tile(i): r.land.tiles.indices.contains(i) ? Words.name(.biome, "\(r.land[i].biome)") : "the edge"; case .world: r.plan.name } }
@@ -55,8 +55,8 @@ public final class TalesDomain: Domain {
     private static let kindOf: [Layer: GroupKind] = [.kingdoms: .kingdom, .villages: .village, .alliances: .alliance, .clans: .clan, .cultures: .culture, .religions: .religion, .languages: .language, .families: .family, .makes: .make, .armies: .army, .wars: .war, .plots: .plot, .books: .book]
     private func line(_ id: BodyID, _ r: Realm, _ value: String? = nil, _ bar: Float? = nil) -> Page.Line { let s = r.souls[id]!; return Page.Line(name(id, r), value ?? "\(s.renown)", bar: bar, colour: r.groups[s[.kingdom]]?.banner.colour, link: .being(id)) }
     public func list(_ l: Layer, _ r: Realm) -> [Page.Line] { guard l != .none else { return [] }; count(r)
-        if let k = Self.kindOf[l] { let all = alive[k] ?? []; func size(_ g: Ref) -> Double { switch k { case .war: r.groups[g]!.founded; case .plot: (r.groups[g]!.numbers["progress"] ?? 0); case .book: r.groups[g]!.numbers["readers"] ?? 0; default: Double(people(of: g, r).count) } }; let sized = all.map { ($0, size($0)) }.sorted { ($0.1, $1.0) > ($1.1, $0.0) }, most = max(1, sized.first?.1 ?? 1)
-            return sized.map { g, n in Page.Line(r.groups[g]!.name, k == .war ? "since \(Int(n))" : k == .plot ? "\(Int(min(1, n) * 100))%" : k == .book ? "\(Int(n)) reads" : "\(Int(n))", bar: k == .war ? nil : Float(n / most), colour: r.groups[g]!.banner.colour, link: .group(g)) } }
+        if let k = Self.kindOf[l] { let all = k == .war ? r.groups.values.filter { $0.kind == .war }.map(\.id) : alive[k] ?? []; func size(_ g: Ref) -> Double { switch k { case .war: r.groups[g]!.founded; case .plot: (r.groups[g]!.numbers["progress"] ?? 0); case .book: r.groups[g]!.numbers["readers"] ?? 0; default: Double(people(of: g, r).count) } }; let sized = all.map { ($0, size($0)) }.sorted { ($0.1, $1.0) > ($1.1, $0.0) }, most = max(1, sized.first?.1 ?? 1)
+            return sized.map { g, n in Page.Line(r.groups[g]!.name, k == .war ? (r.groups[g]?.ended.map { "ended in \(Int($0))" } ?? "since \(Int(n))") : k == .plot ? "\(Int(min(1, n) * 100))%" : k == .book ? "\(Int(n)) reads" : "\(Int(n))", bar: k == .war ? nil : Float(n / most), colour: r.groups[g]!.banner.colour, link: .group(g)) } }
         switch l {
         case .beings: let a = r.souls.filter { r.isAlive($0.key) }.sorted { ($0.value.renown, $0.value.level, $1.key) > ($1.value.renown, $1.value.level, $0.key) }.prefix(300), most = Float(max(1, a.first?.value.renown ?? 1)); return a.map { line($0.key, r, nil, Float($0.value.renown) / most) }
         case .favourites: return r.souls.filter { $0.value.isFavourite }.keys.sorted().map { line($0, r, r.isAlive($0) ? r.souls[$0]!.task : "dead") } + r.groups.values.filter(\.isFavourite).sorted { $0.id < $1.id }.map { Page.Line($0.name, Words.title("\($0.kind)"), colour: $0.banner.colour, link: .group($0.id)) } + r.structures.values.filter(\.isFavourite).sorted { $0.id < $1.id }.map { Page.Line(called($0), "House", link: .structure($0.id)) } + r.items.values.filter(\.isFavourite).sorted { $0.id < $1.id }.map { Page.Line($0.name, "Thing", link: .item($0.id)) }
@@ -67,6 +67,22 @@ public final class TalesDomain: Domain {
     static func tint(_ n: UInt8) -> UInt32 { let h = Dice.hash(UInt64(n), 77); return UInt32(60 + h % 170) << 16 | UInt32(60 + h / 256 % 170) << 8 | UInt32(60 + h / 65536 % 170) }
     /// Each around everybody, a little.
     private func around(_ r: Realm, _ colour: (BodyID, Soul) -> UInt32) -> [UInt32] { var z = [UInt32](repeating: 0, count: r.land.tiles.count); for id in r.souls.keys.sorted() where r.isAlive(id) { let c = colour(id, r.souls[id]!); if c != 0, let p = r.place(id) { for i in r.land.under(p, Brush(radius: 1, shape: .square)) { z[i] = c } } }; return z }
+    /// With an empty hand the war map shows the view from the court under the pointer.
+    func relations(_ hover: Stroke?, _ r: Realm) -> (zones: [UInt32], hint: String)? {
+        guard let hover, hover.power == "look" else { return nil }
+        let home: Ref
+        if case let .being(id)? = hover.hit, let s = r.souls[id], s[.kingdom] != 0 { home = s[.kingdom] }
+        else { home = r.groups[r.owner(at: hover.at)]?.parent ?? 0 }
+        guard let court = r.groups[home], court.kind == .kingdom, court.ended == nil else { return nil }
+        var colours: [Ref: UInt32] = [:]
+        for v in r.groups.values where v.kind == .village && v.ended == nil && v.parent != 0 {
+            if v.parent == home { colours[v.id] = 0xF3CF55 }
+            else if r.isAtWar(home, v.parent) { colours[v.id] = 0xD1493F }
+            else if court.parent != 0 && r.groups[v.parent]?.parent == court.parent { colours[v.id] = 0x58BD83 }
+            else { colours[v.id] = 0x7389A1 }
+        }
+        return (r.land.owner.map { colours[$0] ?? 0 }, "\(court.name) in gold · enemies red · allies green · neutral blue")
+    }
     public func zones(_ l: Layer, _ r: Realm) -> [UInt32]? { switch l {
         case .biomes: return r.land.tiles.map { $0.biome == .none || $0.soil.isSea ? 0 : Self.tint($0.biome.rawValue) }
         case .warmth: return r.land.tiles.map { t in t.heat == 0 ? 0 : t.heat > 0 ? 0x603020 + UInt32(min(100, Int(t.heat))) << 16 : 0x203060 + UInt32(min(100, -Int(t.heat))) }
