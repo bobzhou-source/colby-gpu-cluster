@@ -82,7 +82,6 @@ public final class HorrorDomain: Domain {
     private func muster(_ r: Realm) { for v in dread.keys.sorted() { dread[v]! *= 0.9; if v != 0 { if r.groups[v] != nil { r.groups[v]!.numbers["dread"] = Double(dread[v]!) } }; if dread[v]! < 0.2 { dread[v] = nil; continue }; guard dread[v]! >= 2, r.isLaw("horror.hunters"), let at = scene[v] else { continue }
             let near = v == 0 ? r.around(at, 25).map(\.id) : (r.members[v] ?? []).sorted(); let fit = near.filter { r.isAlive($0) && r.has($0, tag: .person) && r.souls[$0]!.isGrown && !isNightKin($0, r) && !r.has(status: "enthralled", $0) }; let now = fit.filter { r.has(status: "onthehunt", $0) }.count, want = min(4, 1 + Int(dread[v]! / 2.5), 1 + fit.count / 7)
             guard now < want else { continue }; func worth(_ id: BodyID) -> Float { let s = r.souls[id]!; return r.stats(id)[.damage] + (s.traits.contains("hunter") ? 30 : 0) + (s.traits.contains("brave") ? 10 : 0) + Float(s.level) * 2 - (s.traits.contains("coward") || s.traits.contains("peaceful") ? 40 : 0) - (["king", "leader"].contains(s.office) ? 30 : 0) }
->>>>>>> god/join
             for id in fit.filter({ !r.has(status: "onthehunt", $0) }).map({ (worth($0), $0) }).sorted(by: { ($1.0, $0.1) < ($0.0, $1.1) }).prefix(want - now) where id.0 > -10 { send(id.1, v, r) }
             if r.take(.garlic, 1, from: v) { for id in (r.members[v] ?? []).sorted().prefix(20) where r.isAlive(id) && !isNightKin(id, r) { r.afflict(id, "wreathed", for: 120) } } } }
     /// Armed with what there is.
@@ -152,7 +151,6 @@ public final class HorrorDomain: Domain {
         // Fire is an end. Anything else is a pause.
         if s.species == "wendigo", t.cause != .burn, !r.has(status: "burning", id), !r.has(status: "searing", id) { returns.append(Return(species: "wendigo", name: s.name, at: p, due: r.time + 25, level: max(1, s.level), body: id)) }
         if s.species == "lich", let box = boxes.removeValue(forKey: id), r.items[box] != nil { returns.append(Return(species: "lich", name: s.name, at: p, due: r.time + 60, level: s.level, box: box, body: id)) }
-<<<<<<< HEAD
         if r.has(id, tag: .person), !isMonster { if t.cause == .sickness { for (o, _) in r.around(p, 8) where r.isAlive(o) && (r.souls[o]!.job == "healer" || r.has(o, "balmy") || r.souls[o]!.species == "medic") { deaths[o, default: 0] += 1; if deaths[o]! >= 4 { r.gain(o, "grimcure") } } }
             // Killed by somebody it had been fond of.
             if let by, by != id, r.isAlive(by), r.has(by, tag: .person), s.species != "wraith", (s.feelings[by] ?? 0) > 0.15 || s.lover == by || s.friend == by || s[.family] != 0 && s[.family] == r.souls[by]![.family], mayRise("wraith", r) { if let w = r.create("wraith", at: p, shape: { $0.name = s.name; $0.sex = s.sex }) { grudges[w] = by; r.record("\(r.say(id)) would like a word with \(r.say(by)).", 0xBFD8FF, at: p, in: .horrors, of: .being(w)) } } } }
@@ -170,14 +168,14 @@ public final class HorrorDomain: Domain {
     /// Asked for whoever lies unburied. Nil: an ordinary dead.
     func claims(_ x: GoreDomain.Remain, _ r: Realm) -> String? { guard let b = x.body, let s = r.souls[b], let i = r.land.index(x.at) else { return nil }; if x.isMonster { return nil }
         if s.lost & Part.head.mark != 0 { return mayRise("headlessRider", r) ? "headlessRider" : nil }
-        if let k = sealed(b, s, at: i, r) { if k == "vampire" { fresh.insert(b); return x.species }; return k }
+        if let k = sealed(s, at: i, r) { if k == "vampire" { fresh.insert(b); return x.species }; return k }
         if s.traits.contains("grimcure"), mayRise("plagueDoctor", r, crowd: 4) { return "plagueDoctor" }
         let far = s.home != 0 ? r.structures[s.home]?.middle : x.village != 0 ? r.groups[x.village]?.middle : nil; if let far, simd_distance(far, x.at) > 35, mayRise("hoppingVampire", r) { return "hoppingVampire" }
         return nil }
     /// Those a grave does not hold for long either: great names in the night garden, and mages with a plan.
-    private func sealed(_ id: BodyID, _ s: Soul, at i: Int, _ r: Realm) -> String? { let isGreat = !s.office.isEmpty || s.renown >= 200 || s.statuses["cursed"] != nil
+    func sealed(_ s: Soul, at i: Int, _ r: Realm) -> String? { let isGreat = !s.office.isEmpty || s.renown >= 200 || s.statuses["cursed"] != nil
         if isGreat, r.land[i].biome == .nightGarden, veins.count < courtSize(r), r.isLaw("horror.visitors") { return "vampire" }
-        if s.level >= 3, r.has(id, tag: .mage) || s.job == "mage", mayRise("lich", r) { return "lich" }; return nil }
+        if s.level >= 3, s.job == "mage" || Lore.find(.species, s.species)?.tags.contains(.mage) == true || s.traits.contains(where: { Lore.find(.trait, $0)?.tags.contains(.mage) == true }), mayRise("lich", r) { return "lich" }; return nil }
     private func origins(_ r: Realm) { guard r.isLaw("horror.visitors") else { return }; let g = r.part(GoreDomain.self); r.part(GoreDomain.self).count(r); let n = r.land.tiles.count
         if r.isNight, mayRise("ghoul", r), let x = g.remains.first(where: { a in a.rot > 0.3 && g.remains.filter { simd_distance($0.at, a.at) < 8 }.count >= 4 }) { for _ in 0..<2 { r.create("ghoul", at: x.at) }; r.record("Something is sorting the dead by size.", 0x9BD45A, at: x.at, in: .horrors) }
         // Some graves only hold until somebody stops looking.
