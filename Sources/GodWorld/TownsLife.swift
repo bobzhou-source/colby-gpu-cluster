@@ -30,13 +30,17 @@ extension TownsDomain {
 
     // MARK: Seconds
     func tick(_ t: Town, _ r: Realm) { let v = t.id; guard r.groups[v]?.ended == nil, r.groups[v] != nil else { return }; t.beat += 1; if people(v, r).isEmpty { fade(t, r); return }
-        burn(t, r); if t.beat % 4 == 0 { survey(t, r) }; if t.beat % 5 == 0 { month(t, r) }
+        burn(t, r); if t.beat % 2 == 0 { watch(t, r) }; if t.beat % 4 == 0 { survey(t, r) }; if t.beat % 5 == 0 { month(t, r) }
         // Eight steps from seed to ripe, about three quarters of a year; twice as fast on muck.
         if t.beat % 6 == 0 { for i in t.fields { let g = r.land[i]; guard g.cover == .field, g.growth == .wheat, g.stage < 200, !g.isIced, g.fire == 0, g.heat > -50 else { continue }; let add: UInt8 = t.rich.contains(i) ? 50 : 25; r.land.edit(i) { $0.stage = min(200, $0.stage + add) } } } }
     /// An empty village: the land goes tile by tile, then the name.
     private func fade(_ t: Town, _ r: Realm) { guard t.beat % 5 == 0 else { return }; for i in t.zone.sorted(by: { a, b in let m = r.groups[t.id]!.middle; return (simd_distance_squared(r.land.middle(a), m), a) > (simd_distance_squared(r.land.middle(b), m), b) }).prefix(max(8, t.zone.count / 20)) { r.land.owner[i] = 0 }
         for s in t.builds { if let x = r.structures[s], x.health > 0, r.dice.roll() < 0.3 { r.batter(s, 0.25) } }
         if t.zone.count <= 8 { let g = r.groups[t.id]!; for s in t.builds + t.boats { r.structures[s]?.group = 0 }; r.record("\(g.name) stands empty. The doors still open.", at: g.middle, in: .places, of: .group(t.id)); r.end(t.id); towns[t.id] = nil; order.removeAll { $0 == t.id } } }
+
+    /// Towers shoot at enemies at war and at whatever hunts people.
+    private func watch(_ t: Town, _ r: Realm) { let k = r.groups[t.id]!.parent; for s in t.builds { guard let x = r.structures[s], x.kind == "tower", x.done >= 1, x.health > 0, x.fire == 0 else { continue }
+        guard let o = near(x.middle, 9, r).first(where: { o in let y = r.souls[o]!; return y[.kingdom] != 0 && k != 0 && r.isAtWar(y[.kingdom], k) || y[.village] != t.id && r.has(o, tag: .monster) && !y.isFavourite }), let to = r.people.footing(near: r.place(o)!) else { continue }; r.people.shoot(.arrow, from: SIMD3(x.middle, to.z + 2.6), to: to + SIMD3(0, 0, 0.4), by: nil, harm: 0); r.harm(o, 14, .claw) } }
 
     // MARK: Fire
     func ignite(_ s: Ref, _ by: BodyID?, _ r: Realm) { guard r.isLaw("towns.fires"), let x = r.structures[s], x.health > 0, x.fire == 0, isBurnable(x) else { return }; r.heed(.structure(s)); r.structures[s]!.fire = 0.2; r.tell(Tiding(.burnt, by, at: x.middle, word: x.kind, subject: .structure(s))); for id in inside.keys.sorted() where inside[id]!.thing == s { leave(id, r); r.cheer(id, -0.1, "Woke up in smoke.") } }
@@ -98,8 +102,8 @@ extension TownsDomain {
 
     // MARK: Trades
     /// Who does what. A trade is kept while it is needed; soldiers and offices belong to others.
-    func hire(_ t: Town, _ r: Realm) { let v = t.id, mine = Set(Self.jobs.map(\.id)), grown = custom(v, "youthfirst", r) == nil; var free: [BodyID] = [], held: [String: [BodyID]] = [:], n = 0
-        for id in people(v, r) { let s = r.souls[id]!; guard grown || s.isGrown, s.isGrown, s.office.isEmpty, isThinker(id, r), s.job.isEmpty || mine.contains(s.job), s.urge != "towns.board", s.urge != "towns.settle" else { continue }; n += 1; if s.job.isEmpty { free.append(id) } else { held[s.job, default: []].append(id) } }
+    func hire(_ t: Town, _ r: Realm) { let v = t.id, mine = Set(Self.jobs.map(\.id)), isEarly = culture(v, r).map { r.groups[$0]!.traits.contains("earlyboot") } ?? false; var free: [BodyID] = [], held: [String: [BodyID]] = [:], n = 0
+        for id in people(v, r) { let s = r.souls[id]!; guard s.isGrown || isEarly && r.years - s.born >= 8, s.office.isEmpty, isThinker(id, r), s.job.isEmpty || mine.contains(s.job), s.urge != "towns.board", s.urge != "towns.settle" else { continue }; n += 1; if s.job.isEmpty { free.append(id) } else { held[s.job, default: []].append(id) } }
         guard n > 0 else { return }; let folk = people(v, r).count, g = r.groups[v]!.goods, food = food(v, r); func has(_ k: String) -> Int { t.builds.reduce(0) { r.structures[$1]?.kind == k && works($1, r) ? $0 + 1 : $0 } }
         let lean = Float(food) / Float(max(1, folk)); var want: [(String, Int)] = []; let work = t.builds.contains { r.structures[$0].map { $0.health > 0 && $0.fire == 0 && ($0.done < 1 || $0.health < 0.85) } ?? false }
         t.wantFields = lean > 6 ? folk / 2 + 4 : min(folk + 6, 70); let ripe = t.fields.contains { r.land[$0].growth == .wheat && r.land[$0].stage >= 200 }
@@ -119,7 +123,7 @@ extension TownsDomain {
     private func suits(_ id: BodyID, _ j: String, _ r: Realm) -> Float { let s = r.stats(id); switch j { case "miner", "builder", "digger", "woodcutter": return s[.damage] / 20 + s[.health] / 200; case "hunter": return s[.damage] / 15 + s[.pace]; case "cook", "smith", "healer", "herbalist": return s[.wits] / 10; case "carter": return s[.charm] / 10 + s[.stewardship] / 10; case "farmer": return s[.stewardship] / 10 - s[.warfare] / 20; case "firefighter": return r.souls[id]!.traits.contains("fireproof") ? 5 : s[.pace]; default: return 0 } }
 
     // MARK: Coming and going
-    private func newcomers(_ t: Town, _ folk: [BodyID], _ food: Int, _ r: Realm) { let v = t.id; guard r.isLaw("towns.migrants"), !t.isAlarmed, !t.hasFoes, folk.count < 120, food > folk.count, t.beds > folk.count, let kin = folk.first(where: { isThinker($0, r) }).flatMap({ r.souls[$0]?.species }), let from = r.dice.pick(t.edge) else { return }
+    private func newcomers(_ t: Town, _ folk: [BodyID], _ food: Int, _ r: Realm) { let v = t.id; guard r.isLaw("towns.migrants"), !t.isAlarmed, !t.hasFoes, folk.count < 120, food > folk.count, t.beds > folk.count, let kin = folk.first(where: { isThinker($0, r) }).flatMap({ r.souls[$0]?.species }), let from = r.dice.pick(t.edge.isEmpty ? t.zone.filter { r.land[$0].isFirm && !r.land[$0].isBuilt } : t.edge) else { return }
         let n = min(t.beds - folk.count, 1 + r.dice.below(3)); var last: BodyID?; for _ in 0..<n { guard let id = r.create(kin, at: r.land.middle(from)) else { continue }; r.join(id, .village, v); r.cheer(id, 0.15, "They made room at the fire."); last = id }
         if let last { r.record("\(n == 1 ? "A stranger" : "\(n) strangers") came to \(r.groups[v]!.name) and stayed.", at: r.land.middle(from), in: .places, of: .being(last)) } }
     /// Villages of one kingdom give homes to each other's homeless.

@@ -85,7 +85,9 @@ public final class TownsDomain: Domain {
     func door(_ s: Ref, _ r: Realm) -> SIMD2<Float> { guard let x = r.structures[s] else { return .zero }; let m = x.middle, h = (x.high - x.low) / 2 + 0.4, c = r.groups[x.group]?.middle ?? m; var best = m + SIMD2(0, h.y), d = Float.infinity
         for q in [m + SIMD2(0, h.y), m + SIMD2(h.x, 0), m - SIMD2(0, h.y), m - SIMD2(h.x, 0)] { guard let i = r.land.index(q), r.land[i].isFirm, !r.land[i].isBuilt else { continue }; let e = simd_distance_squared(q, c); if e < d - 0.01 { d = e; best = q } }; return best }
     func isBurnable(_ s: Structure) -> Bool { s.kind.hasSuffix("Boat") || s.tier < (Blueprint.all[s.kind]?.stoneFrom ?? 9) }
-    func custom(_ v: Ref, _ k: String, _ r: Realm) -> Double? { let c = r.groups[v]?.leader.flatMap { r.souls[$0]?[.culture] } ?? r.members[v]?.first.flatMap { r.souls[$0]?[.culture] } ?? 0; return r.groups[c]?.numbers["build." + k] }
+    func culture(_ v: Ref, _ r: Realm) -> Ref? { (r.groups[v]?.leader ?? r.members[v]?.first).flatMap { r.souls[$0]?[.culture] }.flatMap { r.groups[$0] == nil ? nil : $0 } }
+    /// How these people like to build, set by the states part on their culture.
+    func custom(_ v: Ref, _ k: String, _ r: Realm) -> Double? { culture(v, r).flatMap { r.groups[$0]!.numbers["build." + k] } }
     func earn(_ id: BodyID, _ n: Int, _ r: Realm) { r.souls[id]?.loot += n }
     func isThinker(_ id: BodyID, _ r: Realm) -> Bool { r.thinker?(id) ?? (r.souls[id].flatMap { Lore.species[$0.species]?.isSapient } ?? false) }
 
