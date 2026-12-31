@@ -8,9 +8,9 @@ import WorldSim
 public final class LifeDomain: Domain {
     public static let name = "life"
     public static let species: [Species] = Creature.all.map(\.s)
-    public static let entries: [Entry] = Creature.all.map(\.e) + marks
+    public static let entries: [Entry] = Creature.all.map(\.e) + oddLore
     /// What somebody is about, for as long as one urge lasts.
-    struct Aim { var urge: UrgeID, until: Double, who: BodyID?, at = SIMD2<Float>.zero, tile = -1, phase = 0, next = 0.0 }
+    struct Aim { var urge: UrgeID, until: Double, who: BodyID? = nil, at = SIMD2<Float>.zero, tile = -1, phase = 0, next = 0.0 }
     var aims: [BodyID: Aim] = [:], grudges: [BodyID: (who: BodyID, until: Double)] = [:], frights: [BodyID: SIMD2<Float>] = [:], lures: [BodyID: SIMD2<Float>] = [:], ready: [BodyID: Double] = [:]
     var census: [String: Int] = [:], grounds: [Biome: [Int]] = [:], buried: Set<BodyID> = [], eaten: [BodyID: Int] = [:], nectar: [Int: Int] = [:]
     var beasts: [BodyID: Beast] = [:], walks: [BodyID: Walk] = [:], glows: [(Plume, Double)] = [], arrived: [String: Int] = [:], month = 0
@@ -39,7 +39,7 @@ public final class LifeDomain: Domain {
     func far(_ id: BodyID, _ p: SIMD2<Float>, _ r: Realm) -> Float { r.place(id).map { simd_distance($0, p) } ?? .infinity }
     func about(_ p: SIMD2<Float>, _ d: Float, _ r: Realm) -> SIMD2<Float> { p + SIMD2(r.dice.roll() - 0.5, r.dice.roll() - 0.5) * 2 * d }
     /// The best of the tiles nearby by `worth`, its own first. Looks at a few, not at all.
-    func tile(near p: SIMD2<Float>, _ reach: Float, _ tries: Int = 14, _ r: Realm, _ worth: (Tile) -> Float) -> Int? { var best: Int?, most: Float = 0
+    func tile(near p: SIMD2<Float>, _ reach: Float, _ r: Realm, tries: Int = 14, worth: (Tile) -> Float) -> Int? { var best: Int?, most: Float = 0
         for n in 0...tries { let q = n == 0 ? p : about(p, n < tries / 2 ? reach / 3 : reach, r); guard let i = r.land.index(q) else { continue }; let w = worth(r.land[i]) * (1.4 - simd_distance(q, p) / (reach * 2)); if w > most { most = w; best = i } }; return best }
     /// Nearest somebody who pleases, asleep or not.
     func nearest(_ id: BodyID, _ reach: Float, dead: Bool = false, _ r: Realm, _ fits: (BodyID, Soul) -> Bool) -> BodyID? { guard let p = r.place(id) else { return nil }; var out: BodyID?, best = reach
@@ -62,7 +62,7 @@ public final class LifeDomain: Domain {
         if let b = beasts[id] { if b.isAsleep { t.hover = 0; t.glow *= 0.3 }; if b.mode == .strafe { t.isShielded = true } }
         if let l = Self.strange.first(where: { s.traits.contains($0.0) }) { t.tint = l.1; t.tinted = max(t.tinted, 0.6); t.glow = max(t.glow, l.2) } }
     public func plumes(_ r: Realm) -> (plumes: [Plume], lights: [Light]) { (glows.map(\.0), []) }
-    func show(_ kind: Plume.Kind, _ from: SIMD3<Float>, _ to: SIMD3<Float>, _ radius: Float, _ colour: UInt32, _ seconds: Double, _ r: Realm) { guard glows.count < 60 else { return }; glows.append((Plume(kind: kind, id: r.ref(), base: from, reach: to - from, radius: radius, strength: 1, color: colour), r.time + seconds)) }
+    func show(_ kind: Plume.Kind, _ from: SIMD3<Float>, _ to: SIMD3<Float>, _ radius: Float, _ colour: UInt32, _ seconds: Double, _ r: Realm) { guard glows.count < 60 else { return }; glows.append((Plume(id: 0xC0DE_0000 + UInt64(r.steps % 100_000) * 64 + UInt64(glows.count), kind: kind, base: from, reach: to - from, radius: SIMD2(radius, radius), strength: 1, rate: 1, color: colour), r.time + seconds)) }
 
     // MARK: Keeping
 
