@@ -145,14 +145,16 @@ public final class Realm {
     // MARK: Undo
     /// What a stroke is about to change. Time that has passed since is not taken back.
     struct Before { var firstRef: Ref
+        /// How much had been told already: births before it are not its own.
+        var told = 0
         /// Groups, items, buildings and clouds that came with it.
         var made: Set<Ref> = []
         var tiles: [Int: Tile] = [:], souls: [BodyID: (Soul, SIMD3<Float>, BodyKind, UInt16)] = [:], groups: [Ref: Group] = [:], items: [Ref: Item] = [:], structures: [Ref: Structure] = [:], born: [BodyID] = [] }
-    func beforehand(_ s: Stroke) -> Before { var b = Before(firstRef: nextRef); land.before = [:]
+    func beforehand(_ s: Stroke) -> Before { var b = Before(firstRef: nextRef, told: told.count); land.before = [:]
         for id in s.beings + (s.from.flatMap { if case let .being(i) = $0 { [i] } else { nil } } ?? []) { if let x = souls[id], let y = people.being(id) { b.souls[id] = (x, y.place, y.kind, y.look); for i in x.items.values { b.items[i] = items[i] } } }
         for x in [s.hit, s.from] { switch x { case let .group(g)?: b.groups[g] = groups[g]; case let .item(i)?: b.items[i] = items[i]; case let .structure(i)?: b.structures[i] = structures[i]; default: break } }
         return b }
-    func afterwards(_ was: Before, _ s: Stroke) { var b = was; b.tiles = land.before ?? [:]; land.before = nil; b.born = told.filter { $0.event == .born }.compactMap(\.who); b.made = Set((b.firstRef..<nextRef).filter { groups[$0] != nil || items[$0] != nil || structures[$0] != nil || clouds[$0] != nil })
+    func afterwards(_ was: Before, _ s: Stroke) { var b = was; b.tiles = land.before ?? [:]; land.before = nil; b.born = told.dropFirst(b.told).filter { $0.event == .born }.compactMap(\.who); b.made = Set((b.firstRef..<nextRef).filter { groups[$0] != nil || items[$0] != nil || structures[$0] != nil || clouds[$0] != nil })
         guard !b.tiles.isEmpty || !b.souls.isEmpty || !b.born.isEmpty || !b.groups.isEmpty || !b.items.isEmpty || !b.structures.isEmpty || !b.made.isEmpty else { return }
         // A drag is one deed.
         if !s.isFirst, var l = undone.popLast() { l.tiles.merge(b.tiles) { a, _ in a }; l.souls.merge(b.souls) { a, _ in a }; l.groups.merge(b.groups) { a, _ in a }; l.items.merge(b.items) { a, _ in a }; l.structures.merge(b.structures) { a, _ in a }; l.born += b.born; l.made.formUnion(b.made); undone.append(l) } else { undone.append(b); if undone.count > 30 { undone.removeFirst() } } }
