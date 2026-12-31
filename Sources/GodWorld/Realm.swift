@@ -234,7 +234,7 @@ public final class Realm {
             if let x = structures.removeValue(forKey: n), x.picture != 0 { news.scene.append(.remove(x.picture)) }; clouds[n] = nil }
         groups.merge(b.groups) { $1 }; items.merge(b.items) { $1 }
         // Whatever fell or was razed has no picture any more: whoever built it draws those without one.
-        for (n, x) in b.structures { var x = x; if let now = structures[n], now.health > 0 { x.picture = now.picture } else { if x.picture != 0 { news.scene.append(.remove(x.picture)) }; x.picture = 0; tell(Tiding(.built, at: x.middle, word: x.kind, subject: .structure(n))) }; structures[n] = x }
+        for (n, original) in b.structures.sorted(by: { $0.key < $1.key }) { var x = original; if let now = structures[n], now.health > 0 { x.picture = now.picture } else { if x.picture != 0 { news.scene.append(.remove(x.picture)) }; x.picture = 0; tell(Tiding(.built, at: x.middle, word: x.kind, subject: .structure(n))) }; structures[n] = x }
         clouds.merge(b.clouds) { $1 }
         for (old, x) in b.souls.sorted(by: { $0.key < $1.key }) where !new.contains(old) { var id = old
             if souls[old] == nil || people.being(old) == nil { guard x.fell, let n = people.spawn(x.kind, at: x.place, look: x.look) else { continue }; if souls[old] != nil { forget(old) }; var s = x.soul; s.groups = .zero; enrol(n, s); rename(old, n); id = n } else if x.fell { dead.remove(id); people.heal(id, x.health) }

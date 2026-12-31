@@ -20,7 +20,7 @@ extension LifeDomain {
             switch s.species { case "kaiju": kaiju(id, p, &b, r); case "golem": golem(id, p, &b, r); case "wyrm", "greatWyrm": dragon(id, s.species, p, &b, r); case "saucer": saucer(id, p, &b, r); case "giantCrab": crab(id, p, &b, r); case "giftbot": sledge(id, p, &b, r); case "deepOne": deep(id, p, &b, r); case "yellowKing": king(id, p, &b, r); default: break }
             if r.souls[id] != nil { beasts[id] = b } } }
     /// Off, at the wish of whoever holds the reins.
-    func command(_ r: Realm) { guard !r.drive.deeds.isEmpty else { return }; for id in r.driven where beasts[id] != nil { guard let p = r.place(id), let kind = r.souls[id]?.species else { continue }; let to = r.drive.aim
+    func command(_ r: Realm) { guard !r.drive.deeds.isEmpty else { return }; for id in r.driven { guard let p = r.place(id), let kind = r.souls[id]?.species, Self.giants.contains(kind) else { continue }; let to = r.drive.aim
             for d in r.drive.deeds { switch d {
                 case .strike: crush(id, p + simd_normalize(to - p + [0.01, 0]) * 2, 2.5, 90, 0.4, r)
                 case .shoot: if kind == "giantCrab" { spit(id, to, r) } else if kind == "deepOne" || kind == "yellowKing" { madden(id, to, 4, 1, r) } else if kind == "golem" { mend(id, to, 4, r) } else if kind == "giftbot" { drop(to, r) } else { ray(id, to, kind == "saucer" ? 45 : 70, r) }

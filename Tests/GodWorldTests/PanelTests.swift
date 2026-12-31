@@ -109,17 +109,17 @@ import XCTest
         host.cacheDisplay(in: host.bounds, to: rep); try XCTUnwrap(rep.representation(using: .png, properties: [:])).write(to: URL(filePath: folder).appending(path: name + ".png")) }
 
     /// A village's worth of sample words for the windows. TEST DATA.
-    static func fill(_ s: Sitting) -> [BodyID] { let ids = (0..<24).map { (i: Int) -> BodyID in let column = Float(i % 6), row = Float(i / 6), kind: BodyKind = i % 5 == 0 ? .dog : .civilian; return s.add(20 + column * 3, 22 + row * 4, kind) }
-        s.desk.mail.withLockUnchecked { m in var v = m.view; v.year = 42; v.hour = 17.4; v.canUndo = true; v.age = .greatRain; v.plan.name = "Maple Hollow"; v.width = 64
+    static func fill(_ s: Sitting) -> [BodyID] { let ids = (0..<24).map { (i: Int) -> BodyID in let x = 20 + Float(i % 6) * 3, y = 22 + Float(i / 6) * 4, kind: BodyKind = i % 5 == 0 ? .dog : .civilian; return s.add(x, y, kind) }
+        var v = s.desk.mail.withLockUnchecked { $0.view }; v.year = 42; v.hour = 17.4; v.canUndo = true; v.age = .greatRain; v.plan.name = "Maple Hollow"; v.width = 64
             v.ground = (0..<4096).map(Self.soil)
-            v.zones = (0..<4096).map { i -> UInt32 in let g = v.ground[i]; if g == 0x2F5E8E || g == 0x4C8DB4 { return 0 }; if i % 64 < 30 { return 0xD1493F }; return i / 64 < 30 ? 0x3E7BD1 : 0xE88A3A }
+            v.zones = (0..<4096).map { [ground = v.ground] (i: Int) -> UInt32 in let g = ground[i]; if g == 0x2F5E8E || g == 0x4C8DB4 { return 0 }; if i % 64 < 30 { return 0xD1493F }; return i / 64 < 30 ? 0x3E7BD1 : 0xE88A3A }
             v.marks = [Mark(.name, at: [22, 24, 0], text: "Maple Hollow", icon: ["y.y.y.y.", "yyyyyyy.", "yoyoyoy.", "yyyyyyy."], colour: 0xD1493F), Mark(.battle, at: [40, 22, 0], text: "12 against 9", colour: 0x3E7BD1), Mark(.speech, at: [31, 40, 0], text: "Has anybody seen my goat?", colour: 0xF4F1E6), Mark(.army, at: [44, 36, 0], text: "Third Umbrella Guard", colour: 0xE88A3A, to: [30, 30, 0])]
             let told: [(Double, String, Happening.Section, UInt32)] = [(3, "Maple Hollow was founded beside a warm vent.", .places, 0x4E9A45), (9, "Ada Fennel was crowned. She had asked for a sandwich.", .rulers, 0xF3CF55), (17, "The Order of the Blinking Light began to preach.", .beliefs, 0xA35BC9), (21, "War over a bridge that neither side had built.", .wars, 0xD1493F), (30, "You dropped a piano on the market square.", .god, 0x5FC9D6), (38, "Something in the canal ate two rowing boats.", .horrors, 0x2C6140), (41, "The Great Rain began.", .disasters, 0x3E7BD1)]
             v.history = told.map { Happening(year: $0.0, text: $0.1, colour: $0.3, place: [20, 20], section: $0.2, subject: nil) }
-            func wave(_ a: Int, _ b: Double) -> [Int] { (0..<40).map { a + Int(Double($0) * b + 9 * sin(Double($0) / 3)) } }; v.statistics = ["souls": wave(40, 3), "born": wave(12, 1.3), "died": wave(10, 0.7), "villages": wave(10, 0.2)]; v.counts = ["souls": 164, "born": 63, "died": 38, "villages": 5]
+            func wave(_ a: Int, _ b: Double) -> [Int] { (0..<40).map { (i: Int) -> Int in let x = Double(i), y: Double = 9 * sin(x / 3); return a + Int(x * b + y) } }; v.statistics = ["souls": wave(40, 3), "born": wave(12, 1.3), "died": wave(10, 0.7), "villages": wave(10, 0.2)]; v.counts = ["souls": 164, "born": 63, "died": 38, "villages": 5]
             let places: [(String, String, UInt32, Float)] = [("Maple Hollow", "84 souls", 0xD1493F, 1), ("Kingdom of Low Bridges", "51 souls", 0x3E7BD1, 0.6), ("The Orchard League", "29 souls", 0xE88A3A, 0.35), ("Tidefolk of the Outfall", "12 souls", 0x5FC9D6, 0.14)]
             v.list = places.enumerated().map { i, p in Page.Line(p.0, p.1, bar: p.3, colour: p.2, link: .group(UInt32(i + 1))) }
-            v.page = Self.page(ids[1]); m.view = v }
+            v.page = Self.page(ids[1]); let done = v; s.desk.mail.withLockUnchecked { $0.view = done }
         s.session.refresh(); return ids }
     static func soil(_ i: Int) -> UInt32 { let x = Double(i % 64) - 30, y = Double(i / 64) - 34; var d = (x * x + y * y).squareRoot(); d += 4 * sin(x / 5); d += 3 * cos(y / 4)
         if d > 31 { return 0x2F5E8E }; if d > 28 { return 0x4C8DB4 }; if d > 26 { return 0xDCC58C }; if d < 7 { return 0x8A857F }; return (i * 7919) % 11 < 3 ? 0x3F7444 : 0x79A652 }
