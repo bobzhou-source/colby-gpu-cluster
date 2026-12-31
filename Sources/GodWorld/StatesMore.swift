@@ -4,7 +4,6 @@ import VoxelEngine
 import WorldSim
 
 extension StatesDomain {
-    // Leave events can follow a second move in the same step. Respect the new appointment.
     // Related peoples share founding traditions, not a technology lock. Branches inherit their parent's ways instead.
     private static let traditions: [(culture: [String], clan: String, language: String, faith: String)] = [
         (["roads"], "goodpress", "openwords", "onetable"),
@@ -35,6 +34,8 @@ extension StatesDomain {
         default: return []
         }
     }
+
+    // Leave events can follow a second move in the same step. Respect the new appointment.
     func departed(_ id: BodyID, _ g: Ref, _ r: Realm) {
         guard r.isAlive(id), let s = r.souls[id], let kind = r.groups[g]?.kind, s[kind] != g else { return }
         switch kind {
