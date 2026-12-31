@@ -15,6 +15,8 @@ enum Statuses {
     static let all = harms + boons + hexes + minds + days + growing + hands
 
     static let harms: [Entry] = [
+        status(Ailment.harm, "chilled", "Chilled", "There is snow down the back of my collar.") { $0.times = [.pace: 0.8]; $0.affectedBy = ["species.yeti", "status.wet"]
+            $0.rules = [Rule(.always, if: [.trait("frostproof")], .cure("chilled")), Rule(.always, if: [.ground(.heat, above: 0.15)], .cure("chilled")), Rule(.always, if: [.status("chilled")], .need(.warmth, -0.04)), Rule(.always, if: [.status("chilled"), .status("wet"), .need(.warmth, below: 0.25)], .afflict("frozen", 4), .cure("chilled"))] },
         status(Ailment.harm, "burning", "On fire", "Runs in circles, mostly.") { $0.tags = [.hot, .bright]; $0.times = [.pace: 1.4]; $0.against = ["wet", "frozen"]; $0.urges = ["gifts.douse": 1]
             $0.rules = [Rule(.always, if: [.trait("fireproof")], .cure("burning")), Rule(.always, .health(-6, .burn), .ground(.heat, 0.05, radius: 0)), Rule(.always, if: [.ground(.water, above: 0.2)], .cure("burning"), .afflict("wet", 20)), Rule(.always, if: [.chance(0.2)], .near(.dry, radius: 1.2, .afflict("burning", 6))), Rule(.always, if: [.chance(0.05)], .near(.wood, radius: 1.2, .afflict("burning", 4)))]
             $0.ending = [.ground(.char, 0.1, radius: 0), .mood(-0.1, "I smell of toast.")] },
@@ -55,6 +57,8 @@ enum Statuses {
         status(Ailment.hex, "winded", "Winded", "Hands on knees, one finger raised.") { $0.times = [.haste: 0.95]; $0.rules = [Rule(.always, if: [.trait("quickhands"), .chance(0.5)], .cure("winded")), Rule(.to(.healed), .cure("winded"))] }]
 
     static let minds: [Entry] = [
+        status(Ailment.mind, "grumbling", "Grumbling", "Nobody asked, but everybody can hear.") { $0.add = [.charm: -2]; $0.urges = ["body.chat": 0.3, "body.sulk": 0]; $0.affectedBy = ["urge.body.sulk", "urge.body.comfort"]
+            $0.rules = [Rule(.to(.gave), .cure("grumbling")), Rule(.always, if: [.chance(0.2)], .near(.person, radius: 2, .mood(-0.02, "Still going on about it.")))] },
         status(Ailment.mind, "mad", "Raving", "Everyone is suspicious, especially the furniture.") { $0.tags = [.mad]; $0.times = [.damage: 1.4, .pace: 1.2]; $0.add = [.loyalty: -20, .diplomacy: -10]; $0.regard = [.person: -0.8, .beast: -0.4, .monster: -0.3]; $0.urges = ["gifts.fight": 6]; $0.against = ["blessed", "festive"]
             $0.rules = [Rule(.always, if: [.trait("strongminded")], .cure("mad")), Rule(.always, if: [.chance(0.05)], .afflict("laughing", 4)), Rule(.by(.killed), .health(20, .hand), .mood(0.1, "The chair started it."))]; $0.ending = [.afflict("confused", 6), .mood(-0.3, "What have I done?")] },
         status(Ailment.mind, "angry", "Angry", "Speaks only in capitals.") { $0.tags = [.loud]; $0.times = [.damage: 1.25, .accuracy: 0.9]; $0.add = [.charm: -3]; $0.regard = [.thief: -0.4]; $0.urges = ["gifts.fight": 2]; $0.against = ["afraid", "laughing"]
@@ -70,6 +74,8 @@ enum Statuses {
         status(Ailment.mind, "possessed", "Not itself", "The eyes are open and somebody else is looking out.") { $0.tags = [.magic]; $0.add = [.will: -5]; $0.rules = [Rule(.always, if: [.ground(.magic, above: 0.6), .chance(0.1)], .cure("possessed")), Rule(.always, if: [.chance(0.03)], .near(.child, radius: 4, .afflict("follower", 15)))]; $0.ending = [.afflict("confused", 5), .mood(-0.15, "I was not myself."), .tell(.possessed)] }]
 
     static let days: [Entry] = [
+        status(Ailment.daily, "talking", "Talking", "Just one more thing.") { $0.tags = [.loud]; $0.urges = ["body.chat": 0, "body.stroll": 0]; $0.affectedBy = ["urge.body.chat", "status.silenced"]
+            $0.rules = [Rule(.always, if: [.status("silenced")], .cure("talking")), Rule(.always, if: [.status("talking")], .need(.company, 0.04), .near(.person, radius: 2, .need(.company, 0.01)))] },
         status(Ailment.daily, "asleep", "Asleep", "Back in five minutes, or eight hours.") { $0.times = [.pace: 0.05, .hunger: 0.5]; $0.add = [.armour: -10]; $0.urges = ["gifts.helpless": 1]; $0.against = ["hasty", "onguard"]; $0.rules = [Rule(.always, if: [.indoors, .chance(0.01)], .afflict("gooddream", 60)), Rule(.always, if: [.chance(0.03)], .afflict("dreaming", 12)), Rule(.seen(.blast), .cure("asleep"), .afflict("startled", 3)), Rule(.always, if: [.indoors], .health(0.5, .hand))]; $0.ending = [.need(.sleep, 0.1)] },
         status(Ailment.daily, "dreaming", "Dreaming", "Feet twitch. Going somewhere nice.") { $0.tags = [.magic]; $0.rules = [Rule(.always, if: [.chance(0.05)], .cure("dreaming"), .afflict("gooddream", 60)), Rule(.always, if: [.chance(0.03)], .cure("dreaming"), .afflict("baddream", 60)), Rule(.always, if: [.night, .ground(.taint, above: 0.2), .chance(0.1)], .cure("dreaming"), .afflict("nightmare", 90)), Rule(.always, .ground(.magic, 0.01, radius: 0))]; $0.ending = [.drop(.dreams, 1)] },
         status(Ailment.daily, "gooddream", "Slept beautifully", "It had a staircase and your old dog.") { $0.add = [.charm: 1, .wits: 1]; $0.against = ["baddream", "nightmare"]; $0.rules = [Rule(.to(.talked), if: [.chance(0.1)], .other(.cure("baddream"))), Rule(.to(.woke), .mood(0.15, "I could fly, but only sideways.")), Rule(.to(.talked), if: [.chance(0.1)], .other(.afflict("inspired", 20)))]; $0.ending = [.need(.sleep, 0.1)] },

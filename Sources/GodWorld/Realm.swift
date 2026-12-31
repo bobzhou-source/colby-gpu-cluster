@@ -86,7 +86,7 @@ public final class Realm {
     /// Its body is gone: so is the soul. Groups remain, even without anybody.
     func forget(_ id: BodyID) { guard let s = souls.removeValue(forKey: id) else { return }; lostBodies = true
         for k in GroupKind.allCases where s[k] != 0 { members[s[k]]?.removeAll { $0 == id } }
-        for i in s.items.values { if items[i]?.isLasting == true, let t = s.lastTile { items[i]?.holder = .ground(t) } else if case .being(id)? = items[i]?.holder { items[i] = nil } }
+        for i in s.items.values { if items[i]?.isLasting == true, let t = s.lastTile { if items[i] != nil { items[i]!.holder = .ground(t) } } else if case .being(id)? = items[i]?.holder { items[i] = nil } }
         rota[Int(id.index) % 30].removeAll { $0 == id }; builds[id] = nil; dead.remove(id); lastBlow[id] = nil; nextWitness[id] = nil; held.remove(id); driven.removeAll { $0 == id } }
     // A founder can lead several groups without belonging to them. Sweep once per
     // batch, not once per casualty, after undo has had a chance to remap bodies.
@@ -157,7 +157,7 @@ public final class Realm {
     /// Pairs of kingdoms at war. The states part keeps it.
     public internal(set) var wars: Set<SIMD2<Ref>> = []
     public func setWar(_ a: Ref, _ b: Ref, _ on: Bool) { if before != nil, before!.wars == nil { before!.wars = wars }; let k = SIMD2(min(a, b), max(a, b)); if on { wars.insert(k) } else { wars.remove(k) }; people.setWar(UInt16(truncatingIfNeeded: a), UInt16(truncatingIfNeeded: b), on) }
-    public func give(_ item: Ref, to id: BodyID) { guard var i = items[item], souls[id] != nil else { return }; heed(.item(item)); heed(.being(id)); if case let .being(o) = i.holder { heed(.being(o)) }; if case let .being(o) = i.holder { souls[o]?.items[i.slot] = nil; renew(o) }; if let old = souls[id]!.items[i.slot], let t = place(id).flatMap(land.index) { items[old]?.holder = .ground(t) }
+    public func give(_ item: Ref, to id: BodyID) { guard var i = items[item], souls[id] != nil else { return }; heed(.item(item)); heed(.being(id)); if case let .being(o) = i.holder { heed(.being(o)) }; if case let .being(o) = i.holder { souls[o]?.items[i.slot] = nil; renew(o) }; if let old = souls[id]!.items[i.slot], let t = place(id).flatMap(land.index) { if items[old] != nil { items[old]!.holder = .ground(t) } }
         i.holder = .being(id); i.past.append(souls[id]!.name); if i.past.count > 12 { i.past.removeFirst() }; items[item] = i; souls[id]!.items[i.slot] = item; renew(id) }
     public func owner(at p: SIMD2<Float>) -> Ref { land.index(p).map { land.owner[$0] } ?? 0 }
     /// Harm to a house, nest or tower; at nothing it falls and is told as `ruined`.
@@ -187,10 +187,11 @@ public final class Realm {
     func page(_ s: Subject) -> Page { let all = parts.flatMap { $0.describe(s, self) }; var p = Page(s, "", "", all)
         switch s { case let .being(id): if let x = souls[id] { p.title = x.name; p.subtitle = Lore.find(.species, x.species)?.name ?? x.species; p.portrait = Lore.species[x.species]?.kind; p.isFavourite = x.isFavourite; p.isTouched = x.isTouched; if let y = people.being(id) { p.place = SIMD2(y.place.x, y.place.y); p.portrait = y.kind; p.look = y.look } }
             case let .group(g): if let x = groups[g] { p.place = x.middle == .zero ? x.leader.flatMap { people.being($0) }.map { SIMD2($0.place.x, $0.place.y) } : x.middle; p.title = x.name; p.subtitle = x.motto; p.banner = x.banner; p.isFavourite = x.isFavourite; p.isTouched = x.isTouched }
-            case let .item(i): if let x = items[i] { p.title = x.name; p.subtitle = x.material; p.isFavourite = x.isFavourite; p.isTouched = x.isTouched }
+            case let .item(i): if let x = items[i] { p.title = x.name; p.subtitle = x.material; p.isFavourite = x.isFavourite; p.isTouched = x.isTouched
+                switch x.holder { case let .being(b): p.place = place(b); case let .ground(t): p.place = land.middle(t); case let .group(g): p.place = groups[g]?.middle } }
             case let .structure(b): if let x = structures[b] { p.place = x.middle; let e = Lore.find(.building, x.kind) ?? Lore.find(.landmark, x.kind); p.title = x.name.isEmpty ? e?.name ?? x.kind : x.name; p.subtitle = e?.line ?? ""; p.isFavourite = x.isFavourite }
             case let .cloud(c): p.place = clouds[c].map { SIMD2($0.at.x, $0.at.y) }; p.title = clouds[c].flatMap { Lore.find(.weather, $0.kind)?.name } ?? ""
-            case let .tile(i): if i < land.tiles.count { p.place = land.middle(i); p.title = Lore.find(.biome, "\(land[i].biome)")?.name ?? "\(land[i].soil)"; p.subtitle = Lore.find(.cover, "\(land[i].cover)")?.name ?? "" }
+            case let .tile(i): if i < land.tiles.count { p.place = land.middle(i); p.isTouched = land[i].isTouched; p.title = Lore.find(.biome, "\(land[i].biome)")?.name ?? "\(land[i].soil)"; p.subtitle = Lore.find(.cover, "\(land[i].cover)")?.name ?? "" }
             case .world: p.title = plan.name; p.subtitle = "Year \(Int(years))" }
         return p }
 
