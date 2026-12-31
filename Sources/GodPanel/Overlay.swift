@@ -14,7 +14,7 @@ enum Outline {
         return edge }
 }
 
-/// Everything drawn over the picture of the world itself: marks, the brush, the loop and the pull. Borders are the engine's veil.
+/// Projected names and icons share one collision map.
 struct MapLabels {
     let bounds: CGRect, tile: CGFloat
     private(set) var occupied: [CGRect] = []
@@ -86,10 +86,12 @@ public struct GodOverlay: View { let session: GodSession, theme: GodTheme
         if session.loop.count > 1 { line(&c, session.loop + [session.loop[0]], flat, brass, isDashed: true) }
         if let (a, b) = session.pull { line(&c, [a, b], flat, brass); line(&c, [a, a + (a - b)], flat, Color(rgb: 0xF4F1E6), isDashed: true) }
         if session.held > 0, let p = session.pointerAt { let r = CGRect(x: p.x - 16, y: p.y - 16, width: 32, height: 32); c.stroke(Path(ellipseIn: r), with: .color(.black.opacity(0.4)), lineWidth: 5); c.stroke(Path { $0.addArc(center: p, radius: 16, startAngle: .degrees(-90), endAngle: .degrees(-90 + Double(min(1, session.held / 4)) * 360), clockwise: false) }, with: .color(brass), lineWidth: 3) }
-        labels(&c, size, tile: hypot(flat.a, flat.b))
+        labels(&c, size)
     }
-    private func labels(_ c: inout GraphicsContext, _ size: CGSize, tile: CGFloat) {
+    private func labels(_ c: inout GraphicsContext, _ size: CGSize) {
         let host = session.host, bounds = CGRect(origin: .zero, size: size)
+        guard !session.view.marks.isEmpty, let o = host.project(.zero), let x = host.project([1, 0, 0]) else { return }
+        let tile = hypot(x.x - o.x, x.y - o.y)
         var visible: [(Mark, CGPoint)] = []
         for m in session.view.marks where session.displays(m) {
             guard let p = host.project(m.at), bounds.contains(p) else { continue }
