@@ -1,3 +1,4 @@
+import VoxelEngine
 import WorldSim
 import XCTest
 @testable import GodWorld
@@ -5,7 +6,7 @@ import XCTest
 final class LifeTests: XCTestCase {
     func person(_ t: Trial, _ x: Float, _ y: Float, _ name: String = "Ada", shape: (inout Soul) -> Void = { _ in }) -> BodyID { let id = t.r.create("human", at: [x, y]) { $0.name = name; $0.isGrown = true }!; shape(&t.r.souls[id]!); t.r.renew(id); return id }
     func horror(_ t: Trial) -> HorrorDomain { t.r.part(HorrorDomain.self) }
-    func testDrowningOrigins() { let seed: UInt64 = 3; var victims = [String: Int]() let t = Trial(side: 72, seed: seed), r = t.r, v = r.found(.village, "Hollow") { $0.middle = [36, 36] }; for i in 0..<r.land.tiles.count { let x = i % 72, y = i / 72; r.land.edit(i) { $0.biome = x < 14 ? .reedmarsh : x > 58 ? .frostrack : y < 14 ? .nightGarden : y > 58 ? .fanDunes : .mosswood } }
+    func testDrowningOrigins() { let seed: UInt64 = 3; var victims = [String: Int](); let t = Trial(side: 72, seed: seed), r = t.r, v = r.found(.village, "Hollow") { $0.middle = [36, 36] }; for i in 0..<r.land.tiles.count { let x = i % 72, y = i / 72; r.land.edit(i) { $0.biome = x < 14 ? .reedmarsh : x > 58 ? .frostrack : y < 14 ? .nightGarden : y > 58 ? .fanDunes : .mosswood } }
         func add() { let id = person(t, 26 + r.dice.roll() * 20, 26 + r.dice.roll() * 20, "N\(r.steps)"); r.join(id, .village, v); if r.dice.roll() < 0.2 { r.gain(id, "greedy") } }; for _ in 0..<50 { add() }; let made = person(t, 40, 40, "Vlasta"); r.gain(made, "vampirism"); r.gain(person(t, 30, 40, "Wanda"), "lycanthropy")
         var fewest = 99, seen = Set<String>(), nights = 0
         for _ in 0..<1200 { for _ in 0..<150 {
