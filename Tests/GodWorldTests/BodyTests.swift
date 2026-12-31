@@ -9,12 +9,20 @@ import simd
 struct HumanHazards {
     private var months = 0, available = 0, partnered = 0, conceptions = 0, pairs = 0, births = 0, living = 0
     private var deaths: [String: Int] = [:]
+    private var sickness: [String: SIMD8<Float>] = [:]
+    private var pairedAdults = 0, singleAdults = 0, noRoom = 0, noFood = 0, smallFamilies = 0
 
     mutating func sample(_ r: Realm) {
         let body = r.part(BodyDomain.self)
         living = 0
         for (id, s) in r.souls where s.species == "human" && r.isAlive(id) {
             living += 1
+            if s.sex == .female, s.isGrown, r.years - s.born < Double(r.stats(id)[.lifespan]) * 0.75 {
+                if let lover = s.lover, r.isAlive(lover) { pairedAdults += 1 } else { singleAdults += 1 }
+                if s[.food] < 0.5 { noFood += 1 }
+                if (r.groups[s[.village]]?.numbers["room"] ?? 1) <= 0 { noRoom += 1 }
+                if s.children >= BodyDomain.most(id, r) { smallFamilies += 1 }
+            }
             if s.sex == .female, body.mayBear(id, r) {
                 available += 1
                 if let lover = s.lover, r.isAlive(lover) { partnered += 1 }
@@ -29,7 +37,15 @@ struct HumanHazards {
             case .born, .died, .mated, .fellInLove:
                 guard let id = t.who, let s = r.souls[id], s.species == "human" else { continue }
                 switch t.event {
-                case .died: deaths[t.cause.map { "\($0)" } ?? "unknown", default: 0] += 1
+                case .died:
+                    deaths[t.cause.map { "\($0)" } ?? "unknown", default: 0] += 1
+                    if t.cause == .sickness || t.cause == .hunger {
+                        let marks = s.statuses.keys.filter { Illnesses.byStatus[$0] != nil || $0 == "poisoned" }.sorted().joined(separator: "+")
+                        let cause = t.cause == .hunger ? "hunger" : t.other.flatMap { r.souls[$0]?.species } ?? (marks.isEmpty ? "unmarked" : marks)
+                        let stores = r.part(TownsDomain.self).food(s[.village], r)
+                        let measures = SIMD8<Float>(1, r.resistance(id), s.nutrition ?? s[.food], s[.sleep], s[.warmth], s[.food], stores > 0 ? 1 : 0, s[.village] != 0 ? 1 : 0)
+                        sickness[cause, default: .zero] += measures
+                    }
                 case .born: if s.mother != nil { births += 1 }
                 case .mated: if t.other != nil, s.sex == .female { conceptions += 1 }
                 case .fellInLove: pairs += 1
@@ -49,6 +65,8 @@ struct HumanHazards {
         let years = Double(months) / 12
         func rate(_ n: Int) -> Double { years > 0 ? Double(n) / years : 0 }
         let danger = deaths.reduce(0) { $0 + ($1.key == "age" ? 0 : $1.value) }
+        print("HOUSEHOLDS \(name) reproductive woman-months paired=\(pairedAdults) single=\(singleAdults) lowFood=\(noFood) noRoom=\(noRoom) familyLimit=\(smallFamilies)")
+        for k in sickness.keys.sorted() { let m = sickness[k]!; print("CAUSE \(name) \(k) deaths=\(m[0]) means at death [count, resistance, recent food, rest, warmth, food, store available, in village]", m / m[0]) }
         let wait = conceptions == 0 ? Double.infinity : Double(available) / 12 / Double(conceptions)
         print("HAZARD \(name) humans=\(living) personYears=\(years) nonAge/year=\(rate(danger)) births=\(births) pairs=\(pairs) conceptions=\(conceptions) eligibleYears/conception=\(wait) eligibleMonths=\(available) partneredMonths=\(partnered) deaths/year", deaths.mapValues(rate).sorted { $0.key < $1.key })
     }
