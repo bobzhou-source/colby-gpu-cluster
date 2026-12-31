@@ -50,9 +50,23 @@ static GroundFace gPattern(uint kind, float2 t, float q, float3 base, float3 A, 
   case 7: { float2 s = float2(27, 18); float row = floor(u.y / s.y); float2 k = float2(u.x / s.x + 0.5 * fmod(abs(row), 2.0), u.y / s.y), f = (k - floor(k)) * s; int2 id = int2(floor(k)); float tone = gUnit(id, 81); // plates
     o.rgb = tone > 0.72 ? hi : tone > 0.4 ? base : tone > 0.12 ? mix(base, A, 0.35) : A; if (gNoise(u / 11, 83) * 0.7 + gNoise(u / 5, 85) * 0.3 > 0.66 - 0.16 * lush) o.rgb = mix(o.rgb, B, 0.75); if (gNoise(u * float2(0.02, 0.3), 87) > 0.8) o.rgb *= 0.94;
     if (f.x < q || f.y < q) o.rgb = base * 0.52; else if (f.x < 2 * q || f.y < 2 * q) o.rgb = min(255.0, o.rgb * 1.16 + 6); else { float2 e = min(f, s - f); if (near && all(e > 3) && all(e < 3 + q * 1.1)) o.rgb = base * 0.62; } o.material = 4; break; }
-  case 8: { int2 k = int2(floor(u / 9)); float2 f = u - float2(k) * 9; float tone = broad + dither * 0.06; o.rgb = tone > 0.58 ? hi : tone < 0.4 ? lo : base; // circuit
-    auto lane = [&](int2 at, bool x) { return gUnit(x ? int2(at.x >> 2, at.y) : int2(at.x, at.y >> 2), x ? 91 : 93) < 0.33; }; bool h = lane(k, true), v = lane(k, false), here = (h && abs(f.y - 4.5) < 1.6) || (v && abs(f.x - 4.5) < 1.6); if (here) o.rgb = A; else if ((h && f.y > 6 && f.y < 8) || (v && f.x > 6 && f.x < 8)) o.rgb = lo * 0.9;
-    if (h && v) { float r = length(f - 4.5); if (r < 3.8) o.rgb = min(255.0, A * 1.16 + 10); if (r < 1.7) { o.rgb = base * 0.4; if (gUnit(k, 95) < 0.18 + 0.3 * lush) { o.rgb = B; o.light = B; o.glow = 0.95; } } } o.material = 3; break; }
+  case 8: { // Copperleaf: paired solder pads joined by a dogleg, kept inside each tile.
+    float2 f = fract(u / 36) * 36;
+    float4 dice = gFour(int2(floor(u / 36)), 91);
+    if (dice.x < 0.5) f = f.yx;
+    if (dice.y < 0.5) f.x = 36 - f.x;
+    o.material = 3;
+    o.rgb = mix(base, broad > 0.55 ? hi : lo, 0.42);
+    if (q >= 5) break;
+    float mid = dice.z < 0.5 ? 15 : 21;
+    float d = min(length(f - 7), length(f - 29));
+    float trace = min(max(abs(f.x - mid), abs(f.y - 18) - 11),
+                      min(max(abs(f.y - 7), max(7 - f.x, f.x - mid)),
+                          max(abs(f.y - 29), max(mid - f.x, f.x - 29))));
+    float fade = 1 - smoothstep(1.5, 5.0, q);
+    if (trace <= 0.9 || d < 3.35) o.rgb = mix(o.rgb, A, fade * (d < 3.35 ? 1 : 0.72));
+    if (d < 1.55) { o.rgb = base * 0.65; if (dice.w < lush * 0.4) { o.rgb = B; o.light = B; o.glow = fade; } }
+    break; }
   case 9: { GroundCell c = gCells(u / 24, 0.95, 101); float tone = gUnit(c.id, 103); float3 x = tone > 0.7 ? A : tone > 0.34 ? base : mix(base, B, 0.45); float slope = dot(c.d, normalize(gFour(c.id, 105).xy - 0.5)); o.rgb = x * (1 + 0.32 * slope); // facets
     if (c.seam < 0.06) o.rgb = min(255.0, x * 1.22 + 26); else if (c.seam < 0.11) o.rgb = x * 0.8; if (fract((u.x - u.y) / 60 + tone) < 0.05) o.rgb = min(255.0, o.rgb + 34); o.material = 3; break; }
   case 10: { float2 w = u + 16 * float2(gNoise(u / 36, 111), gNoise(u / 36, 113)); GroundCell c = gCells(w / 62, 0.6, 115); float turn = atan2(c.d.y, c.d.x) / (2 * M_PI_F), f = fract(turn * 2 + c.r * 3.2); o.rgb = f < 0.44 ? base : f < 0.5 ? mix(base, float3(255), 0.5) : f < 0.94 ? A : A * 0.9; // sweets
@@ -126,6 +140,24 @@ static GroundFace groundFace(float3 p, uint face, uint paint, constant Frame& F,
   int2 a = int2(floor(p.xy / q)); float2 u = (float2(a) + 0.5) * q; int2 w = gOwner(c, u, S); uint4 n = S.skin[w.y * size.x + w.x]; uint kind = n.x >> 24;
   if (kind) { uint body = S.paint[w.y * size.x + w.x] & 0x1FFFFFFF; o = gPattern(kind, p.xy, q, gRGB(body), gRGB(n.x), gRGB(n.y), float(n.y >> 24) / 255); float2 me = gAt(c, S);
     if (me.y >= me.x) { o.glow = 0; return o; }
+    // At map scale the footprint covers several art pixels. Keep the relief,
+    // but let the local ground colour take over from the individual flecks.
+    if (q >= 8 && !(n.w >> 24 & 1)) {
+      float3 ground = gRGB(body);
+      float2 at = (p.xy - S.land.xy) * S.land.z;
+      int2 side = c + int2(sign(fract(at) - 0.5)) * 2;
+      int2 adjacent[2] = {int2(side.x, c.y), int2(c.x, side.y)};
+      for (int i = 0; i < 2; i++) {
+        int2 e = adjacent[i];
+        if (!gHas(e, S)) continue;
+        int j = e.y * size.x + e.x;
+        uint4 skin = S.skin[j];
+        if (!(skin.x >> 24) || (skin.w >> 24 & 1)) continue;
+        float2 level = gAt(e, S);
+        if (level.y < level.x && abs(level.x - me.x) <= 12) ground = mix(ground, gRGB(S.paint[j]), 0.23);
+      }
+      o.rgb = mix(o.rgb, ground, smoothstep(5.0, 24.0, q) * 0.86);
+    }
     // Every step in the land has a dark foot and a bright rim.
     float2 r = p.xy - (S.land.xy + float2(c) / S.land.z); float cell = 1 / S.land.z; const int2 way[4] = {int2(-1, 0), int2(0, -1), int2(1, 0), int2(0, 1)}; float off[4] = {r.x, r.y, cell - r.x, cell - r.y}; float dark = 0;
     for (int i = 0; i < 4; i++) { int2 e = c + way[i]; if (!gHas(e, S)) { if (off[i] < 2.4 && i > 1) o.rgb = min(255.0, o.rgb * 1.1 + 8); continue; } float2 h = gAt(e, S); float rise = max(h.x, h.y) - me.x; if (rise > 4) { float deep = min(9.0, 2 + rise * 0.22) * (i < 2 ? 1.0 : 0.55); if (off[i] < deep) dark = max(dark, off[i] < deep * 0.45 ? 0.36 : 0.2); }

@@ -19,7 +19,7 @@ public final class BodyDomain: Domain {
     static let skills: [Stat] = [.diplomacy, .warfare, .stewardship, .wits]
     enum Due: String, Codable { case egg, belly, bud, root, marked, swapped }
     /// What this part alone knows of somebody.
-    struct More: Codable { var dirt: Float = 0, birthday = 0, due: Double?, kind = Due.belly, sire: BodyID?, foe: BodyID?, foeUntil = 0.0, isHidden = false, isAsleep = false, grave: SIMD2<Float>?, lastBirth = -1e9 }
+    struct More: Codable { var dirt: Float = 0, birthday = 0, due: Double?, kind = Due.belly, sire: BodyID?, foe: BodyID?, foeUntil = 0.0, isHidden = false, isAsleep = false, grave: SIMD2<Float>?, lastBirth = -1e9; var preference: UInt8?, singleSince: Double? }
     // Shared by would-be helpers. A newly unhappy person becomes visible at
     // the next census; a candidate is still checked in person before setting out.
     var needsComfort = true
@@ -64,7 +64,12 @@ public final class BodyDomain: Domain {
         let isBorn = Lore.species[s.species].map { $0.birth != .made && $0.birth != .none } ?? false, isPerson = r.has(id, tag: .person), hasHunger = r.isLaw("body.hunger"); var m = more[id] ?? More(birthday: Int(r.years - s.born))
         // Food, blood and current: whoever lives on one of them alone does without the others.
         let drain = asleep ? (r.isMade(id, "dreamsaver") ? 0 : 0.4) : Float(1), was = s.needs
-        if let l = s.lover, r.souls[l] == nil { r.souls[id]!.lover = nil }
+        if let l = s.lover, !r.isAlive(l) || r.souls[l]?.lover != id { s.lover = nil; r.souls[id]!.lover = nil }
+        if isPerson, s.isGrown {
+            if m.preference == nil { m.preference = preference(id) }
+            if s.lover != nil || s.statuses["mourning"] != nil { m.singleSince = nil }
+            else if m.singleSince == nil { m.singleSince = r.time }
+        }
         if let f = s.friend, r.souls[f] == nil { r.souls[id]!.friend = nil }
         if hasHunger, !diet.subtracting([.blood, .current, .souls]).isEmpty { s[.food] -= b / 120 * st[.hunger] * drain } else { s[.food] = 1 }
         if hasHunger, diet.contains(.blood) || s.traits.contains("vampirism") { s[.blood] -= b / 240 * drain } else { s[.blood] = 1 }
@@ -93,6 +98,7 @@ public final class BodyDomain: Domain {
         if Int(age) > m.birthday { m.birthday = Int(age); if !s.office.isEmpty { learn(id, 8, r); teach(id, .stewardship, r) }; if s.isGrown, isPerson, r.dice.roll() < 0.05 { muse(id, "birthday", r) } }
         if let due = m.due, due <= r.time, s.turnsBack == nil { m.due = nil; let kind = m.kind, sire = m.sire; m.sire = nil; more[id] = m; arrive(id, kind, sire, r); return }
         more[id] = m
+        if isPerson, s.isGrown, !isIn, !asleep { socialCall(id, s, m, r) }
         if r.isLaw("body.age"), isBorn, !s.traits.contains("immortal"), age > span, r.dice.roll() < Float((0.02 + 2 * (age / max(1, span) - 1)) / 60 * beat) { expire(id, r) } }
     static func grownAt(_ span: Double) -> Double { max(0.5, min(14, span * 0.15)) }
 

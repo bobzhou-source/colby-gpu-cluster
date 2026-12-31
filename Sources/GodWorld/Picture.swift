@@ -17,6 +17,23 @@ public final class Picture {
     private var shown: [Shown] = [], plants: [InstanceID] = [], looses: [InstanceID] = [], isNew = false
     private var defined: Set<ModelID> = [], users: [ModelID: Int] = [:], built: [Ref: Built] = [:], hot: Set<Int> = []
     private var boatsAfloat: [Ref] = []
+    /// A soft verge where the surveyed turf gives way to painted country. Never paint over city ink.
+    private var verge: [Int: Float] = [:]
+    private func findVerge(_ land: Land) {
+        var edge = land.tiles.indices.filter { land[$0].isBuilt }, seen = land.tiles.map(\.isBuilt)
+        for distance in 1...8 {
+            var next = [Int]()
+            for i in edge { land.around(i) { j in
+                guard !seen[j] else { return }
+                seen[j] = true; next.append(j)
+                if distance >= 5 {
+                    let speck = Float(Dice.hash(UInt64(j), 321) & 255) / 255
+                    verge[j] = (Float(8 - distance) + speck) * 0.24
+                }
+            } }
+            edge = next
+        }
+    }
     private var lastStructureCount = 0, lastDraw: UInt64 = 0
     public private(set) var plantCount = 0, patches = 0
     /// More would crowd the graphics card; trees and ores always find room.
@@ -26,6 +43,7 @@ public final class Picture {
     public func draw(_ r: Realm, blood: ((Int) -> UInt32)? = nil) {
         let n = r.land.tiles.count; var redo: [Int]
         if shown.count != n { shown = Array(repeating: Shown(), count: n); plants = Array(repeating: 0, count: n); looses = plants; isNew = r.plan.shape != .city; _ = r.land.drain()
+            if !isNew { findVerge(r.land) }
             redo = isNew ? Array(0..<n) : (0..<n).filter { r.land.tiles[$0].isTouched || r.land.tiles[$0].isMarked || r.land.tiles[$0].rise != 0 || r.land.tiles[$0].water > 0 || r.land.tiles[$0].growth != .none } }
         else if whole {
             let dirty = r.land.drain()
@@ -47,7 +65,11 @@ public final class Picture {
                 // A city survey starts at zero. A first frame (especially after load) already includes generated hills and player edits.
                 let original = !isNew && t.rise == 0 && t.water == 0
                 let bare = original && !t.isTouched && t.cover == .none
-                if bare { s.cells = GroundCells(loose: t) } else { s.cells = GroundCells(t, fresh: isNew && t == Tile()) { rise(x + $0, y + $1) }; if original, t.cover != .solder, t.cover != .etchant { s.cells.heights = SIMD4(repeating: .nan) } }
+                if bare { s.cells = GroundCells(loose: t) }
+                else {
+                    s.cells = GroundCells(t, fresh: isNew && t == Tile(), verge: isNew ? nil : verge[i]) { rise(x + $0, y + $1) }
+                    if original, t.cover != .solder, t.cover != .etchant { s.cells.heights = SIMD4(repeating: .nan) }
+                }
                 if t.blood >= 8, let c = blood?(i) { s.cells.skin.blood = Self.vein(c) }
                 if t.growth != .none, !t.isBuilt { let h = Dice.hash(UInt64(i), 77), v = UInt32(h % 3), strain = t.strain == .none ? t.biome : t.strain; let shy = t.growth == .grass ? h >> 8 % 7 != 0 : t.growth == .flower ? h >> 8 % 5 > 1 : false
                     if !shy { let of = t.growth == .stone || t.growth.isRocky || t.growth == .wheat || t.growth == .bones ? (t.growth == .stone ? t.biome : .none) : t.growth == .coral ? .none : strain; let stage: UInt32 = t.growth.isRocky || t.growth == .bones ? 2 : t.stage < 70 ? 0 : t.stage < 150 ? 1 : 2

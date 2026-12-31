@@ -98,7 +98,13 @@ extension GroundCells {
     func sameHeight(as other: Self) -> Bool { heights == other.heights || heights.x.isNaN && other.heights.x.isNaN }
     static func == (a: Self, b: Self) -> Bool { a.paint == b.paint && a.water == b.water && a.skin == b.skin && a.sameHeight(as: b) }
     /// `rise` of the eight neighbours, or nil where water stands or the map ends: a slope climbs over the half tiles along its foot, so whoever walks there takes two small steps and not one big one.
-    init(_ t: Tile, fresh: Bool, rises: (Int, Int) -> Int?) { let look = GroundLook.ground(t, fresh: fresh), own = Float(t.rise) * 0.25, solder: Float = t.cover == .solder || t.cover == .etchant ? min(0.5, Float(max(1, t.depth & 0x7F)) * 0.1) : 0
+    init(_ t: Tile, fresh: Bool, verge: Float? = nil, rises: (Int, Int) -> Int?) { let own = Float(t.rise) * 0.25, solder: Float = t.cover == .solder || t.cover == .etchant ? min(0.5, Float(max(1, t.depth & 0x7F)) * 0.1) : 0
+        var look = GroundLook.ground(t, fresh: fresh)
+        if let verge, t.soil == .soil, t.cover == .none, t.water < 8 {
+            let base = GroundLook.mix(look.base, 0x6E994D, verge)
+            if verge > 0.5 { look = GroundLook(.turf, base, 0x84AE58, 0xEEDDAA, (1 - verge) * 0.35) }
+            else { look.base = base }
+        }
         let wet = t.water >= 8, ice = wet && t.frost > 128, surface = own + Float(t.water) / 255 * 0.75
         heights = SIMD4(repeating: ice ? surface : own + solder); if wet, !ice { water = surface }
         if !wet, t.soil != .summit { for k in 0..<4 { let dx = k & 1 == 0 ? -1 : 1, dy = k < 2 ? -1 : 1; func at(_ x: Int, _ y: Int) -> Float { guard let r = rises(x, y) else { return own }; let z = Float(r) * 0.25; return abs(z - own) > 1.6 ? own : z }
