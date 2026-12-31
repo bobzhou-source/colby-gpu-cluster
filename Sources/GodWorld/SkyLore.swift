@@ -34,7 +34,7 @@ extension SkyDomain {
     public func wield(_ s: Stroke, _ r: Realm) -> String? { let id = String(s.power.dropFirst(4)); if Self.clouds[id] != nil { send(id, at: s.at, r, seconds: 45); return nil }
         if id.hasPrefix("age."), let a = Age(rawValue: String(id.dropFirst(4))) { if a == r.age { return "It is \(a.title) already." }; r.setAge(a); return nil }
         let land = r.part(LandDomain.self); switch id {
-        case "rain", "snow": for i in r.land.under(s.at, s.brush, salt: r.steps) { if id == "rain" { land.rain(i, r) } else { r.land.edit(i) { t in t.frost = UInt8(min(255, Int(t.frost) + 60)); t.fire = 0 }; land.cool(i, r) } }
+        case "rain", "snow": for i in r.land.under(s.at, s.brush, salt: s.salt) { if id == "rain" { land.rain(i, r) } else { r.land.edit(i) { t in t.frost = UInt8(min(255, Int(t.frost) + 60)); t.fire = 0 }; land.cool(i, r) } }
             if let e = Lore.find(.weather, id + "cloud") { var a: [BodyID] = []; r.people.near(s.at, Float(s.brush.radius) + 0.5) { if !$0.isIndoors { a.append($0.id) }; return a.count < 60 }; for x in a where r.isAlive(x) { for q in e.rules { r.follow(q, Moment(me: x, other: nil, at: s.at, key: e.key)) } } }
         case "lightning": strike(s.at, 2, r)
         case "great": strike(s.at, 3, r); send("thundercloud", at: s.at, r, seconds: 20)

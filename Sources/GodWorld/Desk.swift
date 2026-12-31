@@ -30,7 +30,17 @@ public final class Desk: Companion, @unchecked Sendable { // `realm` belongs to 
     public var land: Land { map }
     public var haste: Double { mail.withLockUnchecked { $0.haste } }
     public func setHaste(_ x: Double) { mail.withLockUnchecked { $0.haste = min(10, max(0, x)) } }
-    public func wield(_ s: Stroke) { mail.withLockUnchecked { m in var s = s; if s.chosen.isEmpty { s.chosen = m.chosen }; m.strokes.append(s) } }
+    public func wield(_ s: Stroke, singular: Bool = false) { mail.withLockUnchecked { m in
+        var s = s; if s.chosen.isEmpty { s.chosen = m.chosen }
+        // A pointed gift uses the same path as a loop of one. Never let a missed or stale row become a tile search.
+        if singular, s.chosen.isEmpty {
+            if case let .being(id)? = s.hit { s.chosen = [id] }
+            else if s.power != "hand.magnet" || s.isFirst { return }
+        }
+        m.strokes.append(s)
+    } }
+    private let picture = OSAllocatedUnfairLock<AimWorld?>(initialState: nil)
+    public var aim: AimWorld { picture.withLock { $0 } ?? AimWorld(map, seed: plan.seed) }
     public func undo() { mail.withLockUnchecked { $0.undos += 1 } }
     public func redraw() { mail.withLockUnchecked { $0.redraw = true } }
     public func setLaw(_ id: String, _ on: Bool) { mail.withLockUnchecked { $0.laws.append((id, on)) } }
@@ -90,7 +100,13 @@ public final class Desk: Companion, @unchecked Sendable { // `realm` belongs to 
         r.part(LandDomain.self).draw(r, whole: whole)
         do { if m.wantsSave { saved = try r.saved(statistics: m.view.statistics) } } catch { failure = "This world could not be saved: \(error.localizedDescription)" }
         let edited = !m.strokes.isEmpty || m.undos > 0 || m.drive?.deeds.isEmpty == false || !m.laws.isEmpty || m.ages != nil || m.age != nil
-        if isNew || edited || (dt > 0 ? r.frames % 8 == 0 : beats % 8 == 0) {
+        let publishing = isNew || edited || (dt > 0 ? r.frames % 8 == 0 : beats % 8 == 0)
+        // The first mouse move can precede the first hover message. Keep names current even with the hand away.
+        if publishing || m.hover != nil {
+            let next = AimWorld(r, names: publishing ? nil : picture.withLock { $0?.names })
+            picture.withLock { $0 = next }
+        }
+        if publishing {
             let all = r.parts.map { $0.plumes(r) }; r.news.plumes = all.flatMap(\.plumes); r.news.lights = all.flatMap(\.lights)
             let page = r.watched.map(r.page), listing = m.list ?? .none
             let list = listing == .none ? [] : r.parts.lazy.map { $0.list(listing, r) }.first { !$0.isEmpty } ?? []
@@ -103,7 +119,7 @@ public final class Desk: Companion, @unchecked Sendable { // `realm` belongs to 
             let setups = r.part(HandDomain.self).kept.map(\.name)
             var counts = r.counts; counts["souls"] = r.souls.count - r.dead.count; for (id, s) in r.souls where !r.dead.contains(id) { counts[s.species, default: 0] += 1 }
             mail.withLockUnchecked { b in b.view.year = r.years; b.view.hour = r.hour; b.view.isFullMoon = r.isFullMoon; b.view.isBloodMoon = r.isBloodMoon; b.view.age = r.age; b.view.ages = r.ages; b.view.plan = r.plan; b.view.laws = r.laws; b.view.history = r.history; b.view.driven = r.driven; b.view.canUndo = !r.undone.isEmpty
-                if b.look == r.watched { b.view.page = page }; if b.hover != nil { b.view.foretold = foretold }; b.chosen.removeAll { r.souls[$0] == nil }; b.view.chosen = b.chosen; b.view.list = list; b.view.zones = zones; b.view.marks = marks
+                if b.look == r.watched { b.view.page = page }; if b.hover?.power == m.hover?.power, b.hover?.at == m.hover?.at, b.hover?.hit == m.hover?.hit { b.view.foretold = foretold }; b.chosen.removeAll { r.souls[$0] == nil }; b.view.chosen = b.chosen; b.view.list = list; b.view.zones = zones; b.view.marks = marks
                 b.view.switches = switches; b.view.chosenPlaces = places; b.view.setups = setups
                 b.view.origin = r.land.origin; b.view.width = r.land.width; b.view.counts = counts
                 if dt > 0, r.frames % 296 == 0 { for (k, n) in counts { b.view.statistics[k, default: []].append(n); if b.view.statistics[k]!.count > 2400 { b.view.statistics[k]!.removeFirst(300) } } } } }

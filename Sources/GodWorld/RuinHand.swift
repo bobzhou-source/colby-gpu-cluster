@@ -15,7 +15,7 @@ extension RuinDomain {
         if id == "fate" { let bag = Calamity.all.filter { $0.side <= max(r.land.width, r.land.depth) }; for _ in 0..<8 { if let c = r.dice.pick(bag), call(c.id, r) { return Lore.find(.disaster, c.id)?.name } }; return "Nothing comes. That is suspicious." }
         guard let here = r.land.index(p) else { return nil }
         func each(_ makes: (SIMD2<Float>) -> Void) { // A drag drops them in a loose row, a wide brush in a cluster.
-            guard s.isFirst || r.dice.below(3) == 0 else { return }; for k in 0..<max(s.amount, 1 + max(0, s.brush.radius - 2) / 2) where k < 40 { let a = r.dice.roll() * 6.28; makes(k == 0 ? p : p + SIMD2(cos(a), sin(a)) * Float(s.brush.radius) * r.dice.roll()) } }
+            guard s.isFirst || r.dice.below(3) == 0 else { return }; s.cluster(seed: r.plan.seed, makes) }
         switch id {
         case "popper", "thumper", "hermit", "shower": each { drop(id, at: SIMD3($0, floor($0, r) + 12), r) }; return nil
         case "eraser", "button", "bigbutton": drop(id, at: SIMD3(p, floor(p, r) + 16), r); if id != "eraser" { r.record("The god pressed a \(id == "button" ? "big" : "bigger") red button.", 0xD1493F, at: p, in: .god) }; return id == "eraser" ? nil : "You pressed it."
@@ -26,7 +26,7 @@ extension RuinDomain {
         case "backup": guard let ref = erect(id, at: p, side: 1, r) else { return "It cannot stand here." }; r.structures[ref]!.isGodmade = true; let all = r.land.under(p, Brush(radius: 8)); kept.memories[ref] = Memories(places: all, ground: all.map { r.land[$0] }); return "The land has been remembered."
         case "egg", "harp", "mould", "screen": if r.structures.values.contains(where: { $0.kind == id }) { return "There is one already, and one is plenty." }; guard let ref = erect(id, at: p, side: 2, r) else { return "It cannot stand here." }; r.structures[ref]!.isGodmade = true; return Lore.find(.landmark, id)!.line
         case "gust": guard s.isLast else { return nil }; blowOut(p, 3 + 2 * min(3, s.held), by: nil, r); return nil
-        case "marble": guard s.isLast else { return nil }; let l = simd_length(s.pull); guard l > 0.3 else { return "Pull back, then let go." }; drop("marble", at: SIMD3(p, floor(p, r) + 2), velocity: SIMD3(s.pull / l * min(12, l * 2), 3), r); return nil
+        case "marble": guard s.isLast else { return nil }; guard let velocity = s.marbleVelocity else { return "Pull back, then let go." }; drop("marble", at: SIMD3(p, floor(p, r) + 2), velocity: velocity, r); return nil
         case "glass": focus(here, held: s.held, s, r); return nil
         case "sleigh": let isEast = p.x < r.land.origin.x + Float(r.land.width) / 2; kept.sleighs.append(Sleigh(at: SIMD2(isEast ? r.land.origin.x + 0.5 : r.land.origin.x + Float(r.land.width) - 0.5, p.y), way: isEast ? 1 : -1, next: r.time + 0.6, stroke: stroke)); return "Something jingles."
         case "wake": return wake(s, here, r)
