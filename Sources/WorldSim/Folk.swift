@@ -296,6 +296,12 @@ final class Folk {
         let hard = -c.lift[i]; c.height[i] = under; c.lift[i] = 0; c.velocity[i] *= 0.2; c.flags[i].remove(.airborne); e.pointee.level = isSea ? t.z[k] : under; e.pointee.home = q; e.pointee.turns = 0
         if isSea { e.pointee.due |= Due.splash; e.pointee.isSwimming = true; if c.posture[i] == .down { c.timer[i] = 10 } } else { e.pointee.fall = hard; e.pointee.due |= Due.landed; if c.posture[i] == .down || c.posture[i] == .staggered { c.posture[i] = .down; c.timer[i] = UInt16(20 + f.keyed.bits(i, c.generation[i], f.step, .linger) % 40) } else { c.posture[i] = .standing } } }
 
+    /// How it looks beside what it does: what its hands are at, and no blood where none is wanted.
+    @inline(__always) func present(_ body: inout CrowdBody, _ i: Int, _ c: Columns) {
+        if gore == 0 { body.flags = 0 }
+        guard let m = errants[i].tuning.manner else { return }
+        switch (c.posture[i], m) { case (.standing, .carrying), (.walking, .carrying), (.running, .carrying), (.standing, .working), (.standing, .seated), (.standing, .sleeping), (.standing, .feeding): body.posture = m.rawValue; default: break } }
+
     // MARK: What flies
 
     func fire(_ w: CrowdWorld, _ s: Shot, from a: SIMD3<Float>, to b: SIMD3<Float>, by id: BodyID?, harm: Float) {
