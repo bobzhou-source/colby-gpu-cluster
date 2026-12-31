@@ -137,7 +137,7 @@ extension BodyDomain {
         case "body.hitback", "body.fight", "body.tantrum": guard let f = a.who else { if stay(3) { muse(id, "tantrum", r); return .done }; return .going }
             guard r.isAlive(f), let x = r.souls[f], isNear(f, 16) else { if u == "body.fight" { muse(id, "wongrudge", r) }; return .done }
             // Neighbours stop before it is murder, unless one is cruel or the hatred is complete.
-            let isMercy = u != "body.hitback" && !r.has(id, tag: .cruel) && r.regard(id, f) > -0.95, health = r.people.being(f)?.health ?? 0, mine = r.people.being(id)?.health ?? 0
+            let isMercy = (u != "body.hitback" || x.species == s.species) && !r.has(id, tag: .cruel) && !r.has(f, tag: .cruel) && r.regard(id, f) > -0.95, health = r.people.being(f)?.health ?? 0, mine = r.people.being(id)?.health ?? 0
             if u == "body.tantrum", a.stage >= 2 { muse(id, "tantrum", r); r.people.near(p, 5) { if $0.id != id { muse($0.id, "sawtantrum", r) }; return true }; return .done }
             if isMercy, health < 0.45 { r.souls[id]!.feelings[f] = -0.3; muse(id, "wongrudge", r); muse(f, "lostgrudge", r); r.feel(f, for: id, -0.2); return .done }; if mine < (r.has(id, "brave") ? 0.12 : 0.28) { r.souls[id]![.safety] = 0.1; return .done }
             if a.since != 0, now - a.since < 1 / Double(max(0.3, r.stats(id)[.haste])) { return .going }
@@ -190,9 +190,9 @@ extension BodyDomain {
     /// Whether somebody stands their ground against this one.
     func dares(_ id: BodyID, _ foe: BodyID, _ r: Realm) -> Bool { guard let s = r.souls[id], s.isGrown, let me = r.people.being(id), let it = r.people.being(foe) else { return false }; if s.traits.contains("peaceful") || s.traits.contains("dove") { return false }; if s.traits.contains("coward") { return me.health > 0.95 && it.health < 0.2 }; if s.traits.contains("brave") { return me.health > 0.15 }
         let a = r.stats(id), b = r.stats(foe), mine = me.health * a[.health] * max(1, a[.damage]), its = it.health * b[.health] * max(1, b[.damage]); return me.health > 0.3 && mine * (1 + a[.warfare] / 20) > its * 0.6 }
-    /// One blow with bare hands or whatever it carries: its numbers are in the stats already.
+    /// A telling blow. The scuffle itself is the attack order's; this adds skill, luck and light fingers.
     private func blow(_ id: BodyID, _ foe: BodyID, _ r: Realm) { let a = r.stats(id), b = r.stats(foe); guard r.dice.roll() < 0.85 * a[.accuracy] else { return }; let isCritical = r.dice.roll() < a[.critical]
-        r.harm(foe, a[.damage] * (isCritical ? a[.criticalHit] : 1), .crush, by: id); if r.isAlive(foe) { r.souls[foe]![.safety] = min(r.souls[foe]![.safety], 0.6); more[foe, default: More()].foe = id; more[foe]!.foeUntil = r.time + 12 }; if a[.push] > 0.2, b[.mass] < 3, let p = r.place(id), let q = r.place(foe), p != q { let d = simd_normalize(q - p) * a[.push] * 2; r.people.launch(foe, SIMD3(d.x, d.y, 0.5)) }
+        r.harm(foe, a[.damage] * 0.35 * (isCritical ? a[.criticalHit] : 1), .crush, by: id); if r.isAlive(foe) { r.souls[foe]![.safety] = min(r.souls[foe]![.safety], 0.6); more[foe, default: More()].foe = id; more[foe]!.foeUntil = r.time + 12 }; if a[.push] > 0.2, b[.mass] < 3, let p = r.place(id), let q = r.place(foe), p != q { let d = simd_normalize(q - p) * a[.push] * 2; r.people.launch(foe, SIMD3(d.x, d.y, 0.5)) }
         if r.isMade(id, "snatchers"), r.dice.roll() < 0.15, let i = r.souls[foe]?.items[.weapon], r.souls[id]?.items[.weapon] == nil, r.items[i]?.isClingy != true { r.give(i, to: id); r.renew(foe); r.tell(Tiding(.stole, foe, by: id, at: r.place(foe), subject: .item(i))) }; teach(id, .warfare, r) }
     private func likesOwn(_ id: BodyID) -> Bool { Dice.hash(UInt64(id.index), 77) % 12 == 0 }
     /// Whether the two would look at each other at all.

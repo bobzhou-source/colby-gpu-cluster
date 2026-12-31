@@ -27,7 +27,7 @@ extension LifeDomain {
         own("fish", "Fishing", "Very still. Very, very still.", .daily, 1.5, rest: 6, .need(.food, below: 0.6)),
         own("scavenge", "Scavenging", "Nobody was using it.", .daily, 3, rest: 5, .need(.food, below: 0.7)),
         own("sip", "Visiting flowers", "This one, then that one, then home.", .daily, 2, rest: 1),
-        own("charge", "Charging", "Just a sip of the mains.", .daily, 3, rest: 5, .need(.food, below: 0.7)),
+        own("charge", "Charging", "Just a sip of the mains.", .pressing, 3, rest: 5, .need(.current, below: 0.7)),
         own("dream", "Sipping dreams", "They were not using that one.", .daily, 3, rest: 8, .need(.food, below: 0.8)),
         own("honey", "Raiding a hive", "Worth the stings.", .daily, 2, rest: 40, .need(.food, below: 0.7)),
         own("steal", "Borrowing", "It was just lying there, in your pocket.", .wish, 1, rest: 45, .chance(0.1)),
@@ -63,7 +63,7 @@ extension LifeDomain {
         let v = Life(id: id, p: p, s: s, c: c, urge: urge)
         switch urge { case "life.wander": return wander(v, r); case "life.follow": return follow(v, r); case "life.home": return homeward(v, r)
         case "life.flee": return flee(v, r); case "life.burrow": return burrow(v, r); case "life.gasp": return gasp(v, r); case "life.defend": return defend(v, r)
-        case "life.mad": return quarrel(v, r, sight: 8) { _, _ in 1 }
+        case "life.mad": guard r.has(status: "mad", id) else { return finish(id) }; return quarrel(v, r, sight: 8) { _, _ in 1 }
         case "life.lured": return lured(v, r)
         case "life.hunt": return hunt(v, r); case "life.graze": return graze(v, r); case "life.fish": return fish(v, r); case "life.scavenge": return scavenge(v, r); case "life.sip": return sip(v, r); case "life.charge": return charge(v, r); case "life.dream": return dream(v, r); case "life.honey": return honey(v, r)
         case "life.steal": return steal(v, r); case "life.feud": return feud(v, r, 9); case "life.raid": return raid(v, r)
@@ -74,7 +74,7 @@ extension LifeDomain {
         case "life.gnaw": return gnaw(v, r); case "life.nest": return nest(v, r); case "life.assemble": return assemble(v, r); case "life.ambush": return ambush(v, r)
         case "life.roost", "life.wintersleep", "life.summersleep": return rest(v, r, isDeep: true); case "life.dayrest": return rest(v, r, isDeep: false)
         case "life.insult": return pester(v, r); case "life.haunt": return haunt(v, r); case "life.wail": return wail(v, r); case "life.brew": return brew(v, r); case "life.lure": return lure(v, r)
-        case "life.deliver": return deliver(v, r); case "life.root": return root(v, r); case "life.pattern": return pattern(v, r); case "life.stride": return .going
+        case "life.deliver": return deliver(v, r); case "life.root": return root(v, r); case "life.pattern": return pattern(v, r); case "life.stride": return c.e.urges[urge] == 1 ? .going : .done
         default: return .failed } }
     /// Somebody following an urge.
     struct Life { let id: BodyID, p: SIMD2<Float>, s: Soul, c: Creature, urge: UrgeID }

@@ -182,7 +182,7 @@ public struct Key: Equatable, Sendable { public enum Code: Equatable, Sendable {
         if case let .cell(_, id) = v { var all = baskets[p.id]?[key]?.list ?? []; if let i = all.firstIndex(of: id) { all.remove(at: i) } else { all.append(id) }; baskets[p.id, default: [:]][key] = .list(all) }
         else { baskets[p.id, default: [:]][key] = v } }
     func emptyBasket() { if let p = power { baskets[p.id] = nil } }
-    func keepBasket(as name: String) { guard let p = power else { return }; var f = baskets[p.id] ?? [:]; f["name"] = .text(name); f["power"] = .text(p.id); desk.wield(Stroke("hand.keep", value: .fields(f))) }
+    func keepBasket(as name: String) { guard let p = power else { return }; var f = baskets[p.id] ?? [:]; f["keep"] = .text(name); f["power"] = .text(p.id); desk.wield(Stroke("hand.keep", value: .fields(f))) }
 
     // MARK: The pointer
 

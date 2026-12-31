@@ -34,6 +34,8 @@ public final class Realm {
     /// Those who hang from the god's hand or sit in his basket: they neither think nor hunger. And what his window shows, and his loop.
     public var held: Set<BodyID> = []; public internal(set) var watched: Subject?, loop: [BodyID] = []
     public var news = CompanionNews()
+    /// Outfits whose figures were made already, see `Figures.dress`.
+    var worn: Set<UInt32> = []
     /// How often each entry's rules came true: links that exist only on paper stay at nothing.
     public internal(set) var tally: [String: Int] = [:]
     /// Lasting counts of the world, such as "killed by.wolf".
@@ -53,6 +55,7 @@ public final class Realm {
     public static func sketch(_ plan: WorldPlan, side: Int) -> [UInt32] { kinds.lazy.map { $0.sketch(plan, side: side) }.first { !$0.isEmpty } ?? [] }
     private let byName: [String: any Domain]
     private var nextInstance = CompanionNews.numbers.lowerBound; var nextRef: Ref = 1
+    var nextWitness: [BodyID: Double] = [:]
     var builds: [BodyID: Build] = [:], dead: Set<BodyID> = [], lastBlow: [BodyID: (by: BodyID?, cause: Wound)] = [:], rota: [[BodyID]] = .init(repeating: [], count: 30), wasNight = false, wasFull = false
     var undone: [Before] = [], before: Before?, renamed: [BodyID: BodyID] = [:], isDragged = false
 
@@ -76,13 +79,14 @@ public final class Realm {
     // MARK: Beings
     /// Brings a new being to life with its soul; the usual way to make anybody. Nil where nobody can stand or the world is full.
     @discardableResult public func create(_ species: String, at p: SIMD2<Float>, shape: ((inout Soul) -> Void)? = nil) -> BodyID? {
-        guard let s = Lore.species[species], let at = people.footing(near: p), let id = people.spawn(s.kind, at: at, look: Figures.look(UInt16(truncatingIfNeeded: dice.next()), s.kind)) else { return nil }
+        // Whoever swims or flies may begin far from any shore.
+        guard let s = Lore.species[species], let at = people.footing(near: p) ?? (s.habitat == .land ? nil : land.index(p).map { SIMD3(p, Float(land[$0].rise) * 0.25) }), let id = people.spawn(s.kind, at: at, look: Figures.look(UInt16(truncatingIfNeeded: dice.next()), s.kind)) else { return nil }
         var soul = Soul(species: species); soul.born = years; soul.traits = Set(s.traits); soul.sex = s.birth == .live || s.birth == .eggs ? (dice.roll() < 0.5 ? .female : .male) : .none; shape?(&soul); enrol(id, soul); tell(Tiding(.born, id, at: p)); return id }
     func enrol(_ id: BodyID, _ soul: Soul) { before?.born.append(id); souls[id] = soul; rota[Int(id.index) % 30].append(id); builds[id] = nil; for k in GroupKind.allCases where soul[k] != 0 { members[soul[k], default: []].append(id) } }
     /// Its body is gone: so is the soul. Groups remain, even without anybody.
     func forget(_ id: BodyID) { guard let s = souls.removeValue(forKey: id) else { return }; for k in GroupKind.allCases where s[k] != 0 { members[s[k]]?.removeAll { $0 == id } }
         for i in s.items.values { if items[i]?.isLasting == true, let t = s.lastTile { items[i]?.holder = .ground(t) } else if case .being(id)? = items[i]?.holder { items[i] = nil } }
-        rota[Int(id.index) % 30].removeAll { $0 == id }; builds[id] = nil; dead.remove(id); lastBlow[id] = nil; held.remove(id); driven.removeAll { $0 == id } }
+        rota[Int(id.index) % 30].removeAll { $0 == id }; builds[id] = nil; dead.remove(id); lastBlow[id] = nil; nextWitness[id] = nil; held.remove(id); driven.removeAll { $0 == id } }
     /// Takes somebody out of the world at once, without a death.
     public func erase(_ id: BodyID) { heed(.being(id)); people.remove(id); forget(id) }
     public func place(_ id: BodyID) -> SIMD2<Float>? { people.being(id).map { SIMD2($0.place.x, $0.place.y) } }

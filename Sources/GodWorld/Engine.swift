@@ -48,7 +48,7 @@ extension Realm {
     /// Whoever is drawn at every stage of life gets the look of the one it is in.
     private func tune(_ id: BodyID, _ b: Build) { if let s = souls[id], let was = people.being(id) { let look = Figures.look(was.look, was.kind, s.isEgg ? .egg : s.isGrown ? .grown : .young); if look != was.look { people.turn(id, into: was.kind, look: look) } }
         var t = Tuning(pace: b.stats[.pace], strength: b.stats[.damage] / 10, armour: 1 + b.stats[.armour] / 50, isShielded: has(status: "shielded", id), size: b.stats[.size]); t.reach = b.stats[.reach]; t.life = max(0.01, b.stats[.health] / 100)
-        for p in parts { p.dress(id, &t, self) }; people.tune(id, t) }
+        for p in parts { p.dress(id, &t, self) }; Figures.dress(id, &t, self); people.tune(id, t) }
 
     // MARK: A step
     func live(_ dt: Double) { clock(dt); adopt(); hear(); react(); pulse(); think() }
@@ -65,13 +65,23 @@ extension Realm {
         case let .wound(id, at, _, force, cause): if isAlive(id) { let by = people.striker(of: id) ?? lastBlow[id]?.by; lastBlow[id] = (by, cause); tell(Tiding(cause == .bite ? .bitten : .hurt, id, by: by, at: SIMD2(at.x, at.y), amount: force, cause: cause)) }
         case let .severed(id, part, at, _): if souls[id] != nil { souls[id]!.lost |= part.mark; renew(id); tell(Tiding(.maimed, id, by: lastBlow[id]?.by, at: SIMD2(at.x, at.y), word: "\(part)")) }
         default: break } } }
-    private static let worldwide: Set<Event> = [.dawn, .dusk, .fullMoon, .bloodMoon, .aged, .year], quiet: Set<Event> = [.hurt, .joined, .left, .founded, .month, .ate, .slept, .woke, .talked]
+    private static let worldwide: Set<Event> = [.dawn, .dusk, .fullMoon, .bloodMoon, .aged, .year], quiet: Set<Event> = [.left, .month, .ate, .slept, .woke, .talked]
     private func react() { for t in tidings {
-        if Self.worldwide.contains(t.event) { for b in rota { for id in b { run(t.event, .to(t.event), id, nil, t) } }; continue }
+        if Self.worldwide.contains(t.event) || t.event == .ruled { for b in rota { for id in b {
+            if t.event != .ruled { run(t.event, .to(t.event), id, nil, t) }
+            if t.event == .bloodMoon || t.event == .ruled { run(t.event, .seen(t.event), id, nil, t) }
+        } }; continue }
         if let w = t.who { run(t.event, .to(t.event), w, t.other, t) }; if let o = t.other { run(t.event, .by(t.event), o, t.who, t) }
-        guard !Self.quiet.contains(t.event), let p = t.at else { continue }; let sound: Float = t.event == .blast ? 14 : 6; var n = 0, saw: [BodyID] = []
+        guard !Self.quiet.contains(t.event), let p = t.at else { continue }
+        if t.event == .hurt {
+            guard let victim = t.who, let striker = t.other, victim != striker, time >= (nextWitness[victim] ?? 0), souls[victim] != nil else { continue }
+            nextWitness[victim] = time + 2
+        } else if t.event == .joined || t.event == .founded {
+            guard case let .group(g)? = t.subject, groups[g]?.kind == .village else { continue }
+        }
+        let sound: Float = t.event == .blast ? 14 : 6; var n = 0, saw: [BodyID] = []
         people.near(p, sound) { b in if b.id != t.who, b.id != t.other, isAlive(b.id) { saw.append(b.id); n += 1 }; return n < 12 }
-        for id in saw { run(t.event, .seen(t.event), id, t.other ?? t.who, t); if let o = t.other ?? t.who, [.died, .killed, .drained, .bitten, .maimed, .turned, .stole, .crowned, .spell, .possessed].contains(t.event) { remember(id, Memory(event: t.event, other: o, name: souls[o]?.name ?? "", year: years, weight: 0.5 + abs(regard(id, t.who ?? o)))) } } } }
+        for id in saw { run(t.event, .seen(t.event), id, t.event == .hurt ? t.who : t.other ?? t.who, t); if let o = t.other ?? t.who, [.died, .killed, .drained, .bitten, .maimed, .turned, .stole, .crowned, .spell, .possessed].contains(t.event) { remember(id, Memory(event: t.event, other: o, name: souls[o]?.name ?? "", year: years, weight: 0.5 + abs(regard(id, t.who ?? o)))) } } } }
     private func run(_ e: Event, _ way: Rule.When, _ id: BodyID, _ other: BodyID?, _ t: Tiding) { guard souls[id] != nil, let rules = build(id)?.on[e] else { return }; for (key, r) in rules where r.when == way { follow(r, Moment(me: id, other: other, at: t.at ?? place(id), key: key)) } }
     func follow(_ r: Rule, _ m: Moment) { for c in r.ifs where !holds(c, m) { return }; note(m.key); for t in r.thens { act(t, m) } }
 
@@ -81,6 +91,8 @@ extension Realm {
         if !over.isEmpty { for k in over.sorted() { souls[id]?.statuses[k] = nil; renew(id); if let e = Lore.find(.status, k) { let m = Moment(me: id, other: nil, at: place(id), key: e.key); for t in e.ending { act(t, m) } } }; guard isAlive(id) else { continue }; s = souls[id]! }
         if let back = s.turnsBack, back <= time, let was = s.was { turn(id, into: was) }
         guard let b = build(id), let p = place(id) else { continue }; let m = Moment(me: id, other: nil, at: p, key: "")
+        // Five successive visits to a rota row cover one month. Only listeners pay for delivery.
+        if b.on[.month] != nil, UInt64(id.index / 30) % 5 == steps / 30 % 5 { run(.month, .to(.month), id, nil, Tiding(.month, id, at: p)) }
         for (key, r) in b.always { follow(r, Moment(me: id, other: nil, at: p, key: key)) }
         if let i = land.index(p), people.being(id)?.isIndoors == false, !b.tags.contains(.flying) { souls[id]?.lastTile = i; let t = land[i]
             if t.biome != .none { ground(.biome, "\(t.biome)", m) }; if t.cover != .none { ground(.cover, "\(t.cover)", m) } } } }
@@ -94,7 +106,7 @@ extension Realm {
         case let .sameGroup(k): m.other.map { souls[m.me]?[k] != 0 && souls[m.me]?[k] == souls[$0]?[k] } ?? false; case let .belongs(k): (souls[m.me]?[k] ?? 0) != 0; case let .chance(x): dice.roll() < x; case let .not(x): !holds(x, m) } }
     func act(_ t: Rule.Then, _ m: Moment) { let id = m.me; switch t {
         case let .need(n, x): if souls[id] != nil { souls[id]![n] += x }
-        case let .health(x, w): if x < 0 { harm(id, -x, w, by: m.other) } else { mend(id, x) }
+        case let .health(x, w): if x < 0 { harm(id, -x, w, by: m.other) } else if isAlive(id) { mend(id, x) }
         case let .afflict(s, x): afflict(id, s, for: Double(x)); case let .cure(s): cure(id, s); case let .gain(x): gain(id, x); case let .lose(x): lose(id, x)
         case let .ground(f, x, r): if let p = m.at { for i in land.under(p, Brush(radius: r)) { land.edit(i) { $0[f] += x; $0.isTouched = true } } }
         case let .biome(b, r): if let p = m.at { for i in land.under(p, Brush(radius: r)) where !land[i].isBuilt && !land[i].soil.isSea { land.edit(i) { $0.biome = b; $0.isTouched = true } } }

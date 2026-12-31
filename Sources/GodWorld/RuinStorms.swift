@@ -39,17 +39,25 @@ extension RuinDomain {
         switch id {
         case "gourd": if at == nil { at = r.structures.values.filter { $0.kind.lowercased().contains("mill") }.min { $0.id < $1.id }?.middle ?? r.land.tiles.indices.first { r.land[$0].cover == .field }.map(r.land.middle) }
             // The windmill has made a decision.
-            if let p = at { for s in r.structures.values where s.kind.lowercased().contains("mill") && inside(s, p) <= 0 { r.batter(s.id, 2); r.structures[s.id] = nil } }
+            if let p = at, let mill = r.structures.values.first(where: { $0.kind == "mill" && inside($0, p) <= 0 }) {
+                r.batter(mill.id, 2); r.part(TownsDomain.self).clear(mill.id, r)
+            }
+        case "interns", "necromancer": if at == nil {
+            let mines = r.structures.values.filter { $0.kind == "mine" && $0.health > 0 && $0.done >= 1 }.sorted { $0.id < $1.id }
+            if let mine = r.dice.pick(mines) { at = mine.middle }
+        }
         case "madthoughts": if at == nil { guard let v = r.dice.pick(villages(r)) else { return false }; at = v.middle }
         default: break }
         guard let p = at ?? spot(r, isWild: !["quake", "heatwave", "meteor", "whirl"].contains(id)) else { return false }
         switch id {
         case "quake": kept.troubles.append(Trouble(kind: id, at: p, radius: isNatural ? 7 : 10, left: 6, isGentle: isNatural, stroke: stroke))
         case "heatwave": kept.troubles.append(Trouble(kind: id, at: p, radius: isNatural ? 7 : 10, left: 20, isGentle: isNatural, stroke: stroke))
-        case "meteor", "reader": let small = isNatural || id == "reader"; drop(small ? "pebble" : "meteor", at: SIMD3(p + SIMD2(-6, -6), floor(p, r) + 18), velocity: SIMD3(6, 6, -18), by: who, r)
+        case "meteor", "reader":
+            let small = isNatural || id == "reader", delta = simd_min(SIMD2<Float>(repeating: 6), p - r.land.origin)
+            drop(small ? "pebble" : "meteor", at: SIMD3(p - delta, floor(p, r) + 18), velocity: SIMD3(delta, -18), by: who, r)
         case "whirl": kept.whirls.append(Whirl(id: r.ref(), at: p, way: r.dice.roll() * 6.28, size: isNatural ? 1.6 : 2.6, left: isNatural ? 25 : 45, stroke: stroke))
         case "slumber", "gourd", "tangle": if settle(id, at: p, r) == nil { var done = false; for _ in 0..<12 where !done { done = settle(id, at: p + SIMD2(r.dice.roll() - 0.5, r.dice.roll() - 0.5) * 12, r) != nil }; if !done { return false } }
-        case "madthoughts": let near = everybody(p, 12, r).filter { r.has($0.id, tag: .person) && !r.has($0.id, "strongminded") && !r.has(status: "blessed", $0.id) }; for (k, b) in near.enumerated() where k % 5 == 0 && k < 60 { r.afflict(b.id, "mad", for: 60) }
+        case "madthoughts": let near = everybody(p, 12, r).filter { r.has($0.id, tag: .person) && !r.has($0.id, "strongminded") && !r.has(status: "blessed", $0.id) }; for (k, b) in near.enumerated() where k % 5 == 0 && k < 60 { r.afflict(b.id, "mad", for: 60); flash(b.place + [0, 0, 1], 0.8, 0xD762CE, .glow, lasts: 1.8) }
         default: break }
         // Its entry says who comes along and what it does to the ground and to those who see it begin.
         for rule in e.rules { if rule.when == .by(.disaster) { r.note(e.key); for t in rule.thens { let a = r.dice.roll() * 6.28; r.act(t, Moment(me: Self.nobody, other: nil, at: p + SIMD2(cos(a), sin(a)) * r.dice.roll() * 2.5, key: e.key)) } }
@@ -69,7 +77,13 @@ extension RuinDomain {
     func silent(_ r: Realm) { ours = r.structures.values.filter { kept.nests[$0.id] != nil || Self.desires.contains($0.kind) || $0.kind == "meteorstone" }.map(\.id).sorted()
         for ref in ours where r.structures[ref].map({ $0.health <= 0 }) ?? false && !r.tidings.contains(where: { $0.event == .ruined }) { fell(ref, by: nil, r) }
         // Bitrot has no respect for foundations.
-        for s in r.structures.values.sorted(by: { $0.id < $1.id }) { if let i = r.land.index(s.middle), r.land[i].cover == .bitrot { r.batter(s.id, 0.15) } }
+        if !bare(r) {
+            for ref in r.structures.keys.sorted() {
+                guard let s = r.structures[ref], s.health > 0 else { continue }
+                if let i = r.land.index(s.middle), r.land[i].cover == .bitrot { r.batter(ref, 0.18) }
+                else if s.high.x - s.low.x > 1, under(s, r).contains(where: { r.land[$0].cover == .bitrot }) { r.batter(ref, 0.03) }
+            }
+        }
         guard r.isLaw("ruin.other") else { return }
         if r.age == .deepFreeze { for id in r.rota[Int(r.steps / 30 % 30)] { if let s = r.souls[id], !s.isGrown, r.has(id, tag: .person), let p = r.place(id), let i = r.land.index(p), r.land[i].frost > 120, r.dice.roll() < 0.2, let e = Lore.find(.disaster, "coldchild") { for rule in e.rules where rule.when == .to(.frozen) { r.follow(rule, Moment(me: id, other: nil, at: p, key: e.key)) } } } }
         if r.isLaw("ruin.rats"), Int(r.time) % 5 == 0, r.years - kept.ratKing > 6 { let rats = r.rota.joined().filter { r.souls[$0]?.species == "rat" }; if rats.count >= 14 { for _ in 0..<4 { if let one = r.dice.pick(rats), crown(one, r) { break } } } } }
@@ -87,11 +101,11 @@ extension RuinDomain {
         for k in kept.troubles.indices { kept.troubles[k].left -= dt; let t = kept.troubles[k]
             switch t.kind {
             case "bolt", "greatbolt": if t.left <= 0 { bolt(t.at, isGreat: t.kind == "greatbolt", r) }
-            case "quake": for _ in 0..<Int(t.radius) { let a = r.dice.roll() * 6.28, q = t.at + SIMD2(cos(a), sin(a)) * t.radius * r.dice.roll().squareRoot(); guard let i = r.land.index(q), !bare(r) else { continue }; let up: Int8 = Dice.hash(UInt64(i / 7), UInt64(t.at.x)) % 2 == 0 ? 1 : -1, roll = r.dice.roll()
+            case "quake": for _ in 0..<Int(t.radius) { let a = r.dice.roll() * 6.28, q = t.at + SIMD2(cos(a), sin(a)) * t.radius * r.dice.roll().squareRoot(); guard let i = r.land.index(q), !bare(r) else { continue }; let up: Int8 = Dice.hash(UInt64(i / 7), UInt64(t.at.x.bitPattern)) % 2 == 0 ? 1 : -1, roll = r.dice.roll()
                     r.land.edit(i) { if roll < 0.2 { $0.growth = .none; $0.stage = 0; $0.isTouched = true }; if $0.cover == .road, roll < 0.1 { $0.cover = .none; $0.depth = 0 }; if !t.isGentle, roll < 0.12, !$0.isBuilt, !$0.cover.isWall { $0.rise = max(-3, min(12, $0.rise + up)); $0.isTouched = true } }; if roll < 0.02, r.land[i].cover.isCharge { light(i, after: 0, r) } }
                 if r.steps % 15 == 0 { for b in everybody(t.at, t.radius, r) { r.afflict(b.id, "confused", for: 5); r.souls[b.id]?[.safety] -= 0.1; if !t.isGentle, r.dice.roll() < 0.15 { r.harm(b.id, 8, .crush, push: SIMD3(0, 0, 2)) } }
                     for s in r.structures.values.sorted(by: { $0.id < $1.id }) where inside(s, t.at) < t.radius { r.batter(s.id, t.isGentle ? 0.004 : 0.03) } }
-            default: if r.steps % 30 == 0, !bare(r) { let all = r.land.under(t.at, Brush(radius: Int(t.radius))); for i in all { r.land.edit(i) { $0.heat = Int8(min(70, Int($0.heat) + 9)); $0.water -= min($0.water, 6) } }
+            default: if r.steps % 30 == 0, !bare(r) { let all = r.land.under(t.at, Brush(radius: Int(t.radius))); for i in all { r.land.edit(i) { if $0.heat < 70 { $0.heat = min(70, $0.heat + 9) }; $0.water -= min($0.water, 6) } }
                     for _ in 0..<2 { if let i = r.dice.pick(all), r.land[i].growth != .none, r.land[i].water < 20, r.land[i].frost < 20 { r.land.edit(i) { $0.fire = max($0.fire, 110) } } } } } }
         kept.troubles.removeAll { $0.left <= 0 } }
 
