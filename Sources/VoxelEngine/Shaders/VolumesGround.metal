@@ -18,7 +18,13 @@ fragment float4 fxVeilFragment(FxFlat in [[stage_in]], constant Frame& F [[buffe
   float2 w = (groundOf(projectedOf(P, F)) + r.s) / TEXELS - U.place.xy - (solid ? 0 : ((r.info & 7) == 1 ? float2(0.02, 0) : (r.info & 7) == 2 ? float2(0, 0.02) : float2(0))); int2 n = int2(U.size.xy), c = int2(floor(w)); if (any(c < 0) || any(c >= n)) discard_fragment();
   uint z = zones[c.y * n.x + c.x]; float2 f = w - float2(c); float pixel = fxPitch(F) / 5.5, line = max(0.055, pixel * 1.3), thick = max(0.075, pixel * 1.6), edge = 9, round_ = 9; const int2 way[4] = {int2(-1, 0), int2(1, 0), int2(0, -1), int2(0, 1)}; float off[4] = {f.x, 1 - f.x, f.y, 1 - f.y};
   for (int i = 0; i < 4; i++) { int2 e = c + way[i]; uint o = all(e >= 0) && all(e < n) ? zones[e.y * n.x + e.x] : 0; if ((o & 0x1FFFFFF) != (z & 0x1FFFFFF)) edge = min(edge, off[i]); if ((o ^ z) & (1u << 25)) round_ = min(round_, off[i]); }
-  float3 tint = fxRGB(z); float a = 0; float3 col = tint; if (z & (1u << 24)) { a = U.place.z * (solid ? 0.18 : 0.72); if (!solid && edge < line) { a = max(a, 0.92); col = tint * 0.62; } else if (!solid && edge < line * 2.6) { a = max(a, 0.8); col = min(1.0, tint * 1.12 + 0.06); } }
+  float3 tint = fxRGB(z); float a = 0; float3 col = tint;
+  if (z & (1u << 24)) {
+    float ink = min(line, 0.18);
+    a = U.place.z * (solid ? 0.045 : 0.19 + 0.48 * (1 - smoothstep(ink, 1.0, edge)));
+    if (!solid && edge < ink) { a = 0.96; col = tint * 0.60; }
+    else if (!solid && edge < ink * 1.65) { a = 0.86; col = min(1.0, tint * 1.15 + 0.10); }
+  }
   if (z & (1u << 25)) { float breath = 0.72 + 0.28 * sin(A.clock.x * 4), b = round_ < thick ? breath * (solid ? 0.5 : 1) : solid ? 0.04 : 0.13; float3 x = U.brush.rgb; col = (col * a * (1 - b) + x * b) / max(0.001, a * (1 - b) + b); a = a * (1 - b) + b; }
   if (a <= 0) discard_fragment(); return float4(col * a, a); }
 

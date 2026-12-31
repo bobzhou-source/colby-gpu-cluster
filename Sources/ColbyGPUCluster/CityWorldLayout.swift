@@ -5028,6 +5028,8 @@ extension CityEngineFeed {
     (out.sun, out.shadow, out.shadowOpacity) = (l.orbit, .init(Float(l.shadowOffset.width), Float(l.shadowOffset.height)) / 10, Float(l.shadowOpacity))
     (out.ambient, out.direct, out.local) = (Float(l.ambientIntensity), Float(l.directionalIntensity), Float(f.localIntensity))
     (out.horizon, out.tint, out.night) = (.init(Float(p.skyHorizon.r), Float(p.skyHorizon.g), Float(p.skyHorizon.b)), Float(p.tintAmount), Float(p.night))
+    // The wilderness has no street lamps. Give the moon enough fill for dark coats and faces.
+    if s.input.god != nil { out.ambient += 0.23 * out.night; out.night *= 0.87 }
     (out.overcast, out.wet, out.snow, out.chill, out.dread) = (Float(g.overcast), Float(g.wet), Float(g.snow), Float(g.chill), Float(g.dread))
     (out.season, out.mist) = (.init(Float(c.x), Float(c.y), Float(c.z)) / 15, .init(Float(sky.mist.r), Float(sky.mist.g), Float(sky.mist.b)))
     (out.flash, out.pools, out.shroud) = (Float(f.flash) / 2, q(f.poolGain), s.frame.directives.shroud)
