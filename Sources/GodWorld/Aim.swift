@@ -221,7 +221,7 @@ public struct AimWorld: Sendable {
             if ["ruin.popper", "ruin.thumper", "ruin.hermit", "ruin.shower"].contains(id) {
                 s.cluster(seed: seed) { out.impacts.append((point($0), radius)) }
             } else if id == "ruin.marble", let v = s.marbleVelocity {
-                var f = Faller(what: "marble", at: point(s.at) + [0,0,2], velocity: v)
+                var f = Faller(what: "marble", at: point(s.at) + [0,0,2], velocity: v, by: nil)
                 while true {
                     let q = f.advance()
                     guard land.index(q) != nil else { break }
