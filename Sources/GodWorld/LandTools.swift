@@ -122,6 +122,13 @@ extension LandDomain {
         case .warmth: return r.land.tiles.map { let w = max(-1, min(1, r.warmth($0) / 80)), k = UInt32(abs(w) * 200); return w > 0 ? 0xFF0000 | (230 - k) << 8 | (200 - k) : (230 - k) << 16 | (235 - k / 2) << 8 | 0xFF }
         default: return nil } }
 
+    /// In daylight the flame lights itself, not the ground. Warm pools of light return at twilight.
+    static func firelight(_ r: Realm) -> Float {
+        if r.age == .blackout { return 1 }
+        if r.age == .longNoon { return 0 }
+        let h = Float(r.hour), t = min(1, max(0, max(7 - h, h - 19) * 0.5))
+        return t * t * (3 - 2 * t) }
+
     /// The hottest fuel still standing in each patch feeds its own flame and smoke column.
     public func plumes(_ r: Realm) -> (plumes: [Plume], lights: [Light]) { var (out, lights) = glow(r); func high(_ p: SIMD2<Float>) -> Float { r.land.index(p).map { Float(r.land[$0].rise) * 0.25 } ?? 0 }
         var spots: [Int: (tile: Int, fuel: Float)] = [:]

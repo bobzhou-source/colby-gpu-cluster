@@ -11,7 +11,7 @@ fragment float4 fxShadeFragment(FxFlat in [[stage_in]], constant Frame& F [[buff
   int2 cell = fxCell(in.at.xy, F); float3 p = float3(groundOf(fxPoint(float2(cell) + 0.5, F)), 0) + r.s * float3(1, 1, RISE); float2 q = p.xy + C.body.xy * (C.body.z - p.z); float in_ = -1;
   if (C.run.z > 0) {
     float4 bank = lumps[C.run.x]; float2 d = (q - bank.xy) / bank.z;
-    float k = fxBank(float2(d.x - d.y, -d.x - d.y) * float2(0.7333, 0.94), A.clock.x, fxMix(C.run.w), C.run.z, true).x;
+    float k = fxBank(float2(d.x - d.y, -d.x - d.y) * float2(0.7333, 0.94), A.clock.x, fxMix(C.run.w), C.run.z, true, 1).x;
     if (k <= 0) discard_fragment();
     float a = C.body.w * (k > 0.2 ? 0.82 : 0.4); return float4(float3(22, 26, 58) / 255 * a, a); }
   for (uint i = C.run.x; i < C.run.x + C.run.y; i++) in_ = max(in_, 1 - length(q - lumps[i].xy) / lumps[i].z); float k = in_ * 5 + (fxBayer(cell) - 0.5) * 0.7; if (k <= 0) discard_fragment();
@@ -37,7 +37,7 @@ vertex FxFlat fxEmberVertex(uint v [[vertex_id]], uint i [[instance_id]], consta
   FxEmber e = list[i]; float2 p = projectWorld(e.at.xyz); float high = e.what.x == 1 ? 5 + 6 * e.at.w : 9; float2 q = p + float2(v & 1 ? 6.2 : -6.2, v & 2 ? 4.2 : -3.4 - high); return { fxClip(fxPixel(q, F), A), i }; }
 // Each thing stands or floats at its own place in the tile; the pixel's height above that place is its height in the world.
 fragment float4 fxEmberFragment(FxFlat in [[stage_in]], constant Frame& F [[buffer(0)]], device const Ray* kept [[buffer(2)]], device const Ray* layer [[buffer(3)]], device const ushort* tiles [[buffer(4)]], constant FxAir& A [[buffer(5)]], device const FxEmber* list [[buffer(6)]]) {
-  device const FxEmber& E = list[in.one]; float grain = max(fxPitch(F), 5.5 / 36 * 2); float2 p = (floor(fxPoint(float2(fxCell(in.at.xy, F)) + 0.5, F) / grain) + 0.5) * grain; uint kind = E.what.x, seed = E.what.z; float force = E.at.w, clock = A.clock.x, behind = seenAt(uint2(int2(in.at.xy) * F.origin.z + F.origin.xy), F, kept, layer, tiles).s; float3 tint = fxRGB(E.what.y); float4 out = 0; float best = -1e9;
+  device const FxEmber& E = list[in.one]; float grain = E.what.x == 1 ? fxPitch(F) : max(fxPitch(F), 5.5 / 36 * 2); float2 p = (floor(fxPoint(float2(fxCell(in.at.xy, F)) + 0.5, F) / grain) + 0.5) * grain; uint kind = E.what.x, seed = E.what.z; float force = E.at.w, clock = A.clock.x, behind = seenAt(uint2(int2(in.at.xy) * F.origin.z + F.origin.xy), F, kept, layer, tiles).s; float3 tint = fxRGB(E.what.y); float4 out = 0; float best = -1e9;
   int count = kind == 1 ? 1 + int(force * 2) : kind == 2 ? 3 + int(force * 3) : kind == 3 ? 3 : kind == 9 ? 1 : 1 + int(force * 3);
   for (int i = 0; i < count; i++) { float4 h = fxUnit(fxHash(int2(int(seed >> 8), i), 501)), g = fxUnit(fxHash(int2(int(seed >> 8), i), 503)); float3 at = E.at.xyz + float3((h.xy - 0.5) * 32, 0); float2 d = (p - projectWorld(at)) * float2(1, -1); float up = d.y; // projected units
     if (kind == 1) {
@@ -48,7 +48,7 @@ fragment float4 fxEmberFragment(FxFlat in [[stage_in]], constant Frame& F [[buff
       if (flame.x <= 0) continue;
       float3 c = flame.y > 4 ? float3(1, 0.97, 0.72) : flame.y > 2.8 ? float3(1, 0.78, 0.24) :
         flame.y > 1.5 ? float3(1, 0.39, 0.09) : u < 0.15 ? float3(0.37, 0.48, 0.97) : float3(0.84, 0.16, 0.1);
-      out = float4(c, 0.94); best = s; continue; }
+      out = float4(c, 1); best = s; continue; }
     if (kind == 2) { float life = fract(clock * 0.45 + h.z), tw = sin(life * 3.14159), rise = life * 4.5 * (0.5 + g.x); float2 r = abs(float2(d.x, up - rise)); float s = (at.z + rise * 6.5) / RISE + 6; if (s < behind) continue; float arm = tw * 1.5 * (0.6 + g.y); float thin = grain * 0.6; bool star = (r.x < thin && r.y < arm) || (r.y < thin && r.x < arm); if (star) { float3 x = 0.62 + 0.38 * cos(6.283 * (float3(0, 0.33, 0.67) + h.w)); out = float4(max(r.x, r.y) < thin ? float3(1) : x, 0.95); } continue; }
     if (kind == 3) { float t = clock * (0.35 + 0.3 * g.x) + h.z, life = fract(t); float4 k = fxUnit(fxHash(int2(int(floor(t)), int(seed >> 8) + i), 507)); at = E.at.xyz + float3((k.xy - 0.5) * 32, 0); d = (p - projectWorld(at)) * float2(1, -1); float size = min(1.0, life * 2.4) * (0.55 + 0.7 * k.z);
       if (life < 0.62) { float r = length(d * float2(1, 1.25) - float2(0, size * 0.4)); if (at.z / RISE + 5 > behind && r < size) out = float4(d.y > size * 0.55 && d.x < 0 ? float3(1, 0.98, 0.8) : r > size * 0.72 ? tint * 0.8 : float3(1, 0.8, 0.36), 1); }
