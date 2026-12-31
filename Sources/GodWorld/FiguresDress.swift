@@ -3,10 +3,10 @@ import WorldSim
 
 /// What somebody is shows in what they wear: the banner's colour, the crown, the gear of their trade, the metal in their hand.
 extension Figures {
-    private static let weapons: [String: FiguresPeoples.Weapon] = ["sword": .sword, "axe": .axe, "hammer": .hammer, "spear": .spear, "bow": .bow, "stick": .staff, "solderingiron": .sword, "soldermaul": .hammer, "frostmallet": .hammer, "umbrella": .staff, "lanternstaff": .staff, "mosscrook": .staff, "boilerstaff": .staff, "bonerattle": .staff, "loudhorn": .horn, "saucertorch": .horn]
+    static let weapons: [String: FiguresPeoples.Weapon] = ["sword": .sword, "axe": .axe, "hammer": .hammer, "spear": .spear, "bow": .bow, "stick": .staff, "solderingiron": .sword, "soldermaul": .hammer, "frostmallet": .hammer, "umbrella": .staff, "lanternstaff": .staff, "mosscrook": .staff, "boilerstaff": .staff, "bonerattle": .staff, "loudhorn": .horn, "saucertorch": .horn]
     private static let trades: [String: FiguresPeoples.Tool] = ["builder": .hammer, "smith": .hammer, "cook": .hammer, "farmer": .hoe, "gatherer": .hoe, "herbalist": .hoe, "beekeeper": .hoe, "miner": .pick, "digger": .pick, "mason": .pick, "roadmaker": .pick, "woodcutter": .axe, "fisher": .rod, "cleaner": .broom, "mucker": .broom, "firefighter": .broom]
-    private static let forged: [String: UInt32] = ["twig": 0xB8864A, "bone": 0xEBDFC0, "leather": 0x8A5636, "slag": 0x6E6A78, "copper": 0xD07A45, "brass": 0xD9A441, "silicon": 0x7A86A8, "cobalt": 0x3F6FD8, "gold": 0xF6C343, "moonstone": 0xBFD8FF, "starmetal": 0xC08AF7]
-    private static let steel: UInt32 = 0xAEB8C4
+    static let forged: [String: UInt32] = ["twig": 0xB8864A, "bone": 0xEBDFC0, "leather": 0x8A5636, "slag": 0x6E6A78, "copper": 0xD07A45, "brass": 0xD9A441, "silicon": 0x7A86A8, "cobalt": 0x3F6FD8, "gold": 0xF6C343, "moonstone": 0xBFD8FF, "starmetal": 0xC08AF7]
+    static let steel: UInt32 = 0xAEB8C4
 
     static func wear(_ s: Soul, _ look: UInt16, _ r: Realm) -> FiguresPeoples.Wear { let own = Int(look & 0xFF) &* 7 >> 3 & 1
         // Of the four ways a townsperson looks, two are for women and two for men.

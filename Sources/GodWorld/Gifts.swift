@@ -6,6 +6,7 @@ import WorldSim
 /// Everything one can have, catch, learn or be given: statuses, things, moves, spells and illnesses. The tables are in the files beside this one.
 public final class GiftsDomain: Domain {
     public static let name = "gifts"
+    let loose = LooseGear()
     public static let entries: [Entry] = Statuses.all + Illnesses.signs + Illnesses.immunities + Illnesses.all.map(\.entry) + Things.entries + Moves.all + Spells.entries + wants
     public static let laws: [Law] = [Law("gifts.illness", "Nature", "Illness", "Things go around.", true), Law("gifts.outbreaks", "Disasters", "Fevers begin by themselves", "Dirt and crowds are an invitation.", true), Law("gifts.morning", "Nature", "The missing return at Morning", "Everybody the coin sent elsewhere comes back with the next Morning.", true)]
 
