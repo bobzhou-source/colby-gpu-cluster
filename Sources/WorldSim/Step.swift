@@ -6,7 +6,7 @@ extension Frame {
     /// One body's step: what it wants, what the crowd lets it do, where that leaves it.
     @inline(__always) func move(_ i: Int) {
         var flags = c.flags[i]
-        guard flags.contains(.alive) else { return }
+        guard flags.contains(.alive), !isOwn(i) else { return }
         var trait = traits[Int(c.kind[i].rawValue)]
         if trait.mass > 100 { return }
         if flags.contains(.limp) { return sink(i) }
@@ -391,12 +391,13 @@ public final class CrowdWorld: Simulation {
     /// The ground came from a survey instead of from the solids.
     public let recalled: Bool
     let streetPoints: [SIMD3<Float>], bounds: SIMD2<Float>
+    var isTakingInGround: Bool { !waiting.isEmpty }
     var isTakingIn: Bool { !waiting.isEmpty || solids.revision != seenRevision || paths.surface.isBehind(solids) }
     private static func ms(_ d: Duration) -> Double { Double(d.components.seconds) * 1e3 + Double(d.components.attoseconds) * 1e-15 }
 
     let store: Store, solids: any Solids, footing: Footing, workers: Workers
     let keyed: Keyed
-    let grid: SpatialGrid, density: DensityField, mood: MoodField, paths: Fields, traits: UnsafeMutablePointer<Trait>, life: Life, sides: Sides, roofs: Roofs, windows = Windows(), movers: Movers, perils = Perils()
+    let grid: SpatialGrid, density: DensityField, mood: MoodField, paths: Fields, traits: UnsafeMutablePointer<Trait>, life: Life, sides: Sides, roofs: Roofs, windows = Windows(), movers: Movers, perils = Perils(), folk: Folk
     private let streams: MoodField, impulses: UnsafeMutablePointer<Impulse>
     let spots: UnsafeMutablePointer<Spot>
     private let poses: UnsafeMutablePointer<CrowdPose>
@@ -430,7 +431,7 @@ public final class CrowdWorld: Simulation {
     /// world with the same bounds and streets; only `changed` is then asked again. One that does not fit is ignored.
     public init(solids: any Solids, low: SIMD2<Float>, high: SIMD2<Float>, streets: [SIMD3<Float>], seed: UInt64, capacity: Int = 24_000, threads: Int = 1,
                 survey: Data? = nil, changed: [(low: SIMD3<Float>, high: SIMD3<Float>)] = []) {
-        life = Life(capacity: capacity, low: low, high: high, revision: solids.revision); movers = Movers(low: low, high: high); sides = Sides(capacity: capacity)
+        life = Life(capacity: capacity, low: low, high: high, revision: solids.revision); movers = Movers(low: low, high: high); sides = Sides(capacity: capacity); folk = Folk(capacity: capacity)
         self.solids = solids; keyed = Keyed(seed: seed); store = Store(capacity: capacity); workers = Workers(count: threads)
         let clock = ContinuousClock(), start = clock.now
         func blank() -> Surface { Surface(low: [low.x, low.y, -4], high: [high.x, high.y, max(40, 40 + (streets.map(\.z).max() ?? 0))], deep: streets.filter { $0.z < -0.5 }) }
@@ -446,7 +447,7 @@ public final class CrowdWorld: Simulation {
         let grounded = clock.now
         grid = SpatialGrid(low: low, high: high, capacity: capacity); density = DensityField(footing); mood = MoodField(footing); streams = MoodField(footing, MoodField.streams)
         let surface = known?.1 ?? blank()
-        if known == nil { surface.rebuildAll(solids) } else { surface.resume(solids, changed) }
+        if streets.isEmpty { } else if known == nil { surface.rebuildAll(solids) } else { surface.resume(solids, changed) }
         let surfaced = clock.now
         paths = Fields(surface: surface)
         opening = (Self.ms(grounded - start), Self.ms(surfaced - grounded), Self.ms(clock.now - surfaced))
@@ -462,11 +463,14 @@ public final class CrowdWorld: Simulation {
     deinit { traits.deallocate(); impulses.deallocate(); spots.deallocate(); poses.deallocate(); travel.deallocate(); cells.deallocate(); asking.deallocate() }
 
     /// Bytes of simulation state, all fields included.
-    public var bytes: Int { store.bytes + grid.bytes + footing.bytes + density.bytes + mood.bytes + streams.bytes + paths.bytes + life.bytes + sides.bytes + roofs.bytes + windows.bytes + movers.bytes + store.capacity * 16 }
+    public var bytes: Int { store.bytes + grid.bytes + footing.bytes + density.bytes + mood.bytes + streams.bytes + paths.bytes + life.bytes + sides.bytes + roofs.bytes + windows.bytes + movers.bytes + folk.bytes + store.capacity * 16 }
     public var population: Int { store.live }
     public var pathsBuilding: Bool { !paths.isSettled }
 
     // MARK: Step
+
+    /// Events of steps nobody was shown, before those of the last one; or none, for a moment in which nothing happened.
+    func recount(_ before: [SimEvent]?) { if let before { events.insert(contentsOf: before.prefix(4000), at: 0) } else { events.removeAll(keepingCapacity: true) }; posed = false }
 
     public func step(_ input: SimInput) {
         events.removeAll(keepingCapacity: true); posed = false
@@ -476,7 +480,7 @@ public final class CrowdWorld: Simulation {
             let now = clock.now, d = now - last; last = now
             phases[keyPath: slot] = Self.ms(d)
         }
-        if solids.revision != seenRevision {
+        if isWild { seenRevision = solids.revision } else if solids.revision != seenRevision {
             // In pieces, so that a house coming down does not have to be walked around in a single step.
             for r in solids.dirty(since: seenRevision) {
                 let size = r.high - r.low, nx = max(1, Int((size.x / Self.editSide).rounded(.up))), ny = max(1, Int((size.y / Self.editSide).rounded(.up)))
@@ -499,7 +503,7 @@ public final class CrowdWorld: Simulation {
             waiting.removeFirst(taken); groundMoved = true
         }
         lap(\.ground)
-        paths.refresh(solids, work: Self.pathWork)
+        if !isWild { paths.refresh(solids, work: Self.pathWork) }
         lap(\.paths); if timed { phases.cells = paths.surface.sampledCells }
         take(input)
         life.carry(frame, self, hand)
@@ -512,6 +516,7 @@ public final class CrowdWorld: Simulation {
         if stepCount % 3 == 0 { mood.spread(workers); streams.spread(workers); if stepCount % 15 == 0 { judgePlaces() } }
         lap(\.moods)
         life.before(self)
+        if folk.isOn { folk.step(self) }
         lap(\.fight)
         let f = frame, n = (f.rows + Self.chunk - 1) / Self.chunk
         workers.run(n) { k in for i in k * Self.chunk..<min(f.rows, (k + 1) * Self.chunk) { f.touch(i) } }
@@ -548,7 +553,7 @@ public final class CrowdWorld: Simulation {
 
     var frame: Frame {
         Frame(c: store.columns, rows: store.rows, step: stepCount, keyed: keyed, ground: footing.view, grid: grid.view, density: density.view,
-              mood: mood.view, streams: streams.view, traits: traits, impulses: impulses, impulseCount: impulseCount, paths: paths, solids: solids, roofs: roofs.view, spots: spots, spotCount: spotCount, refuges: refuges, travel: travel, cells: cells, cellOfNode: footing.cells, prey: life.prey, dread: dread, movers: movers.view, dark: min(1, max(0, truth.night)), wet: min(1, max(0, truth.rain + truth.snow)), minds: life.minds)
+              mood: mood.view, streams: streams.view, traits: traits, impulses: impulses, impulseCount: impulseCount, paths: paths, solids: solids, roofs: roofs.view, spots: spots, spotCount: spotCount, refuges: refuges, travel: travel, cells: cells, cellOfNode: footing.cells, prey: life.prey, dread: dread, movers: movers.view, dark: min(1, max(0, truth.night)), wet: min(1, max(0, truth.rain + truth.snow)), minds: life.minds, own: folk.own)
     }
 
     /// The horde, and what the app shows falling or burning.
@@ -649,16 +654,16 @@ public final class CrowdWorld: Simulation {
             sieges.removeAll(keepingCapacity: true)
             let c = store.columns
             // The dream ends: visitors vanish, the city's own people are themselves again.
-            for i in 0..<store.rows where c.flags[i].contains(.alive) {
+            for i in 0..<store.rows where c.flags[i].contains(.alive) && !folk.isOwn(i, c) {
                 if c.home[i] == Store.none { remove(store.id(i)); continue }
                 c.kind[i] = .civilian; c.infection[i] = 0; c.fear[i] = 0; c.flags[i].remove(.fighting)
             }
         }
     }
 
-    func remove(_ id: BodyID) { if store.contains(id) { store.remove(id); note(.gone(id)) } }
+    public func remove(_ id: BodyID) { if store.contains(id) { store.remove(id); note(.gone(id)) } }
     /// Pictures and sounds may be dropped in a busy step; damage never is.
-    func note(_ e: SimEvent) { switch e { case .edit, .pane: events.append(e); default: if events.count < 200 { events.append(e) } } }
+    func note(_ e: SimEvent) { switch e { case .edit, .pane: events.append(e); default: if events.count < (folk.isOn ? 4000 : 200) { events.append(e) } } }
     /// Something frightening or loud happened here.
     func alarm(at p: SIMD2<Float>, fear: Float, noise: Float) { mood.given[mood.cellOf(p)] += SIMD4(fear, noise, 0, 0) }
 
@@ -750,8 +755,9 @@ public final class CrowdWorld: Simulation {
             @inline(__always) func fixed(_ v: Float) -> Int16 { Int16(truncatingIfNeeded: Int32(max(-32768, min(32767, v * 64)))) }
             var body = CrowdBody(x: fixed(p.x), y: fixed(p.y), z: fixed(c.height[i]), yaw: UInt8(c.yaw[i] >> 8), phase: UInt8(c.stride[i] >> 8), kind: c.kind[i].rawValue,
                                  posture: c.posture[i].rawValue, look: c.look[i], health: c.health[i], generation: UInt8(truncatingIfNeeded: c.generation[i]), flags: minds[i].generation == c.generation[i] ? minds[i].marks & Mind.shown : 0)
+            if f.isOwn(i) { folk.present(&body, i, c) }
             let g = c.gait[i], onFeet: Bool = switch c.posture[i] { case .standing, .walking, .running, .aiming: true; case .striking: f.traits[Int(c.kind[i].rawValue)].infected; default: false }
-            if onFeet, c.kind[i] != .dog, c.flags[i].isDisjoint(with: .limp | .airborne | .stray), f.step &- UInt64(g.seen) <= 2 {
+            if onFeet, c.kind[i] != .dog, !f.isOwn(i), c.flags[i].isDisjoint(with: .limp | .airborne | .stray), f.step &- UInt64(g.seen) <= 2 {
                 // Counted from the rounded place, so that a planted sole is drawn on one spot to the last digit.
                 let shift = p - c.place[i], l = g.left + shift, r = g.right + shift, swinging = 1 - Int(g.stance)
                 @inline(__always) func high(_ k: Int) -> Int8 { Int8(clamping: Int(((g.walking && k == swinging ? g.swing : g.z[k]) - g.raise) * 64)) }
@@ -782,7 +788,7 @@ public final class CrowdWorld: Simulation {
         h = fold(h, travel, Self.spotLimit * Self.spotLimit * 4)
         h = fold(h, streams.now, streams.width * streams.depth * 16)
         h = movers.fold(windows.fold(sides.fold(life.fold(h, rows: n), rows: n)))
-        h = perils.fold(h); return fold(h, mood.now, mood.width * mood.depth * 16)
+        h = folk.fold(perils.fold(h), c, rows: n); return fold(h, mood.now, mood.width * mood.depth * 16)
     }
 
     /// After a long absence the day has simply gone on: walkers are further along or elsewhere, and theatre is over.
@@ -794,9 +800,9 @@ public final class CrowdWorld: Simulation {
         stepCount += UInt64(min(seconds, 1e9) * 30)
         let f = frame, c = f.c, room = Frame.room
         // Down off whatever they stood on.
-        for i in 0..<f.rows where c.gait[i].raise > 0 && c.gait[i].top == c.height[i] && c.posture[i] != .dead { c.height[i] -= c.gait[i].raise; c.gait[i].level() }
+        for i in 0..<f.rows where !f.isOwn(i) && c.gait[i].raise > 0 && c.gait[i].top == c.height[i] && c.posture[i] != .dead { c.height[i] -= c.gait[i].raise; c.gait[i].level() }
         // Who lies there, or is held by something, stays where he is.
-        for i in 0..<f.rows where c.flags[i].contains(.alive) && !c.flags[i].contains(.limp) && c.posture[i] != .working && c.posture[i] != .dead {
+        for i in 0..<f.rows where c.flags[i].contains(.alive) && !f.isOwn(i) && !c.flags[i].contains(.limp) && c.posture[i] != .working && c.posture[i] != .dead {
             c.velocity[i] = .zero; c.lift[i] = 0; c.push[i] = .zero; c.wish[i] = .zero; c.fear[i] = 0; c.flags[i].remove([.airborne, .stray, .fighting])
             let g = c.generation[i], away = Float(min(seconds, 60)), draw = keyed.bits(i, g, stepCount, .place)
             if seconds > 60 || f.ground.node(f.ground.cellOf(c.place[i]), c.height[i]) < 0 {

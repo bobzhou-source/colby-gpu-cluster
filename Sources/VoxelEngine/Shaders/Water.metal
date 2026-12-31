@@ -45,7 +45,10 @@ float3 waterColour(Ray r, float3 bed, float3 mirrored, float3 light, uint2 P, co
   // Light on a surface is scale * paint + lift, and the lift (moonlight, rain haze) is most of what one sees at night. White and the bed are two points on that line.
   int2 land = clamp(fxLand(at, S), int2(0), int2(S.landSize.xy) - 1); float3 paint = min(fxRGB(S.paint[land.y * int(S.landSize.x) + land.x]), 0.9), lit = bed / 255, scale = max(0.0, (light - lit) / (1 - paint));
   scale = mix(scale, lit / max(0.05, paint), smoothstep(0.9, 0.99, light)); // bright days clip white; there is no lift then, so the bed alone tells
-  c = clamp(lit + (c - paint) * scale, 0.0, 1.0); if (tone == 5) c = mix(c, lit, 0.18); float3 m = mirrored / 255; bool found = r.b != 0;
+  GroundWater own = {0, 0, false}; if (S.landSize.z) own = groundWater(float3(at, r.s * RISE), shore, F, S);
+  if (own.own) c = mix(own.c * light, lit, own.bed);
+  else { c = clamp(lit + (c - paint) * scale, 0.0, 1.0); if (tone == 5) c = mix(c, lit, 0.18); }
+  float3 m = mirrored / 255; bool found = r.b != 0;
   // Half a mirror at the waterline, less with height and towards the shallows, so nothing ends in an edge. Ripples break it into dashes, more of them the higher it reaches.
   float pitch = max(0.9, fxPitch(F)), row = floor(pp.y / pitch), near = float(r.a >> 28) / 15, still = near * smoothstep(0.0, 4.0, shore + 0.6 * bar);
   float4 dash = fxUnit(fxHash(int2(int(floor(pp.x / (5 * pitch) + 7 * fxUnit(fxHash(int2(0, int(row)), 5)).x)), int(row)), 23));

@@ -42,6 +42,6 @@ final class Hamlet: Populace {
 }
 /// A realm on a green field, stepped by hand.
 final class Trial { let hamlet: Hamlet, r: Realm
-    init(side: Int = 64, seed: UInt64 = 1) { hamlet = Hamlet(side: Float(side)); var plan = WorldPlan(); plan.seed = seed; r = Realm(land: Land(origin: .zero, width: side, depth: side), people: hamlet, plan: plan); r.begin() }
+    init(side: Int = 64, seed: UInt64 = 1) { hamlet = Hamlet(side: Float(side)); var plan = WorldPlan(); plan.seed = seed; plan.shape = .blank; r = Realm(land: Land(origin: .zero, width: side, depth: side), people: hamlet, plan: plan); r.begin() }
     func run(_ seconds: Double) { for _ in 0..<Int(seconds * 30) { hamlet.walk(1 / 30); r.step(1.0 / 30) } }
     @discardableResult func wield(_ p: String, _ x: Float, _ y: Float, radius: Int = 2, from: Subject? = nil, hit: Subject? = nil) -> String? { r.wield(Stroke(p, at: [x, y], brush: .init(radius: radius), from: from, hit: hit)) } }
