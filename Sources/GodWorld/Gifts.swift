@@ -36,6 +36,7 @@ public final class GiftsDomain: Domain {
     /// Once a second for everybody: breath and sparks come back, and illness goes its way.
     private func tend(_ id: BodyID, _ r: Realm) { guard r.isAlive(id), let s = r.souls[id] else { return }; let isAsleep = s.statuses["asleep"] != nil
         if s.puff < 1, s.statuses["starving"] == nil { r.souls[id]!.puff = min(1, s.puff + (isAsleep ? 0.12 : 0.04)) }; if s.spark < 1 { r.souls[id]!.spark = min(1, s.spark + (isAsleep ? 0.04 : 0.015) * (s.traits.contains("quickspark") ? 2 : 1)) }
+        if s.statuses["burning"] != nil { cryFire(id, r) }
         if !s.statuses.isEmpty { var isIll = false; for i in Illnesses.all where s.statuses[i.status] != nil { counting[i.status, default: 0] += 1; isIll = true }; if isIll, r.isLaw("gifts.illness") { spread(id, s, r) }
             if showing.count < 48, ["burning", "blessed", "charged", "sick", "frozen", "enchanted"].contains(where: { s.statuses[$0] != nil }) { showing.append(id) } }
         // A few at a time are asked whether something begins with them.
@@ -102,15 +103,84 @@ public final class GiftsDomain: Domain {
     private func hasHerbs(_ v: Ref, _ r: Realm) -> Good? { [Good.herbs, .garlic, .tea, .honey].first { r.groups[v]?.goods[$0] ?? 0 > 0 } }
     private func workplace(_ id: BodyID, _ s: Soul, _ r: Realm) -> SIMD2<Float>? { let v = s[.village]; guard v != 0, let g = r.groups[v], g.ended == nil else { return nil }; return r.structures[s.home]?.middle ?? g.middle }
 
+    /// Burning people need the nearest *bank*, not the centre of a lake.
+    private func refuge(_ id: BodyID, _ p: SIMD2<Float>, _ source: SIMD2<Float>, _ r: Realm) -> SIMD2<Float>? {
+        var best: SIMD2<Float>?, score = -Float.infinity
+        for i in r.land.under(p, Brush(radius: 4)) {
+            let t = r.land[i]; if t.isBarred || t.isBuilt || t.isSwum || t.fire != 0 || t.cover == .solder { continue }
+            let q = r.land.middle(i), away = simd_distance(q, source) - simd_distance(q, p) * 0.25
+            guard away > score, r.people.footing(near: q) != nil else { continue }
+            score = away; best = q
+        }
+        return best
+    }
+    private func mobile(_ id: BodyID, _ s: Soul, _ r: Realm) -> Bool {
+        !s.isEgg && !r.held.contains(id) && !r.driven.contains(id) && !s.hushed.contains("gifts.douse") &&
+        !["stunned", "frozen", "snared", "petrified", "held", "rooting", "staked", "basketed"].contains { s.statuses[$0] != nil }
+    }
+    func escapeFire(_ id: BodyID, from source: SIMD2<Float>, _ r: Realm) {
+        guard r.isLaw("hand.run.gifts"), let s = r.souls[id], mobile(id, s, r), s.statuses["burning"] == nil,
+              s.urge != "gifts.douse", let p = r.place(id), let safe = refuge(id, p, source, r) else { return }
+        r.cure(id, "asleep"); r.afflict(id, "afraid", for: 3)
+        jobs[id] = Job(goal: safe, until: r.time + 3, urge: "gifts.douse")
+        r.souls[id]?.urge = "gifts.douse"; r.souls[id]?.task = "Escaping the flames"
+        go(id, safe, run: true, r)
+    }
+    private func cryFire(_ id: BodyID, _ r: Realm) {
+        guard let p = r.place(id), let s = r.souls[id], r.has(id, tag: .person) else { return }
+        if r.isLaw("hand.run.towns") { r.part(TownsDomain.self).alarm(at: p, r) }
+        if mobile(id, s, r), s.urge != "gifts.douse" || jobs[id]?.who != nil {
+            r.cure(id, "asleep"); jobs[id] = nil; r.souls[id]?.urge = "gifts.douse"; r.souls[id]?.task = "Putting out the flames"
+        }
+        var found = false
+        for (o, _) in r.around(p, 4, most: 12) where o != id && r.isAlive(o) {
+            guard let x = r.souls[o], mobile(o, x, r), r.has(o, tag: .person), x.statuses["burning"] == nil else { continue }
+            if !x.isGrown || x.traits.contains("coward") || (r.people.being(o)?.health ?? 0) < 0.4 { escapeFire(o, from: p, r); continue }
+            if jobs[o]?.who == id && x.urge == "gifts.douse" { found = true }
+            guard !found, x.urge != "towns.quench", Lore.urge[x.urge]?.layer != .now, r.regard(o, id) >= 0 else { continue }
+            jobs[o] = Job(goal: p, until: r.time + 4, who: id, urge: "gifts.douse"); found = true
+            r.souls[o]?.urge = "gifts.douse"; r.souls[o]?.task = "Helping \(r.say(id)) put out the flames"
+        }
+    }
+    private func douse(_ id: BodyID, _ s: Soul, _ p: SIMD2<Float>, _ job: Job?, _ r: Realm) -> Pursuit {
+        guard mobile(id, s, r) else { return end(id, .failed) }
+        if s.statuses["burning"] == nil {
+            guard let j = job, r.time < j.until else { return end(id, .done) }
+            guard let v = j.who else { if simd_distance(j.goal, p) < 0.6 { return end(id, .done) }; go(id, j.goal, run: true, r); return .going }
+            guard r.isAlive(v), r.has(status: "burning", v), let q = r.place(v) else { return end(id, .done) }
+            if simd_distance(p, q) > 1.6 {
+                if let i = r.land.index(q), r.land[i].fire == 0 { go(id, q, run: true, r) }
+                return .going
+            }
+            r.cure(v, "burning"); r.feel(v, for: id, 0.3); r.people.order(id, .stay)
+            r.record("\(r.say(id)) beat out the flames on \(r.say(v)).", 0xE88A3A, at: p, in: .disasters, of: .being(v)); return end(id, .done)
+        }
+        if let j = job, j.who == nil, r.time < j.until, simd_distance(j.goal, p) > 1.25 { return .going }
+        var water = r.part(TownsDomain.self).waterForFire(id, at: p, r)
+        if water == nil {
+            var distance: Float = .infinity
+            for i in r.land.under(p, Brush(radius: 7)) where r.land[i].isSwum && !r.land[i].isBuilt {
+                r.land.around(i) { k in
+                    let q = r.land.middle(k), d = simd_distance_squared(q, p)
+                    if d < distance, !r.land[k].isSwum, r.land[k].fire == 0, r.people.footing(near: q) != nil { water = q; distance = d }
+                }
+            }
+        }
+        if let water, simd_distance(water, p) < 1.25 { r.cure(id, "burning"); r.afflict(id, "wet", for: 20); return end(id, .done) }
+        if let water, simd_distance(water, p) <= 7 { jobs[id] = Job(goal: water, until: r.time + 3); go(id, water, run: true, r); return .going }
+        if let i = r.land.index(p), r.land[i].fire == 0, r.land[i].cover != .solder, r.has(id, tag: .person) {
+            r.people.order(id, .stay)
+            if job?.spell == "roll" { r.cure(id, "burning"); return end(id, .done) }
+            jobs[id] = Job(goal: p, until: r.time + 1, spell: "roll"); return .going
+        }
+        if let q = refuge(id, p, p, r) { jobs[id] = Job(goal: q, until: r.time + 2); go(id, q, run: true, r) }
+        return .going
+    }
+
     public func pursue(_ urge: UrgeID, _ id: BodyID, _ r: Realm) -> Pursuit { guard let s = r.souls[id], let p = r.place(id) else { return .failed }; let job = jobs[id].flatMap { $0.urge == urge && $0.until + 5 > r.time ? $0 : nil }, isNew = job == nil; if isNew { jobs[id] = nil }; defer { jobs[id]?.urge = urge }
         switch urge {
         case "gifts.helpless": if s.statuses["asleep"] != nil { r.people.order(id, .sleep); return .going }; guard ["stunned", "frozen", "rooting"].contains(where: { s.statuses[$0] != nil }) else { return .done }; r.people.order(id, .stay); return .going
-        case "gifts.douse": guard s.statuses["burning"] != nil else { return end(id, .done) }; if let j = job, r.time < j.until, simd_distance(j.goal, p) > 1.25 { return .going }
-            var best: (SIMD2<Float>, Float)?; for i in r.land.under(p, Brush(radius: 7)) where r.land[i].isSwum && !r.land[i].isBuilt { let m = r.land.middle(i), d = simd_distance(m, p); if d < best?.1 ?? .infinity { best = (m, d) } }
-            if let b = best { if b.1 <= 1.25 { r.cure(id, "burning"); r.afflict(id, "wet", for: 20); return end(id, .done) }; jobs[id] = Job(goal: b.0, until: r.time + 3); go(id, b.0, run: true, r); return .going }
-            // With no water, leave the blaze, then stop and roll on safe ground.
-            if job != nil, let i = r.land.index(p), r.land[i].fire == 0, r.land[i].cover != .solder, r.has(id, tag: .person) { r.people.order(id, .stay); r.cure(id, "burning"); return end(id, .done) }
-            let a = r.dice.roll() * 6.28, to = p + SIMD2(cos(a), sin(a)) * 3; jobs[id] = Job(goal: to, until: r.time + 1); go(id, to, run: true, r); return .going
+        case "gifts.douse": return douse(id, s, p, job, r)
         case "gifts.flee": guard s.statuses["afraid"] != nil else { return .done }; if let f = r.lastBlow[id]?.by ?? fights[id]?.foe, let q = r.people.being(f), r.isAlive(f) { r.people.order(id, .flee(q.place)) } else if isNew || r.time > job!.until { let a = r.dice.roll() * 6.28; jobs[id] = Job(goal: p, until: r.time + 2); go(id, p + SIMD2(cos(a), sin(a)) * 6, run: true, r) }; fights[id] = nil; return .going
         case "gifts.stagger": guard s.statuses["confused"] != nil else { return .done }; if isNew || r.time > job!.until { let a = r.dice.roll() * 6.28; jobs[id] = Job(goal: p, until: r.time + 0.8); go(id, p + SIMD2(cos(a), sin(a)) * 1.5, r) }; return .going
         case "gifts.fight": guard ["fighting", "angry", "mad", "raging", "tantrum"].contains(where: { s.statuses[$0] != nil }) else { return .done }; if let f = job?.who, r.isAlive(f), let q = r.place(f), simd_distance(p, q) < 14 { r.people.order(id, .attack(f)); if simd_distance(p, q) < 2, fights[id] == nil, !r.has(status: "fighting", id) { engage(id, f, r) }; return .going }
