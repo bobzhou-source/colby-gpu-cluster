@@ -65,7 +65,7 @@ extension GiftsDomain {
     private func encore(_ id: BodyID, _ at: SIMD2<Float>, _ r: Realm) { var corpse: Being?, band = 0; r.people.near(at, 5) { b in if b.isDead { if corpse == nil, r.souls[b.id] != nil { corpse = b } } else if r.regard(b.id, id) > 0.8, r.has(b.id, tag: .undead) { band += 1 }; return true }
         guard band < 5, let c = corpse, r.part(GoreDomain.self).raise(c.id, into: "skeleton", by: id, r) else { return }
         for k in GroupKind.allCases where k != .family { r.join(c.id, k, r.souls[id]![k]) }
-        r.souls[c.id]!.feelings = [id: 1]; r.afflict(c.id, "encore", for: 240) }
+        r.souls[c.id]!.friend = id; r.souls[c.id]!.feelings = [id: 1]; r.afflict(c.id, "encore", for: 240) }
 
     /// In a fight: the first spell of his that helps now.
     func castInAnger(_ id: BodyID, _ foe: BodyID, _ d: Float, _ arts: [String], _ r: Realm) -> Bool { guard r.souls[id]?.statuses["spent"] == nil else { return false }; let health = r.people.being(id)?.health ?? 1

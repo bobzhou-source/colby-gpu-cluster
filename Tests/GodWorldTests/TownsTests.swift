@@ -7,7 +7,12 @@ import WorldSim
 /// Villages over the years. The ground, the hunger and the regrowth here are stand-ins: TEST DATA.
 final class TownsTests: XCTestCase {
     /// Meadow with trees, fruit and rocks; `sea` says where water is.
-    private func country(_ side: Int = 64, seed: UInt64 = 1, sea: @escaping (SIMD2<Float>) -> Bool = { _ in false }) -> Trial { let t = Trial(side: side, seed: seed); t.hamlet.water = sea
+    private func country(_ side: Int = 64, seed: UInt64 = 1, integrated: Bool = false, sea: @escaping (SIMD2<Float>) -> Bool = { _ in false }) -> Trial { let t = Trial(side: side, seed: seed); t.hamlet.water = sea
+        if !integrated {
+            // The meadow and live() supply the terrain, regrowth and hunger in these town scenarios.
+            for part in Realm.kinds where part.name != "towns" { t.r.laws["hand.run." + part.name] = false }
+            t.r.feeder = nil; t.r.thinker = nil; t.r.ages.isHeld = true
+        }
         for i in 0..<t.r.land.tiles.count { let p = t.r.land.middle(i), h = Dice.hash(UInt64(i), seed) % 100; t.r.land.edit(i) { if sea(p) { $0.soil = .shallows } else { switch h { case 0..<10: $0.growth = .tree; $0.stage = 200; case 10..<13: $0.growth = .fruit; $0.stage = 200; case 13..<15: $0.growth = .stone; $0.stage = 240; case 15..<17: $0.growth = .flower; default: break } } } }; return t }
     private func towns(_ t: Trial) -> TownsDomain { t.r.part(TownsDomain.self) }
     /// Seconds in which people get hungry and trees grow back, as long as nobody else sees to it.
@@ -40,6 +45,10 @@ final class TownsTests: XCTestCase {
     func testTheHandBuildsImprovesAndTakesBack() { let (t, v, _) = shores(), d = towns(t); func raise(_ k: String, _ x: Float, _ y: Float) -> Set<Ref> { let was = Set(t.r.structures.keys); var s = Stroke("towns.raise", at: [x, y], brush: .init(radius: 0), from: .group(v)); s.value = .text(k); _ = t.r.wield(s); return Set(t.r.structures.keys).subtracting(was) }
         XCTAssertTrue(raise("house", 31.5, 30.5).isEmpty, "a house in the channel"); var made = Set<Ref>(); for k in 0..<12 where made.isEmpty { made = raise("house", 8.5 + Float(k), 20.5) }; guard let h = made.first else { return XCTFail("no house") }; XCTAssertEqual(t.r.structures[h]?.group, v); XCTAssertEqual(t.r.structures[h]?.done, 1); live(t, 5)
         XCTAssertTrue(d.towns[v]!.builds.contains(h)); let tier = t.r.structures[h]!.tier; t.wield("towns.improve", 0, 0, hit: .structure(h)); XCTAssertEqual(t.r.structures[h]!.tier, tier + 1); t.r.undo(); XCTAssertEqual(t.r.structures[h]!.tier, tier); t.wield("towns.raze", 0, 0, hit: .structure(h)); XCTAssertNil(t.r.structures[h]); live(t, 2); t.r.undo(); live(t, 4); XCTAssertEqual(t.r.structures[h]?.kind, "house"); XCTAssertTrue(d.towns[v]!.builds.contains(h), "the village forgot it") }
-    func testCostOfAHundredVillages() { let t = country(200), d = towns(t); for k in 0..<100 { let p = SIMD2(Float(k % 10) * 20 + 10, Float(k / 10) * 20 + 10), a = band(t, 50, p.x - 2, p.y - 5); if let v = d.settle(a[0], at: p, t.r) { for id in a.dropFirst() { t.r.join(id, .village, v) }; t.r.groups[v]!.goods = [.wood: 60, .stone: 60, .grain: 120] } }; t.run(20); let a = Date(); t.run(3); let all = Date().timeIntervalSince(a) / 90 * 1000; var own = 0.0, worst = 0.0; for _ in 0..<90 { let b = Date(); d.step(t.r); let x = Date().timeIntervalSince(b) * 1000; own += x / 90; worst = max(worst, x); t.r.step(1.0 / 30) }
+    func testCostOfAHundredVillages() { let t = country(200, integrated: true), d = towns(t); for k in 0..<100 { let p = SIMD2(Float(k % 10) * 20 + 10, Float(k / 10) * 20 + 10), a = band(t, 50, p.x - 2, p.y - 5); if let v = d.settle(a[0], at: p, t.r) { for id in a.dropFirst() { t.r.join(id, .village, v) }; t.r.groups[v]!.goods = [.wood: 60, .stone: 60, .grain: 120] } }; t.run(20); var totals: [String: UInt64] = [:], worst = 0.0
+        t.r.measure = { part, ns in totals[part, default: 0] += ns; if part == "towns" { worst = max(worst, Double(ns) / 1e6) } }
+        let a = Date(); t.run(3); let all = Date().timeIntervalSince(a) / 90 * 1000; t.r.measure = nil
+        let own = Double(totals["towns"] ?? 0) / 90e6
+        for part in totals.keys.sorted() { print("COST \(part) \(Double(totals[part]!) / 90e6) ms") }
         print("COST villages \(d.order.count): whole step \(all) ms, of which towns.step \(own), worst \(worst)"); XCTAssertGreaterThan(d.order.count, 60); XCTAssertLessThan(all, 60) }
 }

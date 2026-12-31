@@ -89,6 +89,8 @@ extension TownsDomain {
     func wanted(_ kind: String, _ n: Int, _ v: Ref, _ r: Realm) -> Int { let b = Blueprint.all[kind]!; guard n >= b.from else { return 0 }; let more = kind == "tower" ? custom(v, "towers", r) : kind == "statue" ? custom(v, "statues", r) : nil; return 1 + (n - b.from) / b.per + Int(more ?? 0) }
     /// One thing at a time: whatever is missed most among what can be paid.
     private func plan(_ t: Town, _ folk: [BodyID], _ r: Realm) { let v = t.id, n = folk.count; guard t.builds.filter({ r.structures[$0].map { $0.health > 0 && $0.done < 1 } ?? false }).count < 1 + n / 20 else { return }
+        // Reuse condemned housing before spending the same wood on new buildings.
+        if let ruin = t.builds.first(where: { r.structures[$0]?.kind == "house" && (r.structures[$0]?.health ?? 1) <= 0 }), revive(ruin, r) { return }
         var wants: [(kind: String, weight: Float)] = []; let hall = t.builds.compactMap { r.structures[$0] }.first { $0.kind == "hall" && $0.done >= 1 }, houses = count("house", t, r)
         if count("fire", t, r) == 0 { wants = [("fire", 99)] } else { if t.beds < n + 3, Double(houses) < Double(t.zone.count) / 14 * (custom(v, "dense", r) ?? 1) { wants.append(("house", t.beds < n ? 9 : 5)) }
             for k in Blueprint.all.keys.sorted() where k != "house" && k != "fire" && count(k, t, r) < wanted(k, n, v, r) && Blueprint.all[k]!.after.allSatisfy({ count($0, t, r) > 0 }) { wants.append((k, ["hall": 6, "store": 5, "mill": 5, "dock": 4, "mine": 5, "well": 3][k] ?? 1.5)) } }
@@ -113,9 +115,9 @@ extension TownsDomain {
         if t.isAlarmed { want.append(("firefighter", max(3, n / 3))) }
         if work, lean >= 1 { want.append(("builder", min(4, 1 + n / 8))) }
         if lean < 3, !ripe, !t.fruit.isEmpty { want.append(("gatherer", lean < 1 ? min(6, 1 + n / 4) : 1)) }
-        if !t.fields.isEmpty || !t.tillable.isEmpty { want.append(("farmer", max(1, min(n / 2 + 1, t.wantFields / 7 + 1)))) }; if work, lean < 1 { want.append(("builder", min(4, 1 + n / 8))) }; if g[.wood, default: 0] < 40, !t.trees.isEmpty { want.append(("woodcutter", min(3, 1 + n / 10))) }
+        if !t.fields.isEmpty || !t.tillable.isEmpty { want.append(("farmer", max(1, min(n / 2 + 1, t.wantFields / 7 + 1)))) }; if work, lean < 1 { want.append(("builder", min(4, 1 + n / 8))) }; if r.groups[v]!.numbers["muck", default: 0] > 4 { want.append(("mucker", max(1, (folk + 19) / 20))) }; if g[.wood, default: 0] < 40, !t.trees.isEmpty { want.append(("woodcutter", min(3, 1 + n / 10))) }
         if g[.stone, default: 0] < 40 { if has("mine") > 0 { want.append(("miner", 1 + n / 14)) }; if !t.ores.isEmpty { want.append(("digger", 1 + n / 20)) } }; if lean < 5, !t.shore.isEmpty { want.append(("fisher", 1 + n / 12)) }; if lean < 5, n > 5 { want.append(("hunter", 1 + n / 20)) }
-        if r.isLaw("body.hunger"), has("bakery") > 0 || food > 10 && n > 8 { want.append(("cook", max(1, has("bakery")))) }; if r.groups[v]!.numbers["muck", default: 0] > 4 { want.append(("mucker", 1)) }; if has("smithy") > 0 { want.append(("smith", has("smithy"))) }; if !t.herbs.isEmpty, n > 9, g[.herbs, default: 0] < 20 { want.append(("herbalist", 1)) }
+        if r.isLaw("body.hunger"), has("bakery") > 0 || food > 10 && n > 8 { want.append(("cook", max(1, has("bakery")))) }; if has("smithy") > 0 { want.append(("smith", has("smithy"))) }; if !t.herbs.isEmpty, n > 9, g[.herbs, default: 0] < 20 { want.append(("herbalist", 1)) }
         if has("apiary") > 0, t.flowers > 0 { want.append(("beekeeper", has("apiary"))) }; if n > 9, !roadsWanted(t, r).isEmpty { want.append(("roadmaker", 1)) }; if t.builds.contains(where: { (r.structures[$0]?.health ?? 1) <= 0 }) { want.append(("cleaner", 1)) }; if has("infirmary") > 0 { want.append(("healer", has("infirmary"))) }; if has("market") > 0 || n > 16, r.isLaw("towns.trade") { want.append(("carter", 1 + has("market"))) }
         if lean < 5, !t.fruit.isEmpty, lean >= 3 { want.append(("gatherer", 1)) }
         // First everybody once in order of need, then the rest.

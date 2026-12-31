@@ -77,6 +77,20 @@ enum Offices {
         Urge("states.fight", "Fighting", "For king, country and the last word.", .now, rest: 1, common: false), Urge("states.march", "Marching", "Follows the captain, who follows the map.", .pressing, rest: 1, common: false),
         Urge("states.scheme", "Plotting", "Would rather you came back later.", .wish, weight: 2, rest: 12, common: false, if: [.belongs(.plot)]), Urge("states.pray", "Praying", "Listens to the hum behind things.", .daily, rest: 30, if: [.need(.belief, below: 0.4)]),
         Urge("states.preach", "Spreading the word", "Has a minute, and would like yours.", .idle, weight: 1, rest: 25, common: false), Urge("states.read", "Reading", "One more page.", .idle, weight: 0.5, rest: 60), Urge("states.guard", "On watch", "Halt! Oh, it is you.", .idle, rest: 10, common: false), Urge("states.drill", "Drilling", "The dummy is winning.", .idle, rest: 40, common: false)]
+    static let activities: [Entry] = urges.map { u in
+        Entry(.urge, u.id, u.name, u.line) { e in
+            switch u.id {
+            case "states.fight": e.affectedBy = ["status.mustered", "plot.war"]; e.affects = ["job.soldier", "job.captain"]
+            case "states.march": e.affectedBy = ["status.marching", "job.captain"]; e.affects = ["job.soldier", "urge.states.fight"]
+            case "states.pray": e.affectedBy = ["job.priest", "building.temple"]; e.affects = ["urge.states.preach", "plot.religion"]
+            case "states.preach": e.affectedBy = ["job.priest", "job.leader"]; e.affects = ["plot.schism", "plot.culturesplit"]
+            case "states.read": e.affectedBy = ["building.library", "plot.book"]; e.affects = Library.kinds.map(\.key)
+            case "states.guard": e.affectedBy = ["job.soldier", "job.captain"]; e.affects = ["urge.states.fight", "urge.states.march"]
+            case "states.drill": e.affectedBy = ["job.soldier", "building.barracks"]; e.affects = ["job.soldier", "job.captain"]
+            default: e.affectedBy = ["job.king", "status.scheming"]; e.affects = Schemes.entries.map(\.key)
+            }
+        }
+    }
     static let laws: [Law] = [Law("states.diplomacy", "Peoples", "Diplomacy", "Kings make friends and enemies by themselves.", true), Law("states.rebellions", "Peoples", "Rebellions", "Unhappy villages may slam the door.", true), Law("states.armies", "Peoples", "Armies", "Villages may hire soldiers.", true), Law("states.rites", "Peoples", "Rites", "Faiths may do more than sing.", true), Law("states.steal", "Peoples", "Moving fences", "Villages at war pull each other's borders over, a few steps a month.", true),
         Law("states.noosphere", "Peoples", "Loose ideas", "New peoples begin with more and odder customs.", false), Law("states.angry", "Peoples", "No bystanders", "In a war everybody is a target, and everybody fights back.", false), Law("states.terra", "Peoples", "Rites change the ground", "A finished rite spreads the land its faith likes.", true), Law("states.yellowmark", "Peoples", "Yellow invitations", "Whoever is marked in yellow is called away, one by one, until nobody is left.", false)]
     static let powers: [Power] = [
