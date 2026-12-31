@@ -51,12 +51,16 @@ public final class SimDriver: @unchecked Sendable { // `inbox` is behind its loc
         /// What hangs at windows now, for a reader that begins again.
         var panes: [InstanceID: [SceneChange]] = [:]
         /// By row: place in `sides` << 8 | generation, and what each side's groups stand for. Empty while there are none.
-        var claims: [UInt32] = [], sides: [Claim] = [] }
+        var claims: [UInt32] = [], sides: [Claim] = []
+        /// Who lives beside the crowd, what it has put into the scene, and the app's own lamps and smoke, which are drawn with its.
+        var companion: (any Companion)?, guest = Guest(), lights: [Light] = [], plumes: [Plume] = [] }
     private let inbox = OSAllocatedUnfairLock(uncheckedState: Inbox()), queue = DispatchQueue(label: "world.sim", qos: .userInitiated), hooks: Hooks, automatic: Bool; private var burst: Int
 
     // Only on `queue`.
     private let solids: SolidWorld
     private var world: (any Simulation)?, ground: SimGround?, truth = Truth(), timer: DispatchSourceTimer?, due = 0.0, cut = true, beats = 0, steps = 0
+    /// Parts of a step the companion's haste still owes.
+    private var owing = 0.0
     /// A world that has not taken a step yet, so that it may take its time.
     private var fresh = true
     /// What the ground on disk is made of, and whether ours is newer.
@@ -92,11 +96,32 @@ public final class SimDriver: @unchecked Sendable { // `inbox` is behind its loc
             case let .remove(id): b.alive.remove(id); b.own[id] = nil
             case let .edit(id, .restore(f)) where f >= 1: b.own[id] = []
             case let .edit(id, e): b.own[id, default: []].append(e)
+            case let .lights(l): b.lights = l
+            case let .plumes(p): b.plumes = p
             default: break } }
-        b.drawn += before; b.drawn += changes; if whole { for id in b.panes.keys.sorted() { b.drawn += b.panes[id]! } }
-        b.solid += before; for c in changes { switch c { case .lights, .sky, .plumes: break; default: b.solid.append(c) } } } }
+        // What the companion built is not the app's to forget.
+        let again = whole ? b.guest.scene : []
+        b.drawn += before; b.drawn += b.guest.isBare ? changes : changes.map { switch $0 { case let .lights(l): .lights(l + b.guest.lights); case let .plumes(p): .plumes(p + b.guest.plumes); default: $0 } }
+        if whole { for id in b.panes.keys.sorted() { b.drawn += b.panes[id]! }; b.drawn += again; if !b.guest.isBare { b.drawn += [.lights(b.lights + b.guest.lights), .plumes(b.plumes + b.guest.plumes)] } }
+        b.solid += before; for c in changes { switch c { case .lights, .sky, .plumes: break; default: b.solid.append(c) } }; b.solid += again } }
+    /// What a companion wants shown, for both readers.
+    private func post(_ news: CompanionNews) { guard !news.scene.isEmpty || !news.cues.isEmpty || news.plumes != nil || news.lights != nil else { return }
+        inbox.withLockUnchecked { b in for c in news.scene { b.guest.note(c); b.drawn.append(c); switch c { case .lights, .sky, .plumes: break; default: b.solid.append(c) } }
+            if let l = news.lights, l != b.guest.lights { b.guest.lights = l; b.drawn.append(.lights(b.lights + l)) }
+            if let p = news.plumes, p != b.guest.plumes { b.guest.plumes = p; b.drawn.append(.plumes(b.plumes + p)) }
+            b.cues += news.cues } }
     /// Changes the renderer has not had yet.
     public func drain() -> [SceneChange] { inbox.withLockUnchecked { b in defer { b.drawn = [] }; return b.drawn } }
+
+    // MARK: The companion
+
+    /// Lets somebody live beside the crowd: stepped after it from the next beat on, on the simulation's queue. Nil lets go, and everything it put into the scene goes with it.
+    /// A world with a companion may be without machines, buildings or streets.
+    public func join(_ companion: (any Companion)?) { inbox.withLockUnchecked { b in
+        if let old = b.companion, let new = companion, old === new { return }
+        let gone = b.guest.leave(); b.drawn += gone; b.solid += gone
+        if !b.guest.isBare { b.drawn += [.lights(b.lights), .plumes(b.plumes)] }
+        b.guest = Guest(); b.companion = companion } }
 
     // MARK: What the app tells
 
@@ -164,8 +189,12 @@ public final class SimDriver: @unchecked Sendable { // `inbox` is behind its loc
         if !fresh, !moving, mail.truth.map({ $0.held != truth.held }) ?? false || !mail.cues.isEmpty, !isCut(mail.truth ?? truth, mail.cues) {
             inbox.withLockUnchecked { b in b.truth = b.truth ?? mail.truth; b.cues = mail.cues + b.cues }; (mail.truth, mail.cues) = (nil, []) }
         let told = mail.truth != nil && mail.truth != truth; if let t = mail.truth { truth = t }
-        if let g = mail.ground, g != ground, !solids.isEmpty { let start = hooks.now()
-            ground = g; let prints = hooks.cache == nil ? [] : solids.fingerprints(), old = SurveyFile.read(hooks.cache, g)
+        let companion = inbox.withLockUnchecked { $0.companion }
+        if companion !== joined { joined = companion; owing = 0; if companion == nil { (world as? CrowdWorld)?.disband() } }
+        if let g = mail.ground, g != ground, !solids.isEmpty || companion != nil { let start = hooks.now()
+            // Without streets there is nothing to survey.
+            let cache = g.streets.isEmpty ? nil : hooks.cache
+            ground = g; let prints = cache == nil ? [] : solids.fingerprints(), old = SurveyFile.read(cache, g)
             // A city that is mostly another one is surveyed afresh.
             let changed = old.flatMap { SolidWorld.changes($0.prints, prints) }.flatMap { c in c.reduce(0) { $0 + ($1.high.x - $1.low.x) * ($1.high.y - $1.low.y) } < 0.3 * (g.high.x - g.low.x) * (g.high.y - g.low.y) ? c : nil }
             inbox.withLockUnchecked { b in b.drawn += b.panes.keys.sorted().map { .remove($0) }; b.panes = [:] }
@@ -183,11 +212,11 @@ public final class SimDriver: @unchecked Sendable { // `inbox` is behind its loc
         if let left = mail.left { cut = true
             let away = hooks.calendar() - left; if away > 0.5 { world.wake(after: away, input: input); input.cues = []; finish(world) } }
         // With reduced motion everyone stands still; only news moves them.
-        if truth.reduceMotion, !cut, !told, mail.cues.isEmpty { return }
+        if truth.reduceMotion, companion == nil, !cut, !told, mail.cues.isEmpty { return }
         let now = hooks.now(); if cut || truth.reduceMotion { due = now }
         for _ in 0..<burst { guard due <= now + 0.004 else { break } 
             let start = hooks.now()
-            steps += 1; fresh = false; solids.tick(); world.step(input); input.cues = []; finish(world)
+            if let companion, let w = world as? CrowdWorld { live(w, companion, &input) } else { steps += 1; fresh = false; solids.tick(); world.step(input); input.cues = []; finish(world) }
             // Half a step ahead: a beat that comes late, or takes long, is still in time.
             hooks.show(world, due + Self.dt / 2, cut || truth.reduceMotion ? 0 : Self.dt); cut = false; due += Self.dt
             let ms = (hooks.now() - start) * 1000; inbox.withLockUnchecked { if $0.report.first == 0 { $0.report.first = ms }; $0.report.steps += 1; $0.report.total += ms; $0.report.worst = max($0.report.worst, ms) } }
@@ -201,6 +230,22 @@ public final class SimDriver: @unchecked Sendable { // `inbox` is behind its loc
         beats += 1; if beats == 150, unsaved, kept.isEmpty { keep() } // Nothing on disk yet: do not wait for the popover to close.
         if beats % 300 == 1, let w = world as? CrowdWorld { let n = (w.bytes, solids.bytes, w.population); inbox.withLockUnchecked { ($0.report.bytes, $0.report.solidBytes, $0.report.population) = n } }
     }
+    /// The companion on `queue`.
+    private var joined: (any Companion)?
+    /// As many steps as its haste asks for, each with the companion's own after it. At a standstill it still hears what it is told and shows what changed.
+    private func live(_ w: CrowdWorld, _ companion: any Companion, _ input: inout SimInput) {
+        owing += max(0, min(10, companion.haste)); var heard: [SimEvent] = []; let n = Int(owing); owing -= Double(n); fresh = false
+        guard n > 0 else { w.recount(nil); if owing == 0 || companion.haste == 0 { post(companion.step(w, truth: truth, events: [], dt: 0)) }; return }
+        let begun = hooks.now()
+        for k in 0..<n {
+            // Time runs only as fast as it can be worked out: what is left over is let go.
+            if k > 0, automatic, hooks.now() - begun > Self.dt * 0.7 { break }
+            if k > 0 { heard += w.events.filter { switch $0 { case .edit, .pane: false; default: true } }
+                // What was built in the last of them stands in the way in this one.
+                let news = inbox.withLockUnchecked { b in defer { b.solid = [] }; return b.solid }; if !news.isEmpty { take(news, atOnce: false) } }
+            steps += 1; solids.tick(); w.step(input); input.cues = []; finish(w)
+            post(companion.step(w, truth: truth, events: w.events, dt: Self.dt)) }
+        if !heard.isEmpty { w.recount(heard) } }
     /// The people move in over as many beats as it takes. Without `automatic` nobody waits for a beat, so it is done at once.
     private func moveIn(_ w: CrowdWorld) -> Bool {
         guard !w.settled, !truth.machines.isEmpty else { return true }
@@ -241,7 +286,7 @@ public final class SimDriver: @unchecked Sendable { // `inbox` is behind its loc
         if automatic { Self.masons.async { [glazed] in let b = WindowBook(things.panes(), machines); glazed.withLock { $0 = b } } } else { w.windows.open(WindowBook(things.panes(), machines)) }
     }
     /// Write the ground down if it is news. On `queue`, between steps; the disk has its own.
-    private func keep() { guard let cache = hooks.cache, let g = ground, let w = world as? CrowdWorld else { return }
+    private func keep() { guard let cache = hooks.cache, let g = ground, !g.streets.isEmpty, let w = world as? CrowdWorld else { return }
         let prints = solids.fingerprints(); guard unsaved || prints != kept else { return }
         let survey = w.survey(); guard !survey.isEmpty else { return } // Still taking in a change; the next time will do.
         (kept, unsaved) = (prints, false); Self.disk.async { SurveyFile(prints: prints, survey: survey).write(cache, g) } }
@@ -259,9 +304,30 @@ public final class SimDriver: @unchecked Sendable { // `inbox` is behind its loc
         guard !blows.isEmpty else { return }
         // Nothing comes down because a wall was made whole.
         solids.expect(blows.filter { if case .edit(_, .restore) = $0 { false } else { true } })
-        inbox.withLockUnchecked { b in for c in blows { b.drawn.append(c); b.solid.append(c)
+        inbox.withLockUnchecked { b in for c in blows { b.drawn.append(c); b.solid.append(c); b.guest.note(c)
             // Only the simulation's own holes are mended: what the app shows as damaged is damaged again.
             if case let .edit(id, .restore) = c { for e in b.own[id] ?? [] { b.drawn.append(.edit(id, e)); b.solid.append(.edit(id, e)) } } } } }
+}
+
+/// Everything a companion has in the scene now, for a reader that begins again and for the day it leaves.
+struct Guest {
+    private var models: [ModelID: [Box]] = [:], things: [InstanceID: Instance] = [:], edits: [InstanceID: [Edit]] = [:], land: SceneChange?, patches: [SIMD4<Int32>: (turn: Int, list: [SceneChange])] = [:], turn = 0
+    var lights: [Light] = [], plumes: [Plume] = []
+    var isBare: Bool { lights.isEmpty && plumes.isEmpty }
+
+    mutating func note(_ c: SceneChange) { switch c {
+        case let .define(m, boxes): models[m] = boxes.isEmpty ? nil : boxes
+        case let .put(id, i): things[id] = i; edits[id] = nil
+        case let .move(id, to, yaw, _): things[id]?.position = to; things[id]?.yaw = yaw
+        case let .remove(id): things[id] = nil; edits[id] = nil
+        case let .edit(id, e): guard things[id] != nil else { return }; if case .restore(let f) = e, f >= 1 { edits[id] = nil } else { edits[id, default: []].append(e) }
+        case .terrain: land = c; patches = [:]
+        // The same piece again takes the place of what was known of it, unless it leaves some cells alone.
+        case let .patch(low, size, heights, _, _, _): let k = SIMD4(low.x, low.y, size.x, size.y), whole = !heights.contains { $0.isNaN }; turn += 1; patches[k] = (turn, whole ? [c] : (patches[k]?.list ?? []) + [c])
+        case .lights, .sky, .plumes: break } }
+    var scene: [SceneChange] { (land.map { [$0] } ?? []) + patches.values.sorted { $0.turn < $1.turn }.flatMap(\.list) + models.keys.sorted().map { .define($0, models[$0]!) }
+        + things.keys.sorted().flatMap { id in [SceneChange.put(id, things[id]!)] + (edits[id] ?? []).map { .edit(id, $0) } } }
+    func leave() -> [SceneChange] { things.keys.sorted().map { .remove($0) } + models.keys.sorted().map { .define($0, []) } }
 }
 
 /// The surveyed ground of one city and what it was made of, tile by tile.

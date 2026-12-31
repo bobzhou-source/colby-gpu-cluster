@@ -206,6 +206,8 @@ public struct Species: Sendable, Identifiable { public let id: String, kind: Bod
 // MARK: Named things: peoples' groups, buildings, clouds
 
 public enum GroupKind: Int, Sendable, Codable, CaseIterable { case village, kingdom, clan, family, culture, religion, language, army, make, alliance, war, plot, book
+    /// A court of vampires, a pack of werewolves, a watch of hunters: `Group.text` says which.
+    case circle
     /// The entries that can be its traits.
     public var traits: Entry.Kind? { switch self { case .clan: .clan; case .culture: .culture; case .religion: .religion; case .language: .language; case .kingdom: .kingdom; case .make: .make; default: nil } } }
 public struct Banner: Sendable, Codable, Equatable { public var pattern = 0, badge = 0, colour: UInt32 = 0x3E7BD1, second: UInt32 = 0xF4F1E6; public init() {} }
@@ -268,6 +270,8 @@ public struct Page: Sendable {
         public init(_ title: String, tab: String = "", _ lines: [Line]) { (self.title, self.tab, self.blocks) = (title, tab, [.lines(lines)]) }
         public init(_ title: String, tab: String = "", blocks: [Block]) { (self.title, self.tab, self.blocks) = (title, tab, blocks) } }
     public var subject: Subject?, title, subtitle: String, sections: [Section], portrait: BodyKind?, banner: Banner?, isFavourite = false, isTouched = false
+    /// Where it is, for whoever wants to go and look.
+    public var place: SIMD2<Float>?, look: UInt16 = 0
     public init(_ subject: Subject?, _ title: String, _ subtitle: String = "", _ sections: [Section] = []) { (self.subject, self.title, self.subtitle, self.sections) = (subject, title, subtitle, sections) } }
 /// Which borders the map shows, and lists of all there are.
 public enum Layer: String, CaseIterable, Sendable, Codable { case none = "None", biomes = "Biomes", warmth = "Warmth", sickness = "Sickness", crowds = "Crowds", kingdoms = "Kingdoms", villages = "Villages", alliances = "Alliances", clans = "Clans", cultures = "Cultures", religions = "Religions", languages = "Languages", families = "Families", makes = "Makes", armies = "Armies", wars = "Wars", plots = "Plots", books = "Books", items = "Famous things", favourites = "Favourites", beings = "Everyone" }
@@ -319,6 +323,12 @@ public protocol Domain: AnyObject {
     static var entries: [Entry] { get }
     static var species: [Species] { get }
     static var urges: [Urge] { get }
+    /// The window in which a `basket` power is filled before it is used, drawn anew for what has been entered so far; its controls name the fields.
+    static func setUp(_ power: String, _ now: Value?) -> Page?
+    /// What the world maker offers beyond its own sliders and switches, and a small coloured map of what a plan would give, row 0 the lowest y.
+    static var knobs: [(key: String, name: String)] { get }
+    static var switches: [(key: String, name: String)] { get }
+    static func sketch(_ plan: WorldPlan, side: Int) -> [UInt32]
     init()
     /// Once, when there are people and ground.
     func begin(_ r: Realm)
@@ -340,6 +350,10 @@ public protocol Domain: AnyObject {
     func marks(_ r: Realm) -> [Mark]
     /// Smoke, fire and lamps it wants shown now.
     func plumes(_ r: Realm) -> (plumes: [Plume], lights: [Light])
+    /// Spells and moves it lets somebody use. Asked while its numbers are worked out: do not read its tags, numbers or regard here.
+    func arts(of id: BodyID, _ r: Realm) -> [String]
+    /// What the smiths of a village like to make, as "forge.sword", and how many more tries for a quality they get.
+    func smithing(in village: Ref, _ r: Realm) -> (ways: Set<String>, extra: Int)
     func save(_ r: Realm) throws -> Data
     func load(_ d: Data, _ r: Realm) throws
 }
@@ -348,6 +362,10 @@ public extension Domain {
     static var entries: [Entry] { [] }
     static var species: [Species] { [] }
     static var urges: [Urge] { [] }
+    static func setUp(_ power: String, _ now: Value?) -> Page? { nil }
+    static var knobs: [(key: String, name: String)] { [] }
+    static var switches: [(key: String, name: String)] { [] }
+    static func sketch(_ plan: WorldPlan, side: Int) -> [UInt32] { [] }
     func pursue(_ urge: UrgeID, _ id: BodyID, _ r: Realm) -> Pursuit { .failed }
     func dress(_ id: BodyID, _ t: inout Tuning, _ r: Realm) {}
     func foretell(_ s: Stroke, _ r: Realm) -> String? { nil }
@@ -357,6 +375,8 @@ public extension Domain {
     func zones(_ l: Layer, _ r: Realm) -> [UInt32]? { nil }
     func marks(_ r: Realm) -> [Mark] { [] }
     func plumes(_ r: Realm) -> (plumes: [Plume], lights: [Light]) { ([], []) }
+    func arts(of id: BodyID, _ r: Realm) -> [String] { [] }
+    func smithing(in village: Ref, _ r: Realm) -> (ways: Set<String>, extra: Int) { ([], 0) }
     func save(_ r: Realm) throws -> Data { Data() }
     func load(_ d: Data, _ r: Realm) throws {}
 }

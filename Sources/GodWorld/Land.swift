@@ -34,7 +34,10 @@ public final class LandDomain: Domain {
     public func step(_ r: Realm) { if water.isIn.count != r.land.tiles.count { ready(r) }
         let s = r.steps; if s % 3 == 0 { flow(r) }; if s % 6 == 1 { burn(r) }; if s % 10 == 2 { creep(r) }; if s % 15 == 4 { live(r) }
         sweep(r); tread(r); vents(r); hear(r); if s % 10 == 5 { homeland(r) }
-        if !puffs.isEmpty { puffs.removeAll { r.time - $0.since > 1.2 } } }
+        if !puffs.isEmpty { puffs.removeAll { r.time - $0.since > 1.2 } }; picture.draw(r, blood: { r.part(GoreDomain.self).colour(at: $0) }) }
+    /// What the engine is shown of the ground.
+    private let picture = Picture()
+    func glow(_ r: Realm) -> (plumes: [Plume], lights: [Light]) { picture.glow(r) }
 
     /// Once a second for each: the element it stands in, the bare soil under it, the plant beside it. Biomes and covers are the engine's.
     private func tread(_ r: Realm) { for id in r.rota[Int(r.steps % 30)] { guard r.isAlive(id), let b = r.people.being(id), !b.isIndoors, let i = r.land.index(SIMD2(b.place.x, b.place.y)), !r.has(id, tag: .flying) else { continue }

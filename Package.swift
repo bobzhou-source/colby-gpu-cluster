@@ -30,7 +30,7 @@ let package = Package(
         .target(name: "GodWorld", dependencies: ["VoxelEngine", "WorldSim"], path: "Sources/GodWorld"),
         // Its windows and power bar, which know nothing of the city.
         .target(name: "GodPanel", dependencies: ["GodWorld", "WorldSim", "VoxelEngine"], path: "Sources/GodPanel"),
-        .testTarget(name: "GodWorldTests", dependencies: ["GodWorld"], path: "Tests/GodWorldTests"),
+        .testTarget(name: "GodWorldTests", dependencies: ["GodWorld", "GodPanel"], path: "Tests/GodWorldTests"),
         .executableTarget(
             name: "ColbyGPUCluster",
             dependencies: ["VoxelEngine", "WorldSim", "GodWorld", "GodPanel"],

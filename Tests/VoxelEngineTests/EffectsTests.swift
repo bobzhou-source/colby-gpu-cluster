@@ -30,7 +30,7 @@ final class EffectsTests: XCTestCase {
         let surface = [SIMD2<Float>](repeating: SIMD2(ground == .bay ? -54 : 0, ground == .bay ? 0 : -1e9), count: cells * cells)
         func buffer<T>(_ a: [T]) throws -> MTLBuffer { try a.withUnsafeBytes { try XCTUnwrap(device.makeBuffer(bytes: $0.baseAddress!, length: max(64, $0.count))) } }
         let land = try buffer(surface), none = try buffer([UInt32](repeating: 0, count: 64)), z = none.gpuAddress
-        var table = SceneTable(slots: z, models: z, grid: z, bricks: z, attrs: z, indices: z, viewStart: z, viewList: z, viewNear: z, sunStart: z, sunList: z, mirrorStart: z, mirrorList: z, lampStart: z, lamps: z, lit: z, ground: land.gpuAddress, paint: z)
+        var table = SceneTable(slots: z, models: z, grid: z, bricks: z, attrs: z, indices: z, viewStart: z, viewList: z, viewNear: z, sunStart: z, sunList: z, mirrorStart: z, mirrorList: z, lampStart: z, lamps: z, lit: z, ground: land.gpuAddress, paint: z, skin: z)
         table.land = SIMD4(-200 * 36, -200 * 36, 1 / cell, 0); table.landSize = SIMD4(UInt32(cells), UInt32(cells), 0, 0)
         let scene = try buffer([table]), kept = try buffer(rays), (layer, table2) = try mover(boat, over: rays, pixel: pixel), tiles = try buffer(table2), side = try buffer(layer), all = (0..<n * n / 256).map { SIMD2(UInt32($0 % (n / 16)), UInt32($0 / (n / 16))) }
         let d = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .bgra8Unorm, width: n, height: n, mipmapped: false); d.usage = .renderTarget; d.storageMode = .shared

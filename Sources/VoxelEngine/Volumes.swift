@@ -62,7 +62,8 @@ final class VolumesPass: EnginePass {
     func overPicture(_ c: PassContext, _ encoder: MTLRenderCommandEncoder) {
         guard !plumes.isEmpty else { return }
         let pixel = c.frame.cam.z * Float(max(1, c.frame.origin.z)), low = SIMD2(c.frame.cam.x, c.frame.cam.y) + SIMD2(Float(c.frame.origin.x), Float(c.frame.origin.y)) * c.frame.cam.z, high = low + SIMD2(Float(c.viewport.x), Float(c.viewport.y)) * pixel
-        let (quads, puffs) = Self.build(plumes, time: c.time, wind: c.sky.wind, low: low, high: high)
+        // Up close a cloud must not hide what lies under it.
+        let (quads, puffs) = Self.build(plumes.map { p in guard p.kind == .cloud, pixel < 0.3 else { return p }; var q = p; q.strength *= max(0.35, pixel / 0.3); return q }, time: c.time, wind: c.sky.wind, low: low, high: high)
         guard !quads.isEmpty else { return }
         turn = (turn + 1) % 3; let q = quads.count * MemoryLayout<Quad>.stride, p = puffs.count * MemoryLayout<Puff>.stride
         if rings[turn].plumes.length < q { guard let b = try? EffectPipes.buffer(device, q * 2) else { return }; rings[turn].plumes = b }
@@ -90,7 +91,7 @@ final class VolumesPass: EnginePass {
             quads.append(quad) }
         return (quads, puffs) }
 
-    private static func project(_ p: SIMD3<Float>) -> SIMD2<Float> { SIMD2((p.x - p.y) * 5.5 + 250, (p.x + p.y) * 3.4 - p.z * 5.5 + 30) }
+    static func project(_ p: SIMD3<Float>) -> SIMD2<Float> { SIMD2((p.x - p.y) * 5.5 + 250, (p.x + p.y) * 3.4 - p.z * 5.5 + 30) }
 
     private static func emit(_ p: Plume, _ time: Double, _ wind: SIMD2<Float>, _ quad: inout Quad, _ out: inout [Puff]) {
         let seed = Float(p.id % 97) * 0.731, t = Float((time * Double(p.rate)).truncatingRemainder(dividingBy: 4096)) + seed, clock = Float(time.truncatingRemainder(dividingBy: 4096)), burst = p.age >= 0
@@ -101,6 +102,8 @@ final class VolumesPass: EnginePass {
         func gust(_ u: Float) -> SIMD3<Float> { SIMD3(wind.x, wind.y, 0) * (u * u) } // heavier the higher it gets
         switch p.kind {
         case .light: break // drawn as one cone, see build
+        case .cloud: quad.run.z = 1; quad.body.y = 5; quad.body.z = 0.1
+            for l in GroundPass.lumps(p.id) { let sway = 0.03 * sin(clock * 0.4 + l.x * 9 + seed); add(p.base + SIMD3(l.x + sway, l.y, l.z) * p.radius.x, l.w * p.radius.x * 0.72, 1.7, 0.2 + l.z * 1.3) }
         case .steam, .smoke:
             let smoke = p.kind == .smoke, count = smoke ? 24 : 12, rise = max(0.5, abs(p.reach.z))
             quad.run.z = 1; quad.body.y = smoke ? 5 : 4; quad.body.z = 0.22
@@ -155,6 +158,7 @@ final class VolumesPass: EnginePass {
         if p.color != 0 { let c = rgb(p.color), white = SIMD4<Float>(repeating: 1); func dim(_ k: Float) -> SIMD4<Float> { SIMD4(c.x * k, c.y * k, c.z * k, 1) }; func pale(_ k: Float) -> SIMD4<Float> { c + (white - c) * k }; return (dim(0.45), dim(0.72), c, pale(0.35), pale(0.7), pale(0.95)) }
         switch p.kind {
         case .steam: return six(0xA5B7BB, 0xB9C8CC, 0xCDD7DA, 0xDDE9EC, 0xEEF8FD, 0xFFFFFF)
+        case .cloud: return six(0xB4C2DC, 0xC9D5EA, 0xDDE6F4, 0xEDF3FB, 0xF9FBFF, 0xFFFFFF)
         case .smoke: return six(0x32303B, 0x414250, 0x555967, 0x697281, 0x86909D, 0xA3ABB5)
         case .fire: return six(0xB71D18, 0xE33B10, 0xFF6B12, 0xFFAD28, 0xFFDD58, 0xFFFBD0)
         case .spray: return six(0x759AB5, 0x92B5CE, 0xACCCE3, 0xD4EBFA, 0xF3FBFF, 0xFFFFFF)
