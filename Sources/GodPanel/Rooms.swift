@@ -93,7 +93,7 @@ struct ChronicleRoom: View {
                 Spacer(minLength: 4)
                 if h.place != nil || h.subject != nil { Image(systemName: "scope").font(.small).foregroundStyle(god.brass).help("Go to this event") }
             }.font(.plain).padding(.horizontal, 12).padding(.vertical, 7).contentShape(.rect)
-        }.buttonStyle(.plain).disabled(h.place == nil && h.subject == nil).accessibilityIdentifier("event.\(h.section.rawValue)")
+        }.buttonStyle(.plain).disabled(h.place == nil && h.subject == nil).deskID("event.\(h.section.rawValue)")
     }
 }
 
@@ -171,7 +171,7 @@ struct LawsRoom: View {
                 Text("\(laws.count(where: { on($0) })) of \(laws.count) on").font(.small).foregroundStyle(god.soft)
             }
             ForEach(laws) { l in
-                FuseRow(law: l, isOn: on(l)) { session.setLaw(l.id, $0) }.accessibilityIdentifier("law.\(l.id)")
+                FuseRow(law: l, isOn: on(l)) { session.setLaw(l.id, $0) }.deskID("law.\(l.id)")
             }
         }
     }

@@ -12,7 +12,7 @@ extension ButtonStyle where Self == DeskButton { static var desk: DeskButton { .
 /// A small picture that is a button.
 struct SignButton: View { let sign, name: String, isOn: Bool, deed: () -> Void; @Environment(\.god) private var god; @State private var isOver = false
     init(_ sign: String, _ name: String, isOn: Bool = false, _ deed: @escaping () -> Void) { (self.sign, self.name, self.isOn, self.deed) = (sign, name, isOn, deed) }
-    var body: some View { Button(action: deed) { Image(systemName: sign).font(.system(size: 13, weight: .medium)).foregroundStyle(isOn ? god.brass : god.ink).frame(width: 28, height: 28).background(isOn ? god.brass.opacity(0.16) : isOver ? god.raised : .clear, in: .rect(cornerRadius: 6)).contentShape(.rect) }.buttonStyle(.plain).onHover { isOver = $0 }.help(name).accessibilityLabel(name).accessibilityIdentifier(name).accessibilityAddTraits(isOn ? .isSelected : []) } }
+    var body: some View { Button(action: deed) { Image(systemName: sign).font(.system(size: 13, weight: .medium)).foregroundStyle(isOn ? god.brass : god.ink).frame(width: 28, height: 28).background(isOn ? god.brass.opacity(0.16) : isOver ? god.raised : .clear, in: .rect(cornerRadius: 6)).contentShape(.rect) }.buttonStyle(.plain).onHover { isOver = $0 }.help(name).accessibilityLabel(name).deskID(name).accessibilityAddTraits(isOn ? .isSelected : []) } }
 /// Rows that break where they must.
 struct Flow: SwiftUI.Layout { var gap: CGFloat = 6
     func sizeThatFits(proposal p: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize { let w = p.width ?? .infinity, r = places(w, subviews); return CGSize(width: w.isFinite ? w : r.map(\.maxX).max() ?? 0, height: r.map(\.maxY).max() ?? 0) }

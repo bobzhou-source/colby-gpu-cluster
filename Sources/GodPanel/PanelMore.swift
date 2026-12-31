@@ -1,35 +1,20 @@
 import GodWorld
 import SwiftUI
 
-/// All drawers, including the pages and saved setups, use the same slots.
-enum DrawerItem {
-    case power(Power), menu(GodSession.Room), world, page(String, String, String), action(String, String), setup(Int, String)
+extension EnvironmentValues { @Entry var wideDesk = false }
 
-    @MainActor static func items(_ session: GodSession, _ tab: PowerTab) -> [Self] {
-        let group = session.filters[tab]
-        var result: [Self] = []
-        if tab == .world, group == nil || group == "Menus" {
-            result = GodSession.Room.shelfOrder.map(Self.menu) + [.world]
-        }
-        if tab == .chosen, session.isAnybodyChosen {
-            if group == nil || group == "Pages" {
-                result += [.page("Overview", "Who", "person"), .page("Traits and health", "Body", "heart"),
-                           .page("Gear", "Gear", "shield"), .page("Mind", "Mind", "brain"),
-                           .page("Family and plots", "Ties", "person.2"), .page("Memories", "Past", "clock")]
-            }
-            if group == nil || group == "Actions" {
-                result += [.action("Favourite", "star"), .action("Follow", "figure.walk.motion"), .action("Step in", "gamecontroller")]
-            }
-        }
-        if tab == .life, group == nil || group == "Saved setups", session.power(named: "hand.kept") != nil {
-            for (i, name) in session.view.setups.enumerated() { result.append(.setup(i, name)) }
-        }
-        result += session.drawerPowers(tab).map(Self.power)
-        return result
+/// Resolve the actual hit rectangles in a hosting window, including scrolled content.
+struct DeskBounds: PreferenceKey {
+    static var defaultValue: [String: Anchor<CGRect>] { [:] }
+    static func reduce(value: inout [String: Anchor<CGRect>], nextValue: () -> [String: Anchor<CGRect>]) {
+        value.merge(nextValue(), uniquingKeysWith: { _, last in last })
     }
 }
-
-extension EnvironmentValues { @Entry var wideDesk = false }
+extension View {
+    func deskID(_ key: String) -> some View {
+        accessibilityIdentifier(key).anchorPreference(key: DeskBounds.self, value: .bounds) { [key: $0] }
+    }
+}
 
 /// Null means All. The arrow buttons also make long rows usable with a one-axis mouse.
 struct FilterRow: View {
@@ -80,7 +65,7 @@ struct FilterRow: View {
                 }
             }
             .buttonStyle(.desk(isOn: active)).fixedSize()
-            .accessibilityIdentifier("filter.\(name)").accessibilityAddTraits(active ? .isSelected : [])
+            .deskID("filter.\(name)").accessibilityAddTraits(active ? .isSelected : [])
             .id(name)
         }
     }

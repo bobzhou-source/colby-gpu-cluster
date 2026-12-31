@@ -526,6 +526,7 @@ struct CitySceneView: View {
                     .background(live.palette.background).id(ObjectIdentifier(preview)) }
             }
         .coordinateSpace(.named(TooltipObstacles.space))
+        .preference(key: PlayingGod.self, value: selection.choice == .godBox)
         .onPreferenceChange(TooltipObstacles.self) { [hud = $tooltipHUD] in hud.wrappedValue = $0 } }
     private func selectScene(_ choice: CitySceneChoice, copying snapshot: ClusterSnapshot) { guard choice != selection.choice || choice == .godBox else { return }
         previewPlotID = nil
