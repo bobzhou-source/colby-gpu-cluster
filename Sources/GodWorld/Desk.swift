@@ -18,7 +18,7 @@ public final class Desk: Companion, @unchecked Sendable { // `realm` belongs to 
         public var ground: [UInt32] = []
         public var zones: [UInt32] = [], origin = SIMD2<Float>.zero, width = 0
         public var counts: [String: Int] = [:], statistics: [String: [Int]] = [:], failure: String?; public init() {} }
-    struct Mail { var strokes: [Stroke] = [], laws: [(String, Bool)] = [], age: Age?, ages: AgeClock?, wantsSave = false, saved: Data?, haste = 1.0, look: Subject?, hover: Stroke?, layer = Layer.none, chosen: [BodyID] = [], drive: Drive?, undos = 0, halted: Set<String> = [], view = View() }
+    struct Mail { var strokes: [Stroke] = [], laws: [(String, Bool)] = [], age: Age?, ages: AgeClock?, wantsSave = false, saved: Data?, haste = 1.0, look: Subject?, hover: Stroke?, layer = Layer.none, chosen: [BodyID] = [], drive: Drive?, undos = 0, view = View() }
     private let mail = OSAllocatedUnfairLock(uncheckedState: Mail()); private var realm: Realm?, start: Realm.Saved?, beats = 0; private let map: Land, plan: WorldPlan
     public init(map: Land, plan: WorldPlan) { (self.map, self.plan) = (map, plan) }
     /// A world that was kept, on its own land. The app shows `land` before the first step.
@@ -27,8 +27,6 @@ public final class Desk: Companion, @unchecked Sendable { // `realm` belongs to 
     public var haste: Double { mail.withLockUnchecked { $0.haste } }
     public func setHaste(_ x: Double) { mail.withLockUnchecked { $0.haste = min(10, max(0, x)) } }
     public func wield(_ s: Stroke) { mail.withLockUnchecked { m in var s = s; if s.chosen.isEmpty { s.chosen = m.chosen }; m.strokes.append(s) } }
-    /// Parts of the world, by `Domain.name`, that stand still although time goes on.
-    public func halt(_ parts: Set<String>) { mail.withLockUnchecked { $0.halted = parts } }
     public func undo() { mail.withLockUnchecked { $0.undos += 1 } }
     public func setLaw(_ id: String, _ on: Bool) { mail.withLockUnchecked { $0.laws.append((id, on)) } }
     public func setAge(_ a: Age) { mail.withLockUnchecked { $0.age = a } }
@@ -47,13 +45,13 @@ public final class Desk: Companion, @unchecked Sendable { // `realm` belongs to 
 
     public func step(_ people: any Populace, truth: Truth, events: [SimEvent], dt: Double) -> CompanionNews {
         let m = mail.withLockUnchecked { m in defer { (m.strokes, m.laws, m.age, m.ages, m.wantsSave, m.undos, m.drive) = ([], [], nil, nil, false, 0, nil) }; return m }
-        let isNew = realm == nil, r = realm ?? Realm(land: map, people: people, plan: plan); realm = r; r.people = people; r.truth = truth; r.events = events; r.news = CompanionNews()
+        let isNew = realm == nil, r = realm ?? Realm(land: map, people: people, plan: plan); realm = r; r.people = people; r.truth = truth; r.events = events; r.news = CompanionNews(); r.watched = m.look; r.loop = m.chosen
         var said: String?, failure: String?, saved: Data?
         if isNew { if let s = start { start = nil; do { try r.open(s, map) } catch { failure = "This world could not be opened: \(error.localizedDescription)" } } else { r.begin() } }
         for (id, on) in m.laws { r.setLaw(id, on) }; if let c = m.ages { r.ages = c }; if let a = m.age { r.setAge(a) }
         for s in m.strokes { said = r.wield(s) ?? said }; for _ in 0..<m.undos { said = r.undo() }
         if let d = m.drive { r.drive = d }
-        r.halted = m.halted; if dt > 0 { r.step(dt) }; r.drive.deeds = []
+        if dt > 0 { r.step(dt) }; r.drive.deeds = []
         do { if m.wantsSave { saved = try r.saved() } } catch { failure = "This world could not be saved: \(error.localizedDescription)" }
         if r.steps % 8 == 0 || dt == 0 { let all = r.parts.map { $0.plumes(r) }; r.news.plumes = all.flatMap(\.plumes); r.news.lights = all.flatMap(\.lights)
             let page = m.look.map(r.page), list = r.parts.flatMap { $0.list(m.layer, r) }, zones = r.parts.lazy.compactMap { $0.zones(m.layer, r) }.first ?? [], marks = r.parts.flatMap { $0.marks(r) }, foretold = m.hover.flatMap { h in r.parts.lazy.compactMap { $0.foretell(h, r) }.first }

@@ -83,7 +83,6 @@ public struct Key: Equatable, Sendable { public enum Code: Equatable, Sendable {
     var marksShown: Set<Mark.Kind> = [.name, .king, .leader, .battle, .speech, .capture]
     var sections = Set(Happening.Section.allCases)
     var comparing: [Subject] = []
-    var halted: Set<String> = []
     private(set) var compared: [Subject: Page] = [:]
     private(set) var following = false
 
@@ -335,7 +334,6 @@ public struct Key: Equatable, Sendable { public enum Code: Equatable, Sendable {
     private func hurry(_ by: Int) { let i = Self.speeds.firstIndex(of: speed > 0 ? speed : before) ?? 1; setSpeed(Self.speeds[min(Self.speeds.count - 1, max(0, i + by))]) }
     func setLaw(_ id: String, _ on: Bool) { desk.setLaw(id, on); view.laws[id] = on }
     func setAges(_ c: AgeClock) { desk.setAges(c); view.ages = c }
-    func halt(_ part: String, _ on: Bool) { if on { halted.insert(part) } else { halted.remove(part) }; desk.halt(halted) }
     func setMark(_ k: Mark.Kind, _ on: Bool) { if on { marksShown.insert(k) } else { marksShown.remove(k) }; store?.set(marksShown.map(\.rawValue), forKey: "godBox.marks") }
 
     // MARK: Worlds
