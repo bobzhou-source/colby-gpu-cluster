@@ -1,0 +1,153 @@
+import AppKit
+import simd
+import SwiftUI
+import VoxelEngine
+import WorldSim
+import XCTest
+@testable import GodPanel
+@testable import GodWorld
+
+/// A desk with a hand on it. A tile is ten points wide on its pretend screen. TEST DATA.
+@MainActor final class Sitting {
+    let desk: Desk, session: GodSession, hamlet = Hamlet(), shelf: Shelf
+    var pans: [CGSize] = [], carried: [Usher.Seat] = [], drops = 0, starts: [GodStart] = [], left = 0
+    static let powers: [Power] = [Power("t.paint", .land, "Paint", "Meadow", "Green and full of bees.", .brush), Power("t.click", .life, "Beasts", "Sheep", "It judges you.", .click), Power("t.pair", .ruin, "Between two", "Spark", "From one to the other.", .pair), Power("t.hold", .ruin, "Big", "Growing blast", "The longer, the worse.", .hold), Power("t.sling", .gifts, "Throws", "Bouncing ball", "Pull back and let go.", .sling), Power("t.now", .world, "At once", "Peace", "All of it stops.", .instant), Power("t.switch", .world, "At once", "Rain everywhere", "Until you say so.", .toggle), Power("t.basket", .gifts, "Baskets", "Blessing basket", "Fill it with moods.", .basket)]
+    init(opening: Data? = nil) { desk = opening.map { try! Desk(opening: $0) } ?? Desk(map: Land(origin: .zero, width: 64, depth: 64), plan: WorldPlan())
+        shelf = Shelf(folder: FileManager.default.temporaryDirectory.appending(path: "god-\(UUID().uuidString)")); session = GodSession(desk: desk, powers: Self.powers, shelf: shelf, store: nil)
+        session.host.spot = { [unowned self] p in let g = SIMD2(Float(p.x / 10), Float(p.y / 10)); guard g.x >= 0, g.y >= 0, g.x < 64, g.y < 64 else { return nil }
+            let row = hamlet.bodies.firstIndex { simd_distance(SIMD2($0.b.place.x, $0.b.place.y), g) < 0.3 }; return Spot(ground: g, seat: row.map { .init(row: $0, generation: 1) }) }
+        session.host.pan = { [unowned self] in pans.append($0) }; session.host.carry = { [unowned self] s, _ in carried.append(s) }; session.host.letGo = { [unowned self] in drops += 1 }
+        session.host.start = { [unowned self] in starts.append($0) }; session.host.leave = { [unowned self] in left += 1 }; session.host.middle = { [32, 32] } }
+    func add(_ x: Float, _ y: Float, _ k: BodyKind = .civilian) -> BodyID { hamlet.spawn(k, at: [x, y, 0], look: 0)! }
+    func take(_ id: String) { session.take(session.power(named: id)!) }
+    func drag(_ p: [(CGFloat, CGFloat)], shift: Bool = false) { let q = p.map { CGPoint(x: $0.0, y: $0.1) }; session.down(q[0], shift: shift); q.dropFirst().forEach { session.drag($0) }; session.up(q.last!, shift: shift) }
+    /// What reached the desk, once the usher found out who was meant.
+    func strokes() -> [Stroke] { settle(); return desk.mail.withLockUnchecked { m in defer { m.strokes = [] }; return m.strokes } }
+    /// The usher alone, without the world behind it.
+    func settle() { session.usher.sort(hamlet) }
+    func beat(_ n: Int = 8) { for _ in 0..<n { _ = session.usher.step(hamlet, truth: Self.truth, events: [], dt: 1.0 / 30) }; session.refresh() }
+    static let truth = Truth()
+}
+
+@MainActor final class PanelTests: XCTestCase {
+    // MARK: From the hand to the stroke
+
+    func testABrushComesDownOnceInEveryTileItCrosses() { let s = Sitting(); s.take("t.paint"); s.session.brush.radius = 0
+        s.drag([(15, 15), (85, 15), (85, 45)]); let all = s.strokes(), tiles = all.dropLast().map { floor($0.at) }
+        XCTAssertEqual(tiles, (1...8).map { SIMD2(Float($0), 1) } + (2...4).map { SIMD2(8, Float($0)) }); XCTAssertEqual(all.map(\.isFirst), [true] + .init(repeating: false, count: all.count - 1)); XCTAssertEqual(all.filter(\.isLast).count, 1); XCTAssertTrue(all.last!.isLast) }
+    func testAHeldBrushGoesOnAndAHeldClickPours() { let s = Sitting(); s.take("t.click"); s.session.down(CGPoint(x: 100, y: 100)); XCTAssertEqual(s.strokes().count, 1)
+        for _ in 0..<8 { s.session.tick() }; XCTAssertEqual(s.strokes().count, 0, "a click is one"); for _ in 0..<20 { s.session.tick() }; XCTAssertGreaterThan(s.strokes().count, 4); s.session.up(CGPoint(x: 100, y: 100)); for _ in 0..<20 { s.session.tick() }; XCTAssertEqual(s.strokes().count, 0) }
+    func testAClickMeansWhomThePictureShows() { let s = Sitting(), who = s.add(10, 10); s.take("t.click"); s.drag([(100, 100)]); XCTAssertEqual(s.strokes().first?.hit, .being(who))
+        // Somebody else sits in that row by now: then whoever is near is meant, and here nobody is.
+        s.session.host.spot = { _ in Spot(ground: [40, 40], seat: .init(row: 0, generation: 9)) }; s.drag([(400, 400)]); XCTAssertNil(s.strokes().first!.hit) }
+    func testTwoClicksOrOneDragJoinTwo() { let s = Sitting(), a = s.add(10, 10), b = s.add(20, 20); s.take("t.pair")
+        s.drag([(100, 100)]); XCTAssertTrue(s.strokes().isEmpty); XCTAssertNotNil(s.session.first); s.drag([(200, 200)]); var all = s.strokes(); XCTAssertEqual(all.map(\.from), [.being(a)]); XCTAssertEqual(all.first?.hit, .being(b)); XCTAssertNil(s.session.first)
+        s.drag([(200, 200), (150, 150), (100, 100)]); all = s.strokes(); XCTAssertEqual(all.first?.from, .being(b)); XCTAssertEqual(all.first?.hit, .being(a))
+        s.drag([(100, 100)]); XCTAssertTrue(s.session.back()); XCTAssertNil(s.session.first); XCTAssertNotNil(s.session.power, "one step back only") }
+    func testASlingFliesAgainstThePull() { let s = Sitting(); s.take("t.sling"); s.drag([(200, 200), (250, 200), (300, 230)]); let all = s.strokes(); XCTAssertEqual(all.count, 1); XCTAssertEqual(all[0].at, [20, 20]); XCTAssertEqual(all[0].pull, [-10, -3]); XCTAssertTrue(all[0].isLast) }
+    func testWhatIsHeldGrows() { let s = Sitting(); s.take("t.hold"); s.session.down(CGPoint(x: 50, y: 50)); for _ in 0..<40 { s.session.tick() }; s.session.up(CGPoint(x: 50, y: 50)); let all = s.strokes()
+        XCTAssertEqual(all.last!.held, 2, accuracy: 0.11); XCTAssertTrue(all.last!.isLast); XCTAssertEqual(all.map(\.held), all.map(\.held).sorted()); XCTAssertEqual(s.session.held, 0) }
+    func testAnEmptyHandPansCarriesAndLooks() async throws { let s = Sitting(), who = s.add(10, 10)
+        s.drag([(300, 300), (320, 300), (330, 310)]); XCTAssertEqual(s.pans.reduce(.zero) { CGSize(width: $0.width + $1.width, height: $0.height + $1.height) }, CGSize(width: 30, height: 10))
+        s.drag([(100, 100), (140, 100)]); XCTAssertEqual(s.carried, [.init(row: 0, generation: 1)]); XCTAssertEqual(s.drops, 1)
+        s.drag([(100, 100)]); s.settle(); try await Task.sleep(for: .milliseconds(50)); XCTAssertEqual(s.session.subject, .being(who)); XCTAssertEqual(s.session.room, .page); XCTAssertTrue(s.strokes().isEmpty) }
+    func testALineChoosesThoseInsideAndARightClickSendsThem() { let s = Sitting(), a = s.add(10, 10), b = s.add(12, 11); _ = s.add(30, 30)
+        s.session.pick(.loop); s.drag([(80, 80), (150, 80), (150, 140), (80, 140)]); s.settle(); XCTAssertEqual(s.desk.mail.withLockUnchecked { $0.chosen }, [a, b]); XCTAssertEqual(Usher.holds([[8, 8], [15, 8], [15, 14], [8, 14]], [10, 10]), true); XCTAssertEqual(Usher.holds([[8, 8], [15, 8], [15, 14], [8, 14]], [30, 30]), false)
+        s.session.drop(); s.session.pick(.hand); s.desk.choose([a, b]); s.desk.mail.withLockUnchecked { $0.view.chosen = [a, b] }; s.session.refresh(); XCTAssertTrue(s.session.isAnybodyChosen)
+        s.session.rightDown(CGPoint(x: 300, y: 300)); s.session.up(CGPoint(x: 300, y: 300)); let all = s.strokes(); XCTAssertEqual(all.map(\.power), ["hand.send"]); XCTAssertEqual(all.first?.chosen, [a, b]) }
+    func testABasketIsPaintedWithWhatIsInIt() { let s = Sitting(); s.take("t.basket"); XCTAssertEqual(s.session.room, .basket); s.session.use("t.basket", .cell(2, "glad")); s.session.use("t.basket", .cell(5, "calm")); s.session.use("t.basket", .cell(2, "glad")); s.session.use("chance", .number(40)); XCTAssertTrue(s.strokes().isEmpty)
+        s.session.shut(); s.drag([(100, 100)]); XCTAssertEqual(s.strokes().first?.value, .fields(["t.basket": .list(["calm"]), "chance": .number(40)])) }
+    func testAtOnceAndSwitches() { let s = Sitting(); s.take("t.now"); XCTAssertNil(s.session.power); XCTAssertEqual(s.strokes().map(\.power), ["t.now"]); s.take("t.switch"); s.take("t.switch"); XCTAssertEqual(s.strokes().map(\.value), [.switched(true), .switched(false)]) }
+
+    // MARK: Keys
+
+    func testKeys() { let s = Sitting(), g = s.session; func key(_ c: Key.Code, control: Bool = false) -> Bool { g.key(Key(c, control: control)) }
+        XCTAssertTrue(key(.space)); XCTAssertEqual(s.desk.haste, 0); XCTAssertTrue(key(.space)); XCTAssertEqual(s.desk.haste, 1); XCTAssertTrue(key(.char("."))); XCTAssertEqual(s.desk.haste, 2)
+        s.take("t.paint"); XCTAssertTrue(key(.char("3"), control: true)); XCTAssertTrue(key(.escape)); XCTAssertNil(g.power); XCTAssertTrue(key(.char("3"))); XCTAssertEqual(g.power?.id, "t.paint"); let r = g.brush.radius; XCTAssertTrue(key(.char("]"))); XCTAssertEqual(g.brush.radius, r + 1)
+        XCTAssertTrue(key(.escape)); XCTAssertFalse(key(.escape), "nothing is left to close"); XCTAssertTrue(key(.char("/"))); XCTAssertTrue(g.isSearching); XCTAssertFalse(key(.char("§"))) }
+    func testShoesOfAnother() { let s = Sitting(), who = s.add(10, 10); s.desk.mail.withLockUnchecked { $0.view.driven = [who] }; s.session.refresh(); func drive() -> Drive? { s.desk.mail.withLockUnchecked { $0.drive } }
+        XCTAssertTrue(s.session.key(Key(.up))); XCTAssertLessThan(simd_distance(drive()!.walk, simd_normalize([-1, -1])), 0.001, "up on the screen is away along both axes"); _ = s.session.key(Key(.right)); XCTAssertLessThan(simd_distance(drive()!.walk, [0, -1]), 0.001)
+        _ = s.session.key(Key(.up), isDown: false); _ = s.session.key(Key(.right), isDown: false); XCTAssertEqual(drive()!.walk, .zero); _ = s.session.key(Key(.space)); XCTAssertEqual(drive()!.deeds, [.jump]); s.session.down(.zero); XCTAssertEqual(drive()!.deeds, [.strike]) }
+    func testSearchPutsNamesFirst() { let s = Sitting(); XCTAssertEqual(s.session.found("s").map(\.name).prefix(2), ["Sheep", "Spark"]); XCTAssertEqual(s.session.found("bees").map(\.name), ["Meadow"]); XCTAssertTrue(s.session.found("teapot").isEmpty); s.take("t.hold"); XCTAssertEqual(s.session.found("").map(\.name), ["Growing blast"]) }
+
+    // MARK: Pages
+
+    func testAControlSendsWhatWasEnteredAboutThePagesSubject() { let s = Sitting(), who = s.add(10, 10); s.session.open(.being(who)); s.desk.mail.withLockUnchecked { $0.view.page = Page(.being(who), "Ada") }; s.session.refresh()
+        s.session.use("hand.be.age", .number(30)); let all = s.strokes(); XCTAssertEqual(all.map(\.power), ["hand.be.age"]); XCTAssertEqual(all[0].hit, .being(who)); XCTAssertEqual(all[0].value, .number(30)) }
+    func testTabsOfAPage() { let p = Page(.world, "W", "", [.init("One", [.init("a")]), .init("Two", tab: "Body", [.init("b")]), .init("Three", tab: "Body", [.init("c")])]); XCTAssertEqual(p.tabs, ["", "Body"]); XCTAssertEqual(PageBody.shown(p, "Body").map(\.title), ["Two", "Three"]); XCTAssertEqual(PageBody.shown(p, "Gone").map(\.title), ["One"]) }
+    func testListsSortByTheirNumber() { let l = [Page.Line("Bo", "9 souls"), .init("Al", "1,200 souls"), .init("Cy")]; XCTAssertEqual(ListRoom.sorted(l, "", .value).map(\.label), ["Al", "Bo", "Cy"]); XCTAssertEqual(ListRoom.sorted(l, "b", .name).map(\.label), ["Bo"]) }
+
+    // MARK: Worlds
+
+    func testAWorldIsKeptAndTakenUpAgain() async throws { let s = Sitting(); s.beat(); s.session.saveNow(); for _ in 0..<40 where s.session.isSaving { s.beat(2); s.session.tick(); try await Task.sleep(for: .milliseconds(20)) }
+        XCTAssertEqual(s.shelf.list().map(\.name), ["New world"]); XCTAssertEqual(s.shelf.list()[0].id, s.session.kept); let (city, world) = try s.shelf.open(s.shelf.list()[0]); XCTAssertNil(city); XCTAssertEqual(try Desk(opening: world).land.width, 64)
+        s.session.saveNow(); for _ in 0..<40 where s.session.isSaving { s.beat(2); s.session.tick(); try await Task.sleep(for: .milliseconds(20)) }; XCTAssertEqual(s.shelf.list().count, 1, "saved again it is still one"); try? FileManager.default.removeItem(at: s.shelf.folder) }
+    func testLeavingKeepsTheWorldFirst() async throws { let s = Sitting(); s.beat(); s.session.leave(); XCTAssertEqual(s.left, 1, "nothing happened here, so nothing is kept"); XCTAssertTrue(s.shelf.list().isEmpty)
+        s.take("t.paint"); s.drag([(10, 10)]); s.session.leave(); XCTAssertEqual(s.left, 1); for _ in 0..<40 where s.left == 1 { s.beat(2); s.session.tick(); try await Task.sleep(for: .milliseconds(20)) }
+        XCTAssertEqual(s.left, 2); XCTAssertNotNil(s.shelf.list().first?.autosaveOf); try? FileManager.default.removeItem(at: s.shelf.folder) }
+    func testAWorldThatCannotBeKeptIsNotLeftUnasked() { let s = Sitting(); s.take("t.paint"); s.drag([(10, 10)]); s.session.leave(); for _ in 0..<130 { s.session.tick() }; XCTAssertEqual(s.left, 0); XCTAssertTrue(s.session.isStuck); XCTAssertEqual(s.session.room, .shelf); s.session.leaveAnyway(); XCTAssertEqual(s.left, 1) }
+    func testTheShelfKeepsTenOfItsOwnAndPassesOverRubbish() throws { let s = Shelf(folder: FileManager.default.temporaryDirectory.appending(path: "god-\(UUID().uuidString)")); defer { try? FileManager.default.removeItem(at: s.folder) }
+        var mine = KeptWorld(name: "Mine", date: .now, year: 3, souls: 9, age: .smog, shape: .city); try s.save(mine, city: Data([1, 2]), world: Data([3])); XCTAssertEqual(try s.open(mine).city, Data([1, 2]))
+        for i in 0..<13 { var w = KeptWorld(name: "\(i)", date: .now + Double(i), year: 0, souls: 0, age: .morning, shape: .valley); w.autosaveOf = mine.id; try s.save(w, city: nil, world: Data([UInt8(i)])) }
+        XCTAssertEqual(s.list().filter { $0.autosaveOf != nil }.map(\.name), (3..<13).reversed().map(String.init)); try s.rename(mine, "Ours"); mine = s.list().first { $0.autosaveOf == nil }!; XCTAssertEqual(mine.name, "Ours"); XCTAssertEqual(try s.open(mine).world, Data([3]))
+        try Data("GODBOX2\n".utf8 + [255, 255, 255, 255, 1]).write(to: s.folder.appending(path: "x.world")); try Data().write(to: s.folder.appending(path: "y.world")); XCTAssertEqual(s.list().count, 11) }
+}
+
+/// Every window of the desk as a picture, without a screen. Runs on the cloud Mac, which nobody sits at.
+@MainActor final class PanelPictures: XCTestCase {
+    static let light = GodTheme(ground: Color(rgb: 0xF4EFE4), surface: Color(rgb: 0xFAF7EF), raised: Color(rgb: 0xEAE3D3), line: Color(rgb: 0x23222B).opacity(0.16), ink: Color(rgb: 0x23222B), soft: Color(rgb: 0x5F5B52), brass: Color(rgb: 0x8A6414))
+    static let dark = GodTheme(ground: Color(rgb: 0x1D1C1B), surface: Color(rgb: 0x262523), raised: Color(rgb: 0x35332F), line: Color(rgb: 0xEFEADF).opacity(0.14), ink: Color(rgb: 0xEFEADF), soft: Color(rgb: 0xB3AEA2), brass: Color(rgb: 0xE0B65C))
+    private struct Whole: View { let session: GodSession, theme: GodTheme, land: CGImage?, flat: CGAffineTransform
+        var body: some View { ZStack { theme.ground
+            Canvas { c, _ in if let land { c.withCGContext { g in g.concatenate(flat); g.interpolationQuality = .none; g.translateBy(x: 0, y: CGFloat(land.height)); g.scaleBy(x: 1, y: -1); g.draw(land, in: CGRect(x: 0, y: 0, width: land.width, height: land.height)) } } }
+            GodOverlay(session, theme: theme); GodPanel(session, theme: theme) } } }
+    private func shoot(_ name: String, _ v: some View, _ size: CGSize, dark: Bool) throws { guard let folder = ProcessInfo.processInfo.environment["CGC_STRIP"] else { throw XCTSkip("no place for pictures") }
+        let host = NSHostingView(rootView: v.frame(width: size.width, height: size.height).environment(\.colorScheme, dark ? .dark : .light)); host.frame = CGRect(origin: .zero, size: size)
+        let w = NSWindow(contentRect: host.frame, styleMask: .borderless, backing: .buffered, defer: true); w.isReleasedWhenClosed = false; w.appearance = NSAppearance(named: dark ? .darkAqua : .aqua); w.contentView = host
+        host.layoutSubtreeIfNeeded(); RunLoop.main.run(until: .now + 0.35); host.layoutSubtreeIfNeeded(); host.displayIfNeeded()
+        let rep = try XCTUnwrap(NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: Int(size.width * 2), pixelsHigh: Int(size.height * 2), bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true, isPlanar: false, colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0)); rep.size = size
+        host.cacheDisplay(in: host.bounds, to: rep); try XCTUnwrap(rep.representation(using: .png, properties: [:])).write(to: URL(filePath: folder).appending(path: name + ".png")) }
+
+    /// A village's worth of sample words for the windows. TEST DATA.
+    static func fill(_ s: Sitting) -> [BodyID] { let ids = (0..<24).map { i in s.add(20 + Float(i % 6) * 3, 22 + Float(i / 6) * 4, i % 5 == 0 ? .dog : .civilian) }
+        s.desk.mail.withLockUnchecked { m in var v = m.view; v.year = 42; v.hour = 17.4; v.canUndo = true; v.age = .greatRain; v.plan.name = "Maple Hollow"; v.width = 64
+            v.ground = (0..<4096).map { i in let x = Double(i % 64) - 30, y = Double(i / 64) - 34, d = (x * x + y * y).squareRoot() + 4 * sin(x / 5) + 3 * cos(y / 4); return d > 31 ? 0x2F5E8E : d > 28 ? 0x4C8DB4 : d > 26 ? 0xDCC58C : d < 7 ? 0x8A857F : (i * 7919) % 11 < 3 ? 0x3F7444 : 0x79A652 }
+            v.zones = (0..<4096).map { i in let x = i % 64, y = i / 64; return v.ground[i] == 0x2F5E8E || v.ground[i] == 0x4C8DB4 ? 0 : x < 30 ? 0xD1493F : y < 30 ? 0x3E7BD1 : 0xE88A3A }
+            v.marks = [Mark(.name, at: [22, 24, 0], text: "Maple Hollow", icon: ["y.y.y.y.", "yyyyyyy.", "yoyoyoy.", "yyyyyyy."], colour: 0xD1493F), Mark(.battle, at: [40, 22, 0], text: "12 against 9", colour: 0x3E7BD1), Mark(.speech, at: [31, 40, 0], text: "Has anybody seen my goat?", colour: 0xF4F1E6), Mark(.army, at: [44, 36, 0], text: "Third Umbrella Guard", colour: 0xE88A3A, to: [30, 30, 0])]
+            v.history = [(3, "Maple Hollow was founded beside a warm vent.", .places, 0x4E9A45), (9, "Ada Fennel was crowned. She had asked for a sandwich.", .rulers, 0xF3CF55), (17, "The Order of the Blinking Light began to preach.", .beliefs, 0xA35BC9), (21, "War over a bridge that neither side had built.", .wars, 0xD1493F), (30, "You dropped a piano on the market square.", .god, 0x5FC9D6), (38, "Something in the canal ate two rowing boats.", .horrors, 0x2C6140), (41, "The Great Rain began.", .disasters, 0x3E7BD1)].map { Happening(year: $0.0, text: $0.1, colour: $0.3, place: [20, 20], section: $0.2, subject: nil) }
+            func wave(_ a: Int, _ b: Double) -> [Int] { (0..<40).map { a + Int(Double($0) * b + 9 * sin(Double($0) / 3)) } }; v.statistics = ["souls": wave(40, 3), "born": wave(12, 1.3), "died": wave(10, 0.7), "villages": wave(10, 0.2)]; v.counts = ["souls": 164, "born": 63, "died": 38, "villages": 5]
+            v.list = [("Maple Hollow", "84 souls", 0xD1493F), ("Kingdom of Low Bridges", "51 souls", 0x3E7BD1), ("The Orchard League", "29 souls", 0xE88A3A), ("Tidefolk of the Outfall", "12 souls", 0x5FC9D6)].enumerated().map { Page.Line($1.0, $1.1, bar: [1, 0.6, 0.35, 0.14][$0], colour: $1.2, link: .group(UInt32($0 + 1))) }
+            v.page = Self.page(ids[1]); m.view = v }
+        s.session.refresh(); return ids }
+    static func page(_ id: BodyID) -> Page { let heart = [".rr.rr..", "rrrrrrr.", "rrrrrrr.", ".rrrrr..", "..rrr...", "...r....", "........", "........"]
+        let genes = (0..<18).map { i in Page.Cell("g\(i)", ["Warm coat", "Long legs", "Night eyes", "Loud voice", "Iron belly", "Webbed feet"][i % 6], "Together with its neighbour it does more.", colour: SwatchRow.all[i % 12], edges: [SwatchRow.all[i % 5], SwatchRow.all[(i + 1) % 5], SwatchRow.all[(i + 2) % 5], SwatchRow.all[(i + 3) % 5]], glow: i % 7 == 0 ? 1 : i % 11 == 3 ? -1 : 0) }
+        var p = Page(.being(id), "Ada Fennel", "Townsperson, 34 years old", [
+            .init("", [.init("Health", "82 of 100", bar: 0.82, colour: 0x4E9A45), .init("Hunger", "Peckish", bar: 0.55, colour: 0xE88A3A), .init("Mood", "Glad: found a coin (+4), sore feet (-1)", bar: 0.7, colour: 0xF3CF55), .init("Village", "Maple Hollow", link: .group(1)), .init("Wants", "To open a small umbrella shop, by the end of spring if the rain holds")]),
+            .init("Traits", blocks: [.board([.init("a", "Brave", "Runs towards it.", colour: 0xD1493F, icon: heart), .init("b", "Tidy", "Sweeps after battles.", colour: 0x5FC9D6), .init("c", "Night owl", "Best after ten.", colour: 0xA35BC9, glow: 1), .init("d", "Clumsy", "Drops things, mostly soup.", colour: 0xE88A3A, glow: -1)], across: 4, power: "x")]),
+            .init("Change", tab: "Change", [.init("Name", power: "x", control: .text("Ada Fennel")), .init("Age", power: "x", control: .number(34, 0...120)), .init("Speed", power: "x", control: .number(1.25, 0...3)), .init("Never hungry", "", power: "x", control: .toggle(true)), .init("Coat", power: "x", control: .colour(0x3E7BD1)), .init("Work", power: "x", control: .choice([("b", "Baker"), ("s", "Smith"), ("f", "Farmer"), ("g", "Guard"), ("n", "None")], now: ["b"], many: false)), .init("Moods", power: "x", control: .choice([("a", "Glad"), ("b", "Calm"), ("c", "Cross"), ("d", "In love")], now: ["a", "d"], many: true)), .init("Copy", "Sheep and people alike.", power: "x", control: .button), .init("Crown", power: "x", control: .button, why: "Maple Hollow has a queen already.")]),
+            .init("Genes", tab: "Genes", blocks: [.board(genes, across: 6, power: "x")]), .init("Over the years", tab: "Numbers", blocks: [.graph([("Coins", 0xE88A3A, (0..<30).map { 20 + 10 * sin(Float($0) / 4) + Float($0) }), ("Friends", 0x3E7BD1, (0..<30).map { Float($0 / 3) })])])])
+        p.portrait = .civilian; p.isTouched = true; p.isFavourite = true; p.place = [22, 23]; return p }
+
+    /// Enough of everything to fill a drawer, from the world's own powers.
+    private func sitting() -> (Sitting, CGImage?) { let s = Sitting(); _ = Self.fill(s); s.session.showsMap = false; return (s, Pictures.image(s.session.view.ground.map { $0 | 0xFF00_0000 }, 64)) }
+    private func all(_ size: CGSize, _ tag: String, _ theme: GodTheme, dark: Bool, _ only: [String]? = nil) throws {
+        let k: CGFloat = size.width > 700 ? 9 : 4.6, flat = CGAffineTransform(a: k, b: k * 0.62, c: -k, d: k * 0.62, tx: size.width / 2, ty: size.width > 700 ? -20 : 40)
+        func room(_ n: String, _ set: (Sitting) -> Void) throws { guard only?.contains(n) ?? true else { return }; let (s, land) = sitting(); let own = GodSession(desk: s.desk, host: s.session.host, powers: Realm.powers + Sitting.powers, shelf: s.shelf, store: nil); own.refresh()
+            own.host.project = { p in CGPoint(x: CGFloat(p.x), y: CGFloat(p.y)).applying(flat) }; own.host.spot = { p in let q = p.applying(flat.inverted()); return Spot(ground: [Float(q.x), Float(q.y)]) }; own.host.enlarge = {}
+            Self.now = own; set(s); try shoot("\(tag)-\(n)", Whole(session: own, theme: theme, land: land, flat: flat), size, dark: dark) }
+        try room("scene") { _ in Self.now.show(.kingdoms); Self.now.say("The rain has opinions today.") }
+        for t in PowerTab.allCases where t != .chosen { try room("drawer-\(t.rawValue)") { _ in Self.now.tab = t } }
+        try room("brush") { _ in Self.now.take(Sitting.powers[0]); Self.now.brush.radius = 3; Self.now.tab = .land; Self.now.moved(CGPoint(x: size.width * 0.45, y: size.height * 0.3)) }
+        try room("search") { _ in Self.now.isSearching = true; Self.now.query = "s" }
+        for (n, t) in [("page", ""), ("page-change", "Change"), ("page-genes", "Genes"), ("page-numbers", "Numbers")] { try room(n) { s in Self.now.open(s.desk.view.page!.subject!, tab: t) } }
+        for (n, r) in [("list", GodSession.Room.list), ("chronicle", .chronicle), ("graphs", .graphs), ("laws", .laws), ("hatch", .hatch), ("ages", .ages), ("start", .start), ("maker", .maker), ("keys", .keys)] { try room(n) { _ in Self.now.visit(r) } }
+        try room("shelf") { s in for (i, n) in ["Maple Hollow", "The Wet One", "Goats Only"].enumerated() { var w = KeptWorld(name: n, date: .now - Double(i) * 90_000, year: Double(42 - i * 9), souls: 164 + i * 31, age: [.greatRain, .smog, .morning][i], shape: i == 0 ? .city : .islands); (w.map, w.mapWidth) = Shrink.map(Self.now.view.ground, 64, to: 64); if i == 2 { w.autosaveOf = UUID() }; try? s.shelf.save(w, city: nil, world: Data([1])) }; Self.now.visit(.shelf) }
+        try room("basket") { _ in if let p = Realm.powers.first(where: { $0.use == .basket && Realm.setUp($0.id, nil) != nil }) { Self.now.take(p) } else { Self.now.take(Sitting.powers[7]) } }
+        try room("driving") { s in s.desk.mail.withLockUnchecked { $0.view.driven = [BodyID(index: 1, generation: 1)] }; Self.now.refresh() }
+        try room("chosen") { s in s.desk.mail.withLockUnchecked { $0.view.chosen = (0..<5).map { BodyID(index: $0, generation: 1) } }; Self.now.refresh() } }
+    private static var now: GodSession!
+    func testSmallLight() throws { try all(CGSize(width: 460, height: 500), "small-light", Self.light, dark: false) }
+    func testSmallDark() throws { try all(CGSize(width: 460, height: 500), "small-dark", Self.dark, dark: true) }
+    func testLargeLight() throws { try all(CGSize(width: 1200, height: 800), "large-light", Self.light, dark: false) }
+    func testLargeDark() throws { try all(CGSize(width: 1200, height: 800), "large-dark", Self.dark, dark: true) }
+}
