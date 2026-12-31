@@ -1715,7 +1715,7 @@ private struct EngineCity: NSViewRepresentable {
     func count(_ changes: [SceneChange]) { steps += 1
         for kind in Set(changes.map { change in switch change {
             case .define: "define"; case .put: "put"; case .move: "move"; case .remove: "remove"; case .edit: "edit"
-            case .lights: "lights"; case .sky: "sky"; case .plumes: "plumes"; case .terrain: "terrain" } }) { kinds[kind, default: 0] += 1 } }
+            case .lights: "lights"; case .sky: "sky"; case .plumes: "plumes"; case .terrain: "terrain"; case .patch: "patch" } }) { kinds[kind, default: 0] += 1 } }
     /// Milliseconds from going live to the first picture that holds the world, and to one with nothing left to load.
     func opening(since start: CFTimeInterval, unfinished: Float) { mark("finished picture", since: start)
         print(String(format: "engine: first picture after %.0f ms, %.2f%% of it unfinished;", (CACurrentMediaTime() - start) * 1000, unfinished * 100), marks.joined(separator: ", ")); fflush(stdout); marks = [] }
