@@ -145,6 +145,23 @@ final class BodyTests: XCTestCase {
     func testChildrenResembleTheirParents() { let t = garden(), a = t.r.create("human", at: [9, 9]) { $0.sex = .female; $0.traits = ["strong"] }!, b = t.r.create("human", at: [10, 9]) { $0.sex = .male; $0.traits = ["strong"] }!; let body = t.r.part(BodyDomain.self); t.run(0.1); let e = Lore.find(.trait, "strong")!; XCTAssertGreaterThan(e.inherited, 0)
         var n = 0, strays = 0; for _ in 0..<60 { let c = body.child(a, b, t.r)!; let s = t.r.souls[c]!; if s.traits.contains("strong") { n += 1 }; XCTAssertEqual(s.mother, a); XCTAssertEqual(s.father, b); XCTAssertEqual(s.generation, 1); XCTAssertFalse(s.isGrown); let look = t.r.people.being(c)!.look; if look != t.r.people.being(a)!.look, look != t.r.people.being(b)!.look { strays += 1 } }
         XCTAssertGreaterThan(Float(n) / 60, min(0.9, e.inherited)); XCTAssertEqual(strays, 0) }
+    func testHungryChildGetsARealRationFromTheVillage() throws {
+        let t = Trial(), r = t.r
+        let parent = try XCTUnwrap(r.create("human", at: [16, 16]))
+        let child = try XCTUnwrap(r.create("human", at: [17, 16]) { $0.mother = parent; $0.isGrown = false })
+        let v = r.found(.village, "Home") { $0.middle = [20, 16]; $0.goods = [.bread: 1] }
+        for id in [child, parent] { r.join(id, .village, v) }
+        r.souls[child]?[.food] = 0.1; r.afflict(child, "asleep", for: 20)
+        let events = watch(t, 15)
+        XCTAssertTrue(events.contains { $0.event == .gave && $0.who == child && $0.other == parent })
+        XCTAssertEqual(r.groups[v]?.goods[.bread] ?? 0, 0); XCTAssertGreaterThan(r.souls[child]?[.food] ?? 0, 0.3)
+    }
+    func testAFullStomachDoesNotTurnAColdIntoPoison() throws {
+        let t = Trial(), r = t.r, id = try XCTUnwrap(r.create("human", at: [10, 10]))
+        r.afflict(id, "justfed", for: 15)
+        for _ in 0..<60 { r.harm(id, 0.1, .sickness) }
+        t.run(1); XCTAssertFalse(r.has(status: "poisoned", id))
+    }
     func testHungerDrivesEating() { let t = garden(), a = t.r.create("human", at: [9, 9]) { $0.needs[Need.food.rawValue] = 0.3 }!; let all = watch(t, 20); XCTAssertGreaterThan(t.r.souls[a]![.food], 0.4); XCTAssertTrue(all.contains { $0.event == .ate && $0.who == a })
         // Without anything to eat, it ends.
         func barren() -> Trial { let t = Trial(); for law in ["gore.risen", "towns.found", "land.seeds", "sky.weather", "life.arrivals", "ruin.natural", "ruin.other"] { t.r.setLaw(law, false) }; return t }
