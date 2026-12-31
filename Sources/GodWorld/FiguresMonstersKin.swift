@@ -208,7 +208,7 @@ extension FiguresMonsters {
             s.ball([0, 0, z + 12], [20, 27, 12], coat)
             s.ball([0, 0, z + 7], [20, 28, 5], second)
             for i in -2...2 { let y = Float(i * 7)
-                s.mid(-18 + Float(i * 3), z, 2, 26, 3, dark)
+                s.mid(-6 + Float(i * 3), z, 2, 26, 3, dark)
                 s.ball([-4, y, z + 22 - abs(y) * 0.18], [12 - abs(y) * 0.22, 4, 3], coat)
                 s.put(-9, y - 2, z + 24 - abs(y) * 0.18, 4, 4, 2, second)
             }

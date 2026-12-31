@@ -83,7 +83,7 @@ extension LifeDomain {
             if let gait = (r.people as? CrowdWorld)?.gait(of: id) {
                 w.yaw = gait.yaw; w.walked = gait.phase * GiantPose.stride
                 w.moving = w.moving && (me.posture == .walking || me.posture == .running || me.posture == .wading)
-            } else if w.moving { w.yaw = atan2(delta.y, delta.x); w.walked += distance / max(0.05, r.stats(id)[.size]) }
+            } else if w.moving { w.yaw = atan2(delta.y, delta.x); w.walked += distance }
             let age = w.began.map { r.seconds - $0 } ?? -1
             if resting || age >= GiantPose.recovery { w.began = nil; w.target = nil }
             let fire = w.target != nil && !w.fired && age >= GiantPose.windup
@@ -91,11 +91,11 @@ extension LifeDomain {
             b.walk = w; beasts[id] = b
             guard me.kind == .kaiju else { continue }
             if fire, let q = w.target, let pose = pose(id, r) {
-                ray(id, SIMD2(q.x, q.y), 70, r, mouth: r.giantArt?.mouth(pose) ?? me.place + [0, 0, BodyRoom(.kaiju, size: pose.scale).height * 0.8])
+                ray(id, SIMD2(q.x, q.y), 70, r, mouth: r.giantArt?.mouth(pose) ?? me.place + [0, 0, BodyRoom(.kaiju).height * 0.8])
             }
             let half = GiantPose.stride / 2, landing = Int(w.walked / half)
             if w.moving, landing != Int(previous / half), let pose = pose(id, r) {
-                let (foot, radius) = r.giantArt?.foot(pose, near: landing.isMultiple(of: 2)) ?? (p, BodyRoom(.kaiju, size: pose.scale).width)
+                let (foot, radius) = r.giantArt?.foot(pose, near: landing.isMultiple(of: 2)) ?? (p, BodyRoom(.kaiju).width)
                 crush(id, foot, radius, 45, 0.12, r)
                 for i in r.land.under(foot, Brush(radius: Int(radius))) where r.land[i].cover == .none && !r.land[i].soil.isSea && !r.land[i].isBuilt {
                     r.land.edit(i) { $0.cover = .tracks }

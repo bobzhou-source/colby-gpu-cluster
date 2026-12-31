@@ -4,12 +4,12 @@ import WorldSim
 
 /// The city owns the joints. The realm supplies the actor, including bodies still lying on the ground.
 public struct GiantPose {
-    public let body: Being, species: String, scale: Float, yaw: Float, walked: Float, moving: Bool, asleep: Bool, meat: Float
+    public let body: Being, species: String, yaw: Float, walked: Float, moving: Bool, asleep: Bool, meat: Float
     public let time: Double, night: Bool, chargeAge: Double?, target: SIMD3<Float>?, warmth: Float, roaring: Bool, carrying: Bool
     public static let stride: Float = 2.4, windup = 2.0, recovery = 7.0
     public static func portrait(_ species: String) -> Self {
         let b = Being(id: BodyID(index: 0, generation: 1), kind: Lore.species[species]!.kind, place: .zero)
-        return GiantPose(body: b, species: species, scale: 1, yaw: 0, walked: 0, moving: false, asleep: false, meat: 1,
+        return GiantPose(body: b, species: species, yaw: 0, walked: 0, moving: false, asleep: false, meat: 1,
                          time: 0, night: false, chargeAge: nil, target: nil, warmth: 0, roaring: false, carrying: false)
     }
     public static func usesRig(_ species: String) -> Bool {
@@ -35,8 +35,7 @@ extension LifeDomain {
         guard let s = r.souls[id], GiantPose.usesRig(s.species), let b = r.people.being(id), !b.isIndoors else { return nil }
         let beast = beasts[id], walk = beast?.walk ?? GiantWalk(), down = b.isDead || beast?.isAsleep == true || b.posture == .sleeping || r.has(status: "asleep", id)
         let meat = b.isDead ? r.part(GoreDomain.self).remains.first { $0.body == id }?.meat ?? 1 : 1
-        let base: Float = s.species == "deepOne" ? 7 : s.species == "yellowKing" ? 3.4 : 1
-        return GiantPose(body: b, species: s.species, scale: max(0.05, r.stats(id)[.size] / base), yaw: walk.yaw, walked: walk.walked,
+        return GiantPose(body: b, species: s.species, yaw: walk.yaw, walked: walk.walked,
                          moving: walk.moving && !down, asleep: down, meat: meat, time: r.seconds, night: r.isNight,
                          chargeAge: down ? nil : walk.began.map { r.seconds - $0 }, target: down ? nil : walk.target,
                          warmth: min(1, (beast?.hoard ?? 0) / 45), roaring: !down && (walk.roar ?? -1) > r.seconds, carrying: beast?.away.isEmpty == false)

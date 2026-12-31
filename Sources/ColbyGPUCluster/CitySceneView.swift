@@ -1973,24 +1973,24 @@ final class CityGiantArt: GiantArt, @unchecked Sendable {
     static func kaiju(_ p: GiantPose) -> KaijuRig {
         let step = Double(p.walked / GiantPose.stride), walk = p.moving && !p.asleep
         let age = p.chargeAge ?? 0, pulse = CityWorldDirector.torrent(age / WorldClock.dt, charging: age < GiantPose.windup)
-        var k = CityWorldDirector.KaijuPose(x: 0, y: 0, heading: -1, bob: walk ? 0.16 * sin(step * 2 * .pi) : 0)
-        k.step = step; k.stride = walk ? CGFloat(GiantPose.stride) / 4 : 0
-        k.tailPhase = p.time * 2 * .pi / 5.2; k.liveliness = walk ? 0.72 : 0
+        var k = CityWorldDirector.KaijuPose.travelling(at: .zero, heading: -1, step: step, cycle: CGFloat(GiantPose.stride), walking: walk,
+                                                       height: 0, recoil: 0, still: p.asleep, time: p.time, breath: 5.2)
         k.roar = p.roaring ? 1 : 0; k.travelYaw = CGFloat(p.yaw)
-        if !p.asleep, let target = p.target { let q = (target - p.body.place) / p.scale
+        if !p.asleep { k.dorsalCharge = CitySkyOmens.phi(log1p(Double(p.warmth) * 2)) }
+        if !p.asleep, let target = p.target { let q = target - p.body.place
             k.target = CGPoint(x: CGFloat(q.x), y: CGFloat(q.y)); k.targetZ = CGFloat(q.z)
-            k.dorsalCharge = pulse.charge; k.skyBeam = pulse.beam
+            k.dorsalCharge = max(k.dorsalCharge, pulse.charge); k.skyBeam = pulse.beam
         }
         return KaijuRig(k, still: p.asleep, night: p.night ? 1 : 0)
     }
-    func mouth(_ p: GiantPose) -> Point { p.body.place + Self.kaiju(p).mouth * p.scale }
+    func mouth(_ p: GiantPose) -> Point { p.body.place + Self.kaiju(p).mouth }
     func foot(_ p: GiantPose, near: Bool) -> (SIMD2<Float>, Float) {
         let q = Self.kaiju(p).footContact(near: near), a = p.body.place
-        return (SIMD2(a.x, a.y) + SIMD2(Float(q.x), Float(q.y)) * p.scale, CityScale.footRadius * p.scale)
+        return (SIMD2(a.x, a.y) + SIMD2(Float(q.x), Float(q.y)), CityScale.footRadius)
     }
     func draw(_ p: GiantPose, in r: Realm) {
         if owner !== r { parts.removeAll(); models.removeAll(); owner = r; ambient = []; weather = [] }
-        let b = p.body, id = b.id, base = b.place, scale = p.scale, dead = b.isDead
+        let b = p.body, id = b.id, base = b.place, dead = b.isDead
         let tag = UInt32(0x8000_0000) | UInt32(truncatingIfNeeded: id.index) << 9 | UInt32(truncatingIfNeeded: id.generation) << 1 & 510
         hits[tag] = Spot(ground: [base.x, base.y], seat: .init(row: Int(id.index), generation: UInt8(truncatingIfNeeded: id.generation)), height: base.z)
         visible.insert(id)
@@ -2001,7 +2001,7 @@ final class CityGiantArt: GiantArt, @unchecked Sendable {
         }
         let remains = dead ? min(4, max(1, Int(ceil(p.meat * 4)))) : 4
         let rest = dead ? Float(0.28) : p.asleep && p.species != "golem" ? 0.72 : 1
-        func place(_ q: Point) -> Point { base + q * SIMD3(1, 1, rest) * scale }
+        func place(_ q: Point) -> Point { base + q * SIMD3(1, 1, rest) }
         func emit(_ key: String, _ stack: () -> CityVoxelStack, _ yaw: Int, _ size: CGFloat, _ at: Point, _ opacity: Float) {
             let name = "realm.giant." + key + (dead ? ".fallen.\(remains)" : rest < 1 ? ".sleep" : "")
             if models[name] == nil {
@@ -2010,9 +2010,13 @@ final class CityGiantArt: GiantArt, @unchecked Sendable {
                     if remains < 4 { let top = (boxes.lazy.map(\.high.z).max() ?? 0) * Float(remains) / 4; boxes.removeAll { $0.low.z > top } }
                     for i in boxes.indices { boxes[i].low.z *= rest; boxes[i].high.z *= rest; boxes[i].emission = 0 }
                 }
+                // The city supplies coordinates in the sculptor's grid. Convert once, not on
+                // the instance: one engine cell is always one world texel, including at zoom.
+                let pitch = Float(size)
+                for i in boxes.indices { boxes[i].low *= pitch; boxes[i].high *= pitch }
                 r.news.scene.append(.define(name, boxes))
             }
-            var x = Instance(model: name, position: place(at), yaw: UInt8(yaw & 15), scale: Float(size) * scale)
+            var x = Instance(model: name, position: place(at), yaw: UInt8(yaw & 15))
             x.tag = tag; x.solid = false; x.opacity = opacity; x.outline = models[name]!
             x.castsShadow = opacity == 1 && !key.hasPrefix("saucer.lights") && p.species != "deepOne" && p.species != "kraken"
             if slot == pieces.count { let number = r.instance(); pieces.append(Part(id: number, instance: x)); r.news.scene.append(.put(number, x)) }
@@ -2025,10 +2029,10 @@ final class CityGiantArt: GiantArt, @unchecked Sendable {
         }
         func shine(_ l: CityPixelLight, _ size: Float) {
             guard !p.asleep else { return }; var lamp = CityEngineFeed.light(l)
-            lamp.position = place(lamp.position * size); lamp.radius *= scale * size; lights.append(lamp)
+            lamp.position = place(lamp.position * size); lamp.radius *= size; lights.append(lamp)
         }
         func beam(_ start: Point, _ end: Point, _ radius: SIMD2<Float>, _ power: Float, _ color: UInt32) {
-            beams.append(Plume(id: 0x4749_414E_0000_0000 | UInt64(tag), kind: .glow, base: place(start), reach: place(end) - place(start), radius: radius * scale, strength: power, rate: 0, color: color))
+            beams.append(Plume(id: 0x4749_414E_0000_0000 | UInt64(tag), kind: .glow, base: place(start), reach: place(end) - place(start), radius: radius, strength: power, rate: 0, color: color))
         }
         let floor = p.carrying ? r.people.footing(near: SIMD2(base.x, base.y))?.z ?? 0 : 0
         Self.assemble(p, floor: floor, emit: emit, shine: shine, beam: beam)
@@ -2039,9 +2043,10 @@ final class CityGiantArt: GiantArt, @unchecked Sendable {
         assemble(.portrait(species), floor: 0, emit: { _, stack, yaw, scale, at, _ in
             let d = at * Float(CityScale.groundTexelsPerWorldUnit)
             for var box in stack().engineBoxes() {
-                let a = CityVoxelStack.rotated(box.low, angle: yaw) * Float(scale) + d
-                let b = CityVoxelStack.rotated(box.high, angle: yaw) * Float(scale) + d
-                box.low = simd_min(a, b); box.high = simd_max(a, b); boxes.append(box)
+                let center = CityVoxelStack.rotated((box.low + box.high) * 0.5, angle: yaw) * Float(scale) + d
+                let size = (box.high - box.low) * (Float(scale) * 0.5), axis = abs(CityVoxelStack.directions[yaw & 15])
+                let extent = Point(axis.x * size.x + axis.y * size.y, axis.y * size.x + axis.x * size.y, size.z)
+                box.low = center - extent; box.high = center + extent; boxes.append(box)
             }
         }, shine: { _, _ in }, beam: { _, _, _, _, _ in })
         return boxes
@@ -2055,7 +2060,7 @@ final class CityGiantArt: GiantArt, @unchecked Sendable {
         }
         func actor(_ key: String, _ m: ActorModel, _ q: Point = .zero) { show(key, m.stack, m.angle, m.scale, q) }
         func light(_ l: CityPixelLight, size: Float = 1) { shine(l, size) }
-        let b = p.body, base = b.place, scale = p.scale
+        let b = p.body, base = b.place
         let clock = p.asleep ? 0 : p.time, yaw = CityVoxelStack.angleStep(heading: CGFloat(p.yaw))
         typealias Sea = CityVoxelEldritch
         switch p.species {
@@ -2078,7 +2083,7 @@ final class CityGiantArt: GiantArt, @unchecked Sendable {
             show("saucer.glass", Ship.ufoCanopy(), 0, size, pivot, opacity: p.night ? 0.84 : 0.7)
             light(Ship.ufoBeaconLight(at: pivot, frame: frame))
             if p.carrying && !p.asleep {
-                let z = (floor + 0.04 - base.z) / scale, t = Motion.cycle(clock * 0.28, period: 1), a = clock * 2.7
+                let z = floor + 0.04 - base.z, t = Motion.cycle(clock * 0.28, period: 1), a = clock * 2.7
                 beam(.zero, [0, 0, z], SIMD2(0.55, 1) * Float(Ship.beamRadius), 0.5, 0x65FFCF)
                 show("ufo.tractor.crystal", CityRenderer.tractorCrystal(), CityVoxelStack.angleStep(heading: a), CityScale.tractorCrystalScale,
                      [Float(cos(a) * 0.65), Float(sin(a) * 0.65), z * Float(1 - t)], opacity: Float(min(1, t * 12, (1 - t) * 12))) }

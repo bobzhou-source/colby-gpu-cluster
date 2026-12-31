@@ -3469,6 +3469,15 @@ extension CityVehicle {
 extension CityWildlife.Bird {
     var pose: WorldActorPose { .init(foot: .init(x: x, y: y, z: z), angle: CityVoxelStack.angleStep(heading: heading), phase: beat) }
 }
+extension CityWorldDirector.KaijuPose {
+    /// Walking distance drives both forests of joints, whether a road or a hand picks the route.
+    static func travelling(at p: CGPoint, heading: CGFloat, step: Double, cycle: CGFloat, walking: Bool,
+                           height: CGFloat, recoil: CGFloat, still: Bool, time: Double, breath: Double) -> Self {
+        Self(x: p.x, y: p.y, heading: heading,
+             bob: height + (still ? 0 : 0.16 * Motion.wave(step, hz: 1) - 0.62 * recoil), step: step, stride: walking ? cycle / 4 : 0,
+             tailPhase: still ? 1.1 : time * .pi * 2 / breath, liveliness: walking ? 0.72 : 0)
+    }
+}
 extension CityFantasyFrame.Dragon {
     func pose(still: Bool) -> WorldActorPose {
         .init(foot: .init(x: x, y: y, z: z), angle: CityVoxelStack.angleStep(heading: heading),
@@ -4881,13 +4890,12 @@ extension WorldState {
         let reaction = Self.kaijuCycle / CGFloat(c.body.kind.trait.vmax) + WorldClock.dt
         let flinch = !still && age < reaction, recoil = flinch ? Curve.ss(reaction, 0, age) : 0
         let walking = c.phase == .rolling || c.phase == .returning || c.s != c.prevS, h = c.lane.heading
-        var pose = KaijuPose(x: p.x, y: p.y, heading: staged?.heading ?? -1,
-            bob: c.height(alpha) + (still ? 0 : 0.16 * Motion.wave(step, hz: 1) - 0.62 * recoil), step: step, stride: walking ? Self.kaijuCycle / 4 : 0,
-            tailPhase: still ? 1.1 : (clock.simTime + alpha * WorldClock.dt) * .pi * 2 / KaijuPatrol.breath,
-            liveliness: walking ? 0.72 : 0, target: staged?.target, strike: staged?.strike, targetZ: staged?.targetZ ?? 0,
-            travelYaw: walking || (c.phase == .idle && c.lane.length > 0) ? patrol.yaw.map { yaw in
-                yaw + ((patrol.previousYaw ?? yaw) - yaw) * (1 - alpha)
-            } ?? atan2(h.dy, h.dx) : nil)
+        var pose = KaijuPose.travelling(at: p, heading: staged?.heading ?? -1, step: step, cycle: Self.kaijuCycle, walking: walking,
+                                         height: c.height(alpha), recoil: recoil, still: still, time: clock.simTime + alpha * WorldClock.dt, breath: KaijuPatrol.breath)
+        pose.target = staged?.target; pose.strike = staged?.strike; pose.targetZ = staged?.targetZ ?? 0
+        pose.travelYaw = walking || (c.phase == .idle && c.lane.length > 0) ? patrol.yaw.map { yaw in
+            yaw + ((patrol.previousYaw ?? yaw) - yaw) * (1 - alpha)
+        } ?? atan2(h.dy, h.dx) : nil
         let exposure = staged.flatMap(\.strike).flatMap { plots[$0.plotID]?.thermal } ?? 0
         pose.dorsalCharge = CitySkyOmens.phi(log1p(Double(exposure) * 2 + clash * 16))
         if flinch { (pose.state, pose.reasonText) = (.stormFlinch, "Startled by lightning") }

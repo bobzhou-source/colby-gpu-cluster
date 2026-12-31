@@ -19,7 +19,7 @@ final class SharedGiantTests: XCTestCase {
     }
     private func pose(_ species: String, distance: Float = 0, charge: Double? = nil, down: Posture = .standing) -> GiantPose {
         let b = Being(id: .init(index: 10, generation: 12), kind: Lore.species[species]!.kind, place: [distance, 0, 0], posture: down)
-        return GiantPose(body: b, species: species, scale: 1, yaw: 0, walked: distance, moving: distance > 0, asleep: down != .standing, meat: 1,
+        return GiantPose(body: b, species: species, yaw: 0, walked: distance, moving: distance > 0, asleep: down != .standing, meat: 1,
                          time: 0, night: false, chargeAge: charge, target: charge == nil ? nil : [22, 0, 0], warmth: 0, roaring: false, carrying: false)
     }
     func testStanceUsesTheSameSoleAndBeamLeavesTheJaw() throws {
@@ -94,8 +94,11 @@ final class SharedGiantTests: XCTestCase {
             }
             XCTAssertEqual(city.count, game.count, name)
             for (a, b) in zip(city, game) {
-                XCTAssertTrue(a.1 == b.1 && !a.1.isEmpty, name); XCTAssertEqual(a.0.position, b.0.position, name)
-                XCTAssertEqual(a.0.scale, b.0.scale, name); XCTAssertEqual(a.0.yaw, b.0.yaw, name)
+                XCTAssertFalse(a.1.isEmpty, name); XCTAssertEqual(a.1.count, b.1.count, name)
+                XCTAssertTrue(zip(a.1, b.1).allSatisfy { original, native in
+                    var box = original; box.low *= a.0.scale; box.high *= a.0.scale; return box == native
+                }, name)
+                XCTAssertEqual(a.0.position, b.0.position, name); XCTAssertEqual(b.0.scale, 1, name); XCTAssertEqual(a.0.yaw, b.0.yaw, name)
             }
             try export(city, name + "-city"); try export(game, name + "-game")
             var replay = FeedReplay(); replay.apply(r.news.scene)

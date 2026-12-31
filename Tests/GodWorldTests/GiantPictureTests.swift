@@ -28,7 +28,7 @@ final class GiantPictureTests: XCTestCase {
             let a = try XCTUnwrap(r.create(great, at: [20, 20])), b = try XCTUnwrap(r.create(small, at: [48, 48]))
             XCTAssertEqual(r.people.being(a)?.kind, r.people.being(b)?.kind)
             let life = r.part(LifeDomain.self), pose = try XCTUnwrap(life.pose(a, r))
-            XCTAssertEqual(pose.scale, 1, accuracy: 0.01); XCTAssertNil(life.pose(b, r))
+            XCTAssertEqual(pose.species, great); XCTAssertNil(life.pose(b, r))
             r.turn(b, into: great); XCTAssertTrue(r.large.contains(b)); r.turn(b, into: small); XCTAssertNil(life.pose(b, r))
         }
     }

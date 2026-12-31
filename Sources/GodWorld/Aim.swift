@@ -104,8 +104,10 @@ extension Stroke {
 public struct Ghost: Sendable {
     public var place: SIMD3<Float>, yaw: Float = 0, size: Float = 1, failure: String? = nil
     public var kind: BodyKind?, look: UInt16 = 0
+    public var giant: String?
     var house: Houses.Look?, plant: (Growth, Biome, Int, Int)?
     public var key: String {
+        if let giant { return "giant.\(giant)" }
         if let h = house { return "\(h.kind).\(h.tier).\(h.people).\(h.w).\(h.d).\(h.stage).\(h.wear).\(h.seed).\(h.extra)" }
         if let (g,b,v,s) = plant { return "plant.\(g).\(b).\(v).\(s)" }
         return "\(kind?.rawValue ?? 0).\(look)"
@@ -176,7 +178,8 @@ public struct AimWorld: Sendable {
                 let species = id.hasPrefix("hand.spawn.") ? kind : s.value?["species"]?.pick ?? "human"
                 guard let k = Lore.species[species]?.kind else { out.why = "Unknown creature"; return out }
                 for x in SpawnPlan.make(species, stroke: s, on: ground, seed: ground.seed) {
-                    out.add(Ghost(place: x.place, yaw: x.yaw, size: x.size, failure: x.failure, kind: k, look: x.look))
+                    let giant = GiantPose.usesRig(species) ? species : nil
+                    out.add(Ghost(place: x.place, yaw: x.yaw, size: giant == nil ? x.size : 1, failure: x.failure, kind: k, look: x.look, giant: giant))
                 }
             } else if id.hasPrefix("land.plant."), let g = Growth.allCases.first(where: { "\($0)" == kind }) {
                 let (stage, indices) = s.planting(g, on: ground, seed: seed)
@@ -186,7 +189,8 @@ public struct AimWorld: Sendable {
             } else if id == "life.stock" {
                 guard let (c, plans) = s.stocking(on: ground) else { out.why = "Nothing wild belongs to this ground"; return out }
                 for plan in plans {
-                    out.add(Ghost(place: plan.place, yaw: plan.yaw, size: plan.size, failure: plan.failure, kind: c.s.kind, look: plan.look))
+                    let giant = GiantPose.usesRig(c.s.id) ? c.s.id : nil
+                    out.add(Ghost(place: plan.place, yaw: plan.yaw, size: giant == nil ? plan.size : 1, failure: plan.failure, kind: c.s.kind, look: plan.look, giant: giant))
                 }
                 if out.number == 0 { out.why = "No room to stand" }
             } else { out.add(building(kind, i, s)) }

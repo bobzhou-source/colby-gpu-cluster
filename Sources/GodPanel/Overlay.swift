@@ -87,6 +87,12 @@ import WorldSim
     }
     static func sprite(_ g: Ghost) -> Sprite? {
         let way = Int((g.yaw * 8 / .pi).rounded()) & 15
+        if let giant = g.giant {
+            let key = g.key + ":\(way)"
+            if let image = cache[key] { return image }
+            guard let boxes = Pictures.giant?(giant) else { return nil }
+            return sprite(Pose(key: key, boxes: boxes, way: way))
+        }
         if let k = g.kind { return pose(CrowdBody(yaw: UInt8(way * 16), kind: k.rawValue, look: g.look)).flatMap { sprite($0) } }
         let key = g.key + ":\(way)"
         if let image = cache[key] { return image }
