@@ -7,17 +7,17 @@ import WorldSim
 /// The land's part keeps one, calls `draw` last in its step, and hands `glow` on with its own plumes.
 public final class Picture {
     public init() {}
-    /// Reissue definitions and puts with their original IDs. Keep the original city
-    /// survey: current elevations must not become the baseline after a window move.
+    /// Reissue definitions and puts with their original IDs. The underlying city
+    /// survey remains the baseline after a window move.
     private var whole = false
     func redraw() { whole = true; defined.removeAll(keepingCapacity: true) }
     /// What a tile showed when it was last drawn.
     private struct Shown: Equatable { var cells = GroundCells(), plant: UInt32 = 0, loose: UInt32 = 0 }
     private struct Built { var look: Houses.Look, model: ModelID, id: InstanceID, at: SIMD3<Float>, yaw: UInt8, lit: Bool }
-    private var before: [Tile] = [], shown: [Shown] = [], plants: [InstanceID] = [], looses: [InstanceID] = [], isNew = false
+    private var shown: [Shown] = [], plants: [InstanceID] = [], looses: [InstanceID] = [], isNew = false
     private var defined: Set<ModelID> = [], users: [ModelID: Int] = [:], built: [Ref: Built] = [:], hot: Set<Int> = []
     private var boatsAfloat: [Ref] = []
-    private var lastStructureCount = 0
+    private var lastStructureCount = 0, lastDraw: UInt64 = 0
     public private(set) var plantCount = 0, patches = 0
     /// More would crowd the graphics card; trees and ores always find room.
     static let crowded = 11_000, full = 15_000
@@ -25,16 +25,16 @@ public final class Picture {
     /// The colour of the blood on a tile, if somebody keeps count of it.
     public func draw(_ r: Realm, blood: ((Int) -> UInt32)? = nil) {
         let n = r.land.tiles.count; var redo: [Int]
-        if before.count != n { before = r.land.tiles; shown = Array(repeating: Shown(), count: n); plants = Array(repeating: 0, count: n); looses = plants; isNew = !before.contains { $0.isBuilt }; _ = r.land.drain()
-            redo = isNew ? Array(0..<n) : (0..<n).filter { r.land.tiles[$0].isTouched || r.land.tiles[$0].isMarked } }
+        if shown.count != n { shown = Array(repeating: Shown(), count: n); plants = Array(repeating: 0, count: n); looses = plants; isNew = r.plan.shape != .city; _ = r.land.drain()
+            redo = isNew ? Array(0..<n) : (0..<n).filter { r.land.tiles[$0].isTouched || r.land.tiles[$0].isMarked || r.land.tiles[$0].rise != 0 || r.land.tiles[$0].water > 0 || r.land.tiles[$0].growth != .none } }
         else if whole {
             let dirty = r.land.drain()
             redo = isNew ? Array(0..<n) : shown.indices.filter { shown[$0] != Shown() }
             if !isNew, !dirty.isEmpty { redo += dirty.map(Int.init).filter { shown[$0] == Shown() } }
         } else { redo = r.land.drain().map(Int.init) }
         if !redo.isEmpty { ground(r, redo, blood) }
-        if whole || r.steps % 4 == 0 || r.structures.count != lastStructureCount { stand(r) } else { sail(r) }
-        whole = false }
+        if whole || !redo.isEmpty && r.steps == lastDraw || r.steps % 4 == 0 || r.structures.count != lastStructureCount { stand(r) } else { sail(r) }
+        lastDraw = r.steps; whole = false }
 
     // MARK: Ground
     private func ground(_ r: Realm, _ first: [Int], _ blood: ((Int) -> UInt32)?) { let w = r.land.width, d = r.land.depth; var list: [Int] = [], edges: [Int] = []
@@ -43,12 +43,13 @@ public final class Picture {
             func rise(_ x: Int, _ y: Int) -> Int? { guard x >= 0, y >= 0, x < w, y < d else { return nil }; let t = tiles[y * w + x]; return t.water >= 8 || t.soil == .summit || t.cover.isWall ? nil : Int(t.rise) }
             func links(_ i: Int, _ c: Cover) -> Int { let x = i % w, y = i / w; func same(_ x: Int, _ y: Int) -> Bool { guard x >= 0, y >= 0, x < w, y < d else { return false }; let o = tiles[y * w + x].cover; return c.isWall ? o.isWall : o == c }; return (same(x + 1, y) ? 1 : 0) | (same(x - 1, y) ? 2 : 0) | (same(x, y + 1) ? 4 : 0) | (same(x, y - 1) ? 8 : 0) }
             func paint(_ i: Int) { let t = tiles[i]; if !isNew, t.isBuilt, !t.isTouched, !t.isMarked, shown[i] == Shown() { return }
-                let x = i % w, y = i / w, was = before[i]; var s = Shown()
-                let original = !isNew && t.rise == was.rise && t.water == was.water && !t.isIce
-                let bare = original && t.soil == was.soil && t.biome == was.biome && t.cover == .none
+                let x = i % w, y = i / w; var s = Shown()
+                // A city survey starts at zero. A first frame (especially after load) already includes generated hills and player edits.
+                let original = !isNew && t.rise == 0 && t.water == 0
+                let bare = original && !t.isTouched && t.cover == .none
                 if bare { s.cells = GroundCells(loose: t) } else { s.cells = GroundCells(t, fresh: isNew && t == Tile()) { rise(x + $0, y + $1) }; if original, t.cover != .solder, t.cover != .etchant { s.cells.heights = SIMD4(repeating: .nan) } }
                 if t.blood >= 8, let c = blood?(i) { s.cells.skin.blood = Self.vein(c) }
-                if t.growth != .none, !t.isBuilt, !bare || t.isTouched || was.growth != t.growth { let h = Dice.hash(UInt64(i), 77), v = UInt32(h % 3), strain = t.strain == .none ? t.biome : t.strain; let shy = t.growth == .grass ? h >> 8 % 7 != 0 : t.growth == .flower ? h >> 8 % 5 > 1 : false
+                if t.growth != .none, !t.isBuilt { let h = Dice.hash(UInt64(i), 77), v = UInt32(h % 3), strain = t.strain == .none ? t.biome : t.strain; let shy = t.growth == .grass ? h >> 8 % 7 != 0 : t.growth == .flower ? h >> 8 % 5 > 1 : false
                     if !shy { let of = t.growth == .stone || t.growth.isRocky || t.growth == .wheat || t.growth == .bones ? (t.growth == .stone ? t.biome : .none) : t.growth == .coral ? .none : strain; let stage: UInt32 = t.growth.isRocky || t.growth == .bones ? 2 : t.stage < 70 ? 0 : t.stage < 150 ? 1 : 2
                         s.plant = 1 << 31 | UInt32(t.growth.rawValue) << 24 | UInt32(of.rawValue) << 16 | v << 8 | stage } }
                 if t.cover.isWall || Self.hasThing(t.cover, i) { s.loose = 1 << 31 | UInt32(t.cover.rawValue) << 8 | UInt32(t.cover.isWall || t.cover == .tracks ? links(i, t.cover) : 0) }
@@ -104,7 +105,7 @@ public final class Picture {
     private static func yaw(_ x: Structure) -> UInt8 { let n = Int(x.numbers["yaw"] ?? 0); return UInt8(truncatingIfNeeded: boats.contains(x.kind) ? n * 16 : n * 64) }
     /// The highest ground under it. A boat floats, a pier lies just over the water.
     private func foot(_ r: Realm, _ x: Structure) -> Float { let boat = Self.boats.contains(x.kind), a = x.low + 0.25, b = x.high - 0.25; var z: Float = boat || x.kind == "dock" ? -0.02 : -9
-        if boat || x.kind == "dock" { if let i = r.land.index(x.middle), r.land[i].water >= 8 { z = Float(r.land[i].rise) * 0.25 + Float(r.land[i].water) / 255 * 0.75 }; return max(z, -0.02) }
+        if boat || x.kind == "dock" { if let i = r.land.index(x.middle), r.land[i].water >= 8 { z = Float(r.land[i].rise) * 0.25 + Float(r.land[i].water) / 255 * 0.75 }; return z }
         var at = a; while at.y <= b.y + 0.01 { at.x = a.x; while at.x <= b.x + 0.01 { if let i = r.land.index(at) { z = max(z, Float(r.land[i].rise) * 0.25) }; at.x += 1 }; at.y += 1 }; return z < -8 ? 0 : z }
     private func stand(_ r: Realm) {
         lastStructureCount = r.structures.count
@@ -125,13 +126,13 @@ public final class Picture {
     private static let lamps: [String: (UInt32, Float, Float)] = ["fire": (0xFFA040, 4.5, 1), "lamp": (0xFFD890, 4, 1.4), "hummingLamp": (0xFFE070, 6, 1.2), "mutteringLamp": (0xB060FF, 5, 1), "kiln": (0xFF9038, 5, 0.8), "freezer": (0xA0E0FF, 5, 1.8), "gourd": (0xFFB040, 7, 1), "foundry": (0xFF8030, 7, 1), "fountain": (0xFF7020, 9, 1.4), "ventsolder": (0xFF7020, 4, 0.6), "portal": (0xC070FF, 5, 0.8), "crystal": (0xB0A0FF, 4, 0.6), "temple": (0xFFE8A8, 7, 1.5), "tower": (0xFFD080, 5, 2), "wonder": (0xFFF0B0, 8, 2), "tangle": (0xFFA050, 6, 1), "screen": (0x80FFD0, 4, 1), "cabinet": (0x80F0D0, 4, 0.8), "smithy": (0xFF9038, 4, 0.5), "sundial": (0xFFF0A0, 6, 1.6), "shrine": (0xFFE68A, 3, 0.6), "cauldron": (0x9AFF60, 3, 0.8), "monolith": (0x9A6AFF, 4, 1), "backup": (0x9AE0FF, 3, 0.6)]
     /// Burning houses, chimney smoke, and light from fire, solder and every lamp.
     public func glow(_ r: Realm) -> (plumes: [Plume], lights: [Light]) { var plumes: [Plume] = [], lights: [Light] = [], spots: [Int: (SIMD2<Float>, Float, Float, Float)] = [:]; let w = r.land.width
-        for i in hot { let t = r.land[i], f = t.cover == .solder ? 0.6 : Float(t.fire) / 255, k = i / w / 4 * 4096 + i % w / 4, s = spots[k] ?? (.zero, 0, 0, 0); spots[k] = (s.0 + r.land.middle(i) * f, s.1 + f, max(s.2, Float(t.rise) * 0.25), s.3 + (t.cover == .solder ? f : 0)) }
+        for i in hot.sorted() where r.land[i].fire >= 40 || r.land[i].cover == .solder { let t = r.land[i], f = t.cover == .solder ? 0.6 : Float(t.fire) / 255, k = i / w / 4 * 4096 + i % w / 4, s = spots[k] ?? (.zero, 0, 0, 0); spots[k] = (s.0 + r.land.middle(i) * f, s.1 + f, max(s.2, Float(t.rise) * 0.25), s.3 + (t.cover == .solder ? f : 0)) }
         for (_, s) in spots.sorted(by: { ($1.value.1, $0.key) < ($0.value.1, $1.key) }).prefix(48) { let m = s.0 / s.1; lights.append(Light(position: SIMD3(m, s.2 + 0.9), color: s.3 > s.1 / 2 ? 0xFF7A28 : 0xFFA048, radius: min(8, 3 + s.1 * 0.6), intensity: min(1, 0.45 + s.1 * 0.08))) }
         var smoking = 0; for ref in built.keys.sorted() { guard let x = r.structures[ref], let b = built[ref] else { continue }
             if x.fire > 0.05, x.health > 0 { let wide = (x.high.x - x.low.x) * 0.36; plumes.append(Plume(id: 0x60D0_0000 &+ UInt64(ref) * 4, kind: .fire, base: b.at + SIMD3(0, 0, 0.5), reach: SIMD3(0, 0, 1 + wide), radius: SIMD2(wide, wide * 0.4), strength: min(1, 0.4 + x.fire), rate: 1)); plumes.append(Plume(id: 0x60D0_0001 &+ UInt64(ref) * 4, kind: .smoke, base: b.at + SIMD3(0, 0, 1.4), reach: SIMD3(0.8, 0.2, 3.4), radius: SIMD2(wide * 0.6, 1), strength: 0.8, rate: 0.4)); lights.append(Light(position: b.at + SIMD3(0.6, 0.6, 1.2), color: 0xFF9040, radius: 6, intensity: min(1, 0.5 + x.fire))) }
             guard b.lit else { continue }; if let l = Self.lamps[x.kind], lights.count < 160 { lights.append(Light(position: b.at + SIMD3(0.5, 0.5, l.2), color: l.0, radius: l.1, intensity: 0.7)) }
-            let vent: (Plume.Kind, UInt32)? = switch x.kind { case "ventsteam", "geyser": (.steam, 0); case "ventetch", "acidGeyser": (.steam, 0xC8F070); case "fountain", "ventsolder", "foundry", "kiln", "smithy": (.smoke, 0); case "house" where x.tier == 2 || x.tier == 3: (.smoke, 0); case "bakery": (.smoke, 0); default: nil }
-            if let v = vent, smoking < 40 { smoking += 1; let tall: Float = x.kind == "fountain" ? 1.4 : x.kind == "foundry" ? 2.4 : x.kind.hasPrefix("vent") || x.kind.hasSuffix("eyser") ? 0.5 : 1.6; plumes.append(Plume(id: 0x60D0_0002 &+ UInt64(ref) * 4, kind: v.0, base: b.at + SIMD3(tall == 1.6 ? -0.35 : 0, tall == 1.6 ? -0.35 : 0, tall), reach: SIMD3(0.35, 0.1, tall == 1.6 ? 1.1 : 2), radius: tall == 1.6 ? SIMD2(0.07, 0.3) : SIMD2(0.22, 0.7), strength: tall == 1.6 ? 0.45 : 0.8, rate: 0.35, color: v.1)) } }
+            let vent: (Plume.Kind, UInt32)? = switch x.kind { case "geyser": (.steam, 0); case "acidGeyser": (.steam, 0xC8F070); case "fountain", "foundry", "kiln", "smithy": (.smoke, 0); case "house" where x.tier == 2 || x.tier == 3: (.smoke, 0); case "bakery": (.smoke, 0); default: nil }
+            if let v = vent, smoking < 40 { smoking += 1; let tall: Float = x.kind == "fountain" ? 1.4 : x.kind == "foundry" ? 2.4 : x.kind.hasSuffix("eyser") ? 0.5 : 1.6; plumes.append(Plume(id: 0x60D0_0002 &+ UInt64(ref) * 4, kind: v.0, base: b.at + SIMD3(tall == 1.6 ? -0.35 : 0, tall == 1.6 ? -0.35 : 0, tall), reach: SIMD3(0.35, 0.1, tall == 1.6 ? 1.1 : 2), radius: tall == 1.6 ? SIMD2(0.07, 0.3) : SIMD2(0.22, 0.7), strength: tall == 1.6 ? 0.45 : 0.8, rate: 0.35, color: v.1)) } }
         return (plumes, lights) }
 }
 private extension Growth { var isRocky: Bool { switch self { case .stone, .copper, .silicon, .gold, .cobalt, .moonstone: true; default: false } } }

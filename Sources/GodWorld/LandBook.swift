@@ -58,7 +58,7 @@ public extension Land {
     mutating func lift(_ i: Int, _ steps: Int) { edit(i) { t in let was = t.rise; t.rise = Int8(max(-3, min(12, Int(was) + steps))); guard t.rise != was else { return }; t.isTouched = true; Self.settle(&t, raised: steps > 0) } }
     /// The soil that belongs to a height. Terraces keep their meadows: ground that was soil stays soil up to a mountain's height.
     static func settle(_ t: inout Tile, raised: Bool) { let r = t.rise
-        let s: Soil = if r <= -3 { .deep } else if r == -2 { .ocean } else if r == -1 { .shallows } else if raised { t.soil.isSea ? .sand : r >= 8 ? .summit : r >= 5 ? .mountain : r >= 2 ? .hills : t.soil == .sand && r > 0 ? .soil : t.soil } else { t.soil == .summit && r < 8 ? r >= 5 ? .mountain : .hills : t.soil == .mountain && r < 5 ? r >= 2 ? .hills : .soil : t.soil == .hills && r < 2 ? .soil : t.soil.isSea ? .sand : t.soil }
+        let s: Soil = if r <= -3 { .deep } else if r == -2 { .ocean } else if r == -1 { .shallows } else if r >= 8 { .summit } else if r >= 5 { .mountain } else if r >= 2 { .hills } else if (t.soil.isSea || t.soil == .sand) && (!raised || r == 0) { .sand } else { .soil }
         guard s != t.soil else { return }; t.soil = s; if !s.isFertile { t.biome = .none; if t.growth != .none { t.growth = .none; t.stage = 0 } } }
     /// Sows a plant or lays an ore; `strain` tells a stranger's kind.
     mutating func plant(_ i: Int, _ g: Growth, stage: UInt8 = 0, strain: Biome = .none) { edit(i) { t in guard !t.isBuilt else { return }; t.growth = g; t.stage = g.isOre ? Tile.fullOre : stage; t.strain = strain == t.biome ? .none : strain; t.isTouched = true } }

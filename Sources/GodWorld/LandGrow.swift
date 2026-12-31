@@ -15,14 +15,15 @@ extension LandDomain {
         /// How fast this kind may grow now; 0 not at all.
         func pace(_ g: Growth) -> Float { switch g { case .tree: trees ? treesFast ? 3 : 1 : 0; case .mushroom: fungi ? fungiFast ? 3 : 1 : 0; case .wheat: 0; default: g.isPlant && plants ? plantsFast ? 3 : 1 : 0 } } }
 
-    func sweep(_ r: Realm) { let n = r.land.tiles.count, k = Int(r.steps % 30); if k == 0 { settleCounts(r) }; let x = Rules(r)
+    func sweep(_ r: Realm) { let n = r.land.tiles.count, k = Int(r.steps % 30); let x = Rules(r)
         var i = k
         while i < n { let t = r.land[i]; count(t); tend(i, t, x, r); i += 30 }
+        if k == 0 { settleCounts(r) }
     }
 
     private func tend(_ i: Int, _ tile: Tile, _ x: Rules, _ r: Realm) { var t = tile
         // Somebody else dug or piled it up, or named another soil: height and soil agree again.
-        if !agrees(t) { r.land.edit(i) { t in if t.soil.isSea, t.rise > t.soil.rise { t.rise = t.soil.rise } else { Land.settle(&t, raised: t.rise < 0) }; t.isTouched = true }; t = r.land[i]; water.add(i); r.land.around(i) { water.add($0) } }
+        if !agrees(t), !(r.plan.shape == .city && !t.isTouched && t.rise == 0) { r.land.edit(i) { t in if t.soil.isSea, t.rise > t.soil.rise { t.rise = t.soil.rise } else { Land.settle(&t, raised: t.rise < 0) }; t.isTouched = true }; t = r.land[i]; water.add(i); r.land.around(i) { water.add($0) } }
         if stood[i], t.growth == .none, t.char == 0, !t.isBuilt, x.bites { bite(back: i, r) }; stood[i] = t.growth == .tree && t.stage > 100
         if t.fire > 0 { fires.add(i) }; if t.cover == .solder || t.cover == .etchant { molten.add(i) } else if t.cover == .gliderUp || t.cover == .gliderDown { cells.add(i) }
         if t.biome == .emberfield, t.cover == .none, t.fire == 0, t.char == 0, !t.isBuilt, r.dice.roll() < 0.00015, !r.isLaw("ruin.mercy") {
@@ -49,7 +50,7 @@ extension LandDomain {
     private func warm(_ i: Int, _ t: Tile, _ r: Realm) { let h = Int(t.heat); let step = max(1, abs(h) / 14)
         if h > 48, t.fire == 0, r.dice.roll() < 0.4 { ignite(i, r) }
         if h > 70, t.cover != .solder, !t.isBuilt, !t.cover.isWall, r.dice.roll() < 0.35 { switch t.soil { case .soil: if t.water == 0 { r.land.edit(i) { t in t.soil = .sand; t.biome = .none; if t.growth.isPlant { t.growth = .none }; t.isTouched = true } }; case .sand, .hills: if h > 85 { pour(.solder, i, 2, r) }; case .mountain, .summit: if h > 94 { r.land.lift(i, -1); pour(.solder, i, 1, r) }; default: break } }
-        r.land.edit(i) { $0.heat = Int8(h > 0 ? h - step : h + step) } }
+        if r.land[i].heat == t.heat { r.land.edit(i) { $0.heat = Int8(h > 0 ? h - step : h + step) } } }
 
     private func wet(_ i: Int, _ t: Tile, _ w: Float, _ r: Realm) { guard t.frost <= 128 else { return }; let s = t.surface; var runs = false; r.land.around(i) { j in
             guard !runs else { return }; let u = r.land[j]
@@ -61,7 +62,7 @@ extension LandDomain {
     private func frost(_ i: Int, _ t: Tile, _ w: Float, _ x: Rules, _ r: Realm) {
         if w < -20, t.frost < 192, t.cover != .solder, t.fire == 0 { var beside = 0.06 as Float; r.land.around(i) { if r.land[$0].frost > 100 { beside += 0.07 } }
             if r.dice.roll() < beside { r.land.edit(i) { $0.frost = UInt8(min(255, Int($0.frost) + 64)) }; if t.water >= 60, t.frost <= 128, t.frost > 64 { tell(.frozen, i, r) } } }
-        else if t.frost > 0, w > -8, !x.noThaw || t.heat > 20, r.dice.roll() < (w > 15 ? 0.4 : 0.15) { r.land.edit(i) { $0.frost -= min($0.frost, 64) }; if t.isIce { water.add(i); tell(.thawed, i, r) } } }
+        else if t.frost > 0, w > -8, !x.noThaw || t.heat > 20, r.dice.roll() < (w > 15 ? 0.4 : 0.15) { r.land.edit(i) { $0.frost -= min($0.frost, 64) }; if t.isIce, !r.land[i].isIce { water.add(i); tell(.thawed, i, r) } } }
 
     /// What covers do as time goes by.
     private func age(_ i: Int, _ t: Tile, _ w: Float, _ r: Realm) { switch t.cover {
@@ -94,7 +95,7 @@ extension LandDomain {
         if g == .none { guard t.biome != .none, t.cover == .none, t.char < 90, t.fire == 0 else { return }; let roll = r.dice.roll()
             if x.seeds, roll < 0.0035 * c.growth { sprout(i, r, x) } else if x.ores, roll > 0.99994, ores(near: i, r) < 2 { if let o = pick(t.biome.info.ores, r) { r.land.plant(i, o) } }; return }
         if g == .bones { if r.dice.roll() < 0.002 { r.land.edit(i) { $0.growth = .none; $0.stage = 0 } }; return }
-        guard g.isPlant, t.fire == 0 else { return }; let home = t.strain == .none ? t.biome : t.strain, pace = x.pace(g) * c.growth
+        guard g.isPlant, t.fire == 0 else { return }; let home = t.strain == .none ? t.biome : t.strain, pace = (g == .wheat && (t.cover != .field || r.land.owner[i] == 0) ? x.pace(.grass) : x.pace(g)) * c.growth
         // A stranger in the wrong country, a field gone wild, frost and drought.
         if g != .wheat, r.dice.roll() < 0.01 { let isStrange = t.strain != .none && t.strain != t.biome && !x.roots && !(t.biome.info.guests.contains(t.strain)) && !t.strain.info.guests.contains(t.biome)
             let freezes = t.frost > 100 && home.warmth > -10 && r.dice.roll() < 0.35, dries = w > 24 && home.warmth < 10 && x.age == .longNoon && t.water == 0 && r.dice.roll() < 0.12
@@ -102,7 +103,7 @@ extension LandDomain {
         if t.stage < Tile.ripe { if pace > 0, t.frost < 100, r.dice.roll() < (g == .tree ? 0.08 : 0.17) * pace { r.land.edit(i) { $0.stage = UInt8(min(200, Int($0.stage) + 20)) }; if t.stage >= 180 { tell(.sprouted, i, r, every: 20) } }; return }
         // Full grown: fruit, seeds, and in the end room for others.
         if g == .bush, t.biome.fruits, pace > 0, r.dice.roll() < 0.01 * pace { r.land.edit(i) { $0.growth = .fruit; $0.stage = 200 }; return }
-        if pace > 0, r.dice.roll() < 0.02 * pace { let far = 3, a = i % r.land.width + r.dice.below(far * 2 + 1) - far, b = i / r.land.width + r.dice.below(far * 2 + 1) - far; if a >= 0, b >= 0, a < r.land.width, b < r.land.depth { let j = b * r.land.width + a, u = r.land[j]
+        if g != .wheat, pace > 0, r.dice.roll() < 0.02 * pace { let far = 3, a = i % r.land.width + r.dice.below(far * 2 + 1) - far, b = i / r.land.width + r.dice.below(far * 2 + 1) - far; if a >= 0, b >= 0, a < r.land.width, b < r.land.depth { let j = b * r.land.width + a, u = r.land[j]
             if u.isOpen, u.soil.isFertile, u.growth == .none, u.cover == .none, u.char < 90, u.biome != .none, u.biome == home || x.roots || u.biome.info.guests.contains(home), hasRoom(j, x, r) { r.land.plant(j, g == .fruit ? .bush : g, strain: home) } } }
         if g != .wheat, r.dice.roll() < (g == .tree ? 0.05 : 0.09) { if t.stage < 250 { r.land.edit(i) { $0.stage += 5 } } else { r.land.edit(i) { $0.growth = .none; $0.stage = 0; $0.strain = .none } } } }
 

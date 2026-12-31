@@ -16,7 +16,7 @@ extension LandDomain {
 
     /// Turns a plan into ground. Built tiles and the city's own water stay as they are.
     public static func make(_ plan: WorldPlan, _ land: inout Land) { guard plan.shape != .blank else { return }
-        let w = land.width, h = land.depth, noise = Noise(seed: plan.seed), scale = Float(max(plan.side, 32)) / Float(max(w, h)); func amount(_ k: String) -> Float { Float(plan.amounts[k] ?? 0.5) }; func on(_ k: String, _ usual: Bool = false) -> Bool { plan.switches[k] ?? usual }
+        let w = land.width, h = land.depth, noise = Noise(seed: plan.seed), scale = Float(max(plan.side, 32)) / Float(max(w, h)); func amount(_ k: String) -> Float { Float(max(0, min(1, plan.amounts[k] ?? 0.5))) }; func on(_ k: String, _ usual: Bool = false) -> Bool { plan.switches[k] ?? usual }
         let isCity = plan.shape == .city, toCity = isCity ? distances(land) : [], measure = isCity ? Float(1) : scale
         let rough = 0.16 + amount("roughness") * 0.5, wet = (amount("water") - 0.5) * 0.34, steep = 0.3 + amount("mountains") * 1.4, detail = Int(2 + amount("detail") * 4), lumps = amount("shapes")
         let lumpy: [(SIMD2<Float>, Float, Float)] = (0..<Int(lumps * 10)).map { k in (SIMD2(noise.at(k, 1, 90), noise.at(k, 2, 90)) * 2 - 1, 0.08 + noise.at(k, 3, 90) * 0.2, noise.at(k, 4, 90) < 0.5 ? -0.12 : 0.14) }

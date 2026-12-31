@@ -21,7 +21,8 @@ extension LandDomain {
             r.editNeighbours(i) { j in guard left > 0 else { return }; let u = r.land[j]; guard !u.cover.isWall, !u.isBuilt || u.soil.isSea, u.frost <= 128 || u.water == 0 else { return }
                 let d = floor + left - u.surface; guard d > 1 else { return }; let some = min(left, d / 2, 255 - Int(u.water)); guard some > 0 else { return }
                 left -= some; moved = true; let was = u.water; r.land.edit(j) { t in t.water += UInt8(some); if t.fire > 0, t.water > 20 { t.fire = 0 }; t.isTouched = true; if t.water >= 60, t.growth.isPlant, !t.soil.isSea { t.growth = .none; t.stage = 0 } }
-                if was < 60, Int(was) + some >= 60, !u.soil.isSea { tell(.flooded, j, r) }; water.add(j) }
+                if u.cover == .solder, Int(was) + some > 30 { quench(j, r) }
+                else if was < 60, Int(was) + some >= 60, !u.soil.isSea { tell(.flooded, j, r) }; water.add(j) }
             if moved { r.land.edit(i) { $0.water = UInt8(left) }; water.add(i); r.land.around(i) { j in if r.land[j].water > 0 { water.add(j) } } } } }
     /// One drop of rain, on whatever is there.
     func rain(_ i: Int, _ r: Realm) { let t = r.land[i]; if t.cover == .solder { cool(i, r); return }
@@ -67,13 +68,13 @@ extension LandDomain {
     /// Three times a second.
     func creep(_ r: Realm) { guard !molten.list.isEmpty else { return }; let all = molten.take(), forever = r.isLaw("land.moltenforever")
         for n in all { let i = Int(n), t = r.land[i]
-            if t.cover == .solder { if t.heat != 100 || t.depth == 0 { r.land.edit(i) { $0.heat = 100; $0.depth = max(1, $0.depth) } }; var d = max(1, Int(t.depth))
+            if t.cover == .solder { if t.water > 30 { quench(i, r); continue }; if t.heat != 100 || t.depth == 0 { r.land.edit(i) { $0.heat = 100; $0.depth = max(1, $0.depth) } }; var d = max(1, Int(t.depth))
                 r.editNeighbours(i) { j in guard d > 0 else { return }; let u = r.land[j]; if u.frost > 0 { r.land.edit(j) { $0.frost = 0 } }; if u.isBuilt { return }
                     if u.cover.isWall { if [.wallPlank, .wallHedge].contains(u.cover) { ignite(j, r) } else if u.cover == .wallIce { r.land.bare(j) }; return }
                     if u.water > 30 { if d > 1 || r.dice.roll() < 0.2 { quench(j, r); d -= 1 }; return }
                     if u.cover != .solder { ignite(j, r) }
                     let low = Int(u.rise) * 4 + (u.cover == .solder ? Int(u.depth) : 0); if d > 1, Int(t.rise) * 4 + d > low + 1, u.cover != .solder || u.depth < 4, r.dice.roll() < (d == 4 ? 0.9 : 0.35) { pour(.solder, j, 1, r); d -= 1 } }
-                if d < max(1, Int(t.depth)) { r.land.edit(i) { if d > 0 { $0.depth = UInt8(d) } else { $0.cover = .slag; $0.depth = 1 } } }
+                if d < max(1, Int(t.depth)) { r.land.edit(i) { if d > 0 { $0.depth = UInt8(d) } else { $0.cover = .slag; $0.depth = 1; $0.heat = 30 } } }
                 if !forever, t.biome != .emberfield, d > 0, r.dice.roll() < 0.035 { cool(i, r) }
                 if r.land[i].cover == .solder { molten.add(i) } }
             else if t.cover == .etchant { bite(i, t, r); if r.land[i].cover == .etchant { molten.add(i) } } } }

@@ -13,7 +13,11 @@ public final class LandDomain: Domain {
         /// Goes over all, keeps those for which `f` is true. What is added meanwhile waits for the next time.
         mutating func take() -> [Int32] { defer { list = [] }; for i in list { isIn[Int(i)] = false }; return list } }
     var water = Moving(), fires = Moving(), molten = Moving(), cells = Moving()
-    struct Kept: Codable { var stamp: Stamp?, told: [String: Double] = [:], counts: [Int] = .init(repeating: 0, count: Biome.allCases.count) }
+    struct Pass: Codable {
+        var water, fires, molten, cells: [Int32]
+        var tally: [Int], trees, burning, wetland: Int
+    }
+    struct Kept: Codable { var pass: Pass?, stamp: Stamp?, told: [String: Double] = [:], counts: [Int] = .init(repeating: 0, count: Biome.allCases.count) }
     struct Stamp: Codable { var width, depth: Int, tiles: Data }
     var kept = Kept()
     /// Of the pass over the map now under way.
@@ -84,7 +88,25 @@ public final class LandDomain: Domain {
         for (k, b) in Biome.real.enumerated() { r.counts[Self.countKeys[k]] = kept.counts[Int(b.rawValue)] }
         for k in tally.indices { tally[k] = 0 }; trees = 0; burning = 0; wetland = 0 }
 
-    public func save(_ r: Realm) throws -> Data { try JSONEncoder().encode(kept) }
-    public func load(_ d: Data, _ r: Realm) throws { ready(r); kept = try JSONDecoder().decode(Kept.self, from: d); area = max(1, kept.counts.reduce(0, +)) }
+    public func save(_ r: Realm) throws -> Data {
+        var saved = kept
+        saved.pass = Pass(water: water.list, fires: fires.list, molten: molten.list, cells: cells.list,
+                          tally: tally, trees: trees, burning: burning, wetland: wetland)
+        return try JSONEncoder().encode(saved)
+    }
+    public func load(_ d: Data, _ r: Realm) throws { ready(r); kept = try JSONDecoder().decode(Kept.self, from: d); area = max(1, kept.counts.reduce(0, +))
+        if let pass = kept.pass {
+            kept.pass = nil
+            (tally, trees, burning, wetland) = (pass.tally, pass.trees, pass.burning, pass.wetland)
+            for i in pass.water { water.add(Int(i)) }; for i in pass.fires { fires.add(Int(i)) }
+            for i in pass.molten { molten.add(Int(i)) }; for i in pass.cells { cells.add(Int(i)) }
+        } else {
+            // Older saves have no active lists. In particular a glider needs all its neighbours before its first tick.
+            for i in r.land.tiles.indices { let t = r.land[i]
+                if t.fire > 0 { fires.add(i) }; if t.cover == .solder || t.cover == .etchant { molten.add(i) }
+                if t.cover == .gliderUp || t.cover == .gliderDown { cells.add(i) }
+            }
+        }
+    }
 }
 extension BodyKind { var isGiant: Bool { switch self { case .golem, .kaiju, .saucer, .wyrm, .giantCrab, .kraken: true; default: false } } }

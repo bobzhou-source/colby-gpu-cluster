@@ -22,13 +22,13 @@ enum Moves {
 }
 
 /// Something thrown or cast that has not landed yet.
-struct Flight { let due: Double, art: String, by: BodyID; var target: BodyID?; let at: SIMD2<Float> }
+struct Flight: Codable { let due: Double, art: String, by: BodyID; var target: BodyID?; let at: SIMD2<Float> }
 
 extension GiftsDomain {
     func skill(_ id: BodyID, _ r: Realm) -> Float { let x = r.stats(id); return 0.08 + x[.warfare] * 0.01 + x[.wits] * 0.005 + Float(r.souls[id]?.level ?? 1) * 0.01 }
     /// Fresh enough for one more trick; then it costs breath.
     func canMove(_ id: BodyID, _ r: Realm) -> Bool { guard let s = r.souls[id], s.puff > 0.12, !s.isEgg, ["winded", "stunned", "frozen", "asleep", "carried"].allSatisfy({ s.statuses[$0] == nil }) else { return false }; return r.stats(id)[.pace] > 0.6 && !s.traits.contains("slow") }
-    func did(_ move: String, _ id: BodyID, _ foe: BodyID?, at p: SIMD2<Float>?, _ r: Realm) { r.note("move." + move); r.counts["moves", default: 0] += 1; r.souls[id]!.puff -= min(r.souls[id]!.puff, 12 / max(20, r.stats(id)[.puff])); for t in Lore.find(.move, move)?.ending ?? [] { if case .tell(.blast) = t { continue }; if case .ground = t { continue }; r.act(t, Moment(me: id, other: foe, at: p ?? r.place(id), key: "move." + move)) } }
+    func did(_ move: String, _ id: BodyID, _ foe: BodyID?, at p: SIMD2<Float>?, _ r: Realm) { r.note("move." + move); r.counts["moves", default: 0] += 1; let cost = 12 / max(20, r.stats(id)[.puff]), puff = r.souls[id]!.puff; r.souls[id]!.puff = max(0, puff - cost); for t in Lore.find(.move, move)?.ending ?? [] { if case .tell(.blast) = t { continue }; if case .ground = t { continue }; r.act(t, Moment(me: id, other: foe, at: p ?? r.place(id), key: "move." + move)) } }
     func apart(_ id: BodyID, _ foe: BodyID, _ r: Realm) -> SIMD2<Float> { guard let a = r.place(id), let b = r.place(foe), simd_distance(a, b) > 0.01 else { return [0, 1] }; return simd_normalize(a - b) }
 
     /// The way out of a blow, if he has one: which move, or nil.
@@ -45,11 +45,11 @@ extension GiftsDomain {
     /// Blows the crowd strikes by itself are only heard of afterwards. Then the move undoes the harm.
     func react(_ t: Tiding, _ r: Realm) { guard let id = t.who, let foe = t.other, r.isAlive(id), r.isAlive(foe), id != foe, let c = t.cause, Moves.hostileBlows.contains(c) else { return }; engage(id, foe, r); engage(foe, id, r)
         if r.time - (judged[id] ?? -9) < 0.2 { return }; if t.amount > 0, let m = evades(id, c, from: foe, r) { r.people.heal(id, t.amount); did(m, id, foe, at: nil, r) } }
-    func engage(_ id: BodyID, _ foe: BodyID, _ r: Realm) { if fights[id] == nil { r.afflict(id, "fighting", for: 6) }; fights[id] = (foe, r.time + 5) }
+    func engage(_ id: BodyID, _ foe: BodyID, _ r: Realm) { if !r.has(status: "fighting", id) { r.afflict(id, "fighting", for: 6) }; fights[id] = (foe, r.time + 5) }
 
     /// While two are at each other, each looks for an opening three times a second. The hitting itself is the crowd's.
     func brawl(_ r: Realm) { guard r.steps % 10 == 0 else { return }; for id in fights.keys.sorted() { guard let (foe, until) = fights[id], until > r.time, r.isAlive(id), r.isAlive(foe), let p = r.place(id), let q = r.place(foe) else { fights[id] = nil; continue }
-        r.afflict(id, "fighting", for: 2); let d = simd_distance(p, q); guard d < 10, let arts = r.build(id)?.arts, !arts.isEmpty else { continue }
+        if (r.souls[id]?.statuses["fighting"] ?? 0) < r.time + 1 { r.afflict(id, "fighting", for: 2) }; let d = simd_distance(p, q); guard d < 10, let arts = r.build(id)?.arts, !arts.isEmpty else { continue }
         if r.dice.roll() < 0.12, castInAnger(id, foe, d, arts, r) { continue }
         guard canMove(id, r), r.dice.roll() < skill(id, r) * 1.5 else { continue }; let w = apart(id, foe, r); let onSnow = r.land.index(p).map { r.land[$0].frost > 60 } ?? false
         let open = arts.filter { switch $0 { case "dash": d > 1.6 && d < 6; case "leap": d > 1.2 && d < 4; case "backstep": d < 1.2 && (r.people.being(id)?.health ?? 1) < 0.6; case "throwbomb": d > 3.5 && d < 8; case "throwtorch": d > 2 && d < 6; case "throwstone": d > 1.5 && d < 7; case "throwsnow": onSnow && d > 1.5 && d < 7; default: false } }
@@ -64,8 +64,8 @@ extension GiftsDomain {
         for f in due { let hit = f.target.flatMap { t in r.isAlive(t) && r.place(t).map { simd_distance($0, f.at) < 1.4 } == true ? t : nil }; let strength = r.stats(f.by)[.damage]
             switch f.art { case "throwbomb": r.tell(Tiding(.blast, nil, by: f.by, at: f.at, amount: 25, radius: 1.5, word: "parcel"))
                 case "throwtorch": if let i = r.land.index(f.at) { r.land.edit(i) { $0.fire = max($0.fire, 130) } }; if let hit { r.afflict(hit, "burning", for: 5); r.harm(hit, 4, .burn, by: f.by) }
-                case "throwstone": if let hit { r.harm(hit, 5 + strength * 0.2, .bullet, by: f.by) }; case "deflect": if let hit { r.harm(hit, strength * 0.6, .bullet, by: f.by) }
-                case "leap": if let hit { r.harm(hit, strength * 0.8, .crush, by: f.by); r.afflict(hit, "stunned", for: 1) }; case "throwsnow": if let hit { r.harm(hit, 1, .frost, by: f.by); r.afflict(hit, "slowed", for: 3) }
+                case "throwstone": if let hit { r.afflict(hit, "startled", for: 1); r.harm(hit, 5 + strength * 0.2, .bullet, by: f.by) }; case "deflect": if let hit { r.harm(hit, strength * 0.6, .bullet, by: f.by) }
+                case "leap": if let hit { r.harm(hit, strength * 0.8, .crush, by: f.by); r.afflict(hit, "stunned", for: 1) }; case "throwsnow": if let hit { r.harm(hit, 1, .frost, by: f.by); r.afflict(hit, "slowed", for: 3); r.souls[hit]?[.warmth] -= 0.1 }
                 default: strike(f.art, f.by, hit ?? (Spells.all[f.art]?.isHostile == true ? nil : f.target), f.at, r) } } }
 
     /// Somebody to be angry at: whoever hurt him, or the nearest he cannot stand; the raving take anybody.

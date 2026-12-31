@@ -9,7 +9,7 @@ struct Illness { let entry: Entry, status: StatusID, seconds: Double
     var near: Float = 0, reach: Float = 1.5, bite: Float = 0, atDeath = 0, isForMachines = false
     var immunity: TraitID { "immune-" + status } }
 
-struct Outbreak: Codable { var caught = 0, died = 0, isKnown = false, village: Ref = 0 }
+struct Outbreak: Codable { var caught = 0, died = 0, isKnown = false, village: Ref = 0, lastCase: Double? }
 
 enum Illnesses {
     private static func ill(_ id: String, _ name: String, _ line: String, _ status: StatusID, _ seconds: Double, starts: [Rule.If], also: [String] = [], _ shape: (inout Illness) -> Void) -> Illness {
@@ -30,11 +30,11 @@ enum Illnesses {
     static let signs: [Entry] = [
         sign("sick", "Fan fever", "Shivers in a warm room and leaves everything damp.") { $0.tags = [.infected, .filthy]; $0.times = [.pace: 0.7, .damage: 0.6, .fertility: 0.3]
             $0.rules = [Rule(.always, .health(-1.05, .sickness), .ground(.taint, 0.02, radius: 0)), Rule(.always, if: [.me(.elder)], .health(-0.4, .sickness)), Rule(.always, if: [.need(.food, below: 0.2)], .health(-0.4, .sickness)), Rule(.to(.died), .ground(.taint, 0.4, radius: 1))]; $0.ending = [.mood(0.3, "I can taste soup again.")] },
-        sign("coughing", "Smog cough", "Conversation is mostly punctuation.") { $0.tags = [.infected, .loud]; $0.times = [.pace: 0.9]; $0.add = [.stealth: -4]; $0.rules = [Rule(.always, .health(-0.25, .sickness)), Rule(.always, if: [.chance(0.04)], .afflict("silenced", 3)), Rule(.always, if: [.age(.smog), .chance(0.03)], .afflict("feverish", 130))]; $0.ending = [.mood(0.05, "Air!")] },
+        sign("coughing", "Smog cough", "Conversation is mostly punctuation.") { $0.tags = [.infected, .loud]; $0.times = [.pace: 0.9]; $0.add = [.stealth: -4]; $0.rules = [Rule(.always, .health(-0.25, .sickness)), Rule(.always, if: [.chance(0.04)], .afflict("silenced", 3)), Rule(.always, if: [.law("gifts.illness"), .law("gifts.outbreaks"), .not(.status("feverish")), .age(.smog), .chance(0.03)], .afflict("feverish", 130))]; $0.ending = [.mood(0.05, "Air!")] },
         sign("feverish", "Soot fever", "Argues with the wallpaper, and is losing.") { $0.tags = [.infected, .hot]; $0.times = [.pace: 0.75, .damage: 0.8]; $0.add = [.wits: -2]; $0.rules = [Rule(.always, .health(-0.55, .sickness)), Rule(.always, if: [.chance(0.04)], .afflict("confused", 3)), Rule(.always, if: [.ground(.frost, above: 0.2)], .cure("feverish"))]; $0.ending = [.mood(0.2, "The wallpaper had a point.")] },
-        sign("infected", "Glitched blood", "Something in there is buffering.") { $0.times = [.pace: 1.05, .healing: 0]; $0.add = [.loyalty: -5]; $0.rules = [Rule(.always, .health(-0.5, .sickness)), Rule(.always, if: [.chance(0.04)], .afflict("glitching", 4)), Rule(.by(.bitten), .other(.afflict("infected", 240)))]; $0.ending = [.mood(0.4, "The stutter is gone. Gone. No, gone.")] },
+        sign("infected", "Glitched blood", "Something in there is buffering.") { $0.times = [.pace: 1.05, .healing: 0]; $0.add = [.loyalty: -5]; $0.rules = [Rule(.always, .health(-0.5, .sickness)), Rule(.always, if: [.chance(0.04)], .afflict("glitching", 4))]; $0.ending = [.mood(0.4, "The stutter is gone. Gone. No, gone.")] },
         sign("spored", "Carrying spores", "Feels fine. Feels, in fact, wonderful.") { $0.tags = [.infected, .plant]; $0.add = [.charm: 1]; $0.urges = [:]; $0.rules = [Rule(.always, if: [.chance(0.01)], .mood(0.03, "I like it here. It is so damp.")), Rule(.to(.died), .ground(.taint, 0.2, radius: 1))] },
-        sign("echoing", "Echoing", "Says it again. Says it again.") { $0.tags = [.infected, .loud]; $0.add = [.charm: -2, .diplomacy: -2]; $0.rules = [Rule(.by(.talked), if: [.chance(0.4)], .other(.afflict("echoing", 60))), Rule(.to(.talked), .mood(-0.02, "I had said that already."))]; $0.ending = [.mood(0.1, "And that is new.")] },
+        sign("echoing", "Echoing", "Says it again. Says it again.") { $0.tags = [.infected, .loud]; $0.add = [.charm: -2, .diplomacy: -2]; $0.rules = [Rule(.to(.talked), .mood(-0.02, "I had said that already."))]; $0.ending = [.mood(0.1, "And that is new.")] },
         sign("rusting", "Rusting", "Announces every step.") { $0.tags = [.infected, .metal, .loud]; $0.times = [.pace: 0.6, .haste: 0.8]; $0.add = [.armour: -8]; $0.rules = [Rule(.always, .health(-0.4, .sickness)), Rule(.always, if: [.ground(.heat, above: 0.3)], .cure("rusting"))]; $0.ending = [.mood(0.2, "Smooth as a lift.")] }]
     /// Whoever got over it cannot catch it again for many years; a town that has been through it is a wall.
     static let immunities: [Entry] = zip(all, signs).map { i, s in Entry(.trait, i.immunity, "Over " + s.name.lowercased(), "Had it, hated it, will not be having it again.") { $0.group = "Immunity"; $0.inherited = 0; $0.inborn = 0; $0.urges = ["gifts.nurse": 1.5]; $0.rules = [Rule(.always, if: [.status(i.status)], .cure(i.status)), Rule(.always, if: [.chance(0.0006)], .lose(i.immunity))]; $0.affectedBy = ["illness." + i.entry.id]; $0.affects = ["illness." + i.entry.id] } }
@@ -45,25 +45,26 @@ extension GiftsDomain {
     @discardableResult func infect(_ id: BodyID, _ i: Illness, _ r: Realm) -> Bool { guard r.isAlive(id), let s = r.souls[id], s.statuses[i.status] == nil, !s.isEgg, !s.traits.contains("immune"), !s.traits.contains(i.immunity), let b = r.build(id), !b.tags.contains(.undead) else { return false }
         let isMachine = b.tags.contains(.mechanical) || b.tags.contains(.machine); guard i.isForMachines == isMachine, i.isForMachines || !b.tags.meets([.spirit]) else { return false }
         if s.statuses["shielded"] != nil || b.tags.contains(.holy) && r.dice.roll() < 0.7 { return false }
-        r.note(i.entry.key); r.afflict(id, i.status, for: i.seconds); r.counts["caught." + i.entry.id, default: 0] += 1; outbreaks[i.entry.id, default: Outbreak()].caught += 1; if outbreaks[i.entry.id]!.village == 0 { outbreaks[i.entry.id]!.village = s[.village] }; return true }
+        r.note(i.entry.key); r.afflict(id, i.status, for: i.seconds); r.counts["caught." + i.entry.id, default: 0] += 1; outbreaks[i.entry.id, default: Outbreak()].caught += 1; outbreaks[i.entry.id]?.lastCase = r.time; if outbreaks[i.entry.id]!.village == 0 { outbreaks[i.entry.id]!.village = s[.village] }; return true }
 
     /// Once a second for whoever is ill: to those around him.
     func spread(_ id: BodyID, _ s: Soul, _ r: Realm) { guard let p = r.place(id), r.people.being(id)?.isIndoors == false else { return }
         for i in Illnesses.all where i.near > 0 && s.statuses[i.status] != nil { let chance = i.near * (s.traits.contains("contagious") ? 3 : 1); var close: [BodyID] = []; r.people.near(p, i.reach) { if $0.id != id, !$0.isDead { close.append($0.id) }; return close.count < 8 }
             for o in close where r.dice.roll() < chance { infect(o, i, r) } } }
     /// Illnesses that begin by themselves, where the ground, the weather or a crowd invites them.
-    func begins(_ id: BodyID, _ r: Realm) { guard r.isLaw("gifts.illness"), let p = r.place(id) else { return }; let m = Moment(me: id, other: nil, at: p, key: "")
+    func begins(_ id: BodyID, _ r: Realm) { guard r.isLaw("gifts.illness"), r.isLaw("gifts.outbreaks"), let p = r.place(id) else { return }; let m = Moment(me: id, other: nil, at: p, key: "")
         for i in Illnesses.all where i.entry.rules[0].ifs.allSatisfy({ r.holds($0, m) }) { infect(id, i, r) }
-        if r.isLaw("gifts.outbreaks"), r.has(id, tag: .filthy), r.dice.roll() < 0.02 { var n = 0; r.people.near(p, 3) { if r.has($0.id, tag: .filthy) { n += 1 }; return n < 14 }; if n >= 14 { infect(id, Illnesses.byStatus["sick"]!, r) } } }
+        if r.has(id, tag: .filthy), r.dice.roll() < 0.02 { var n = 0; r.people.near(p, 3) { if r.has($0.id, tag: .filthy) { n += 1 }; return n < 14 }; if n >= 14 { infect(id, Illnesses.byStatus["sick"]!, r) } } }
     /// Hears bites and deaths.
     func sicken(_ t: Tiding, _ r: Realm) { guard let id = t.who else { return }
-        if t.event == .bitten, let by = t.other, let s = r.souls[by] { for i in Illnesses.all where i.bite > 0 && (s.statuses[i.status] != nil || i.status == "infected" && r.has(by, tag: .infected) && r.has(by, tag: .undead)) && r.dice.roll() < i.bite { infect(id, i, r) } }
+        if t.event == .talked, r.isLaw("gifts.illness"), let by = t.other, r.has(status: "echoing", by), r.dice.roll() < 0.4 { infect(id, Illnesses.byStatus["echoing"]!, r) }
+        if t.event == .bitten, r.isLaw("gifts.illness"), let by = t.other, let s = r.souls[by] { for i in Illnesses.all where i.bite > 0 && (s.statuses[i.status] != nil || i.status == "infected" && r.has(by, tag: .infected) && r.has(by, tag: .undead)) && r.dice.roll() < i.bite { infect(id, i, r) } }
         if t.event == .died, let s = r.souls[id] { for i in Illnesses.all where s.statuses[i.status] != nil { if t.cause == .sickness { outbreaks[i.entry.id, default: Outbreak()].died += 1 }
-            if i.atDeath > 0, let p = t.at { var close: [BodyID] = []; r.people.near(p, 3) { if $0.id != id, !$0.isDead { close.append($0.id) }; return close.count < i.atDeath }; for o in close { infect(o, i, r) } } } } }
+            if i.atDeath > 0, r.isLaw("gifts.illness"), let p = t.at { var close: [BodyID] = []; r.people.near(p, 3) { if $0.id != id, !$0.isDead { close.append($0.id) }; return close.count < i.atDeath }; for o in close { infect(o, i, r) } } } } }
     /// Who is ill now, counted once a second; an outbreak is news when it is five strong and again when it is over.
     func tellOutbreaks(_ r: Realm) { for i in Illnesses.all { guard var o = outbreaks[i.entry.id] else { continue }; let now = ill[i.status] ?? 0
         if !o.isKnown, now >= 5 { o.isKnown = true; outbreaks[i.entry.id] = o; let town = r.groups[o.village]; r.record("\(i.entry.name) spreads\(town.map { " in " + $0.name } ?? "").", 0x9BD45A, at: town?.middle, in: .disasters) }
-        if now == 0 { if o.isKnown { r.record("\(i.entry.name) is over: \(o.caught) had it, \(o.died) died of it.", 0xF4F1E6, in: .disasters) }; outbreaks[i.entry.id] = nil } } }
+        if now == 0, r.time - (o.lastCase ?? -2) > 1 { if o.isKnown { r.record("\(i.entry.name) is over: \(o.caught) had it, \(o.died) died of it.", 0xF4F1E6, in: .disasters) }; outbreaks[i.entry.id] = nil } } }
 
     /// Ends every ailment of these groups. Healing an illness leaves its bearer immune.
     @discardableResult func cleanse(_ id: BodyID, _ groups: Set<String>, _ r: Realm) -> Int { var n = 0; for k in (r.souls[id]?.statuses.keys.sorted() ?? []) { guard let e = Lore.find(.status, k), groups.contains(e.group) else { continue }; r.cure(id, k); n += 1; if let i = Illnesses.byStatus[k] { r.gain(id, i.immunity) } }; return n }

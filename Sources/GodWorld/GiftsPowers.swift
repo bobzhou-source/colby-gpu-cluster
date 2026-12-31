@@ -61,7 +61,7 @@ extension GiftsDomain {
         case "vaccinate": each { id in for i in Illnesses.all { r.cure(id, i.status); r.gain(id, i.immunity) } }
         case "disarm": each { id in guard let t = r.place(id).flatMap(r.land.index) else { return }; for k in r.souls[id]!.items.values.sorted() where r.items[k]?.isClingy == false { lay(k, .ground(t), r) } }
         case "arm": each { id in guard r.has(id, tag: .person), r.souls[id]!.isGrown else { return }; for slot in [Item.Slot.weapon, .armour, .helmet] where r.souls[id]!.items[slot] == nil { if let e = r.dice.pick(Things.items.filter { $0.group == slot.rawValue && Things.handling[$0.id]?.isSpecial != true }) { forge(e.id, of: "brass", for: .being(id), tries: 3, r) } } }
-        case "mend": each { id in for k in r.souls[id]!.items.values { r.items[k]?.wear = 1 }; r.renew(id) }
+        case "mend": each { id in for k in r.souls[id]!.items.values { r.heed(.item(k)); r.items[k]?.wear = 1 }; r.renew(id) }
         case "drop": guard let t = r.land.index(s.at) else { return "Not out there." }; let list = Self.given(s.value), kinds = list.filter { Lore.find(.item, $0) != nil }, stuffs = list.filter { Things.rank[$0] != nil }
             guard let e = r.dice.pick(kinds).flatMap({ Lore.find(.item, $0) }) ?? r.dice.pick(Things.items) else { return nil }; let fitting = Things.materials.map(\.id).filter { Things.isMade(e, of: $0) && (stuffs.isEmpty || stuffs.contains($0)) }; let grades = Dictionary(list.filter { Lore.find(.quality, $0) != nil }.map { ($0, 3) }) { a, _ in a }
             guard let k = forge(e.id, of: r.dice.pick(fitting) ?? "copper", for: .ground(t), tries: 4, qualities: grades, r) else { return nil }; return s.isFirst ? "\(r.items[k]!.name) lands with a clang." : nil
@@ -71,9 +71,11 @@ extension GiftsDomain {
         case "drill": if s.isFirst { each { id in let known = Set(r.build(id)?.arts ?? []); if let m = r.dice.pick(Moves.trained.filter { !known.contains($0) }) { learn(m, id, r) } } }
         case "cast": guard case let .being(id)? = s.from, r.isAlive(id) else { return "Choose a caster first." }; let known = spells(of: id, r); guard let a = s.value?.text ?? r.dice.pick(known), Spells.all[a] != nil else { return "\(r.souls[id]!.name.isEmpty ? "This one" : r.souls[id]!.name) knows no spells." }; guard known.contains(a) else { return "Has not learnt that." }
             var at: BodyID?; if case let .being(o)? = s.hit, o != id { at = o }; if Spells.all[a]!.isHostile, at == nil { r.people.near(s.at, 1.5) { if $0.id != id, !$0.isDead { at = $0.id }; return at == nil }; if at == nil { return "Nobody there to aim at." } }
-            r.souls[id]!.spark = max(r.souls[id]!.spark, 0.5); return cast(a, by: id, on: at, at: s.at, r) ? nil : r.has(status: "spent", id) ? "Needs a moment first." : "Too far, or out of sparks."
+            r.heed(.being(id)); let spark = r.souls[id]!.spark; r.souls[id]!.spark = max(spark, 0.5)
+            if cast(a, by: id, on: at, at: s.at, r) { return nil }
+            r.souls[id]!.spark = spark; return r.has(status: "spent", id) ? "Needs a moment first." : "Too far, or out of sparks."
         case "coin": return toss(r)
-        case "callback": guard !away.isEmpty else { return "Nobody is missing." }; let n = away.count; callBack(r); return "\(n) return."
+        case "callback": guard !away.isEmpty else { return "Nobody is missing." }; let n = away.count; callBack(r); return "\(n - away.count) return."
         default: guard let b = Self.boonOf[s.power] else { return nil }; each { id in let m = Moment(me: id, other: nil, at: nil, key: ""); for t in b.thens { r.act(t, m) } }; if p == "love" { pair(here, r) } }
         return nil }
 
@@ -85,21 +87,23 @@ extension GiftsDomain {
     private func toss(_ r: Realm) -> String { let all = r.souls.keys.sorted().filter { r.isAlive($0) && r.souls[$0]?.isFavourite == false }; guard all.count > 1 else { return "The coin finds nobody to send." }
         var pool = all, chosen: [BodyID] = []; while chosen.count < all.count / 2 { let k = r.dice.below(pool.count); chosen.append(pool[k]); pool.swapAt(k, pool.count - 1); pool.removeLast() }; chosen.sort()
         let was = away; r.onUndo { [unowned self] _ in away = was }; var ghosts: [BodyID: BodyID] = [:]; for id in chosen { r.heed(.being(id)); ghosts[id] = Away.ghost(tossed); tossed += 1 }
-        for (n, id) in chosen.enumerated() { guard let s = r.souls[id], let b = r.people.being(id) else { continue }; var mine: [Item] = []; for k in s.items.values.sorted() { if let i = r.items.removeValue(forKey: k) { mine.append(i) } }
+        for k in away.indices { let s = away[k].soul; away[k].soul = s.naming { ghosts[$0] ?? $0 } }
+        for (n, id) in chosen.enumerated() { guard let s = r.souls[id], let b = r.people.being(id) else { continue }; var mine: [Item] = []; for k in s.items.values.sorted() { r.heed(.item(k)); if let i = r.items.removeValue(forKey: k) { mine.append(i) } }
             let led = GroupKind.allCases.map { s[$0] }.filter { $0 != 0 && r.groups[$0]?.leader == id }; away.append(Away(ghost: ghosts[id]!, was: id, soul: s.naming { ghosts[$0] ?? $0 }, kind: b.kind.rawValue, look: b.look, at: b.place, health: b.health, items: mine, led: led))
             if n < 30 { poof(SIMD2(b.place.x, b.place.y), .dust, 0x8A8F98, r) } }
         for id in chosen { for g in GroupKind.allCases { if let l = r.souls[id]?[g], l != 0, r.groups[l]?.leader == id { r.heed(.group(l)); r.groups[l]!.leader = nil } }; r.erase(id) }
         // Those who stay feel it.
         for id in pool { guard let s = r.souls[id] else { continue }; r.heed(.being(id)); r.people.launch(id, [0, 0, 1.5]); if s.lover.map({ ghosts[$0] != nil }) == true || s.friend.map({ ghosts[$0] != nil }) == true { r.afflict(id, "mourning", for: 60); r.cheer(id, -0.4, "Where did everybody go?") } else { r.cheer(id, -0.15, "The plates are still warm.") } }
         r.counts["sent elsewhere", default: 0] += chosen.count; r.record("The coin falls: \(chosen.count) are elsewhere, \(pool.count) look at the empty chairs.", 0xA35BC9, in: .god); return "\(chosen.count) are elsewhere now." }
-    func callBack(_ r: Realm) { let back = away; r.onUndo { [unowned self] _ in away = back }; away = []; var now: [BodyID: BodyID] = [:]
-        for a in back { guard let kind = BodyKind(rawValue: a.kind), let at = r.people.footing(near: [a.at.x, a.at.y]), let id = r.people.spawn(kind, at: at, look: a.look) else { away.append(a); continue }; now[a.ghost] = id; if let w = a.was { now[w] = id } }
+    func callBack(_ r: Realm) { let back = away; r.onUndo { [unowned self] r in away = back; for a in back { for item in a.items { if case let .being(o)? = r.items[item.id]?.holder, r.souls[o]?.items[item.slot] == item.id { r.souls[o]?.items[item.slot] = nil; r.renew(o) }; r.items[item.id] = nil } } }; away = []; var now: [BodyID: BodyID] = [:]
+        for a in back { guard let kind = BodyKind(rawValue: a.kind), let id = r.people.reopen(kind, at: a.at, look: a.look, health: a.health) else { away.append(a); continue }; now[a.ghost] = id; if let w = a.was { now[w] = id } }
+        for k in away.indices { let s = away[k].soul; away[k].soul = s.naming { now[$0] ?? $0 } }
         for a in back { guard let id = now[a.ghost] else { continue }; var s = a.soul.naming { now[$0] ?? (r.souls[$0] != nil ? $0 : Away.isGhost($0) ? $0 : nil) }; s.urge = ""; for k in GroupKind.allCases where s[k] != 0 && (r.groups[s[k]] == nil || r.groups[s[k]]!.ended != nil) { s.groups[k.rawValue] = 0 }; s.items = [:]
-            r.enrol(id, s); for var i in a.items { i.holder = .being(id); r.items[i.id] = i; r.souls[id]!.items[i.slot] = i.id }; for p in Part.allCases where s.lost & p.mark != 0 { r.people.sever(id, p, velocity: .zero) }; if a.health < 1 { r.people.hurt(id, 1 - a.health, push: .zero, cause: .hand) }
+            r.enrol(id, s); for var i in a.items { i.holder = .being(id); r.items[i.id] = i; r.souls[id]!.items[i.slot] = i.id }; for p in Part.allCases where s.lost & p.mark != 0 { r.people.sever(id, p, velocity: .zero) }
             if s[.kingdom] != 0 { r.people.enlist(id, camp: UInt16(truncatingIfNeeded: s[.kingdom])) }; for g in a.led where r.groups[g]?.leader == nil && r.groups[g]?.ended == nil { r.heed(.group(g)); r.groups[g]?.leader = id }; r.renew(id); r.cheer(id, 0.1, "I was only gone a moment. Why are you crying?"); poof([a.at.x, a.at.y], .glow, 0xF4F1E6, r) }
         // Hearts that were waiting find each other again.
-        for (id, s) in r.souls.sorted(by: { $0.key < $1.key }) where s.lover.map({ r.souls[$0] == nil }) == true || s.friend.map({ r.souls[$0] == nil }) == true || s.feelings.keys.contains(where: { now[$0] != nil }) { r.heed(.being(id)); r.souls[id] = s.naming { now[$0] ?? $0 } }
-        for a in back { guard let id = now[a.ghost], let s = r.souls[id] else { continue }; if let l = s.lover, r.souls[l] != nil, r.souls[l]!.lover == nil { r.souls[l]!.lover = id }; if let l = s.lover, r.souls[l]?.lover == id { r.cure(l, "mourning"); r.cheer(l, 0.6, "You are late. You are so late.") }; if let f = s.friend, r.souls[f] != nil, r.souls[f]!.friend == nil { r.souls[f]!.friend = id } }
+        for (id, s) in r.souls.sorted(by: { $0.key < $1.key }) where s.lover.flatMap({ now[$0] }) != nil || s.friend.flatMap({ now[$0] }) != nil || s.mother.flatMap({ now[$0] }) != nil || s.father.flatMap({ now[$0] }) != nil || s.feelings.keys.contains(where: { now[$0] != nil }) || s.memories.contains(where: { $0.other.flatMap { now[$0] } != nil }) { r.heed(.being(id)); r.souls[id] = s.naming { now[$0] ?? $0 } }
+        for a in back { guard let id = now[a.ghost], let s = r.souls[id] else { continue }; if let l = s.lover { r.heed(.being(l)) }; if let f = s.friend { r.heed(.being(f)) }; if let l = s.lover, r.souls[l] != nil, r.souls[l]!.lover == nil { r.souls[l]!.lover = id }; if let l = s.lover, r.souls[l]?.lover == id { r.cure(l, "mourning"); r.cheer(l, 0.6, "You are late. You are so late.") }; if let f = s.friend, r.souls[f] != nil, r.souls[f]!.friend == nil { r.souls[f]!.friend = id } }
         r.record("\(back.count - away.count) come back from elsewhere and ask what year it is.", 0xF3CF55, in: .god) }
 }
 private extension Rule.Then { static var cheer: Rule.Then { .mood(0.15, "Somebody up there likes me.") } }
