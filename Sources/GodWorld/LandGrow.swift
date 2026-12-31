@@ -1,5 +1,7 @@
 import Foundation
 import simd
+import VoxelEngine
+import WorldSim
 
 // Once a second every tile is looked at: warmth, frost, plants, ores, and countries that creep over each other.
 extension LandDomain {
@@ -96,8 +98,8 @@ extension LandDomain {
         return Float(n) < Float(all) * r.land[i].biome.thick * (x.dense ? 1.5 : 1) }
     /// A felled tree may take it personally: whoever stands by is hit, and now and then the stump walks off.
     private func bite(back i: Int, _ r: Realm) { let p = r.land.middle(i); var near: BodyID?; r.people.near(p, 2) { b in if r.has(b.id, tag: .person) { near = b.id; return false }; return true }; guard let id = near else { return }
-        r.harm(id, 12, .crush); r.afflict(id, "afraid", for: 8); r.cheer(id, -0.2, "It was the TREE. The tree hit me."); let walkers = Lore.species.values.filter { Lore.find(.species, $0.id)?.tags.isSuperset(of: [.plant, .wood]) ?? false }.map(\.id).sorted()
-        if r.dice.roll() < 0.3, let s = r.dice.pick(walkers), let w = r.create(s, at: p) { r.feel(w, id, -1) } }
+        r.harm(id, 12, .crush); r.afflict(id, "afraid", for: 8); r.cheer(id, -0.2, "It was the TREE. The tree hit me."); let walkers = Lore.species.values.filter { Lore.find(.species, $0.id)?.tags.all.filter { $0 == .plant || $0 == .wood }.count == 2 }.map(\.id).sorted()
+        if r.dice.roll() < 0.3, let s = r.dice.pick(walkers), let w = r.create(s, at: p) { r.feel(w, for: id, -1) } }
     /// Around the houses of a village the country of its people's kind spreads.
     func homeland(_ r: Realm) { guard r.isLaw("land.home"), !r.structures.isEmpty else { return }; guard let n = r.dice.pick(r.structures.keys.sorted()), let s = r.structures[n], s.group != 0, let g = r.groups[s.group], let who = g.leader ?? r.members[s.group]?.min(), let kind = r.souls[who]?.species, let home = r.dice.pick(Lore.species[kind]?.biomes ?? []) else { return }
         for _ in 0..<4 { guard let i = r.land.index(s.middle + SIMD2(r.dice.roll() - 0.5, r.dice.roll() - 0.5) * 11) else { continue }; let t = r.land[i]; if t.isOpen, t.soil.isFertile, t.cover == .none, t.biome != home, home != .none { r.land.edit(i) { $0.biome = home; $0.isTouched = true } } } }
