@@ -28,9 +28,9 @@ extension LifeDomain {
         return finish(v.id) }
 
     /// Smaller, edible, and not a friend.
-    func isPrey(_ x: BodyID, _ o: Soul, _ v: Life, _ d: Diet, _ r: Realm) -> Bool { guard let k = Creature.of[o.species] ?? nil else { return false }; let isOwn = o.species == v.s.species, hunger = v.s[.food]
+    func isPrey(_ x: BodyID, _ o: Soul, _ v: Life, _ d: Diet, _ r: Realm) -> Bool { guard !r.held.contains(x), !buried.contains(x), let k = Creature.of[o.species] else { return false }; let isOwn = o.species == v.s.species, hunger = v.s[.food]
         if isOwn { return hunger < 0.12 && d.contains(.ownKind) && !(o[.family] != 0 && o[.family] == v.s[.family]) }
-        guard (o.isEgg ? 0 : k.s.rank) < v.c.s.rank, !v.c.friends.contains(o.species), !buried.contains(x) else { return false }; let tags = k.e.tags
+        guard (o.isEgg ? 0 : k.s.rank) < v.c.s.rank, !v.c.friends.contains(o.species) else { return false }; let tags = k.e.tags
         if k.s.isSapient { guard hunger < 0.25, !r.isLaw("life.peace"), d.contains(.meat), !tags.contains(.outcast) || v.c.s.rank > 5 else { return false }; return true }
         if tags.contains(.insect) { guard d.contains(.insects) else { return false } } else if tags.contains(.fish) { guard d.contains(.fish) else { return false } } else { guard d.contains(.meat), tags.contains(.living) else { return false } }
         // The last few of a kind know every hiding place.
@@ -45,7 +45,7 @@ extension LifeDomain {
         guard strike(v, prey, r) else { return .going }; if r.isAlive(prey) { r.souls[v.id]?[.food] += 0.04; return .going }
         ate(v.id, 0.35 + rank * 0.15, creature(prey, r)?.e.tags.contains(.fish) == true ? .fish : .meat, by: prey, r)
         // The pack eats with whoever caught it.
-        if v.s[.family] != 0 { for x in r.members[v.s[.family]] ?? [] where x != v.id && r.isAlive(x) && far(x, q, r) < 7 && r.diet(x).contains(.meat) { ate(x, 0.15 + rank * 0.08, .meat, r) } }
+        if r.isLaw("life.herds"), v.s[.family] != 0 { for x in r.members[v.s[.family]] ?? [] where x != v.id && r.isAlive(x) && far(x, q, r) < 7 && r.diet(x).contains(.meat) { ate(x, 0.15 + rank * 0.08, .meat, r) } }
         aims[v.id]?.phase = 1; aims[v.id]?.next = r.time + 2.5; aims[v.id]?.until = r.time + 5; return .going }
 
     /// One blow, if it is close enough and has got its breath back; true when it landed. From afar if it can.

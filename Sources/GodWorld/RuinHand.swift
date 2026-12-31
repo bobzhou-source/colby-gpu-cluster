@@ -11,7 +11,9 @@ extension RuinDomain {
         r.onUndo { [weak self] r in guard let me = self else { return }; for p in me.kept.falling.filter({ $0.stroke == mine }).map(\.picture) + me.kept.sleighs.filter({ $0.stroke == mine }).map(\.picture) where p != 0 { r.news.scene.append(.remove(p)) }
             me.kept.falling.removeAll { $0.stroke == mine }; me.kept.sleighs.removeAll { $0.stroke == mine }; me.kept.whirls.removeAll { $0.stroke == mine }; me.kept.troubles.removeAll { $0.stroke == mine } }
         return act(s, r) }
-    private func act(_ s: Stroke, _ r: Realm) -> String? { let id = String(s.power.dropFirst(5)), p = s.at; guard let here = r.land.index(p) else { return nil }
+    private func act(_ s: Stroke, _ r: Realm) -> String? { let id = String(s.power.dropFirst(5)), p = s.at
+        if id == "fate" { let bag = Calamity.all.filter { $0.side <= max(r.land.width, r.land.depth) }; for _ in 0..<8 { if let c = r.dice.pick(bag), call(c.id, r) { return Lore.find(.disaster, c.id)?.name } }; return "Nothing comes. That is suspicious." }
+        guard let here = r.land.index(p) else { return nil }
         func each(_ makes: (SIMD2<Float>) -> Void) { // A drag drops them in a loose row, a wide brush in a cluster.
             guard s.isFirst || r.dice.below(3) == 0 else { return }; for k in 0..<max(s.amount, 1 + max(0, s.brush.radius - 2) / 2) where k < 40 { let a = r.dice.roll() * 6.28; makes(k == 0 ? p : p + SIMD2(cos(a), sin(a)) * Float(s.brush.radius) * r.dice.roll()) } }
         switch id {
@@ -28,7 +30,7 @@ extension RuinDomain {
         case "glass": focus(here, held: s.held, s, r); return nil
         case "sleigh": let isEast = p.x < r.land.origin.x + Float(r.land.width) / 2; kept.sleighs.append(Sleigh(at: SIMD2(isEast ? r.land.origin.x + 0.5 : r.land.origin.x + Float(r.land.width) - 0.5, p.y), way: isEast ? 1 : -1, next: r.time + 0.6, stroke: stroke)); return "Something jingles."
         case "wake": return wake(s, here, r)
-        case "fate": let bag = Calamity.all.filter { $0.side <= max(r.land.width, r.land.depth) }; for _ in 0..<8 { if let c = r.dice.pick(bag), call(c.id, r) { return Lore.find(.disaster, c.id)?.name } }; return "Nothing comes. That is suspicious."
+
         case "ratking": guard let rat = everybody(p, 8, r).first(where: { r.souls[$0.id]?.species == "rat" }), crown(rat.id, r) else { return "It takes eight rats to elect one." }; return "Long live."
         default: if id == "gourd" { return nil }; return call(id, at: p, r) ? Lore.find(.disaster, id)?.line : "It cannot happen here." } }
 
@@ -63,7 +65,7 @@ extension RuinDomain {
             if Self.desires.contains(x.kind) { let all = kept.flock.filter { $0.value.thing == ref }.keys.sorted(); return [Page.Section("Admirers", [health, Page.Line("Cannot leave", "\(all.count) of 12")] + all.map { Page.Line(r.souls[$0]?.name ?? "", link: .being($0)) })] }
             if let m = kept.memories[ref] { return [Page.Section("Memory", [health, Page.Line("Remembers", "\(m.places.count) tiles")])] }
             if x.kind == "meteorstone" { return [Page.Section("Fallen star", [Page.Line("Star metal", "\(x.goods[.starmetal] ?? 0)")])] }; return []
-        case let .tile(i): guard i < r.land.tiles.count else { return [] }; let t = r.land[i]; if t.cover == .clock { return [Page.Section("Charge", [Page.Line("Goes off in", "\(t.depth) s")])] }; if t.cover.isCreep, let n = kept.creep[i], kept.nests[n] != nil { return [Page.Section("Creep", [Page.Line("Belongs to", Lore.find(.landmark, kept.nests[n]!.kind)?.name ?? "", link: .structure(n))])] }; return []
+        case let .tile(i): guard r.land.tiles.indices.contains(i) else { return [] }; let t = r.land[i]; if t.cover == .clock { return [Page.Section("Charge", [Page.Line("Goes off in", "\(t.depth) s")])] }; if t.cover.isCreep, let n = kept.creep[i], kept.nests[n] != nil { return [Page.Section("Creep", [Page.Line("Belongs to", Lore.find(.landmark, kept.nests[n]!.kind)?.name ?? "", link: .structure(n))])] }; return []
         case .world: return [Page.Section("Disasters", tab: "Ruin", [Page.Line("So far", "\(Calamity.all.reduce(0) { $0 + (kept.drawn[$1.id] ?? 0) } + (kept.drawn["ratking"] ?? 0))"), Page.Line("Nests", "\(kept.nests.count)"), Page.Line("Nests torn down", "\(r.counts["nests fell"] ?? 0)")] + kept.seen.reversed().compactMap { Lore.find(.disaster, $0) }.map { Page.Line($0.name, "\(kept.drawn[$0.id] ?? 0)") })]
         default: return [] } }
 
@@ -81,7 +83,7 @@ extension RuinDomain {
     public func plumes(_ r: Realm) -> (plumes: [Plume], lights: [Light]) { var plumes: [Plume] = [], lights: [Light] = []; let base: UInt64 = 0x5255_494E_0000_0000
         for f in flashes { let age = Float((r.time - f.born) / f.lasts); guard age >= 0, age <= 1 else { continue }; plumes.append(Plume(id: base + f.id, kind: f.kind, base: f.at, reach: [0, 0, f.radius * (f.kind == .smoke ? 2 : 0.9)], radius: [f.radius * 0.5, f.radius], strength: 1, rate: 1, color: f.colour, age: age)); if f.kind == .fire || f.kind == .glow { lights.append(Light(position: f.at + [0, 0, 0.8], color: f.colour == 0 ? 0xFFB060 : f.colour, radius: f.radius * 2.2, intensity: 1.6 * (1 - age))) } }
         for w in kept.whirls { let z = floor(w.at, r); plumes.append(Plume(id: base + 0x1000_0000 + UInt64(w.id), kind: .dust, base: SIMD3(w.at, z), reach: [cos(w.way) * 0.6, sin(w.way) * 0.6, 3 + w.size * 1.6], radius: [w.size * 0.3, w.size * 1.1], strength: 1, rate: 2.2, color: w.solder > 0 ? 0xE88A3A : w.water > 200 ? 0x9FC4CC : 0)) }
-        for t in kept.troubles where t.kind == "quake" { for k in 0..<4 { let a = Float(k) * 1.57 + t.left, q = t.at + SIMD2(cos(a), sin(a)) * t.radius * 0.6; plumes.append(Plume(id: base + 0x2000_0000 + UInt64(k) + UInt64(abs(t.at.x * 64)) * 8, kind: .dust, base: SIMD3(q, floor(q, r)), reach: [0, 0, 1.2], radius: [0.8, 2], strength: 0.7, rate: 1)) } }
+        for (j, t) in kept.troubles.enumerated() where t.kind == "quake" { for k in 0..<4 { let a = Float(k) * 1.57 + t.left, q = t.at + SIMD2(cos(a), sin(a)) * t.radius * 0.6; plumes.append(Plume(id: base + 0x2000_0000 + UInt64(k) + UInt64(j) * 8, kind: .dust, base: SIMD3(q, floor(q, r)), reach: [0, 0, 1.2], radius: [0.8, 2], strength: 0.7, rate: 1)) } }
         for (k, t) in kept.troubles.enumerated() where t.kind == "heatwave" {
             let z = floor(t.at, r), pulse = 0.5 + 0.2 * sin(t.left * 3)
             plumes.append(Plume(id: base + 0x5000_0000 + UInt64(k), kind: .glow, base: SIMD3(t.at, z + 0.25), reach: [0, 0, 1.2], radius: [t.radius * 0.65, t.radius], strength: pulse, rate: 0.4, color: 0xFFAC45))

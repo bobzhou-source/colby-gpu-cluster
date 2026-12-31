@@ -40,16 +40,17 @@ extension RuinDomain {
         let points = Float(b.strength) * 60
         for i in tiles where r.land[i].cover.isWall && (r.land[i].cover == .wallLight || Float(r.land[i].depth) > points * share(r.land.middle(i))) { walls.insert(i) }
         let e0 = b.force.contains(.erase)
-        if !b.force.isDisjoint(with: [.harm, .fire, .erase]) || b.push > 0 { let victims = everybody(p, b.shape == .square ? b.radius * 1.5 : b.radius + 0.5, r, living: false)
+        if !b.force.isDisjoint(with: [.harm, .fire, .erase]) || b.push > 0 { let victims = everybody(p, b.shape == .square ? (b.radius + 0.5) * 1.415 : b.radius + 0.5, r, living: false)
             for x in victims { let q = SIMD2(x.place.x, x.place.y), d = q - p, far = simd_length(SIMD3(d, x.place.z - z)); if b.shape == .square, max(abs(d.x), abs(d.y)) > b.radius + 0.5 { continue }
                 if e0 { r.erase(x.id); r.counts["erased", default: 0] += 1; continue }
                 var f = max(0, 1 - far / (b.radius + 0.5)); guard f > 0 else { continue }; if !walls.isEmpty, isBehind(walls, from: p, to: q, r) { f *= 0.25 }
                 let way = far > 0.05 ? SIMD3(d / max(0.05, simd_length(d)), 0.7) : SIMD3(0, 0, 1), push = way * b.push * (0.4 + 0.6 * f) / max(0.5, x.isDead ? 1 : r.stats(x.id)[.mass])
                 if !x.isDead, b.harm > 0, b.force.contains(.harm) { r.harm(x.id, b.harm * f, b.isBare ? .hand : .blast, by: t.other ?? t.who.flatMap { $0 == x.id ? nil : $0 }, push: push) } else if b.push > 0 { r.people.launch(x.id, push) }
                 guard r.isAlive(x.id) else { continue }; if b.force.contains(.fire), f > 0.15 { r.afflict(x.id, "burning", for: Double(4 + 8 * f)) }
+                if t.who != x.id, let rules = r.build(x.id)?.on[.blast] { for (key, rule) in rules where rule.when == .to(.blast) { r.follow(rule, Moment(me: x.id, other: t.other, at: q, key: key)) } }
                 if let e { for rule in e.rules where rule.when == .to(.blast) { r.follow(rule, Moment(me: x.id, other: t.other, at: q, key: e.key)) } } } }
         // Houses and boats are the towns' own: they hear of it themselves.
-        for s in r.structures.values.sorted(by: { $0.id < $1.id }) where Lore.find(.building, s.kind) == nil { let d = inside(s, p); guard d < b.radius else { continue }; let f = max(0, 1 - d / (b.radius + 0.5)), tough: Float = kept.nests[s.id] == nil ? 1 : 3
+        for s in r.structures.values.sorted(by: { $0.id < $1.id }) where Lore.find(.building, s.kind) == nil { let offset = p - simd_clamp(p, s.low, s.high), d = simd_length(offset); guard b.shape == .square ? max(abs(offset.x), abs(offset.y)) <= b.radius + 0.5 : d < b.radius else { continue }; let f = max(0, 1 - d / (b.radius + 0.5)), tough: Float = kept.nests[s.id] == nil ? 1 : 3
             if b.force.contains(.fire) { r.structures[s.id]!.fire = min(1, s.fire + f * 0.6) }; r.batter(s.id, e0 ? 2 : b.harm / 800 * Float(b.strength) * f / tough, by: t.other) }
         for c in r.clouds.values.sorted(by: { $0.id < $1.id }) { let d = SIMD2(c.at.x, c.at.y) - p, l = simd_length(d); if l > 0.1, l < b.radius * 2 { r.clouds[c.id]!.drift += d / l * b.push * 0.1 } }
         if b.strength >= 3 { kept.whirls.removeAll { simd_distance($0.at, p) < b.radius } }
@@ -94,7 +95,7 @@ extension RuinDomain {
     private func land(_ f: Faller, _ p: SIMD2<Float>, _ r: Realm) { switch f.what {
         case "marble": detonate("thumper", at: p, by: f.by, r)
         case "present": if r.dice.roll() < 0.33 { detonate("popper", at: p, r) } else { unwrap(p, r) }
-        case "meteor", "pebble": detonate(f.what, at: p, r); crater(p, isGreat: f.what == "meteor", r)
+        case "meteor", "pebble": detonate(f.what, at: p, by: f.by, r); crater(p, isGreat: f.what == "meteor", r)
         case "hermit": detonate("hermit", at: p, by: f.by, r); scuttle(p, f.at.z, generation: f.generation, r)
         default: detonate(f.what, at: p, by: f.by, r) } }
     /// What the smiths have been waiting for.

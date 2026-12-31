@@ -27,7 +27,7 @@ extension RuinDomain {
     // MARK: The schedule
     /// One is drawn about every year and a third, and half of the draws come to nothing; under a kind morning three of four.
     func draw(_ r: Realm) { kept.next = r.years + 1 + Double(r.dice.roll()) * 0.7; guard r.dice.roll() < (r.age == .morning ? 0.25 : 0.5) else { return }
-        var people = 0, kinds: [String: Int] = [:]; for s in r.souls.values { kinds[s.species, default: 0] += 1; if Lore.species[s.species]?.isSapient == true { people += 1 } }; let v = villages(r).count
+        var people = 0, kinds: [String: Int] = [:]; for (id, s) in r.souls where r.isAlive(id) { kinds[s.species, default: 0] += 1; if Lore.species[s.species]?.isSapient == true { people += 1 } }; let v = villages(r).count
         let bag = Calamity.all.compactMap { c -> (String, Float)? in let w = c.ages.isEmpty ? c.weight : c.ages[r.age] ?? 0
             guard w > 0, r.isLaw(c.isNatural ? "ruin.natural" : "ruin.other"), people >= c.people, v >= c.villages, max(r.land.width, r.land.depth) >= c.side, c.guest.isEmpty || kinds[c.guest, default: 0] < c.limit, NestKind.all[c.id] == nil || kept.nests.count < 2 && !kept.nests.values.contains(where: { $0.kind == c.id }) else { return nil }; return (c.id, w) }
         guard let last = bag.last else { return }; var x = r.dice.roll() * bag.reduce(0) { $0 + $1.1 }; call((bag.first { x -= $0.1; return x < 0 } ?? last).0, isNatural: true, r) }
@@ -37,9 +37,9 @@ extension RuinDomain {
     /// Lets one happen, wherever it likes if no place is given. `isNatural`: the gentler kind the years bring.
     @discardableResult public func call(_ id: String, at place: SIMD2<Float>? = nil, by who: BodyID? = nil, isNatural: Bool = false, _ r: Realm) -> Bool { guard let e = Lore.find(.disaster, id) else { return false }; var at = place
         switch id {
-        case "gourd": if at == nil { at = r.structures.values.filter { $0.kind.lowercased().contains("mill") }.min { $0.id < $1.id }?.middle ?? r.land.tiles.indices.first { r.land[$0].cover == .field }.map(r.land.middle) }
+        case "gourd": if at == nil { at = r.structures.values.filter { $0.health > 0 && $0.kind == "mill" }.min { $0.id < $1.id }?.middle ?? r.land.tiles.indices.first { r.land[$0].cover == .field }.map(r.land.middle) }
             // The windmill has made a decision.
-            if let p = at, let mill = r.structures.values.first(where: { $0.kind == "mill" && inside($0, p) <= 0 }) {
+            if let p = at, let mill = r.structures.values.lazy.filter({ $0.health > 0 && $0.kind == "mill" && self.inside($0, p) <= 0 }).min(by: { $0.id < $1.id }) {
                 r.batter(mill.id, 2); r.part(TownsDomain.self).clear(mill.id, r)
             }
         case "interns", "necromancer": if at == nil {
@@ -60,7 +60,17 @@ extension RuinDomain {
         case "madthoughts": let near = everybody(p, 12, r).filter { r.has($0.id, tag: .person) && !r.has($0.id, "strongminded") && !r.has(status: "blessed", $0.id) }; for (k, b) in near.enumerated() where k % 5 == 0 && k < 60 { r.afflict(b.id, "mad", for: 60); flash(b.place + [0, 0, 1], 0.8, 0xD762CE, .glow, lasts: 1.8) }
         default: break }
         // Its entry says who comes along and what it does to the ground and to those who see it begin.
-        for rule in e.rules { if rule.when == .by(.disaster) { r.note(e.key); for t in rule.thens { let a = r.dice.roll() * 6.28; r.act(t, Moment(me: Self.nobody, other: nil, at: p + SIMD2(cos(a), sin(a)) * r.dice.roll() * 2.5, key: e.key)) } }
+        for rule in e.rules { if rule.when == .by(.disaster) {
+                let m = Moment(me: who ?? Self.nobody, other: nil, at: p, key: e.key)
+                guard rule.ifs.allSatisfy({ r.holds($0, m) }) else { continue }
+                r.note(e.key)
+                for t in rule.thens { switch t {
+                case let .spawn(kind):
+                    let a = r.dice.roll() * 6.28, q = p + SIMD2(cos(a), sin(a)) * r.dice.roll() * 2.5
+                    if r.create(kind, at: q) == nil { r.create(kind, at: p) }
+                case .ground where bare(r): continue
+                default: r.act(t, m)
+                } } }
             else if rule.when == .to(.disaster) { for b in everybody(p, 8, r).prefix(40) { r.follow(rule, Moment(me: b.id, other: who, at: SIMD2(b.place.x, b.place.y), key: e.key)) } } }
         kept.drawn[id, default: 0] += 1; if kept.seen.last != id { kept.seen.append(id); if kept.seen.count > 12 { kept.seen.removeFirst() } }
         r.tell(Tiding(.disaster, by: who, at: p, word: id)); r.record("\(e.name)\(near(r, p)). \(e.line)", 0xE88A3A, at: p, in: .disasters); return true }
@@ -74,8 +84,9 @@ extension RuinDomain {
         default: if Calamity.all.contains(where: { $0.id == word }) { call(word, at: p, isNatural: true, r) } } }
 
     // MARK: What nobody draws
-    func silent(_ r: Realm) { ours = r.structures.values.filter { kept.nests[$0.id] != nil || Self.desires.contains($0.kind) || $0.kind == "meteorstone" }.map(\.id).sorted()
-        for ref in ours where r.structures[ref].map({ $0.health <= 0 }) ?? false && !r.tidings.contains(where: { $0.event == .ruined }) { fell(ref, by: nil, r) }
+    func indexStructures(_ r: Realm) { ours = r.structures.values.filter { kept.nests[$0.id] != nil || Self.desires.contains($0.kind) || $0.kind == "meteorstone" || $0.kind == "backup" }.map(\.id).sorted() }
+    func silent(_ r: Realm) { indexStructures(r)
+        for ref in ours where (r.structures[ref]?.health ?? 1) <= 0 && !r.told.contains(where: { $0.event == .ruined && $0.subject == .structure(ref) }) { fell(ref, by: nil, r) }
         // Bitrot has no respect for foundations. Visit each footprint once, not once per rotten tile.
         if rotSeen, !bare(r) {
             rotSeen = false
@@ -86,13 +97,13 @@ extension RuinDomain {
             }
         }
         guard r.isLaw("ruin.other") else { return }
-        if r.age == .deepFreeze || r.age == .yellowSign { for id in r.rota[Int(r.steps / 30 % 30)] { if let s = r.souls[id], !s.isGrown, r.has(id, tag: .person), let p = r.place(id), let i = r.land.index(p), r.land[i].frost > 120, r.dice.roll() < 0.2, let e = Lore.find(.disaster, "coldchild") { for rule in e.rules where rule.when == .to(.frozen) { r.follow(rule, Moment(me: id, other: nil, at: p, key: e.key)) } } } }
-        if r.isLaw("ruin.rats"), Int(r.time) % 5 == 0, r.years - kept.ratKing > 6 { let rats = r.rota.joined().filter { r.souls[$0]?.species == "rat" }; if rats.count >= 14 { for _ in 0..<4 { if let one = r.dice.pick(rats), crown(one, r) { break } } } } }
-    @discardableResult func crown(_ one: BodyID, _ r: Realm) -> Bool { guard let p = r.place(one), everybody(p, 5, r).filter({ r.souls[$0.id]?.species == "rat" }).count >= 8, let e = Lore.find(.disaster, "ratking") else { return false }
+        if r.age == .deepFreeze || r.age == .yellowSign { for id in r.rota[Int(r.steps / 30 % 30)] { if r.isAlive(id), let s = r.souls[id], !s.isGrown, r.has(id, tag: .person), let p = r.place(id), let i = r.land.index(p), r.land[i].frost > 120, r.dice.roll() < 0.2, let e = Lore.find(.disaster, "coldchild") { for rule in e.rules where rule.when == .to(.frozen) { r.follow(rule, Moment(me: id, other: nil, at: p, key: e.key)) } } } }
+        if r.isLaw("ruin.rats"), Int(r.time) % 5 == 0, r.years - kept.ratKing > 6 { let rats = r.rota.joined().filter { r.isAlive($0) && r.souls[$0]?.species == "rat" }; if rats.count >= 14 { for _ in 0..<4 { if let one = r.dice.pick(rats), crown(one, r) { break } } } } }
+    @discardableResult func crown(_ one: BodyID, _ r: Realm) -> Bool { guard r.isAlive(one), let p = r.place(one), everybody(p, 5, r).filter({ r.souls[$0.id]?.species == "rat" }).count >= 8, let e = Lore.find(.disaster, "ratking") else { return false }
         kept.ratKing = r.years; r.gain(one, "giantblood"); r.afflict(one, "crowned", for: 0); r.souls[one]?.name = "His Majesty, Several Rats"; for rule in e.rules { for b in everybody(p, 7, r) where b.id != one { r.follow(rule, Moment(me: b.id, other: one, at: p, key: e.key)) } }
         kept.drawn["ratking", default: 0] += 1; r.tell(Tiding(.disaster, one, at: p, word: "ratking")); r.record("\(e.name)\(near(r, p)). \(e.line)", 0xE88A3A, at: p, in: .disasters, of: .being(one)); return true }
     /// Burnt ground under a long noon stands up.
-    func ember(_ i: Int, _ r: Realm) { guard r.souls.values.reduce(0, { $0 + ($1.species == "fireElemental" ? 1 : 0) }) < 3, let e = Lore.find(.disaster, "cinders") else { return }; r.land.edit(i) { $0.char = 20 }; for rule in e.rules { r.follow(rule, Moment(me: Self.nobody, other: nil, at: r.land.middle(i), key: e.key)) } }
+    func ember(_ i: Int, _ r: Realm) { guard r.souls.reduce(0, { $0 + (r.isAlive($1.key) && $1.value.species == "fireElemental" ? 1 : 0) }) < 3, let e = Lore.find(.disaster, "cinders") else { return }; r.land.edit(i) { $0.char = 20 }; for rule in e.rules { r.follow(rule, Moment(me: Self.nobody, other: nil, at: r.land.middle(i), key: e.key)) } }
     /// An angry fighter who kills in the overclocked age may not come back from it.
     func rage(_ t: Tiding, _ r: Realm) { guard r.age == .overclock, r.isLaw("ruin.other"), let k = t.other, r.has(status: "angry", k), r.has(k, tag: .person), r.souls[k]?.isFavourite == false, !r.has(status: "blessed", k), r.souls[k]?[.army] != 0 || ["soldier", "guard", "captain"].contains(r.souls[k]?.job ?? ""), let e = Lore.find(.disaster, "innerfire") else { return }
         for rule in e.rules { r.follow(rule, Moment(me: k, other: t.who, at: t.at, key: e.key)) } }

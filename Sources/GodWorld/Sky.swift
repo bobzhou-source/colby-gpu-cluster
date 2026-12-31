@@ -6,35 +6,29 @@ import WorldSim
 /// Clouds and what falls from them, lightning, moons, the order of ages.
 public final class SkyDomain: Domain {
     public static let name = "sky"
-    struct Kept: Codable { var wait: Float = 12, wind: Float = 0.4, last = Age.morning, chase: [Ref: BodyID] = [:], lengths: [String: Double]? }
+    struct Kept: Codable { var wait: Float = 12, wind: Float = 0.4, chase: [Ref: BodyID] = [:], lengths: [String: Double]? }
     func duration(_ age: Age) -> Double { kept.lengths?[age.rawValue] ?? age.climate.years }
     var kept = Kept()
     /// Flashes to be shown: where, and since when.
     var flashes: [(at: SIMD2<Float>, since: Double)] = []
-    /// After a change of age everybody's numbers are renewed over one second.
-    private var renewing = 0
     public init() {}
-    public func begin(_ r: Realm) { kept.last = r.age; r.ages.left = r.age.climate.years; before = r.ages.left }
+    public func begin(_ r: Realm) { r.ages.left = duration(r.age) }
 
     public func step(_ r: Realm) {
-        for t in r.tidings { switch t.event { case .aged: turned(r); case .fullMoon: moonlight(r); default: break } }
-        order(r); pulse(r); drift(r); if r.isLaw("sky.weather") { brew(r) }
+        for t in r.tidings where t.event == .fullMoon { moonlight(r) }
+        drift(r); if r.isLaw("sky.weather") { brew(r) }
         if !flashes.isEmpty { flashes.removeAll { r.time - $0.since > 0.5 } } }
 
     // MARK: Ages
-    private func turned(_ r: Realm) { let was = kept.last; kept.last = r.age; renewing = 30; r.ages.left = duration(r.age)
-        // Whatever stood next waits one turn: after the Yellow Sign it is always Morning.
-        if was == .yellowSign, r.age != .morning, byClock { r.ages.now = (r.ages.now + r.ages.slots.count - 1) % max(1, r.ages.slots.count); r.setAge(.morning) } }
-    /// True when the clock, not the god, changed the age.
-    private var byClock = false, before = 20.0
-    private func order(_ r: Realm) {
-        byClock = before <= 1 / Realm.year && r.ages.left > before && !r.ages.isHeld && !r.ages.slots.isEmpty
-        // Adjacent equal slots don't emit an age change.
-        if byClock, r.age == kept.last { r.ages.left = duration(r.age) }
-        before = r.ages.left
+    func advance(_ r: Realm) {
+        guard !r.ages.slots.isEmpty else { return }
+        let next = (r.ages.now + 1) % r.ages.slots.count
+        let age = r.ages.slots[next]
+        // Insert Morning without consuming the next slot, even between two Yellow Signs.
+        if r.age == .yellowSign, age != .morning { r.setAge(.morning); return }
+        r.ages.now = next
+        if age == r.age { r.ages.left = duration(age) } else { r.setAge(age) }
     }
-    /// Everybody bears the age, see `Realm.sources`: when it changes, everybody's numbers are made anew, spread over a second.
-    private func pulse(_ r: Realm) { guard renewing > 0 else { return }; renewing -= 1; for id in r.rota[Int(r.steps % 30)] { r.renew(id) } }
     /// Moonstone comes up where the light collects.
     private func moonlight(_ r: Realm) { let n = r.land.tiles.count; r.note("growth.moonstone"); for _ in 0..<(n / 1500 + 1) { let i = r.dice.below(n), t = r.land[i]; if t.isOpen, t.growth == .none, [.glasswood, .cloudbed, .lanternHollow, .toadstool].contains(t.biome) { r.land.plant(i, .moonstone) } } }
 
@@ -77,7 +71,7 @@ public final class SkyDomain: Domain {
     /// Green things, and now and then somebody who eats them.
     private func seed(_ i: Int, _ r: Realm, _ land: LandDomain) { if r.land[i].isOpen { if r.land[i].growth == .none { land.sprout(i, r) } else if r.land[i].growth.isPlant { r.land.edit(i) { $0.stage = max($0.stage, UInt8(min(200, Int($0.stage) + 60))) } } }
         guard r.dice.roll() < 0.012, r.souls.count < r.land.tiles.count / 20 else { return }; let b = r.land[i].biome, isWet = r.land[i].isSwum
-        let can = Lore.species.values.filter { s in (s.biomes.contains(b) || isWet && s.habitat == .water) && s.rank < 7 && (!s.isSapient || r.isLaw("sky.thoughts")) && !(Lore.find(.species, s.id)?.tags.contains(.monster) ?? true) }.sorted { $0.id < $1.id }
+        let can = Lore.species.values.filter { s in (isWet ? s.habitat != .land : s.habitat != .water) && (s.biomes.contains(b) || isWet && s.habitat == .water) && s.rank < 7 && (!s.isSapient || r.isLaw("sky.thoughts")) && !(Lore.find(.species, s.id)?.tags.contains(.monster) ?? true) }.sorted { $0.id < $1.id }
         if let s = r.dice.pick(can) { r.create(s.id, at: r.land.middle(i)) } }
 
     // MARK: Lightning
@@ -93,5 +87,5 @@ public final class SkyDomain: Domain {
         land.flip(near: p, 1.5 + strength, r) }
 
     public func save(_ r: Realm) throws -> Data { try JSONEncoder().encode(kept) }
-    public func load(_ d: Data, _ r: Realm) throws { kept = try JSONDecoder().decode(Kept.self, from: d); kept.chase = kept.chase.compactMapValues { r.reborn[$0] }; before = r.ages.left; flashes = [] }
+    public func load(_ d: Data, _ r: Realm) throws { kept = try JSONDecoder().decode(Kept.self, from: d); kept.chase = kept.chase.compactMapValues { r.reborn[$0] }; flashes = [] }
 }
