@@ -204,6 +204,8 @@ public struct Species: Sendable, Identifiable { public let id: String, kind: Bod
 // MARK: Named things: peoples' groups, buildings, clouds
 
 public enum GroupKind: Int, Sendable, Codable, CaseIterable { case village, kingdom, clan, family, culture, religion, language, army, make, alliance, war, plot, book
+    /// A court of vampires, a pack of werewolves, a watch of hunters: `Group.text` says which.
+    case circle
     /// The entries that can be its traits.
     public var traits: Entry.Kind? { switch self { case .clan: .clan; case .culture: .culture; case .religion: .religion; case .language: .language; case .kingdom: .kingdom; case .make: .make; default: nil } } }
 public struct Banner: Sendable, Codable, Equatable { public var pattern = 0, badge = 0, colour: UInt32 = 0x3E7BD1, second: UInt32 = 0xF4F1E6; public init() {} }
