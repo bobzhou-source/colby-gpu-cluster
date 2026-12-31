@@ -32,6 +32,7 @@ extension HandDomain {
         case "sex": guard let k = v?.pick else { return nil }; return all { _, x in x.sex = k == "female" ? .female : k == "male" ? .male : .none }
         case "age": guard let n = v?.number else { return nil }; return all { _, x in x.born = r.years - max(0, n); x.isGrown = n >= r.lifespan(x.species) * 0.18; x.isEgg = false }
         case "egg": let on = v?.isOn ?? !r.souls[id]!.isEgg; return all { _, x in x.isEgg = on; if on { x.isGrown = false; x.born = r.years } else { x.isGrown = r.years - x.born >= r.lifespan(x.species) * 0.18 } }
+        case "immunityGene": guard let n = v?.number else { return nil }; return all { _, x in x.immunityGene = Float(max(0, min(1, n / 100))) }
         case "level": guard let n = whole(1, 200) else { return nil }; return all { _, x in x.level = n; x.experience = 0 }
         case "money": guard let n = whole() else { return nil }; return all { _, x in x.money = n }
         case "loot": guard let n = whole() else { return nil }; return all { _, x in x.loot = n }

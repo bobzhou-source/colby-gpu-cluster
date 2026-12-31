@@ -11,7 +11,7 @@ final class ContractTests: XCTestCase {
         XCTAssertEqual(Set(Realm.lawBook.map(\.id)).count, Realm.lawBook.count); XCTAssertEqual(Lore.byKey.count, Lore.entries.count, "an entry is written twice") }
     func testEverySpeciesHasItsEntryAndOthersItNames() { for s in Lore.species.values { XCTAssertNotNil(Lore.find(.species, s.id), s.id) }; XCTAssertEqual(Lore.species.count, Realm.kinds.flatMap { $0.species }.count) }
 
-    func testAWorldOpensAsItWasKept() throws { let a = Trial(); let w = a.r.create("wolf", at: [20, 20])!, h = a.r.create("human", at: [24, 20]) { $0.name = "Ada"; $0.traits = ["greedy"] }!
+    func testAWorldOpensAsItWasKept() throws { let a = Trial(); let w = a.r.create("wolf", at: [20, 20])!, h = a.r.create("human", at: [24, 20]) { $0.name = "Ada"; $0.immunityGene = 0.75; $0.nutrition = 0.25; $0.traits = ["greedy"] }!
         let v = a.r.found(.village, "Lower Fanside", by: h); a.r.join(h, .village, v); a.r.feel(h, for: w, -0.7); a.r.land.edit(70) { $0.cover = .solder; $0.depth = 3 }; a.r.land.owner[70] = v
         let gore = a.r.part(GoreDomain.self)
         gore.spill(a.r, at: a.r.land.middle(70), 0.3, .red)
@@ -22,6 +22,7 @@ final class ContractTests: XCTestCase {
         XCTAssertEqual(b.r.land[70].cover, .solder); XCTAssertEqual(b.r.land.owner[70], v)
         XCTAssertEqual(b.r.land[70].blood, 0); XCTAssertEqual(b.r.part(GoreDomain.self).smell(70), gore.smell(70))
         let ada = try XCTUnwrap(b.r.souls.first { $0.value.name == "Ada" }), wolf = try XCTUnwrap(b.r.souls.first { $0.value.species == "wolf" })
+        XCTAssertEqual(ada.value.immunityGene, 0.75); XCTAssertEqual(ada.value.nutrition, 0.25)
         XCTAssertNotEqual(ada.key, h); XCTAssertNotEqual(wolf.key, w); XCTAssertEqual(ada.value.feelings, [wolf.key: -0.7], "a grudge must follow the wolf to its new number"); XCTAssertEqual(b.r.groups[v]?.leader, ada.key); XCTAssertEqual(b.r.members[v], [ada.key]) }
 
     func testTraitsChangeNumbersAndDriveOutTheirOpposite() { let t = Trial(), a = t.r.create("human", at: [9, 9])!, was = t.r.stats(a)[.stewardship]; t.r.gain(a, "generous"); t.r.gain(a, "greedy"); XCTAssertEqual(t.r.stats(a)[.stewardship], was + 2); XCTAssertFalse(t.r.has(a, "generous")); t.r.lose(a, "greedy"); XCTAssertEqual(t.r.stats(a)[.stewardship], was) }
