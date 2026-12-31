@@ -156,13 +156,22 @@ final class HandTests: XCTestCase {
                     picture.presented(intermediate, at: t + Double(frame)); _ = s.aimFrame()
                 }
                 picture.presented(destination, at: t + 1)
+                var zooms = 0
+                h.pad.zoom = { factor, anchor in
+                    zooms += 1
+                    var lens = picture.camera!
+                    lens.translation = CGSize(width: anchor.x - (anchor.x-lens.translation.width)*factor,
+                                              height: anchor.y - (anchor.y-lens.translation.height)*factor)
+                    lens.scale *= factor
+                    picture.presented(lens, at: t + 4)
+                }
                 if name == "scroll" {
-                    var scrolled = false
-                    h.pad.zoom = { factor, _ in scrolled = factor != 1 }
-                    let event = try XCTUnwrap(CGEvent(scrollWheelEvent2Source: nil, units: .line, wheelCount: 1, wheel1: 2, wheel2: 0, wheel3: 0))
-                    h.pad.scrollWheel(with: try XCTUnwrap(NSEvent(cgEvent: event)))
-                    XCTAssertTrue(scrolled)
-                    h.send(.mouseMoved, tip)
+                    h.pad.wheel(at: tip, delta: CGSize(width: 0,height: 2), precise: false, shift: false, phase: [], momentum: [])
+                    XCTAssertEqual(zooms, 1)
+                } else if name == "zoom" {
+                    h.pad.pinch(at: tip, magnification: 0.25, phase: .began)
+                    h.pad.pinch(at: tip, magnification: 0, phase: .ended)
+                    XCTAssertEqual(zooms, 1)
                 }
                 let frame = try XCTUnwrap(s.aimFrame()), ghost = try XCTUnwrap(frame.footprint.ghosts.first)
                 let aim = SIMD2(expected.x, expected.y)
@@ -176,13 +185,46 @@ final class HandTests: XCTestCase {
                 let b = try XCTUnwrap(world.being(n))
                 miss = max(miss, simd_distance(b.place, ghost.place))
                 let feet = try XCTUnwrap(picture.project(b.place))
-                let error = hypot(feet.x-tip.x, feet.y-tip.y) / (scale*5.5)
+                let error = hypot(feet.x-tip.x, feet.y-tip.y) / (try XCTUnwrap(picture.camera).scale * 5.5)
                 worst = max(worst, error); XCTAssertLessThan(error, 0.25, name)
                 XCTAssertEqual(b.look, ghost.look, name)
             }
             XCTAssertLessThan(miss, 0.05)
             print("AIM \(pop ? "popover" : "window") 2x pan/zoom/scroll/edge/rise5/water destination miss \(old), max projected feet error \(worst), preview/landing error \(miss)")
         }
+    }
+
+    @MainActor func testPowerPanAndPinchKeepTheirContactUntilLift() throws {
+        let h = HandPicture(), s = h.session, p = CGPoint(x: 240,y: 202), q = CGPoint(x: 362,y: 207)
+        var pan = CGSize.zero, zooms = 0
+        s.host.pan = { pan.width += $0.width; pan.height += $0.height }
+        h.pad.zoom = { _, _ in zooms += 1 }
+        func wheel(_ phase: NSEvent.Phase, momentum: NSEvent.Phase = []) {
+            h.pad.wheel(at: q, delta: CGSize(width: 15,height: -12), precise: true, shift: false, phase: phase, momentum: momentum)
+        }
+        try h.take("land.water")
+        let before = s.desk.aim.land.tiles
+        h.pad.pinch(at: p, magnification: 0.1, phase: .began)
+        wheel(.began); h.send(.leftMouseDown, q); h.send(.leftMouseUp, q); wheel(.ended)
+        h.pad.pinch(at: p, magnification: 0, phase: .ended); h.step()
+        XCTAssertEqual(zooms, 1); XCTAssertEqual(pan, .zero)
+        XCTAssertEqual(s.desk.aim.land.tiles, before)
+        h.send(.leftMouseDown, p); h.send(.leftMouseDragged, q)
+        wheel(.began); h.pad.pinch(at: q, magnification: 0.25, phase: .began)
+        wheel(.ended); h.pad.pinch(at: q, magnification: 0, phase: .ended)
+        h.send(.leftMouseUp, q); h.step()
+        XCTAssertEqual(zooms, 1); XCTAssertEqual(pan, .zero)
+        XCTAssertNotEqual(s.desk.aim.land.tiles, before)
+        wheel(.began); wheel(.changed); wheel(.ended)
+        XCTAssertEqual(pan, CGSize(width: 30, height: -24))
+        let after = pan
+        try h.take("hand.spawn.sheep")
+        h.send(.leftMouseDown, p); wheel([], momentum: .changed); h.send(.leftMouseUp, p); h.step()
+        XCTAssertEqual(pan, after); XCTAssertEqual(s.pointerAt, p)
+        let animal = try XCTUnwrap(h.people.bodies.last?.b)
+        XCTAssertLessThan(simd_distance(SIMD2(animal.place.x,animal.place.y), h.centre), 0.05)
+        h.pad.wheel(at: q, delta: CGSize(width: 0,height: 1), precise: false, shift: true, phase: [], momentum: [])
+        XCTAssertNotEqual(pan, after); XCTAssertEqual(zooms, 1)
     }
 
     func testSpawnHoverNeverPointsToAWanderingMember() throws {
