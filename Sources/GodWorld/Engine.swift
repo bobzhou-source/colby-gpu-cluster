@@ -13,7 +13,7 @@ final class Build { var stats = Stats.plain, tags = Tags(), always: [(String, Ru
     /// Spells and moves it can use, sorted.
     var arts: [String] = [] }
 /// An urge somebody can have at all, and its weight for them. Shared by reference: copying urges was most of the cost of a mind.
-final class Wish { let urge: Urge, weight: Float; init(_ u: Urge, _ w: Float) { (urge, weight) = (u, w) } }
+final class Wish: Sendable { let urge: Urge, weight: Float; init(_ u: Urge, _ w: Float) { (urge, weight) = (u, w) } }
 /// One rule's here and now.
 struct Moment { var me: BodyID, other: BodyID?, at: SIMD2<Float>?, key: String }
 
