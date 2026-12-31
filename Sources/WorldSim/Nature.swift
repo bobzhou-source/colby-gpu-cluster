@@ -123,7 +123,7 @@ struct Nature {
         case .manyeyes: var n = folk(0.7, 1.6, 2, .curse, shot: .beam, hover: 0.7, beat: 40); n.isUpright = false; return n
         case .pumpkinling: return folk(0.8, 2.2, 0.7, .bite, bleeds: false)
         case .assembler: return folk(0.6, 1.5, 3, .crush, shot: .cog, bleeds: false, beat: 33)
-        case .wyrm: return giant(2.2, 3.8, 45, tall: 1.8, radius: 0.9, .bite, .air, hover: 2.6, shot: .fireball)
+        case .wyrm: return giant(2.2, 3.8, 45, tall: 14.5, radius: 3, .bite, .air, hover: 2.6, shot: .fireball)
         case .fairy: return folk(1, 2.4, 0.1, .hand, shot: .spark, hover: 0.8, beat: 33)
         case .unicorn: return beast(1.1, 3.8, 3, tall: 0.8, radius: 0.24, .claw)
         case .rudeSkull: return folk(1.2, 2.6, 0.4, .bite, bleeds: false, hover: 0.6)
@@ -171,7 +171,7 @@ struct Nature {
         case .fleshGolem: return giant(0.8, 1.6, 22, tall: 1.4, radius: 0.4)
         case .scarecrow: return folk(0.7, 2, 0.5, bleeds: false)
         case .yeti: return folk(0.8, 2.3, 5, .crush, shot: .snowball, beat: 33)
-        case .kraken: return giant(1, 2.2, 90, tall: 2.6, radius: 1.4, .crush, .water)
+        case .kraken: return giant(1, 2.2, 90, tall: 8.6, radius: 2, .crush, .water)
         case .gorgon: return folk(0.7, 1.9, 1.1, .curse, shot: .orb, beat: 45)
         case .krampus: return folk(0.9, 2.4, 2.2, .crush)
         case .leech: return beast(0.4, 1, 0.1, tall: 0.1, .drained, .both)

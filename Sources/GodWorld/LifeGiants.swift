@@ -100,7 +100,7 @@ extension LifeDomain {
                 for i in r.land.under(foot, Brush(radius: Int(radius))) where r.land[i].cover == .none && !r.land[i].soil.isSea && !r.land[i].isBuilt {
                     r.land.edit(i) { $0.cover = .tracks }
                 }
-                r.giantArt?.sound(at: foot, roar: false)
+                if landing.isMultiple(of: 2) { r.giantArt?.sound(at: foot, roar: false) }
             }
         }
     }

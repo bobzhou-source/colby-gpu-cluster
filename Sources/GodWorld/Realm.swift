@@ -210,7 +210,7 @@ public final class Realm {
     public func cure(_ id: BodyID, _ status: StatusID) { guard souls[id]?.statuses[status] != nil else { return }; heed(.being(id)); souls[id]?.statuses[status] = nil; changeStatus(id, status, adding: false) }
     /// Becomes another kind and stays itself: name, traits, family and all.
     public func turn(_ id: BodyID, into species: String, forSeconds s: Double = 0, by other: BodyID? = nil) { guard let k = Lore.species[species], let was = souls[id]?.species, was != species, let b = people.being(id) else { return }; heed(.being(id))
-        if GiantPose.usesRig(species) { large.insert(id) }
+        if GiantPose.usesRig(species) { large.insert(id) } else { large.remove(id) }
         if !dead.contains(id) { let life = part(LifeDomain.self); life.census[was, default: 0] -= 1; life.census[species, default: 0] += 1 }
         people.turn(id, into: k.kind, look: b.look); souls[id]!.was = souls[id]!.was ?? was; souls[id]!.turnsBack = s > 0 ? time + s : nil; if souls[id]!.was == species { souls[id]!.was = nil }
         for t in Lore.species[was]?.traits ?? [] where !k.traits.contains(t) { souls[id]!.traits.remove(t) }; souls[id]!.traits.formUnion(k.traits); souls[id]!.species = species; renew(id); tell(Tiding(.turned, id, by: other, at: place(id), word: was)) }

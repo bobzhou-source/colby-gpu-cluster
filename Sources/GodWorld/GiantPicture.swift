@@ -7,6 +7,11 @@ public struct GiantPose {
     public let body: Being, species: String, scale: Float, yaw: Float, walked: Float, moving: Bool, asleep: Bool, meat: Float
     public let time: Double, night: Bool, chargeAge: Double?, target: SIMD3<Float>?, warmth: Float, roaring: Bool, carrying: Bool
     public static let stride: Float = 2.4, windup = 2.0, recovery = 7.0
+    public static func portrait(_ species: String) -> Self {
+        let b = Being(id: BodyID(index: 0, generation: 1), kind: Lore.species[species]!.kind, place: .zero)
+        return GiantPose(body: b, species: species, scale: 1, yaw: 0, walked: 0, moving: false, asleep: false, meat: 1,
+                         time: 0, night: false, chargeAge: nil, target: nil, warmth: 0, roaring: false, carrying: false)
+    }
     public static func usesRig(_ species: String) -> Bool {
         switch species { case "kaiju", "golem", "saucer", "deepOne", "yellowKing", "wyrm", "greatWyrm", "kraken": true; default: false }
     }

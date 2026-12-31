@@ -4,6 +4,7 @@ import GodWorld
 import Metal
 import os
 import QuartzCore
+import simd
 import SwiftUI
 import VoxelEngine
 import WorldSim
@@ -1946,7 +1947,7 @@ final class CityGiantArt: GiantArt, @unchecked Sendable {
     private struct Mail { var hits: [UInt32: Spot] = [:], sounds: [Sound] = [], last = 0.0 }
     private let mail = OSAllocatedUnfairLock(uncheckedState: Mail())
     private struct Part { var id: InstanceID, instance: Instance }
-    private var models = Set<String>(), parts: [BodyID: [Part]] = [:], visible = Set<BodyID>()
+    private var models: [String: Bool] = [:], parts: [BodyID: [Part]] = [:], visible = Set<BodyID>()
     private var hits: [UInt32: Spot] = [:], lights: [Light] = [], beams: [Plume] = []
     private var ambient: [Light] = [], weather: [Plume] = [], lit = false, beaming = false
     private weak var owner: Realm?
@@ -1957,10 +1958,13 @@ final class CityGiantArt: GiantArt, @unchecked Sendable {
     }
     func pick(_ tag: UInt32) -> Spot? { mail.withLockUnchecked { $0.hits[tag] } }
     func sound(at p: SIMD2<Float>, roar: Bool) {
+        record(at: p, roar ? .roar : .kaijuStep)
+    }
+    private func record(at p: SIMD2<Float>, _ kind: CitySoundscape.EventKind) {
         let now = CACurrentMediaTime(), at = IsoProjection.project(CGFloat(p.x), CGFloat(p.y))
         mail.withLockUnchecked { m in
             if now - m.last > 0.25 { m.sounds.removeAll(keepingCapacity: true) }
-            if m.sounds.count < 16 { m.sounds.append((roar ? .roar : .kaijuStep, at)) }; m.last = now
+            if m.sounds.count < 16 { m.sounds.append((kind, at)) }; m.last = now
         }
     }
     func sounds() -> [Sound] { mail.withLockUnchecked { m in
@@ -1991,13 +1995,17 @@ final class CityGiantArt: GiantArt, @unchecked Sendable {
         hits[tag] = Spot(ground: [base.x, base.y], seat: .init(row: Int(id.index), generation: UInt8(truncatingIfNeeded: id.generation)), height: base.z)
         visible.insert(id)
         var pieces = parts.removeValue(forKey: id) ?? [], slot = 0
+        if p.species == "golem", p.moving, pieces.count == 3, let leg = pieces.last,
+           leg.instance.model.hasSuffix(".0"), Int(p.walked / GiantPose.stride * 4).isMultiple(of: 2) {
+            record(at: [base.x, base.y], .golem)
+        }
         let remains = dead ? min(4, max(1, Int(ceil(p.meat * 4)))) : 4
         let rest = dead ? Float(0.28) : p.asleep && p.species != "golem" ? 0.72 : 1
         func place(_ q: Point) -> Point { base + q * SIMD3(1, 1, rest) * scale }
-        func show(_ key: String, _ stack: @autoclosure () -> CityVoxelStack, _ yaw: Int, _ size: CGFloat, _ at: Point = .zero, opacity: Float = 1) {
+        func emit(_ key: String, _ stack: () -> CityVoxelStack, _ yaw: Int, _ size: CGFloat, _ at: Point, _ opacity: Float) {
             let name = "realm.giant." + key + (dead ? ".fallen.\(remains)" : rest < 1 ? ".sleep" : "")
-            if models.insert(name).inserted {
-                let model = stack(); var boxes = model.engineBoxes()
+            if models[name] == nil {
+                let model = stack(); models[name] = model.drawsOutline; var boxes = model.engineBoxes()
                 if rest < 1 {
                     if remains < 4 { let top = (boxes.lazy.map(\.high.z).max() ?? 0) * Float(remains) / 4; boxes.removeAll { $0.low.z > top } }
                     for i in boxes.indices { boxes[i].low.z *= rest; boxes[i].high.z *= rest; boxes[i].emission = 0 }
@@ -2005,7 +2013,8 @@ final class CityGiantArt: GiantArt, @unchecked Sendable {
                 r.news.scene.append(.define(name, boxes))
             }
             var x = Instance(model: name, position: place(at), yaw: UInt8(yaw & 15), scale: Float(size) * scale)
-            x.tag = tag; x.solid = false; x.opacity = opacity; x.castsShadow = opacity == 1
+            x.tag = tag; x.solid = false; x.opacity = opacity; x.outline = models[name]!
+            x.castsShadow = opacity == 1 && !key.hasPrefix("saucer.lights") && p.species != "deepOne" && p.species != "kraken"
             if slot == pieces.count { let number = r.instance(); pieces.append(Part(id: number, instance: x)); r.news.scene.append(.put(number, x)) }
             else if pieces[slot].instance != x { let last = pieces[slot]
                 if last.instance.model == name && last.instance.scale == x.scale && last.instance.opacity == opacity {
@@ -2014,14 +2023,39 @@ final class CityGiantArt: GiantArt, @unchecked Sendable {
                 pieces[slot].instance = x
             }; slot += 1
         }
-        func actor(_ key: String, _ m: ActorModel, _ q: Point = .zero) { show(key, m.stack, m.angle, m.scale, q) }
-        func light(_ l: CityPixelLight, size: Float = 1) {
+        func shine(_ l: CityPixelLight, _ size: Float) {
             guard !p.asleep else { return }; var lamp = CityEngineFeed.light(l)
             lamp.position = place(lamp.position * size); lamp.radius *= scale * size; lights.append(lamp)
         }
         func beam(_ start: Point, _ end: Point, _ radius: SIMD2<Float>, _ power: Float, _ color: UInt32) {
-            beams.append(Plume(id: 0x4749_414E_0000_0000 | UInt64(tag), kind: .glow, base: place(start), reach: place(end), radius: radius * scale, strength: power, rate: 0, color: color))
+            beams.append(Plume(id: 0x4749_414E_0000_0000 | UInt64(tag), kind: .glow, base: place(start), reach: place(end) - place(start), radius: radius * scale, strength: power, rate: 0, color: color))
         }
+        let floor = p.carrying ? r.people.footing(near: SIMD2(base.x, base.y))?.z ?? 0 : 0
+        Self.assemble(p, floor: floor, emit: emit, shine: shine, beam: beam)
+        while pieces.count > slot { r.news.scene.append(.remove(pieces.removeLast().id)) }; parts[id] = pieces
+    }
+    static func portrait(_ species: String) -> [VoxelEngine.Box] {
+        var boxes: [VoxelEngine.Box] = []
+        assemble(.portrait(species), floor: 0, emit: { _, stack, yaw, scale, at, _ in
+            let d = at * Float(CityScale.groundTexelsPerWorldUnit)
+            for var box in stack().engineBoxes() {
+                let a = CityVoxelStack.rotated(box.low, angle: yaw) * Float(scale) + d
+                let b = CityVoxelStack.rotated(box.high, angle: yaw) * Float(scale) + d
+                box.low = simd_min(a, b); box.high = simd_max(a, b); boxes.append(box)
+            }
+        }, shine: { _, _ in }, beam: { _, _, _, _, _ in })
+        return boxes
+    }
+    private static func assemble(_ p: GiantPose, floor: Float,
+                                 emit: (String, () -> CityVoxelStack, Int, CGFloat, Point, Float) -> Void,
+                                 shine: (CityPixelLight, Float) -> Void,
+                                 beam: (Point, Point, SIMD2<Float>, Float, UInt32) -> Void) {
+        func show(_ key: String, _ stack: @autoclosure () -> CityVoxelStack, _ yaw: Int, _ size: CGFloat, _ at: Point = .zero, opacity: Float = 1) {
+            emit(key, stack, yaw, size, at, opacity)
+        }
+        func actor(_ key: String, _ m: ActorModel, _ q: Point = .zero) { show(key, m.stack, m.angle, m.scale, q) }
+        func light(_ l: CityPixelLight, size: Float = 1) { shine(l, size) }
+        let b = p.body, base = b.place, scale = p.scale
         let clock = p.asleep ? 0 : p.time, yaw = CityVoxelStack.angleStep(heading: CGFloat(p.yaw))
         typealias Sea = CityVoxelEldritch
         switch p.species {
@@ -2043,8 +2077,11 @@ final class CityGiantArt: GiantArt, @unchecked Sendable {
             show("saucer.lights.\(frame)", Ship.ufoBeacons(frame: frame), 0, size, pivot)
             show("saucer.glass", Ship.ufoCanopy(), 0, size, pivot, opacity: p.night ? 0.84 : 0.7)
             light(Ship.ufoBeaconLight(at: pivot, frame: frame))
-            if p.carrying && !p.asleep { let floor = r.people.footing(near: SIMD2(base.x, base.y))?.z ?? 0
-                beam(.zero, [0, 0, (floor - base.z) / scale], [0.5, Float(Ship.beamRadius)], 1, 0x65FFCF) }
+            if p.carrying && !p.asleep {
+                let z = (floor + 0.04 - base.z) / scale, t = Motion.cycle(clock * 0.28, period: 1), a = clock * 2.7
+                beam(.zero, [0, 0, z], SIMD2(0.55, 1) * Float(Ship.beamRadius), 0.5, 0x65FFCF)
+                show("ufo.tractor.crystal", CityRenderer.tractorCrystal(), CityVoxelStack.angleStep(heading: a), CityScale.tractorCrystalScale,
+                     [Float(cos(a) * 0.65), Float(sin(a) * 0.65), z * Float(1 - t)], opacity: Float(min(1, t * 12, (1 - t) * 12))) }
         case "deepOne", "kraken":
             let beat = Int(clock * 1.3) & 3, deep = p.species == "deepOne"
             if deep { let z = Float(Sea.cthulhuBaseZ), u = Float(CityScale.world(1) * Sea.cthulhuScale)
@@ -2052,10 +2089,10 @@ final class CityGiantArt: GiantArt, @unchecked Sendable {
                 light(.world([10 * u, -2 * u, z + 48 * u], 0x9FFFE0, 12 * u, 2.6))
             }
             for i in 0..<6 { let v = i % 3, wave = (beat + i) & 3, a = Float(i) * .pi / 3 + p.yaw
-                let q = Point(cos(a), sin(a), 0) * (deep ? 12 : 2)
+                let q = Point(cos(a), sin(a), 0) * (deep ? 12 : 2) + Point(0, 0, Float(Sea.abyssBaseZ))
                 let m = Sea.rimTentacleModel(variant: v, beat: wave)
                 show(Sea.cthulhuTentacleKey(variant: v, beat: wave), m.stack, CityVoxelStack.angleStep(heading: CGFloat(a)), m.scale, q)
-                light(.world(q + [0, 0, 1.1], 0x53BDA7, 2.1, 0.32))
+                light(.world([q.x, q.y, 1.1], 0x53BDA7, 2.1, 0.32))
             }
         case "yellowKing":
             let beat = Int(clock * 1.7) & 3
@@ -2065,7 +2102,6 @@ final class CityGiantArt: GiantArt, @unchecked Sendable {
             show(CityVoxelFantasy.dragonKey(wing: dragon.phase), CityVoxelFantasy.dragon(wing: dragon.phase), dragon.angle, CityVoxelFantasy.dragonScale)
         default: preconditionFailure("No city rig for \(p.species)")
         }
-        while pieces.count > slot { r.news.scene.append(.remove(pieces.removeLast().id)) }; parts[id] = pieces
     }
     func finish(_ r: Realm, whole: Bool) {
         for id in parts.keys where !visible.contains(id) { for part in parts.removeValue(forKey: id) ?? [] { r.news.scene.append(.remove(part.id)) } }
