@@ -85,7 +85,8 @@ import GodWorld
                                 VStack(spacing: 3) {
                                     PowerPicture(p).frame(height: 32)
                                     Text(p.name).font(.system(size: 11)).lineLimit(2).multilineTextAlignment(.center)
-                                        .frame(width: 110, height: 27, alignment: .top)
+                                        .fixedSize(horizontal: false, vertical: true)
+                                        .frame(width: 110, height: 29, alignment: .top)
                                 }.frame(width: 116, height: 70)
                             }
                         }
