@@ -6,7 +6,8 @@ import WorldSim
 /// Clouds and what falls from them, lightning, moons, the order of ages.
 public final class SkyDomain: Domain {
     public static let name = "sky"
-    struct Kept: Codable { var wait: Float = 12, wind: Float = 0.4, last = Age.morning, chase: [Ref: BodyID] = [:] }
+    struct Kept: Codable { var wait: Float = 12, wind: Float = 0.4, last = Age.morning, chase: [Ref: BodyID] = [:], lengths: [String: Double]? }
+    func duration(_ age: Age) -> Double { kept.lengths?[age.rawValue] ?? age.climate.years }
     var kept = Kept()
     /// Flashes to be shown: where, and since when.
     var flashes: [(at: SIMD2<Float>, since: Double)] = []
@@ -21,12 +22,17 @@ public final class SkyDomain: Domain {
         if !flashes.isEmpty { flashes.removeAll { r.time - $0.since > 0.5 } } }
 
     // MARK: Ages
-    private func turned(_ r: Realm) { let was = kept.last; kept.last = r.age; renewing = 30; r.ages.left = r.age.climate.years
+    private func turned(_ r: Realm) { let was = kept.last; kept.last = r.age; renewing = 30; r.ages.left = duration(r.age)
         // Whatever stood next waits one turn: after the Yellow Sign it is always Morning.
         if was == .yellowSign, r.age != .morning, byClock { r.ages.now = (r.ages.now + r.ages.slots.count - 1) % max(1, r.ages.slots.count); r.setAge(.morning) } }
     /// True when the clock, not the god, changed the age.
     private var byClock = false, before = 20.0
-    private func order(_ r: Realm) { byClock = r.ages.left > before; before = r.ages.left }
+    private func order(_ r: Realm) {
+        byClock = before <= 1 / Realm.year && r.ages.left > before && !r.ages.isHeld && !r.ages.slots.isEmpty
+        // Adjacent equal slots don't emit an age change.
+        if byClock, r.age == kept.last { r.ages.left = duration(r.age) }
+        before = r.ages.left
+    }
     /// Everybody bears the age, see `Realm.sources`: when it changes, everybody's numbers are made anew, spread over a second.
     private func pulse(_ r: Realm) { guard renewing > 0 else { return }; renewing -= 1; for id in r.rota[Int(r.steps % 30)] { r.renew(id) } }
     /// Moonstone comes up where the light collects.

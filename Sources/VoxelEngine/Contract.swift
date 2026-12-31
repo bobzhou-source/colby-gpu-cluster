@@ -144,7 +144,7 @@ public enum SceneChange: Sendable {
     /// Ground heights in world units, row-major from `origin`. Paint is unlit: material raw value << 24 | rgb. Water is the surface height; below -1000 is dry.
     case terrain(origin: SIMD2<Float>, cell: Float, columns: Int, heights: [Float], paint: [UInt32], water: [Float])
     /// A rectangle of the terrain anew, in its cells; the rest stays as it is, and only what shows this part is drawn again. Rows run from `low`, `size.x` long.
-    /// A height that is not a number leaves that cell's height and water alone, and without a pattern also its paint. `skin`: what the ground is made of there; with a pattern, the ink laid over the ground (turf, road paint) does not show.
+    /// A height that is not a number gives that cell the height and water it had in `terrain`, and without a pattern also its paint from there. `skin`: what the ground is made of there; with a pattern, the ink laid over the ground (turf, road paint) does not show.
     case patch(low: SIMD2<Int32>, size: SIMD2<Int32>, heights: [Float], paint: [UInt32], water: [Float], skin: [GroundSkin])
 }
 
