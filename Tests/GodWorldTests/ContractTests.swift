@@ -13,9 +13,14 @@ final class ContractTests: XCTestCase {
 
     func testAWorldOpensAsItWasKept() throws { let a = Trial(); let w = a.r.create("wolf", at: [20, 20])!, h = a.r.create("human", at: [24, 20]) { $0.name = "Ada"; $0.traits = ["greedy"] }!
         let v = a.r.found(.village, "Lower Fanside", by: h); a.r.join(h, .village, v); a.r.feel(h, for: w, -0.7); a.r.land.edit(70) { $0.cover = .solder; $0.depth = 3 }; a.r.land.owner[70] = v
+        let gore = a.r.part(GoreDomain.self)
+        gore.spill(a.r, at: a.r.land.middle(70), 0.3, .red)
+        a.r.land.edit(70) { $0.blood = 0 }
+        XCTAssertGreaterThan(gore.smell(70), 0)
         let (s, l) = try Realm.read(a.r.saved()), b = Trial(seed: 9); let spare = try XCTUnwrap(b.hamlet.spawn(.hen, at: .zero, look: 0))
         b.hamlet.remove(spare); try b.r.open(s, l)
         XCTAssertEqual(b.r.land[70].cover, .solder); XCTAssertEqual(b.r.land.owner[70], v)
+        XCTAssertEqual(b.r.land[70].blood, 0); XCTAssertEqual(b.r.part(GoreDomain.self).smell(70), gore.smell(70))
         let ada = try XCTUnwrap(b.r.souls.first { $0.value.name == "Ada" }), wolf = try XCTUnwrap(b.r.souls.first { $0.value.species == "wolf" })
         XCTAssertNotEqual(ada.key, h); XCTAssertNotEqual(wolf.key, w); XCTAssertEqual(ada.value.feelings, [wolf.key: -0.7], "a grudge must follow the wolf to its new number"); XCTAssertEqual(b.r.groups[v]?.leader, ada.key); XCTAssertEqual(b.r.members[v], [ada.key]) }
 
@@ -23,6 +28,14 @@ final class ContractTests: XCTestCase {
     func testFireHurtsAndWaterPutsItOut() { let t = Trial(), a = t.r.create("human", at: [9.5, 9.5])!; t.r.people.order(a, .stay); t.r.souls[a]!.hushed = ["life.wander"]; t.r.afflict(a, "burning", for: 60); t.run(3); let hurt = t.r.people.being(a)!.health; XCTAssertLessThan(hurt, 1)
         for i in t.r.land.under([9.5, 9.5], Brush(radius: 3)) { t.r.land.edit(i) { $0.water = 200 } }; t.run(2); XCTAssertFalse(t.r.has(status: "burning", a)); XCTAssertTrue(t.r.has(status: "wet", a)) }
     func testGroundActsOnWhoeverStandsThere() { let t = Trial(), a = t.r.create("human", at: [9, 9])!; t.r.souls[a]!.hushed = ["life.wander"]; t.run(0.1); for i in 0..<t.r.land.tiles.count { t.r.land.edit(i) { $0.biome = .emberfield } }; XCTAssertFalse(t.r.has(a, Biome.emberfield.bornTrait)); t.r.lose(a, "fireproof"); t.run(1); XCTAssertGreaterThan(t.r.tally["biome.emberfield"] ?? 0, 0); XCTAssertLessThan(t.r.people.being(a)!.health, 1) }
+    func testRepeatedExposureDoesNotPostponeRecovery() throws {
+        let t = Trial(), id = try XCTUnwrap(t.r.create("human", at: [20, 20]))
+        t.r.afflict(id, "coughing", for: 0.25)
+        XCTAssertTrue(t.r.has(status: "coughing", id))
+        for _ in 0..<15 { t.r.afflict(id, "coughing", for: 20); t.run(0.1) }
+        XCTAssertTrue(t.r.has(id, "immune-coughing"))
+        XCTAssertFalse(t.r.has(status: "coughing", id))
+    }
     func testAHungryWolfKillsAndWitnessesRemember() { let t = Trial(), w = t.r.create("wolf", at: [20, 20])!, h = t.r.create("human", at: [22, 20])!, eye = t.r.create("human", at: [23, 21])!; t.r.souls[w]![.food] = 0.1; for x in [h, eye] { t.r.souls[x]!.hushed = ["life.wander"] }
         t.run(20); let fell = [h, eye].filter { !t.r.isAlive($0) }; XCTAssertFalse(fell.isEmpty, "the wolf went hungry"); XCTAssertGreaterThan(t.r.souls[w]!.kills, 0)
         if let left = [h, eye].first(where: t.r.isAlive) { XCTAssertTrue(t.r.souls[left]!.memories.contains { $0.other == w }); XCTAssertLessThan(t.r.regard(left, w), 0) } }
