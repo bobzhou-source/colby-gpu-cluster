@@ -310,6 +310,12 @@ enum CitySceneChoice: String, CaseIterable {
     /// Nobody chose this world yet: the first window offers the others.
     private let greets: Bool, opened: Desk?
     @ObservationIgnored private(set) lazy var feeder = EngineFeeder(figures: true)
+    /// Give the box a manual driver before settling, so no wall-clock beats slip between views.
+    func prepareCapture(on paths: CitySceneStaticPaths, clock: @escaping @Sendable () -> Double,
+                        events: @escaping @Sendable ([SimEvent]) -> Void) {
+        feeder = EngineFeeder(clock: clock, figures: true, capture: events)
+        settle(on: groundwork(paths))
+    }
     @ObservationIgnored fileprivate var layout: RetainedCity?
     /// Where the camera was when it was last on screen.
     @ObservationIgnored fileprivate var place: (middle: CGPoint, scale: CGFloat)?
@@ -1430,9 +1436,10 @@ final class EngineFeeder: @unchecked Sendable { // `feed` belongs to the lane th
     /// Where the surveyed ground is kept.
     static let ground = CityEngine.cache?.deletingLastPathComponent().appendingPathComponent("ground")
     /// A clock of one's own keeps time by hand, for captures.
-    init(clock: (@Sendable () -> Double)? = nil, figures: Bool = false) { let box = OSAllocatedUnfairLock(uncheckedState: Box()), now = clock ?? { CACurrentMediaTime() }; (self.box, self.figures) = (box, figures)
+    init(clock: (@Sendable () -> Double)? = nil, figures: Bool = false, capture: (@Sendable ([SimEvent]) -> Void)? = nil) { let box = OSAllocatedUnfairLock(uncheckedState: Box()), now = clock ?? { CACurrentMediaTime() }; (self.box, self.figures) = (box, figures)
         var hooks = SimDriver.Hooks(now: now) { world, time, duration in
             let events = world.events // valid until the next step
+            capture?(events)
             guard let crowd = box.withLockUnchecked({ $0.crowd }) else { return }
             crowd.step(capacity: SimDriver.capacity, at: time, duration: duration) { rows in let n = world.writeCrowd(into: rows)
                 if let sim = world as? CrowdWorld { let cars = box.withLockUnchecked { b in b.cars }; sim.hold(rows, n, cars) }
