@@ -47,7 +47,8 @@ public final class SkyDomain: Domain {
         for n in r.clouds.keys.sorted() { guard var c = r.clouds[n] else { continue }; c.left -= 1 / 30
             if let id = kept.chase[n] { if let p = r.place(id), r.isAlive(id) { let d = p - SIMD2(c.at.x, c.at.y), l = simd_length(d); c.drift = l > 0.3 ? d / l * min(1.6, l) : .zero } else { kept.chase[n] = nil } }
             c.at.x += c.drift.x / 30; c.at.y += c.drift.y / 30; let q = SIMD2(c.at.x, c.at.y)
-            guard c.left > 0, q.x < r.land.origin.x + Float(r.land.width) + c.size, q.x > r.land.origin.x - c.size - 1 else { r.clouds[n] = nil; kept.chase[n] = nil; continue }
+            guard c.left > 0, q.x < r.land.origin.x + Float(r.land.width) + c.size, q.x > r.land.origin.x - c.size - 1,
+                  q.y < r.land.origin.y + Float(r.land.depth) + c.size, q.y > r.land.origin.y - c.size - 1 else { r.clouds[n] = nil; kept.chase[n] = nil; continue }
             r.clouds[n] = c; let beat = Int((r.steps &+ UInt64(n)) % 30); if beat % 6 == 0 { drop(c, q, r) }; if beat == 3 { reach(c, q, r) } } }
     /// Whoever is under it.
     private func reach(_ c: Cloud, _ p: SIMD2<Float>, _ r: Realm) { guard let e = Lore.find(.weather, c.kind) else { return }; var under: [BodyID] = []; r.people.near(p, c.size) { b in if !b.isIndoors, r.isAlive(b.id) { under.append(b.id) }; return under.count < 80 }
@@ -57,12 +58,12 @@ public final class SkyDomain: Domain {
         for _ in 0..<many { let a = r.dice.roll() * .pi * 2, l = c.size * r.dice.roll().squareRoot(); guard let i = r.land.index(p + SIMD2(cos(a), sin(a)) * l) else { continue }
             switch c.kind {
             case "raincloud", "thundercloud": land.rain(i, r)
-            case "snowcloud": r.land.edit(i) { t in t.frost = UInt8(min(255, Int(t.frost) + 40)); t.heat = max(-30, t.heat - 4); if t.fire > 0 { t.fire = UInt8(max(0, Int(t.fire) - 60)) } }; if r.land[i].cover == .solder { land.cool(i, r) }
+            case "snowcloud": r.land.edit(i) { t in t.frost = UInt8(min(255, Int(t.frost) + 40)); if t.heat > -30 { t.heat = max(-30, t.heat - 4) }; if t.fire > 0 { t.fire = UInt8(max(0, Int(t.fire) - 60)) } }; if r.land[i].cover == .solder { land.cool(i, r) }
             case "seedcloud": seed(i, r, land)
-            case "sootcloud": r.land.edit(i) { t in t.taint = UInt8(min(120, Int(t.taint) + 5)); if !t.isBuilt { t.char = UInt8(min(70, Int(t.char) + 4)) } }
+            case "sootcloud": r.land.edit(i) { t in if t.taint < 120 { t.taint = min(120, t.taint + 5) }; if !t.isBuilt, t.char < 70 { t.char = min(70, t.char + 4) } }
             case "straycloud": r.land.edit(i) { $0.magic = UInt8(min(255, Int($0.magic) + 40)) }
-            case "tempercloud": r.land.edit(i) { $0.heat = min(25, $0.heat + 3) }
-            case "embercloud": if r.dice.roll() < 0.3 { land.ignite(i, r) }; r.land.edit(i) { $0.heat = min(45, $0.heat + 8) }
+            case "tempercloud": r.land.edit(i) { if $0.heat < 25 { $0.heat = min(25, $0.heat + 3) } }
+            case "embercloud": if r.dice.roll() < 0.3 { land.ignite(i, r) }; r.land.edit(i) { if $0.heat < 45 { $0.heat = min(45, $0.heat + 8) } }
             case "etchcloud": if r.dice.roll() < 0.3 { land.pour(.etchant, i, 1, r) }
             case "soldercloud": if r.dice.roll() < 0.25 { land.pour(.solder, i, 2, r) }
             default: break } }

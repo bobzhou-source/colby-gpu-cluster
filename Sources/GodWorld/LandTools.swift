@@ -59,7 +59,7 @@ extension LandDomain {
         case "fire": var n = 0; for i in all { if ignite(i, r) { n += 1 } }; for id in under(s, r) { r.afflict(id, "burning", for: 6) }; return n == 0 && s.isFirst ? "Nothing here wants to burn." : nil
         case "solder": for i in free { pour(.solder, i, 3, r) }
         case "etchant": for i in free { pour(.etchant, i, 2, r) }
-        case "heat", "cold": let up = id == "heat" ? 14 : -14; for i in all { r.land.edit(i) { t in t.heat = Int8(max(-100, min(100, Int(t.heat) + up))); if up < 0 { t.fire = UInt8(max(0, Int(t.fire) - 80)); if t.cover != .solder, t.heat < -40 { t.frost = UInt8(min(255, Int(t.frost) + 64)) } } else if t.frost > 0, t.heat > 15 { t.frost -= min(t.frost, 64) } }; if up < 0 { cool(i, r) } else { wake(i, r) } }; flip(near: s.at, Float(s.brush.radius) + 1, r, to: up > 0)
+        case "heat", "cold": let up = id == "heat" ? 14 : -14; for i in all { r.land.edit(i) { t in t.heat = Int8(max(-100, min(100, Int(t.heat) + up))); if up < 0 { t.fire = UInt8(max(0, Int(t.fire) - 80)); if t.cover != .solder, t.heat < -40 { t.frost = UInt8(min(255, Int(t.frost) + 64)) } } else if t.frost > 0, t.heat > 15 { t.frost -= min(t.frost, 64) } }; if up < 0 { cool(i, r) } else if r.land[i].cover == .solder { pour(.solder, i, 1, r) } else { wake(i, r) } }; flip(near: s.at, Float(s.brush.radius) + 1, r, to: up > 0)
         case "saltsand": for i in free where !r.land[i].soil.isSea && r.land[i].water < 40 { r.land.edit(i) { $0.cover = .saltsand; $0.depth = 0; $0.isTouched = true; if $0.growth.isPlant { $0.growth = .none } } }
         case "ventsteam", "ventetch", "ventsolder": guard let n = found(id, at: s.at, r) else { return "A vent needs free dry ground." }; r.structures[n]!.isGodmade = true
         default: return nil }
