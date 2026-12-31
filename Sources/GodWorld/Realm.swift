@@ -76,7 +76,7 @@ public final class Realm {
     func enrol(_ id: BodyID, _ soul: Soul) { before?.born.append(id); souls[id] = soul; rota[Int(id.index) % 30].append(id); builds[id] = nil; for k in GroupKind.allCases where soul[k] != 0 { members[soul[k], default: []].append(id) } }
     /// Its body is gone: so is the soul. Groups remain, even without anybody.
     func forget(_ id: BodyID) { guard let s = souls.removeValue(forKey: id) else { return }; for k in GroupKind.allCases where s[k] != 0 { members[s[k]]?.removeAll { $0 == id } }
-        for i in s.items.values { if items[i]?.isFavourite == true, let t = s.lastTile { items[i]?.holder = .ground(t) } else if case .being(id)? = items[i]?.holder { items[i] = nil } }
+        for i in s.items.values { if items[i]?.isLasting == true, let t = s.lastTile { items[i]?.holder = .ground(t) } else if case .being(id)? = items[i]?.holder { items[i] = nil } }
         rota[Int(id.index) % 30].removeAll { $0 == id }; builds[id] = nil; dead.remove(id); lastBlow[id] = nil; held.remove(id); driven.removeAll { $0 == id } }
     /// Takes somebody out of the world at once, without a death.
     public func erase(_ id: BodyID) { heed(.being(id)); people.remove(id); forget(id) }
@@ -87,7 +87,7 @@ public final class Realm {
     public func has(_ id: BodyID, tag: Tag) -> Bool { build(id)?.tags.contains(tag) ?? false }
     public func stats(_ id: BodyID) -> Stats { build(id)?.stats ?? .plain }
     /// The way to hurt somebody: remembers who did it, so that death can be told. `amount`: health as in `Stats`; armour counts, except against sickness, hunger, age and the god's hand.
-    public func harm(_ id: BodyID, _ amount: Float, _ cause: Wound, by other: BodyID? = nil, push: SIMD3<Float> = .zero) { guard amount > 0, isAlive(id), let b = build(id) else { return }; heed(.being(id))
+    public func harm(_ id: BodyID, _ amount: Float, _ cause: Wound, by other: BodyID? = nil, push: SIMD3<Float> = .zero) { guard isAlive(id), let b = build(id) else { return }; heed(.being(id)); let amount = other.map { part(GiftsDomain.self).met(id, amount, cause, by: $0, self) } ?? amount; guard amount > 0 else { return }
         let bare: Set<Wound> = [.sickness, .hunger, .age, .drowning, .hand, .curse], share = amount * (bare.contains(cause) ? 1 : 1 / (1 + max(0, b.stats[.armour]) / 50)) / max(1, b.stats[.health])
         lastBlow[id] = (other, cause); people.hurt(id, share, push: push, cause: cause); tell(Tiding(.hurt, id, by: other, at: place(id), amount: share, cause: cause)); if let x = people.being(id), x.isDead || x.health <= 0 { died(id) } }
     public func mend(_ id: BodyID, _ amount: Float, by other: BodyID? = nil) { guard amount > 0, let b = build(id) else { return }; heed(.being(id)); people.heal(id, amount / max(1, b.stats[.health])); if dead.remove(id) != nil || other != nil { tell(Tiding(.healed, id, by: other, at: place(id), amount: amount)) } }
