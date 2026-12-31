@@ -144,7 +144,7 @@ public final class Realm {
     public func gain(_ id: BodyID, _ trait: TraitID) { guard souls[id] != nil, !souls[id]!.traits.contains(trait) else { return }; heed(.being(id)); for o in Lore.find(.trait, trait)?.against ?? [] { souls[id]!.traits.remove(o) }; souls[id]!.traits.insert(trait); renew(id) }
     public func lose(_ id: BodyID, _ trait: TraitID) { heed(.being(id)); if souls[id]?.traits.remove(trait) != nil { renew(id) } }
     /// Again: as long as the longer of the two. `for` 0 or less: until it is cured.
-    public func afflict(_ id: BodyID, _ status: StatusID, for seconds: Double) { guard isAlive(id) else { return }; if let i = Illnesses.byStatus[status], has(id, "immune") || has(id, i.immunity) { return }; heed(.being(id)); var changed = souls[id]!.statuses[status] == nil; for o in Lore.find(.status, status)?.against ?? [] { if souls[id]!.statuses.removeValue(forKey: o) != nil { changed = true } }
+    public func afflict(_ id: BodyID, _ status: StatusID, for seconds: Double) { guard isAlive(id) else { return }; if let i = Illnesses.byStatus[status], has(id, "immune") || has(id, i.immunity) || souls[id]?.statuses[status] != nil { return }; heed(.being(id)); var changed = souls[id]!.statuses[status] == nil; for o in Lore.find(.status, status)?.against ?? [] { if souls[id]!.statuses.removeValue(forKey: o) != nil { changed = true } }
         souls[id]!.statuses[status] = seconds <= 0 ? .greatestFiniteMagnitude : max(souls[id]!.statuses[status] ?? 0, time + seconds); if changed { renew(id) } }
     /// Ends it early, without its ending.
     public func cure(_ id: BodyID, _ status: StatusID) { heed(.being(id)); if souls[id]?.statuses.removeValue(forKey: status) != nil { renew(id) } }
