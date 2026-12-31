@@ -197,6 +197,7 @@ public final class Realm {
     func ask(_ s: Stroke) -> String? { byName[String(s.power.prefix { $0 != "." })]?.wield(s, self) }
     func begin() { for p in parts { p.begin(self) } }
     /// Optional per-step measurements in nanoseconds, on the simulation queue.
+    var profileMind: ((String, UInt64) -> Void)?
     var measure: ((String, UInt64) -> Void)?
     func step(_ dt: Double) { simulating = true; defer { simulating = false }; time += dt; steps += 1; tidings = told; told = []
         var start: UInt64 = 0

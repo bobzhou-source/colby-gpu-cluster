@@ -191,6 +191,14 @@ final class WholeTests: XCTestCase {
         let parts = times.values.reduce(0, +)
         times["driver+crowd+desk"] = elapsed - min(parts, elapsed); times["total"] = elapsed
         for k in times.keys.sorted() { print("WHOLE COST \(k) \(Double(times[k]!) / 150e6) ms/step") }
+        // Separate pass: per-call instrumentation would inflate the step measurements.
+        var detail: [String: (calls: Int, ns: UInt64)] = [:]
+        r.profileMind = { key, ns in detail[key, default: (0, 0)].calls += 1; detail[key]!.ns += ns }
+        for _ in 0..<60 { valley.beat() }
+        r.profileMind = nil
+        for (key, value) in detail.sorted(by: { $0.value.ns > $1.value.ns }).prefix(30) {
+            print("WHOLE MIND \(key) \(value.calls) calls \(Double(value.ns) / 60e6) ms/step inclusive")
+        }
     }
 
     func testAWholeWorld() throws {
