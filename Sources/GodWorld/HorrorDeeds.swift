@@ -28,8 +28,9 @@ extension HorrorDomain {
         if let v = aim[id], !r.isAlive(v) || r.people.being(v)?.isIndoors == true || r.far(id, v) > sight * 1.6 || score(v) == nil { aim[id] = nil }
         if aim[id] == nil { var best: (Float, BodyID)?; for (o, d) in r.around(p, sight) where o != id && r.isAlive(o) { if let n = score(o), best == nil || (n + d, o) < best! { best = (n + d, o) } }; aim[id] = best?.1; spot[id] = nil; tries[id] = 0 }
         guard let v = aim[id] else { return .failed }; if r.far(id, v) > reach { tries[id, default: 0] += 1; if tries[id]! > patience { aim[id] = nil; return .failed }; if let q = r.place(v) { go(id, q, run: run, r) }; return .going }; return touch(v) }
-    /// One blow a second, though it is asked three times. The body may add its own.
-    @discardableResult func strike(_ id: BodyID, _ v: BodyID, _ times: Float, _ cause: Wound, _ r: Realm) -> Bool { r.people.order(id, .attack(v)); beats[id, default: 0] += 1; guard beats[id]! % 3 == 1 else { return false }; r.harm(v, r.stats(id)[.damage] * times, cause, by: id); if cause == .bite, r.isAlive(v) { r.tell(Tiding(.bitten, v, by: id, at: r.place(v), amount: 0.05, cause: .bite)) }; return !r.isAlive(v) }
+    /// One blow a second. A second, independent attack order used to kill the prey
+    /// between blows, so the hunter never ate or knew the hunt was over.
+    @discardableResult func strike(_ id: BodyID, _ v: BodyID, _ times: Float, _ cause: Wound, _ r: Realm) -> Bool { r.people.order(id, .stay); beats[id, default: 0] += 1; guard beats[id]! % 3 == 1 else { return false }; r.harm(v, r.stats(id)[.damage] * times, cause, by: id); if cause == .bite, r.isAlive(v) { r.tell(Tiding(.bitten, v, by: id, at: r.place(v), amount: 0.05, cause: .bite)) }; return !r.isAlive(v) }
     func rest(_ id: BodyID, _ seconds: Double, _ r: Realm) -> Pursuit { calm[id] = r.time + seconds; aim[id] = nil; tries[id] = nil; return .done }
     /// Grown people who are out and are no friends of the night.
     func isPrey(_ v: BodyID, _ r: Realm) -> Bool { guard let s = r.souls[v], s.isGrown, let b = r.build(v) else { return false }; return b.tags.contains(.person) && !b.tags.meets([.undead, .monster]) && veins[v] == nil }
@@ -65,7 +66,7 @@ extension HorrorDomain {
             if sleeping { cost -= taste.privacy }; if prey.traits.contains("hunter") { cost += 3 * taste.privacy }
         }
         if taste.prudence > 0 {
-            let known = bites[v]?.by == id || hunter.memories.contains { $0.event == .drained && $0.other == v }, hurt = (r.people.being(v)?.health ?? 0) < 0.65
+            let known = bites[v]?.by == id, hurt = (r.people.being(v)?.health ?? 0) < 0.65
             if aim[id] != v, hurt || (known || taste.prudence >= 1) && prey.statuses["pale"] != nil { return nil }
             if human {
                 let town = prey[.village], supply = town == 0 ? people(r) : r.members[town]?.count ?? 0
@@ -120,10 +121,21 @@ extension HorrorDomain {
         return found }
     /// Someone who likes it, alone at home, in the same place.
     private func invited(_ id: BodyID, _ r: Realm) -> BodyID? { guard r.dice.roll() < 0.1 else { return nil }; for (o, f) in r.souls[id]!.feelings.filter({ $0.value > 0.1 }).sorted(by: { $0.key < $1.key }) where f > 0.1 { if r.isAlive(o), (r.souls[o]!.feelings[id] ?? 0) > 0.2, hasBlood(o, r), r.people.being(o)?.isIndoors == true, r.far(id, o) < 4 { return o } }; return nil }
-    private func drink(_ id: BodyID, _ v: BodyID, cruel: Bool, indoors: Bool, _ r: Realm) -> Pursuit { if !indoors { r.afflict(v, "held", for: 2); r.people.order(id, .drink(v)) }; let health = r.stats(v)[.health]; let left = (r.people.being(v)?.health ?? 0) * health
-        beats[id, default: 0] += 1; r.souls[id]![.blood] += indoors ? 0.5 : 0.08; r.mend(id, 2); if !indoors { suspect(id, cruel ? 0.25 : 0.05, at: r.place(id)!, r) }
+    private func drink(_ id: BodyID, _ v: BodyID, cruel: Bool, indoors: Bool, _ r: Realm) -> Pursuit { if !indoors { r.afflict(v, "held", for: 2); r.people.order(id, .drink(v)) }; let health = max(1, r.stats(v)[.health]); let left = (r.people.being(v)?.health ?? 0) * health
+        // A measured sip is one injury, not ten separate punches and ten grudges.
+        // Leave enough blood to recover; a witness, not the victim's pulse, identifies the culprit.
+        if !cruel {
+            let portion = min(1 - (r.souls[id]?[.blood] ?? 1), max(0, left / health - 0.65) * (0.08 / 0.03))
+            guard portion > 0 else { r.cure(v, "held"); aim[id] = nil; return .failed }
+            if !indoors { suspect(id, portion * 0.4, at: r.place(id)!, r) }
+            let unseen = indoors || r.has(status: "asleep", v) || r.has(status: "enthralled", v)
+            r.harm(v, health * portion * (0.03 / 0.08), .drained, by: unseen ? nil : id)
+            r.souls[id]?[.blood] += portion; r.mend(id, 2)
+            return sated(id, v, r)
+        }
+        beats[id, default: 0] += 1; r.souls[id]![.blood] += 0.08; r.mend(id, 2); suspect(id, 0.25, at: r.place(id)!, r)
         // A sip leaves it standing, more or less. Only the starved, the cruel and the red moon go to the end.
-        let isEnough = indoors || r.souls[id]![.blood] >= 0.97; if !isEnough || cruel && r.dice.roll() < 0.9 { if !cruel, left < health * 0.65 { return sated(id, v, r) }; r.harm(v, health * 0.03, .drained, by: id); if !r.isAlive(v) { r.record("\(r.say(v)) was found in the morning, very white.", 0xA3161C, at: r.place(v), in: .horrors, of: .being(v)); return done(id, v, r) }; return .going }
+        if r.souls[id]![.blood] < 0.97 || r.dice.roll() < 0.9 { r.harm(v, health * 0.03, .drained, by: id); if !r.isAlive(v) { r.record("\(r.say(v)) was found in the morning, very white.", 0xA3161C, at: r.place(v), in: .horrors, of: .being(v)); return done(id, v, r) }; return .going }
         return sated(id, v, r) }
     private func sated(_ id: BodyID, _ v: BodyID, _ r: Realm) -> Pursuit {
         if veins[id]?.meals == 0 { r.record("\(r.say(id)) left \(r.say(v)) pale but breathing. There would be another night.", 0xA3161C, at: r.place(v), in: .horrors, of: .being(id)) }
