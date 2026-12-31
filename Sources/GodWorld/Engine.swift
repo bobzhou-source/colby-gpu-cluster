@@ -40,12 +40,14 @@ extension Realm {
             for (u, v) in e.urges { b.urges[u] = (b.urges[u] ?? 1) * v }; for (t, v) in e.regard { likes[t, default: 0] += v } }
         b.regard = likes.sorted { $0.key.rawValue < $1.key.rawValue }.map { ($0.key, $0.value) }
         let grown: Float = s.isGrown ? 1 : 0.55, level = Float(s.level - 1); add[Stat.health.rawValue] += level * 6; add[Stat.damage.rawValue] += level * 0.8
-        b.stats.all = (b.stats.all + add) * times; b.stats.all.replace(with: 0, where: b.stats.all .< 0); b.stats[.size] *= grown; b.stats[.damage] *= grown; b.stats[.pace] = max(0.05, b.stats[.pace])
+        b.stats.all = (b.stats.all + add) * times; b.stats.all.replace(with: 0, where: b.stats.all .< 0); if !Figures.hasYoung(Lore.species[s.species]?.kind ?? .civilian) { b.stats[.size] *= grown }; b.stats[.damage] *= grown; b.stats[.pace] = max(0.05, b.stats[.pace])
         for x in [Stat.loyalty, .charm, .diplomacy, .stealth, .will] { b.stats[x] = add[x.rawValue] * times[x.rawValue] }
         if !s.isGrown { b.tags.insert(.child) }; if ["king", "heir"].contains(s.office) { b.tags.insert(.royal) }; if s.renown >= 100 { b.tags.insert(.famous) }; if s.money >= 500 { b.tags.insert(.wealthy) }
         tune(id, b); return b }
     /// How the numbers show in the body. Parts may colour it further through `tints`.
-    private func tune(_ id: BodyID, _ b: Build) { var t = Tuning(pace: b.stats[.pace], strength: b.stats[.damage] / 10, armour: 1 + b.stats[.armour] / 50, isShielded: has(status: "shielded", id), size: b.stats[.size]); t.reach = b.stats[.reach]; t.life = max(0.01, b.stats[.health] / 100)
+    /// Whoever is drawn at every stage of life gets the look of the one it is in.
+    private func tune(_ id: BodyID, _ b: Build) { if let s = souls[id], let was = people.being(id) { let look = Figures.look(was.look, was.kind, s.isEgg ? .egg : s.isGrown ? .grown : .young); if look != was.look { people.turn(id, into: was.kind, look: look) } }
+        var t = Tuning(pace: b.stats[.pace], strength: b.stats[.damage] / 10, armour: 1 + b.stats[.armour] / 50, isShielded: has(status: "shielded", id), size: b.stats[.size]); t.reach = b.stats[.reach]; t.life = max(0.01, b.stats[.health] / 100)
         for p in parts { p.dress(id, &t, self) }; people.tune(id, t) }
 
     // MARK: A step
