@@ -92,7 +92,10 @@ extension RuinDomain {
     func fell(_ ref: Ref, by id: BodyID?, _ r: Realm) { guard let s = r.structures[ref] else { return }; let place = near(r, s.middle)
         func reward(_ goods: [Good: Int]) { let v = id.flatMap { r.souls[$0]?[.village] } ?? r.owner(at: s.middle); if v != 0, r.groups[v] != nil { for (g, n) in goods { r.groups[v]!.goods[g, default: 0] += n } }; if let id { r.souls[id]?.renown += 20; r.cheer(id, 0.5, "It stopped, because of me.") } }
         if let n = kept.nests[ref], let k = NestKind.all[n.kind] { kept.nests[ref] = nil; r.structures[ref] = nil; reward(k.loot); r.counts["nests fell", default: 0] += 1; for x in everybody(s.middle, 9, r) { r.souls[x.id]?[.safety] += 0.5 }
-            for x in r.souls.keys.sorted() where r.has(status: "plugged", x) || r.has(status: "hired", x) { if nearest(x, r) { $0.kind == n.kind } == nil { r.cure(x, n.kind == "tangle" ? "plugged" : "hired") } }
+            for x in r.souls.keys.sorted() {
+                if r.souls[x]?.maker == ref { r.souls[x]?.maker = 0 }
+                if r.has(status: "plugged", x) || r.has(status: "hired", x) { if nearest(x, r) { $0.kind == n.kind } == nil { r.cure(x, n.kind == "tangle" ? "plugged" : "hired") } }
+            }
             r.record("\(Lore.find(.landmark, n.kind)?.name ?? n.kind)\(place) is dead. The ground is thinking it over.", 0x9BD45A, at: s.middle, in: .disasters) }
         else if Self.desires.contains(s.kind) { for x in kept.flock.filter({ $0.value.thing == ref }).keys.sorted() { release(x, s.kind, r) }; for x in r.souls.keys.sorted() where r.has(x, s.kind + "struck") { r.lose(x, s.kind + "struck") }; r.structures[ref] = nil; reward([:]); r.record("\(Lore.find(.landmark, s.kind)?.name ?? s.kind)\(place) is broken. Several people ask what day it is.", 0x9BD45A, at: s.middle) }
         else if s.kind == "backup" { kept.memories[ref] = nil; r.structures[ref] = nil } else if s.kind == "meteorstone" { r.structures[ref] = nil } }

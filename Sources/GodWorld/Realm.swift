@@ -82,9 +82,29 @@ public final class Realm {
         var soul = Soul(species: species); soul.born = years; soul.traits = Set(s.traits); soul.sex = s.birth == .live || s.birth == .eggs ? (dice.roll() < 0.5 ? .female : .male) : .none; shape?(&soul); enrol(id, soul); tell(Tiding(.born, id, at: p)); return id }
     func enrol(_ id: BodyID, _ soul: Soul) { before?.born.append(id); souls[id] = soul; rota[Int(id.index) % 30].append(id); builds[id] = nil; for k in GroupKind.allCases where soul[k] != 0 { members[soul[k], default: []].append(id) } }
     /// Its body is gone: so is the soul. Groups remain, even without anybody.
-    func forget(_ id: BodyID) { guard let s = souls.removeValue(forKey: id) else { return }; for k in GroupKind.allCases where s[k] != 0 { members[s[k]]?.removeAll { $0 == id } }
+    func forget(_ id: BodyID) { guard let s = souls.removeValue(forKey: id) else { return }; lostBodies = true
+        for k in GroupKind.allCases where s[k] != 0 { members[s[k]]?.removeAll { $0 == id } }
         for i in s.items.values { if items[i]?.isLasting == true, let t = s.lastTile { items[i]?.holder = .ground(t) } else if case .being(id)? = items[i]?.holder { items[i] = nil } }
         rota[Int(id.index) % 30].removeAll { $0 == id }; builds[id] = nil; dead.remove(id); lastBlow[id] = nil; held.remove(id); driven.removeAll { $0 == id } }
+    // A founder can lead several groups without belonging to them. Sweep once per
+    // batch, not once per casualty, after undo has had a chance to remap bodies.
+    private var lostBodies = false
+    private func clearVacancies() {
+        guard lostBodies else { return }; lostBodies = false
+        var cancelled: [Ref] = []
+        for (n, g) in groups {
+            if let id = g.leader, souls[id] == nil { groups[n]?.leader = nil }
+            if let id = g.heir, souls[id] == nil { groups[n]?.heir = nil }
+            if case let .being(id)? = g.target, souls[id] == nil {
+                groups[n]?.target = nil
+                if g.kind == .plot && g.ended == nil { cancelled.append(n) }
+            }
+        }
+        for n in cancelled.sorted() { part(StatesDomain.self).drop(n, "The target is gone", self) }
+        for (n, s) in structures where s.residents.contains(where: { souls[$0] == nil }) {
+            structures[n]?.residents.removeAll { souls[$0] == nil }
+        }
+    }
     /// Takes somebody out of the world at once, without a death.
     public func erase(_ id: BodyID) { heed(.being(id)); people.remove(id); forget(id) }
     public func place(_ id: BodyID) -> SIMD2<Float>? { people.being(id).map { SIMD2($0.place.x, $0.place.y) } }
@@ -155,7 +175,8 @@ public final class Realm {
             if measure != nil { start = DispatchTime.now().uptimeNanoseconds }
             p.step(self)
             if let measure { measure(type(of: p).name, DispatchTime.now().uptimeNanoseconds - start) }
-        } }
+        }
+        clearVacancies() }
     func wield(_ s: Stroke) -> String? { let k = String(s.power.prefix { $0 != "." }); guard let d = byName[k] else { return nil }; beforehand(s); defer { afterwards(s) }; return d.wield(s, self) }
     func page(_ s: Subject) -> Page { let all = parts.flatMap { $0.describe(s, self) }; var p = Page(s, "", "", all)
         switch s { case let .being(id): if let x = souls[id] { p.title = x.name; p.subtitle = Lore.find(.species, x.species)?.name ?? x.species; p.portrait = Lore.species[x.species]?.kind; p.isFavourite = x.isFavourite; p.isTouched = x.isTouched; if let y = people.being(id) { p.place = SIMD2(y.place.x, y.place.y); p.portrait = y.kind; p.look = y.look } }
