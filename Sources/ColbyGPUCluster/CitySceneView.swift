@@ -313,7 +313,8 @@ enum CitySceneChoice: String, CaseIterable {
     @ObservationIgnored fileprivate var layout: RetainedCity?
     /// Where the camera was when it was last on screen.
     @ObservationIgnored fileprivate var place: (middle: CGPoint, scale: CGFloat)?
-    private(set) var ground: GodGround?, session: GodSession?
+    private(set) var ground: GodGround?
+    private(set) var session: GodSession?
     @ObservationIgnored private var date = Date.now
     @ObservationIgnored private var seen = CACurrentMediaTime()
     @ObservationIgnored private var age: Age?
