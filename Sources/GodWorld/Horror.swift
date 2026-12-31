@@ -188,7 +188,7 @@ public final class HorrorDomain: Domain {
         if r.isNight, let n = g.graves.keys.sorted().first(where: { g.graves[$0]!.sealed != nil }), r.dice.roll() < 0.2, let q = r.structures[n]?.middle, let x = g.graves[n], let k = x.sealed, k == "vampire" ? veins.count < courtSize(r) : mayRise(k, r), let id = r.create(k == "vampire" ? x.species : k, at: q, shape: { $0.name = x.name }) { g.rob(n, by: nil, r); r.record("The grave of \(x.name.isEmpty ? "somebody" : x.name) was opened from the inside.", 0xA3161C, at: q, in: .horrors, of: .being(id)); if k == "vampire" { makeVampire(id, by: nil, r) } }
         if r.isBloodMoon, mayRise("fleshGolem", r), let x = g.remains.first(where: { $0.meat > 0.5 }) { golem(at: x.at, r) }
         // The land is asked in a few places: what is it like here, and who would move in?
-        for _ in 0..<60 { if room <= 0 { break }; let i = r.dice.below(n), t = r.land[i]; guard !t.isBuilt, !t.isBarred else { continue }; let p = r.land.middle(i); func add(_ s: String, _ odds: Float, _ line: String? = nil) { guard room > 0, r.dice.roll() < odds, mayRise(s, r, pending: arrivals[s, default: 0]) else { return }; if let id = r.create(s, at: p) ?? afloat(s, at: p, r) { room -= 1; arrivals[s, default: 0] += 1; if let line { r.record(line, 0x9BD45A, at: p, in: .horrors, of: .being(id)) } } }
+        for _ in 0..<60 { if room <= 0 { break }; let i = r.dice.below(n), t = r.land[i]; guard !t.isBuilt, !t.isBarred else { continue }; let p = r.land.middle(i); func add(_ s: String, _ odds: Float, _ line: String? = nil) { guard room > 0, r.dice.roll() < odds, mayRise(s, r, pending: arrivals[s, default: 0]) else { return }; if let id = r.create(s, at: p) { room -= 1; arrivals[s, default: 0] += 1; if let line { r.record(line, 0x9BD45A, at: p, in: .horrors, of: .being(id)) } } }
             if t.soil == .deep { if g.graves.count + (r.counts["died"] ?? 0) > 30 { add("kraken", 0.01, "The sea has started counting ships.") }; continue }; guard !t.soil.isSea else { continue }
             if t.cover == .field, g.smell(i) > 0.15 { add("scarecrow", 0.5, "The scarecrow was facing the other way yesterday.") }
             switch t.biome { case .reedmarsh: add("hag", 0.02, "There is a light in the reeds, and a smell of soup."); add("leech", 0.1); add("mosquito", 0.1)
@@ -202,8 +202,8 @@ public final class HorrorDomain: Domain {
         // The night never dies out for good.
         guard people(r) >= 16 else { return }; if veins.isEmpty, r.dice.roll() < 0.05, let id = someone(r) { r.record("A coffin was delivered to the wrong address.", 0xA3161C, at: r.place(id), in: .horrors); makeVampire(id, by: nil, r) }
         if packs.isEmpty, wolves(r) == 0, r.dice.roll() < 0.05, let id = someone(r) { infect(id, r) } }
-    /// Nobody can stand out there, so it starts in the water.
-    private func afloat(_ s: String, at p: SIMD2<Float>, _ r: Realm) -> BodyID? { guard let k = Lore.species[s], k.kind == .kraken, let id = r.people.spawn(k.kind, at: SIMD3(p, 0), look: UInt16(truncatingIfNeeded: r.dice.next())) else { return nil }; var x = Soul(species: s); x.born = r.years; r.enrol(id, x); r.tell(Tiding(.born, id, at: p)); return id }
+
+
     private func someone(_ r: Realm) -> BodyID? { r.dice.pick(r.souls.keys.filter { canTurn($0, r) && !r.souls[$0]!.isFavourite }.sorted()) }
     func naughty(_ id: BodyID, _ r: Realm) -> Bool { !(r.souls[id]?.traits.isDisjoint(with: ["greedy", "cruel", "bloodthirsty", "thief", "liar", "cannibal"]) ?? true) || r.has(id, tag: .thief) || r.has(id, tag: .cruel) }
     /// The calendar for a red moon: monsters are awake, and some people have robes for it.
