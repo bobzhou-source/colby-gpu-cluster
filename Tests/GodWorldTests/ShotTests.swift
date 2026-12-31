@@ -1,0 +1,65 @@
+import XCTest
+import simd
+import VoxelEngine
+@testable import WorldSim
+@testable import GodWorld
+
+final class ShotTests: XCTestCase {
+    private final class Field {
+        let ground = SolidWorld(), w: CrowdWorld
+        init(seed: UInt64 = 91) {
+            ground.apply([.terrain(origin: [-12, -12], cell: 0.5, columns: 48, heights: .init(repeating: 0, count: 2304), paint: .init(repeating: 7 << 24, count: 2304), water: .init(repeating: -1e9, count: 2304))])
+            w = CrowdWorld(solids: ground, low: [-12, -12], high: [12, 12], streets: [], seed: seed, capacity: 1024)
+        }
+        func person(_ x: Float, _ y: Float = 0, shot: Shot? = nil, camp: UInt16 = 1, care: Float = 1, skill: Float = 2) -> BodyID {
+            let id = w.reopen(.civilian, at: [x, y, 0], look: 0, health: 1)!
+            var t = Tuning(); t.shot = shot; t.accuracy = skill; t.care = care
+            w.tune(id, t); w.enlist(id, camp: camp); w.order(id, .stay); return id
+        }
+        func beat(_ n: Int = 1) { for _ in 0..<n { w.step(.init(truth: Truth())) } }
+        func wall(_ roof: Bool = false) {
+            let block = Box(low: .zero, high: roof ? [64, 96, 4] : [5, 96, 25], color: 0xA87858, material: .wood)
+            ground.apply([.define("shelter", [block]), .put(23, Instance(model: "shelter", position: roof ? [3.8, -1.5, 0.85] : [2.4, -1.5, 0]))])
+        }
+    }
+
+    func testVolley() {
+        func volley() -> [SIMD3<Float>] {
+            let f = Field(), w = f.w, ranks = [f.person(0, shot: .arrow), f.person(0.65, shot: .arrow), f.person(1.3, shot: .arrow)], foe = f.person(5.8, camp: 2)
+            for id in ranks { w.order(id, .attack(foe)) }; f.beat()
+            let start = w.folk.flying.map(\.velocity)
+            XCTAssertEqual(Set(w.folk.flying.compactMap(\.by)), Set(ranks))
+            XCTAssertGreaterThan(start.first?.z ?? 0, start.last?.z ?? 0)
+            for id in ranks { w.order(id, .stay) }; f.beat(60)
+            XCTAssertLessThan(w.being(foe)!.health, 0.74)
+            XCTAssertTrue(ranks.allSatisfy { w.being($0)!.health == 1 }); return start
+        }
+        XCTAssertEqual(volley(), volley())
+    }
+
+    func testRifleMovesButMadShootsThroughTheLine() {
+        for mad in [false, true] {
+            let f = Field(), w = f.w, gun = f.person(0, shot: .bullet, care: mad ? 0 : 1), front = f.person(1), target = f.person(5, camp: 2)
+            w.order(gun, .attack(target)); f.beat()
+            XCTAssertEqual(w.folk.flying.isEmpty, !mad); f.beat(27)
+            if mad { XCTAssertLessThan(w.being(front)!.health, 1); XCTAssertEqual(w.being(target)!.health, 1) }
+            else { XCTAssertEqual(w.being(front)!.health, 1); XCTAssertLessThan(w.being(target)!.health, 1); XCTAssertGreaterThan(abs(w.being(gun)!.place.y), 0.2) }
+        }
+    }
+
+    func testCover() {
+        for roof in [false, true] { for shot in [Shot.arrow, .bullet] {
+            let f = Field(), w = f.w, foe = f.person(5, camp: 2); f.wall(roof); f.beat()
+            w.shoot(shot, from: [0, 0, 0.5], to: [5, 0, 0.35], by: nil, harm: 0.2); f.beat(65)
+            XCTAssertEqual(w.being(foe)!.health < 1, roof == (shot == .bullet), "\(shot), roof: \(roof)")
+        } }
+    }
+
+    func testLeadsRunnerAndHoldsBomb() {
+        let f = Field(), w = f.w, archer = f.person(0, shot: .arrow), foe = f.person(5, camp: 2)
+        w.order(foe, .steer([0, 1])); f.beat(15); w.order(archer, .attack(foe)); f.beat(); w.order(archer, .stay); f.beat(35)
+        XCTAssertLessThan(w.being(foe)!.health, 1)
+        let b = Field(), thrower = b.person(0, shot: .bomb), enemy = b.person(5, camp: 2), friend = b.person(5, 0.8)
+        b.w.order(thrower, .attack(enemy)); b.beat(10); XCTAssertTrue(b.w.folk.flying.isEmpty); XCTAssertEqual(b.w.being(friend)!.health, 1)
+    }
+}

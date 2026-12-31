@@ -1,0 +1,176 @@
+import simd
+import VoxelEngine
+
+/// Only the realm knows whose house this is and who will take offence.
+public protocol ShotWatch: AnyObject {
+    func protects(_ point: SIMD3<Float>, radius: Float, by: BodyID?, camp: UInt16) -> Bool
+    func stray(_ victim: BodyID, by: BodyID?, camp: UInt16, at: SIMD3<Float>)
+}
+public typealias Landing = (BodyID?, SIMD3<Float>, InstanceID?) -> Void
+
+extension Folk {
+    struct Missile {
+        var shot: Shot, row: Int32, generation: UInt32, at, velocity: SIMD3<Float>, harm: Float
+        var by, intended: BodyID?, camp: UInt16, left: UInt16, land: Landing?
+    }
+
+    func reach(_ i: Int, _ j: Int, _ f: Frame) -> Float {
+        let t = errants[i].tuning, range = t.distance > 0 ? t.distance : nature(i, f.c).pointee.range
+        return range * max(1, min(2, t.reach)) + min(3, max(0, f.c.height[i] - f.c.height[j]))
+    }
+
+    /// Intersection of a segment with a standing cylinder. Taking only the nearest
+    /// point in plan misses falling shafts and lets fast rounds skip the near edge.
+    private func entry(_ a: SIMD3<Float>, _ b: SIMD3<Float>, _ j: Int, _ c: Columns, _ extra: Float = 0) -> Float? {
+        let d = b - a, p = SIMD2(a.x, a.y) - c.place[j], u = SIMD2(d.x, d.y)
+        let r = radius(j, c) + extra + 0.015, dd = simd_length_squared(u), h = simd_dot(p, u), outside = simd_length_squared(p) - r * r
+        var lo: Float = 0, hi: Float = 1
+        if dd > 1e-9 { let disc = h * h - dd * outside; if disc < 0 { return nil }
+            let s = disc.squareRoot(); lo = max(0, (-h - s) / dd); hi = min(1, (-h + s) / dd); if lo > hi { return nil }
+        } else if outside > 0 { return nil }
+        let foot = c.height[j] - a.z, head = foot + tall(j, c) + 0.025
+        if abs(d.z) < 1e-6 { return foot <= 0 && head >= 0 ? lo : nil }
+        let x = foot / d.z, y = head / d.z
+        lo = max(lo, min(x, y)); return lo <= min(hi, max(x, y)) ? lo : nil
+    }
+
+    /// A shot checks the crowd only at release. Its actual contacts are always
+    /// physical, even if a friend runs across afterwards or the shooter is mad.
+    func danger(_ f: Frame, _ i: Int, _ target: Int, _ camp: UInt16, _ a: SIMD3<Float>, _ b: SIMD3<Float>, _ time: Float, _ gravity: Float, _ spread: Float, _ blast: Float) -> Int? {
+        let c = f.c, t = i >= 0 ? errants[i].tuning : Tuning(), aim = SIMD2(b.x, b.y), start = SIMD2(a.x, a.y), d = aim - start
+        if blast > 0 {
+            if i >= 0, simd_distance(c.place[i], aim) <= blast + radius(i, c) { return i }
+            if watch?.protects(b, radius: blast + spread, by: i >= 0 ? f.id(i) : nil, camp: camp) == true { return -1 }
+        }
+        guard t.care > 0 else { return nil }
+        let far = simd_length(d), dd = max(1e-6, far * far), lift = 0.5 * gravity * time * time
+        let roll = i >= 0 ? f.keyed.unit(i, c.generation[i], f.step, .turn) : 0
+        var risk: Int?
+        func see(_ j: Int) -> Bool {
+            guard j != i, j != target, c.flags[j].contains(.alive), isThere(j, c) else { return true }
+            let known = isKnown(j, c), other = known ? errants[j].camp : 0
+            if areFoes(camp, other) { return true }
+            let u = known ? errants[j].tuning : Tuning()
+            let close = t.friend == f.id(j) || (t.kin != 0 && t.kin == u.kin)
+            let value = u.importance * (close ? 3 : camp != 0 && camp == other ? 1.6 : 1)
+            if t.care * value < roll { return true }
+            let fraction = min(1, max(0, simd_dot(c.place[j] - start, d) / dd))
+            let future = c.velocity[j] * (time * fraction), predicted = c.place[j] + future
+            let margin = spread * fraction + 0.025
+            if blast > 0, min(simd_distance(aim, predicted), simd_distance(aim, c.place[j])) < blast + radius(j, c) + margin { risk = j; return false }
+            let s = min(1, max(0, simd_dot(predicted - start, d) / dd)), r = radius(j, c) + margin + 0.02
+            if min(simd_distance(predicted, start + d * s), simd_distance(c.place[j], start + d * fraction)) > r { return true }
+            // Over the body's width the chord is just below the parabola.
+            let low = max(0, min(s, fraction) - r / max(0.01, far)), high = min(1, max(s, fraction) + r / max(0.01, far))
+            func point(_ x: Float) -> SIMD3<Float> { a + (b - a) * x + SIMD3(0, 0, lift * x * (1 - x)) }
+            let p = point(low), q = point(high), drift = SIMD3(future, 0)
+            if entry(p, q, j, c, margin) != nil || entry(p - drift, q - drift, j, c, margin) != nil { risk = j; return false }
+            return true
+        }
+        f.grid.near((start + aim) / 2, far / 2 + blast + spread + 1.5, see)
+        if risk == nil { for j in newcomers where !see(Int(j)) { break } }
+        if risk == nil { for k in 0..<bigCount where !see(Int(big[k])) { break } }
+        return risk
+    }
+
+    /// Low first. Raising the apex lengthens the flight, so lead the target anew.
+    @discardableResult func fire(_ w: CrowdWorld, _ shot: Shot, from a: SIMD3<Float>, to goal: SIMD3<Float>, by id: BodyID?, harm: Float, target: BodyID? = nil, camp: UInt16 = 0, area: Float = 0, judge: Bool = false, land: Landing? = nil) -> Bool {
+        guard flying.count < Self.missiles else { return false }
+        let f = w.frame, c = f.c, i = row(id, f) ?? -1, j = row(target, f) ?? -1, kind = Flight.of(shot)
+        let side = i >= 0 ? errants[i].camp : camp, skill = i >= 0 ? max(0.2, errants[i].tuning.accuracy) : 1.5
+        let distance = simd_distance(a, goal); guard distance > 1e-3 else { return false }
+        let spread = judge && j >= 0 ? distance * (kind.gravity > 0 ? 0.037 : 0.026) / skill : 0
+        let rand = f.keyed.bits(max(0, i), id?.generation ?? 0, f.step, .bite)
+        let miss = (SIMD2(Keyed.unit(rand), Keyed.unit(rand << 24)) * 2 - 1) * spread
+        let drift = j >= 0 ? c.velocity[j] : .zero, blast = max(area, shot == .fireball ? 1.2 : kind.blast)
+        var obstacle = -1
+        for arc in 0..<(kind.gravity > 0 ? 3 : 1) {
+            let floorTime: Float = arc == 0 ? 0 : arc == 1 ? 1.16 : 1.72
+            var time = max(floorTime, distance / kind.speed)
+            if drift != .zero { for _ in 0..<3 { time = max(floorTime, simd_distance(a, goal + SIMD3(drift * time, 0)) / kind.speed) } }
+            let b = goal + SIMD3(drift * time + miss, 0)
+            if judge, let who = danger(f, i, j, side, a, b, time, kind.gravity, spread, blast) { obstacle = who; continue }
+            var velocity = (b - a) / time; velocity.z += 0.5 * kind.gravity * time
+            if judge && j >= 0 || arc < 2 && kind.gravity > 0 {
+                let steps = kind.gravity == 0 ? 1 : max(2, Int(ceil(time * 7)))
+                var last = a, blocked = false
+                for n in 1...steps { let dt = time * Float(n) / Float(steps)
+                    let next = a + velocity * dt - SIMD3<Float>(0, 0, 0.5 * kind.gravity * dt * dt)
+                    if f.solids.trace(from: last, to: next) != nil { blocked = true; break }; last = next }
+                if blocked { continue }
+            }
+            var row: Int32 = -1, g: UInt32 = 0
+            if let r = w.store.spawn(.round, at: [a.x, a.y], height: a.z) { let k = Int(r.index); row = Int32(k); g = r.generation; c.look[k] = UInt16(shot.rawValue) << 8; c.flags[k].insert([.limp, .ordered]); c.yaw[k] = Life.heading([velocity.x, velocity.y]); w.life.minds[k] = Mind(); w.life.minds[k].generation = g }
+            let life = UInt16(min(240, max(20, time / Frame.dt * 2 + 15)))
+            flying.append(Missile(shot: shot, row: row, generation: g, at: a, velocity: velocity, harm: harm, by: id, intended: target, camp: side, left: life, land: land)); return true
+        }
+        if i >= 0 { makeRoom(f, i, obstacle, goal) }; return false
+    }
+
+    private func makeRoom(_ f: Frame, _ i: Int, _ j: Int, _ goal: SIMD3<Float>) {
+        let c = f.c, e = errants + i, p = c.place[i], d = SIMD2(goal.x, goal.y) - p
+        guard simd_length_squared(d) > 1e-5 else { return }
+        let u = simd_normalize(d); var side = SIMD2(-u.y, u.x)
+        if j >= 0 ? simd_dot(side, c.place[j] - p) > 0 : i & 1 == 1 { side = -side }
+        let n = nature(i, c).pointee
+        if !turf.view.isClear(p, p + side * 0.6, n.element, n.climb, radius(i, c), 0) { side = -side }
+        e.pointee.sidestep = side; e.pointee.aside = 8; e.pointee.blocked = min(4, e.pointee.blocked + 1)
+        if j >= 0, j != i, isOwn(j, c), errants[j].camp == e.pointee.camp, errants[j].aside == 0, c.posture[j] == .standing, errants[j].errand == nil {
+            errants[j].sidestep = -side; errants[j].aside = 8
+        }
+    }
+
+    func loose(_ w: CrowdWorld, _ f: Frame, _ i: Int, _ j: Int) {
+        let c = f.c, e = errants + i, n = nature(i, c).pointee
+        guard let s = e.pointee.tuning.shot ?? n.shot else { return }
+        let a = at(i, c) + SIMD3(0, 0, tall(i, c) * 0.78), b = at(j, c) + SIMD3(0, 0, tall(j, c) * 0.55)
+        if fire(w, s, from: a, to: b, by: f.id(i), harm: 0.1 * e.pointee.tuning.strength, target: f.id(j), judge: true) {
+            e.pointee.cooldown = max(n.beat, 30); e.pointee.blocked = 0
+        } else if e.pointee.foe != nil { e.pointee.foe = nil }
+    }
+
+    func fly(_ w: CrowdWorld, _ f: Frame) {
+        let c = f.c, dt = Frame.dt; var k = 0
+        while k < flying.count {
+            var m = flying[k]; let kind = Flight.of(m.shot), shooter = row(m.by, f) ?? -1
+            let from = m.at, delta = m.velocity * dt - SIMD3<Float>(0, 0, 0.5 * kind.gravity * dt * dt), to = from + delta
+            m.velocity.z -= kind.gravity * dt; m.left -= 1
+            let wall = f.solids.trace(from: from, to: to), way = delta / max(1e-6, simd_length(delta))
+            var end = wall.map { simd_distance(from, $0.point) / max(1e-6, simd_length(delta)) } ?? 1.001, met = -1
+            func test(_ j: Int) {
+                guard j != shooter, c.flags[j].contains(.alive), isThere(j, c), let s = entry(from, to, j, c), s < end else { return }
+                end = s; met = j
+            }
+            let mid = (from + to) * 0.5
+            f.grid.near([mid.x, mid.y], simd_length(delta) * 0.5 + 0.95) { j in test(j); return true }
+            for n in 0..<bigCount { test(Int(big[n])) }
+            m.at = from + delta * min(1, end)
+            let done = met >= 0 || wall != nil || m.left == 0 || m.at.z < -40
+            if m.row >= 0, c.generation[Int(m.row)] == m.generation, c.flags[Int(m.row)].contains(.alive) {
+                let i = Int(m.row); c.place[i] = [m.at.x, m.at.y]; c.height[i] = m.at.z; c.velocity[i] = [m.velocity.x, m.velocity.y]; c.stride[i] &+= 2600
+                if done { w.store.remove(BodyID(index: UInt32(i), generation: m.generation)) }
+            }
+            guard done else { flying[k] = m; k += 1; continue }
+            flying.swapAt(k, flying.count - 1); flying.removeLast()
+            guard met >= 0 || wall != nil else { continue }
+            let stuff: Stuff = switch met >= 0 ? nil : wall?.material { case .wood?: .wood; case .metal?: .metal; case .glass?: .glass; default: met >= 0 || wall?.instance == nil ? .soil : .stone }
+            w.note(.impact(at: m.at, normal: met >= 0 ? -way : wall!.normal, along: way, stuff: stuff))
+            let victim = met >= 0 ? f.id(met) : nil
+            m.land?(victim, m.at, met >= 0 ? nil : wall?.instance)
+            func hit(_ j: Int, _ share: Float) {
+                if f.id(j) != m.intended, !areFoes(m.camp, isKnown(j, c) ? errants[j].camp : 0) { watch?.stray(f.id(j), by: m.by, camp: m.camp, at: m.at) }
+                guard m.harm > 0 else { return }
+                w.wound(j, m.harm * share, way * 0.5, kind.cause, by: m.by, at: m.at, dealt: true); guard c.posture[j] != .dead else { return }
+                if kind.holds > 0, mass(j, c) < 20 { w.become(j); let e = fresh(j, c); e.pointee.shut = max(e.pointee.shut, kind.holds) }
+                if kind.lift > 0, mass(j, c) < 5 { w.launch(f.id(j), [0, 0, kind.lift]) }
+            }
+            if met >= 0 { hit(met, 1) }
+            if kind.blast > 0, m.harm > 0 {
+                f.grid.near([m.at.x, m.at.y], kind.blast) { j in
+                    if j != met, c.flags[j].contains(.alive), isThere(j, c), simd_distance(c.place[j], [m.at.x, m.at.y]) < kind.blast, abs(c.height[j] - m.at.z) < 1,
+                       f.solids.trace(from: m.at - way * 0.01, to: at(j, c) + SIMD3(0, 0, tall(j, c) / 2)) == nil { hit(j, 0.5) }; return true
+                }
+            }
+        }
+    }
+}

@@ -9,6 +9,10 @@ extension FiguresMonsters {
     static func flight(_ s: inout Clay, _ shot: Shot, _ turn: Int) { let b = Float(turn & 1), a = Float(turn) * 0.39
         switch shot {
         case .arrow: s.put(-7, 0, 0, 13, 1, 1, 0x9A6A3A, .wood); s.put(5, -1, -1, 2, 3, 3, steel, .metal); s.put(7, 0, 0, 2, 1, 1, 0xFFFFFF, .metal); s.put(-8, -1, 0, 4, 3, 1, second); s.put(-8, 0, -1, 4, 1, 3, 0xF7F2E4)
+        case .spear: s.put(-15, 0, 0, 26, 1, 1, 0xAD7841, .wood); s.put(10, -1, -1, 5, 3, 3, steel, .metal); s.put(15, 0, 0, 3, 1, 1, 0xFFFFFF, .metal)
+        case .bullet: s.put(-6, 0, 0, 9, 1, 1, 0xFFE484, .metal); s.put(3, -1, 0, 2, 2, 1, 0xFFFFFF, .metal)
+        case .shell: s.put(-5, -1, -1, 9, 3, 3, 0xAE7932, .metal); s.put(4, 0, 0, 2, 1, 1, 0xFFE484, .metal)
+        case .bomb: s.ball(.zero, [4, 4, 4], 0x323242, .metal); s.put(-1, 0, 3, 2, 1, 3, 0xFF982C, glow: 220)
         case .stone: s.ball([0, 0, 0], [3, 3, 3], 0x9A9EA8, .stone); s.put(turn < 2 ? 1 : -2, -1, turn & 1 == 0 ? 2 : -3, 2, 3, 1, 0x6E727E, .stone)
         case .bolt: s.path([[-10, 0, 0], [-5, 2 - b * 4, 1], [-1, -1 + b * 2, -1], [4, 2 - b * 3, 1], [8, 0, 0]], [2, 1, 2], 0x8AE8FF, glow: 255); s.path([[-6, 0, 0], [3, 0, 0]], [2, 1, 1], 0xFFFFFF, glow: 255)
         case .fireball: s.ball([1, 0, 0], [4, 4, 4], 0xF2622A, glow: 230); s.ball([2, 0, 0], [3, 3, 4], 0xFFC23A, glow: 255); s.ball([3, 0, 0], [2, 2, 2], 0xFFF6C0, glow: 255); s.path([[-3, -1, 0], [-8, b * 2 - 2, 1 + b]], [3, 3, 3], 0xF2622A, to: [1, 1, 1], glow: 200); s.path([[-3, 0, 1], [-6, 1 - b * 2, 3 - b]], [2, 2, 2], 0xFFC23A, to: [1, 1, 1], glow: 220)
