@@ -94,9 +94,12 @@ extension CrowdWorld: Populace {
         if damage > 0, !e.pointee.isHidden { if report { note(.wound(store.id(i), at: spot, along: along, force: Float(damage) / 255, cause: cause)) }
             if isBloody, n.bleeds, damage > 1 { life.minds[i].bleed(damage < 40 ? 1 : 2 + damage / 80) } }
         let left = Int(c.health[i]) - damage
-        guard left > 0 else { become(i); let force = Float(damage) / 100, shove = n.isUpright && folk.mass(i, c) < 8 ? SIMD2(push.x, push.y) : .zero, hidden = e.pointee.isHidden
+        guard left > 0 else { become(i); let force = Float(damage) / 100, velocity = n.isUpright && folk.mass(i, c) < 8 ? push : .zero, hidden = e.pointee.isHidden
             if hidden { c.health[i] = 0; life.minds[i].act = .dead; life.minds[i].marks &= Mind.shown; note(.fell(store.id(i))); return }
-            life.fell(f, self, i, push: shove); if n.element == .air || e.pointee.hover > 0.3 { c.velocity[i] = .zero }
+            let shove = SIMD2(velocity.x, velocity.y)
+            life.fell(f, self, i, push: shove)
+            // Populace supplies velocity, not the impulse that the city's fell divides by mass.
+            c.velocity[i] = shove; c.lift[i] = velocity.z
             if folk.gore > 0, folk.gore > 1 || cause == .blast { life.tear(f, self, i, cause, nil, along, force) }
             return }
         c.health[i] = UInt8(left); if damage > 0 || push != .zero, folk.isOwn(i, c), !e.pointee.isHidden { if c.posture[i] == .sleeping { c.posture[i] = .standing }
@@ -116,7 +119,7 @@ extension CrowdWorld: Populace {
         life.sever(frame, self, i, part, velocity) }
     public func restore(_ id: BodyID, _ part: Part) { guard let i = row(id), life.minds[i].generation == id.generation else { return }; life.minds[i].marks &= ~part.mark; if folk.isOn, folk.isOwn(i, c), c.posture[i] == .crawling { c.posture[i] = .standing } }
     public func lost(_ id: BodyID) -> UInt16 { guard let i = row(id), life.minds[i].generation == id.generation else { return 0 }; return life.minds[i].marks & 0x3F }
-    public func setGore(_ level: UInt8) { on(); folk.gore = min(2, level) }
+    public func setGore(_ level: UInt8) { on(); let next = min(2, level); if folk.gore != next { folk.gore = next; posed = false } }
 
     public func shoot(_ shot: Shot, from a: SIMD3<Float>, to b: SIMD3<Float>, by id: BodyID?, harm: Float) { on(); folk.fire(self, shot, from: a, to: b, by: id, harm: harm) }
 
