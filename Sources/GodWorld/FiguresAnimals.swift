@@ -35,7 +35,7 @@ enum FiguresAnimals {
                 for p in act.postures where p != .wading || act == .swim || a.lacks.contains(.swim) { var c = CrowdCostume(kind: a.kind.rawValue, posture: p.rawValue, frames: f, cloth: a.cloth); c.fallen = p == .dead; if let b = a.blood { c.blood = b }
                     // A belt at 0 keeps the engine from giving it a person's two legs.
                     for id in Set(f.joined()) { c.joints[id] = SIMD3(0, 255, 0) }; costumes.append(c) } }
-            if a.lacks.contains(.run) { let walk = costumes.last { $0.kind == a.kind.rawValue && $0.posture == Posture.walking.rawValue }!; var c = walk; c.posture = Posture.running.rawValue; costumes.append(c) } }
+            if a.lacks.contains(.run) { let walk = costumes.last { $0.kind == a.kind.rawValue && $0.posture == Posture.walking.rawValue }!; for p in Act.run.postures { var c = walk; c.posture = p.rawValue; costumes.append(c) } } }
         return (models, costumes) }()
 
     // MARK: Modelling
@@ -361,12 +361,12 @@ enum FiguresAnimals {
     private static let swimmers: [Animal] = [
         .init(kind: .koi, cloth: [[0xF7F1E4, 0xE8502E], [0xF3A92E, 0xFBE6B0], [0x2F3242, 0xE8502E], [0xE8502E, 0xF7F1E4], [0xDCE6EE, 0x3E5FBF]], lacks: [.run]) { s, act, beat, _ in let w = act == .rest || act == .dead ? 0 : act == .stand ? Float(beat) : wave(beat)
             let k: Float = act == .stand ? 0 : w; s.mid(-3, 0, 9, 4, 3, coat); s.mid(-2, 3, 6, 2, 1, coat); s.mid(6, 0, 2, 4, 2, coat); s.pair(7, 1, 1, 1.5, 1, 1, ink); s.mid(-1, 1, 3, 4, 3, second); s.mid(4, 1, 2, 4, 2, second); s.put(-6, -1 + k, 0, 3, 2, 3, coat); s.put(-10, -1 - w, 0, 4, 2, 2, second); s.put(-12, -2 - 2 * w, 0, 3, 4, 1, coat); s.pair(2, 2, 0, 2, 3 - abs(w), 1, cream); s.mid(-2, 4, 3, 1, 1, second)
-            if act == .eat || act == .strike { s.mid(8, beat == 1 ? 2 : 1, 1, 2, 1, pink) }; if act != .dead { s.float(0) } },
+            if act == .eat || act == .strike { s.mid(8, beat == 1 ? 2 : 1, 1, 2, 1, pink) }; if act != .dead { s.float(act == .rest ? 1 : 0) } },
         // Comes out of the water to say something, and it is always the same thing.
         .init(kind: .piranha, cloth: [[0x4B6A7A, 0xD8412F], [0x3E4A3E, 0xE8892E], [0x5F4E86, 0xE86FA0]], lacks: [.run]) { s, act, beat, _ in let w = act == .rest || act == .dead ? 0 : act == .stand ? Float(beat) : wave(beat), leap: Float = act == .strike ? (beat == 0 ? 3 : 8) : act == .walk ? [0, 1, 3, 1][beat] : 0, z = leap, wide = act == .strike && beat == 0 || act == .eat && beat == 1 || act == .stand && beat == 1
             s.mid(-4, z, 8, 4, 6, coat); s.mid(-4, z, 8, 4, 2, second); s.mid(-3, z + 6, 5, 2, 1, coat); s.mid(-2, z + 7, 3, 2, 2, second); s.put(-6, -1 + w, z + 2, 2, 2, 2, coat); s.put(-9, -1 - w, z + 1, 3, 2, 5, second); s.pair(0, 2, z + 1, 2, 1 + abs(w), 1, second)
             s.mid(4, z + 3, 3, 4, 3, coat); s.mid(4, z + (wide ? 0 : 1), 4, 4, 1, second); s.mid(4, z + (wide ? 1 : 2), 3, 4, wide ? 2 : 1, 0x5A1F2A); for i in 0..<2 { s.pair(5 + Float(i) * 2, 1, z + (wide ? 1 : 2), 1, 1, 1, 0xFFFFFF) }; s.pair(4, 1, z + 4, 2, 1, 2, 0xF6E04A, glow: 90); s.pair(5, 1, z + 4, 1, 1, 1, ink)
-            if act != .dead { s.float(0) } },
+            if act != .dead { s.float(act == .rest ? 1 : 0) } },
         .init(kind: .seal, cloth: [[0x7F8C9C, 0xC9D3DC], [0x4C4A56, 0x8D8794], [0xF3F1EA, 0xDCE4EA], [0x9C8468, 0xDCC7A4]], lacks: [.run], small: { pup(&$0, $1, $2) }) { s, act, beat, _ in let b = act == .walk ? [0, 1, 2, 1][beat] as Float : 0, out = act == .walk ? wave(beat) : 0, low = act == .rest || act == .swim || act == .eat, h: Float = low ? 3 : act == .strike && beat == 1 ? 4 : 7
             s.mid(-6, b, 11, 8, 4, coat); s.mid(-5, b + 4, 9, 6, 1, coat); s.mid(-5, b, 10, 8, 1, second); s.mid(-10 + b, 0, 5, 4, 3, coat); let kick = act == .swim ? wave(beat) : 0; s.pair(-14 + b, 0, act == .stand && beat == 1 ? 2 : 0, 4, 3 + abs(kick), 1, second); s.pair(1 + out * 2, 4, 0, 4, 4, 1, second); s.pair(1, 3, 1, 3, 2, 2, coat)
             let x: Float = act == .strike ? (beat == 1 ? 8 : 3) : low ? 5 : 4; if !low { s.mid(2, 3 + b, 5, 6, h - 1, coat) }; s.mid(x, h + b, 5, 6, 5, coat); s.mid(x + 5, h + b, 2, 4, 2, second); s.mid(x + 6, h + b + 1, 1.5, 2, 1, ink); if act != .rest { s.pair(x + 4, 2, h + b + 3, 1.5, 1, 1, ink) } else { s.pair(x + 4, 2, h + b + 2, 1.5, 1, 0.5, ink) }

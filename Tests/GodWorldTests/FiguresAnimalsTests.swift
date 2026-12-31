@@ -38,7 +38,8 @@ final class FiguresAnimalsTests: XCTestCase {
     @MainActor func testTheEngineDrawsThemAll() throws { guard let device = MTLCreateSystemDefaultDevice() else { throw XCTSkip("no GPU") }
         let acts: [(Posture, UInt8, Figures.Stage)] = [(.standing, 0, .grown), (.walking, 32, .grown), (.running, 160, .grown), (.striking, 192, .grown), (.feeding, 0, .grown), (.seated, 0, .grown), (.sleeping, 0, .grown), (.dead, 0, .grown), (.standing, 0, .young), (.standing, 0, .egg)]
         let cols = 20, cw = 84, ch = 84, rows = (animals.count * acts.count + cols - 1) / cols, W = cols * cw, H = rows * ch, unit = CGFloat(5.5 / 36), scale = 1 / unit
-        let engine = try EngineRenderer(device: device, store: BrickPool(device: device, bake: nil, cache: nil, megabytes: 96)!, library: EngineRenderer.library(on: device)), queue = device.makeCommandQueue()!
+        let shaders = URL(fileURLWithPath: #filePath).deletingLastPathComponent().appendingPathComponent("../../Sources/VoxelEngine/Shaders").standardizedFileURL
+        let engine = try EngineRenderer(device: device, store: BrickPool(device: device, bake: nil, cache: nil, megabytes: 96)!, library: device.makeLibrary(source: ShaderSource.world(shaders), options: nil)), queue = device.makeCommandQueue()!
         var sky = Sky(); sky.sun = simd_normalize(SIMD3(0.4, -0.5, 0.7)); sky.shadow = SIMD2(-0.6, 0.7); sky.shadowOpacity = 0.3; sky.local = 1; let side = 160, n = side * side
         engine.apply([.sky(sky), .terrain(origin: SIMD2(-80, -80), cell: 1, columns: side, heights: .init(repeating: 0, count: n), paint: .init(repeating: 7 << 24 | 0xB4BB95, count: n), water: .init(repeating: -9999, count: n))])
         engine.apply(FiguresAnimals.models); engine.costumes = FiguresAnimals.costumes
