@@ -127,7 +127,7 @@ public final class GiftsDomain: Domain {
         go(id, safe, run: true, r)
     }
     private func cryFire(_ id: BodyID, _ r: Realm) {
-        guard let p = r.place(id), let s = r.souls[id], r.has(id, tag: .person) else { return }
+        guard let p = r.place(id), let s = r.souls[id], r.has(id, tag: .person), !s.traits.contains("fireproof") else { return }
         if r.isLaw("hand.run.towns") { r.part(TownsDomain.self).alarm(at: p, r) }
         if mobile(id, s, r), s.urge != "gifts.douse" || jobs[id]?.who != nil {
             r.cure(id, "asleep"); jobs[id] = nil; r.souls[id]?.urge = "gifts.douse"; r.souls[id]?.task = "Putting out the flames"

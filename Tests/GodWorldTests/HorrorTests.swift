@@ -26,7 +26,7 @@ final class HorrorTests: XCTestCase {
         dial(t, to: 20.1); r.souls[down]![.blood] = 0.9; XCTAssertTrue(until(t, 6) { r.people.being(down)?.isIndoors == false }, "and it gets up at night") }
     func testAnOldVampireLivesOffTheVillageForFiftyYears() throws {
         let t = Trial(seed: 91), r = t.r, h = horror(t)
-        for law in Realm.lawBook { r.setLaw(law.id, ["hand.run.horror", "body.hunger", "horror.spread"].contains(law.id)) }
+        for law in Realm.lawBook { r.setLaw(law.id, ["hand.run.horror", "hand.run.body", "body.hunger", "horror.spread"].contains(law.id)) }
         r.setAge(.blackout); r.ages.isHeld = true
         let town = r.found(.village, "Quiet Vale") { $0.middle = [30, 30] }
         let v = person(t, 30, 30, "Old Rose"); h.makeVampire(v, by: nil, r); h.veins[v]?.made = -80
