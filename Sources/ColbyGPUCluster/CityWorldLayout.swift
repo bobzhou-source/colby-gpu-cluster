@@ -5031,12 +5031,15 @@ extension CityEngineFeed {
     // The wilderness has no street lamps. Give the moon enough fill for dark coats and faces.
     if s.input.god != nil {
       out.ambient += 0.23 * out.night; out.night *= 0.87
+    }
+    if ProcessInfo.processInfo.environment["SHADOW_MODE"].map({ $0 == "on" }) ?? (s.input.god != nil) {
       out.contactShadows = true
       // Diffuse sky still leaves a short cast. On a moonless night only the feet stay dark.
       let moon: Float = s.input.fullMoon ? 0.23 : 0.045
       out.shadowOpacity = max(out.shadowOpacity, 0.17 + (moon - 0.17) * Float(p.night))
     }
     (out.overcast, out.wet, out.snow, out.chill, out.dread) = (Float(g.overcast), Float(g.wet), Float(g.snow), Float(g.chill), Float(g.dread))
+    if ProcessInfo.processInfo.environment["SHADOW_STORM"] != nil { print("overcast", out.overcast, "cast", out.shadowOpacity) }
     (out.season, out.mist) = (.init(Float(c.x), Float(c.y), Float(c.z)) / 15, .init(Float(sky.mist.r), Float(sky.mist.g), Float(sky.mist.b)))
     (out.flash, out.pools, out.shroud) = (Float(f.flash) / 2, q(f.poolGain), s.frame.directives.shroud)
     (out.wind, out.rain, out.snowfall, out.ash) = (.init(q(a.wind.x), q(a.wind.y)), q(a.liquid), q(a.frozen), q(a.ash))

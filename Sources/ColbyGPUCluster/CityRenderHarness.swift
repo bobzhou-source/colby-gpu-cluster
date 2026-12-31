@@ -197,6 +197,8 @@ private func pinned<T>(_ dayFraction: Double, dayOfYear: Double = CityPalette.mi
         guard let stage = EngineStage.capture else { throw ArgumentError("Metal renderer unavailable") }
         let director = CityWorldSimulation(), wild = g.plan.shape != .city
         director.decree = CityDecree()
+        if ProcessInfo.processInfo.environment["SHADOW_STORM"] == "1" { director.decree?.weather = .storm }
+        let measure = ProcessInfo.processInfo.environment["SHADOW_BENCH"] == "1"
         var prior: ClusterSnapshot?
         let copy = wild ? nil : try CityScenario.replay(o.values["--city-scenario"] ?? "colby", at: o.date, prior: &prior, ledger: director.siteLedger)
         let box = try GodBox(wild ? .world(g.plan) : .city(g.plan))
@@ -298,6 +300,13 @@ private func pinned<T>(_ dayFraction: Double, dayOfYear: Double = CityPalette.mi
                     feed.life.look(at: scene.closeUp); stage.apply(feed.take())
                     let stem = "\(index + 1)-\(name)" + (g.frames > 1 ? String(format: "-%05d", frame) : "")
                     let url = dir.appendingPathComponent(stem + ".png")
+                    if measure {
+                        if frame == 0 { _ = stage.image(scene, time: time) }
+                        let start = CACurrentMediaTime()
+                        guard let b = stage.bench(scene, nil, time: time) else { throw ArgumentError("No target") }
+                        print("frame", frame, view.year, b.cpu, b.gpu, (CACurrentMediaTime() - start) * 1000, b.finished)
+                        return
+                    }
                     let image = stage.image(scene, time: time)
                     if g.inspector != nil, let image {
                         let content = ZStack {

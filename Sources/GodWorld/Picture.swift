@@ -36,6 +36,7 @@ public final class Picture {
     }
     private var lastStructureCount = 0, lastDraw: UInt64 = 0
     public private(set) var plantCount = 0, patches = 0
+    private static let oldShade = ProcessInfo.processInfo.environment["SHADOW_MODE"] == "off"
     /// More would crowd the graphics card; trees and ores always find room.
     static let crowded = 11_000, full = 15_000
 
@@ -111,6 +112,7 @@ public final class Picture {
         need(r, id) { Plants.model(g, b, v, stage) }
         let loose: Float = g == .wheat ? 0 : g == .tree ? 0.12 : 0.18, off = SIMD2(Float(h & 255) / 255 - 0.5, Float(h >> 8 & 255) / 255 - 0.5) * 2 * loose, scale: Float = grown ? 1 : [0.5, 0.75, 1][min(2, stage)]
         var x = Instance(model: id, position: SIMD3(r.land.middle(i) + off, z), yaw: g == .wheat ? 0 : UInt8(h >> 16 & 3) * 64, scale: scale); x.solid = false
+        if Self.oldShade { x.castsShadow = g != .grass && g != .wheat }
         if plants[i] == 0 { plants[i] = r.instance(); plantCount += 1 }; r.news.scene.append(.put(plants[i], x)) }
     private func loose(_ r: Realm, _ i: Int, _ key: UInt32, _ z: Float) { guard key != 0, let c = Cover(rawValue: UInt8(key >> 8 & 255)) else { if looses[i] != 0 { r.news.scene.append(.remove(looses[i])); looses[i] = 0 }; return }
         let l = Int(key & 255), id = "god.loose.\(c).\(l)"; need(r, id) { Plants.loose(c, l) ?? Kit() }
