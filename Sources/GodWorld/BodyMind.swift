@@ -246,12 +246,13 @@ extension BodyDomain {
     // that case the village centre is the distribution point, not a free meal.
     func provisions(_ id: BodyID, _ s: Soul, _ m: inout More, _ r: Realm) {
         guard !r.driven.contains(id), s.statuses["burning"] == nil, s.statuses["stunned"] == nil,
-              !s.hushed.contains("body.provisions"), let p = r.place(id) else { return }
+              !s.hushed.contains("body.provisions"), r.laws["hand.run.towns"] != false else { return }
         let v = s[.village], towns = r.part(TownsDomain.self)
         if let helper = m.waitingFor {
             if more[helper]?.feeding == id, r.isAlive(helper), r.souls[helper]?.urge == "body.provisions" { return }
             m.waitingFor = nil
         }
+        if s.urge == "body.provisions" { return }
         if m.feeding == nil, m.ration == nil {
             guard let g = r.groups[v], g.ended == nil, towns.meal(for: id, s, v, r) != nil else {
                 if s[.food] < 0.2, !s.hushed.contains("body.forage"), (s.rests["body.forage"] ?? 0) <= r.time,
@@ -272,14 +273,14 @@ extension BodyDomain {
                 }
                 if let helper {
                     more[helper, default: More()].feeding = id
-                    r.souls[helper]?.urge = "body.provisions"; r.souls[helper]?.task = "Taking soup to a neighbour"
+                    towns.leave(helper, r); r.souls[helper]?.urge = "body.provisions"; r.souls[helper]?.task = "Taking soup to a neighbour"
                     m.waitingFor = helper
                     return
                 }
             }
         }
         else if let other = m.feeding, more[other]?.waitingFor != id || !r.isAlive(other) { m.feeding = nil; return }
-        guard s.urge != "body.provisions", s.urge != "towns.eat", Lore.urge[s.urge]?.layer != .now else { return }
+        guard s.urge != "towns.eat", Lore.urge[s.urge]?.layer != .now else { return }
         if s.statuses["asleep"] != nil { guard s[.food] < 0.15 else { return }; r.cure(id, "asleep") }
         towns.leave(id, r)
         r.souls[id]?.urge = "body.provisions"; r.souls[id]?.task = "Fetching a meal"
@@ -287,6 +288,7 @@ extension BodyDomain {
     private func fetch(_ id: BodyID, _ s: Soul, _ p: SIMD2<Float>, _ a: inout BodyMind.Act, _ r: Realm) -> Pursuit {
         let towns = r.part(TownsDomain.self), v = s[.village]
         let target = more[id]?.feeding ?? id
+        guard r.laws["hand.run.towns"] != false, r.isLaw("body.hunger") else { return .failed }
         guard let x = r.souls[target], r.isAlive(target), x[.food] < 0.5, x[.village] == v, let q = r.place(target) else { more[id]?.feeding = nil; return .failed }
         if more[id]?.ration == nil {
             guard let village = r.groups[v], village.ended == nil else { more[id]?.feeding = nil; return .failed }
