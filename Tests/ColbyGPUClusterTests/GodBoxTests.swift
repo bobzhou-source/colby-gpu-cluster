@@ -114,6 +114,13 @@ import simd
         for power in CityPower.allCases { let deed = b.wield(power, p); XCTAssertNil(deed.place, power.rawValue); XCTAssertEqual(deed.words, "") }
         b.run(12); XCTAssertNil(b.old.decree); XCTAssertEqual(b.world.life.tally.horde, 0); XCTAssertNil(b.frame.kaiju.strike); XCTAssertTrue(b.frame.fantasy.meteors.isEmpty); XCTAssertEqual(b.state.wrecks.count, 0) }
 
+    /// "Play with this city" is one click: the city as it is, with no page in front of it.
+    func testPlayGoesStraightIntoThisCity() throws { let copy = CityScenario.fixture(.colby, date: SmallCity.now), paths = CitySceneStaticPaths(scape: CityScape.build(snapshot: copy))
+        let s = CitySceneSelection(liveDirector: CitySceneDriver(CityWorldSimulation())); s.play(copying: copy); XCTAssertEqual(s.choice, .godBox)
+        let box = try XCTUnwrap(s.preview?.box); box.prepareCapture(on: paths, clock: { 0 }) { _ in }
+        XCTAssertNotNil(box.session); XCTAssertNil(box.session?.room); XCTAssertFalse(box.isWild); XCTAssertEqual(box.city?.nodes.map(\.name), copy.nodes.map(\.name))
+        let greeted = GodBox(); greeted.prepareCapture(on: paths, clock: { 0 }) { _ in }; XCTAssertEqual(greeted.session?.room, .start) }
+
     func testTheSceneIsACopyAndOnlyItHasAGod() async throws { let copy = CityScenario.fixture(.colby, date: SmallCity.now), box = CityScenePreview(.godBox, copying: copy)
         func hasGod(_ d: CitySceneDriver) async -> Bool { await withCheckedContinuation { k in d.enqueue { k.resume(returning: $0.decree != nil) } } }
         let live = CitySceneDriver(CityWorldSimulation()), s = CitySceneSelection(liveDirector: live)

@@ -309,6 +309,8 @@ enum CitySceneChoice: String, CaseIterable {
     let isWild: Bool
     /// Nobody chose this world yet: the first window offers the others.
     private let greets: Bool, opened: Desk?
+    /// Asked for in the maker, so worth keeping before anything happens in it.
+    private let isMade: Bool
     @ObservationIgnored private(set) lazy var feeder = EngineFeeder(figures: true)
     /// Give the box a manual driver before settling, so no wall-clock beats slip between views.
     func prepareCapture(on paths: CitySceneStaticPaths, clock: @escaping @Sendable () -> Double,
@@ -324,8 +326,8 @@ enum CitySceneChoice: String, CaseIterable {
     @ObservationIgnored private var date = Date.now
     @ObservationIgnored private var seen = CACurrentMediaTime()
     @ObservationIgnored private var age: Age?
-    init() { var p = WorldPlan(); (p.name, p.shape) = ("My city", .city); (plan, kept, isWild, greets, opened) = (p, nil, false, true, nil) }
-    init(_ start: GodStart) throws { greets = false
+    init(greets: Bool = true) { var p = WorldPlan(); (p.name, p.shape) = ("My city", .city); (plan, kept, isWild, self.greets, opened, isMade) = (p, nil, false, greets, nil, false) }
+    init(_ start: GodStart) throws { greets = false; isMade = true
         switch start {
         case let .city(p): (plan, kept, isWild, opened) = (p, nil, false, nil)
         case let .world(p): (plan, kept, isWild, opened) = (p, nil, true, nil)
@@ -341,7 +343,7 @@ enum CitySceneChoice: String, CaseIterable {
         var host = GodHost(); if !g.isWild { host.cityPowers = CityPower.kind.map { $0.power("Kindness to the city") } + CityPower.cruel.map { $0.power("Trouble for the city") } }
         let s = GodSession(desk: opened ?? Desk(map: g.land, plan: plan), host: host, kept: kept)
         if opened != nil, !isWild, g.isWild { s.say("This version of the app lays your city out differently, so the land stands without it.") }
-        (ground, session) = (g, s); feeder.join(s.desk); feeder.life.join(s.usher); if greets { s.visit(.start) } else if opened == nil { s.createdWorld() } }
+        (ground, session) = (g, s); feeder.join(s.desk); feeder.life.join(s.usher); if greets { s.visit(.start) } else if opened == nil, isMade { s.createdWorld() } }
     /// The city's own time. It stops with the world and never runs faster than the clock on the wall.
     var now: Date { let t = CACurrentMediaTime(); date += min(t - seen, 1.5) * min(1, session?.desk.haste ?? 1); seen = t; return date }
     /// What the sky shows, 0..<24.
@@ -484,6 +486,8 @@ private struct RetainedCity { var scape: CityScape
     /// Choosing the God Box again starts it over.
     func select(_ choice: CitySceneChoice, copying snapshot: ClusterSnapshot? = nil) {
         if self.choice != choice || choice == .godBox { preview = choice == .live ? nil : CityScenePreview(choice, copying: snapshot) } }
+    /// Straight into a copy of the city, past the first page.
+    func play(copying snapshot: ClusterSnapshot) { preview = CityScenePreview(.godBox, copying: snapshot, box: GodBox(greets: false)) }
     func show(_ p: CityScenePreview?) { preview = p } }
 
 struct CitySceneView: View {
@@ -509,6 +513,7 @@ struct CitySceneView: View {
         live.isObscured = obscured || previewing
         live.tooltipHUD = tooltipHUD
         live.scene = Binding(get: { selection.choice }, set: { [store = live.store] in selectScene($0, copying: store.snapshot) })
+        live.play = { [store = live.store] in play(copying: store.snapshot) }
         let door = GodDoor(start: { [store = live.store] in start($0, copying: store.snapshot) }, leave: { selection.show(nil) }, enlarge: { [store = live.store] in enlarge(store) })
         return ZStack(alignment: .bottomTrailing) {
             live.opacity(selection.preview == nil ? 1 : 0)
@@ -524,9 +529,12 @@ struct CitySceneView: View {
         .onPreferenceChange(TooltipObstacles.self) { [hud = $tooltipHUD] in hud.wrappedValue = $0 } }
     private func selectScene(_ choice: CitySceneChoice, copying snapshot: ClusterSnapshot) { guard choice != selection.choice || choice == .godBox else { return }
         previewPlotID = nil
-        // A world that is open in its window comes to the front; one whose window was closed goes on here.
-        if choice == .godBox { if GodBoxHome.shared.front() { return }; if let p = GodBoxHome.shared.rested() { selection.show(p); return } }
+        if choice == .godBox, resumed() { return }
         selection.select(choice, copying: snapshot) }
+    /// A world that is open in its window comes to the front; one whose window was closed goes on here.
+    private func resumed() -> Bool { if GodBoxHome.shared.front() { return true }
+        guard let p = GodBoxHome.shared.rested() else { return false }; selection.show(p); return true }
+    private func play(copying snapshot: ClusterSnapshot) { previewPlotID = nil; if !resumed() { selection.play(copying: snapshot) } }
     private func start(_ s: GodStart, copying: ClusterSnapshot) { do { selection.show(CityScenePreview(.godBox, copying: copying, box: try GodBox(s))) } catch { selection.preview?.box?.session?.say("That world could not be opened: \(error.localizedDescription)") } }
     private func enlarge(_ store: ClusterStore) { guard let p = selection.preview else { return }
         selection.show(nil)
@@ -602,7 +610,7 @@ private struct CitySceneWorld: View { let store: ClusterStore, palette: AppPalet
     @State private var hover = HoverState()
     var tooltipHUD: [CGRect] = []
     var scene = Binding.constant(CitySceneChoice.live)
-    var door: GodDoor?
+    var door: GodDoor?, play: (() -> Void)?
     @FocusState private var isSceneFocused: Bool
     @State private var bubble: CityWhyBubble?
     @State private var layout: RetainedCity?
@@ -1094,6 +1102,7 @@ private struct CitySceneWorld: View { let store: ClusterStore, palette: AppPalet
     private var more: some View {
         @Bindable var preferences = store.preferences
         return Menu {
+            if preview == nil, let play { Button("Play with this city", action: play); Divider() }
             Button("How to read the city") { readingGuide = true }
             Toggle("Sound", isOn: $preferences.citySoundEnabled)
             if canRoute {
@@ -1107,7 +1116,7 @@ private struct CitySceneWorld: View { let store: ClusterStore, palette: AppPalet
             .pickerStyle(.menu)
         } label: { palette.body("More").padding(.horizontal, 8).frame(height: 26) }
         .menuStyle(.button).shellButton(palette).menuIndicator(.hidden).fixedSize()
-        .help("Guide, sound, suggested GPU and scenes").accessibilityLabel("More: guide, sound, suggested GPU and scenes")
+        .help("Play, guide, sound, suggested GPU and scenes").accessibilityLabel("More: play, guide, sound, suggested GPU and scenes")
         .popover(isPresented: $readingGuide, arrowEdge: .top) { CityKey(palette: palette) } }
     private func rebuildScapeIfNeeded(snapshot: ClusterSnapshot) -> Bool { let content = ContentKey(snapshot)
         // The same city in another window: built again it would be a new one, and its people with it.
