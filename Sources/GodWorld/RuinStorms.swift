@@ -76,8 +76,9 @@ extension RuinDomain {
     // MARK: What nobody draws
     func silent(_ r: Realm) { ours = r.structures.values.filter { kept.nests[$0.id] != nil || Self.desires.contains($0.kind) || $0.kind == "meteorstone" }.map(\.id).sorted()
         for ref in ours where r.structures[ref].map({ $0.health <= 0 }) ?? false && !r.tidings.contains(where: { $0.event == .ruined }) { fell(ref, by: nil, r) }
-        // Bitrot has no respect for foundations.
-        if !bare(r) {
+        // Bitrot has no respect for foundations. Visit each footprint once, not once per rotten tile.
+        if rotSeen, !bare(r) {
+            rotSeen = false
             for ref in r.structures.keys.sorted() {
                 guard let s = r.structures[ref], s.health > 0 else { continue }
                 if let i = r.land.index(s.middle), r.land[i].cover == .bitrot { r.batter(ref, 0.18) }
@@ -85,7 +86,7 @@ extension RuinDomain {
             }
         }
         guard r.isLaw("ruin.other") else { return }
-        if r.age == .deepFreeze { for id in r.rota[Int(r.steps / 30 % 30)] { if let s = r.souls[id], !s.isGrown, r.has(id, tag: .person), let p = r.place(id), let i = r.land.index(p), r.land[i].frost > 120, r.dice.roll() < 0.2, let e = Lore.find(.disaster, "coldchild") { for rule in e.rules where rule.when == .to(.frozen) { r.follow(rule, Moment(me: id, other: nil, at: p, key: e.key)) } } } }
+        if r.age == .deepFreeze || r.age == .yellowSign { for id in r.rota[Int(r.steps / 30 % 30)] { if let s = r.souls[id], !s.isGrown, r.has(id, tag: .person), let p = r.place(id), let i = r.land.index(p), r.land[i].frost > 120, r.dice.roll() < 0.2, let e = Lore.find(.disaster, "coldchild") { for rule in e.rules where rule.when == .to(.frozen) { r.follow(rule, Moment(me: id, other: nil, at: p, key: e.key)) } } } }
         if r.isLaw("ruin.rats"), Int(r.time) % 5 == 0, r.years - kept.ratKing > 6 { let rats = r.rota.joined().filter { r.souls[$0]?.species == "rat" }; if rats.count >= 14 { for _ in 0..<4 { if let one = r.dice.pick(rats), crown(one, r) { break } } } } }
     @discardableResult func crown(_ one: BodyID, _ r: Realm) -> Bool { guard let p = r.place(one), everybody(p, 5, r).filter({ r.souls[$0.id]?.species == "rat" }).count >= 8, let e = Lore.find(.disaster, "ratking") else { return false }
         kept.ratKing = r.years; r.gain(one, "giantblood"); r.afflict(one, "crowned", for: 0); r.souls[one]?.name = "His Majesty, Several Rats"; for rule in e.rules { for b in everybody(p, 7, r) where b.id != one { r.follow(rule, Moment(me: b.id, other: one, at: p, key: e.key)) } }

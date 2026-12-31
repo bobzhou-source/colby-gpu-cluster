@@ -26,6 +26,12 @@ public struct GodOverlay: View { let session: GodSession, theme: GodTheme
         // The view has no perspective, so three points tell where every tile lies.
         let flat = CGAffineTransform(a: x.x - o.x, b: x.y - o.y, c: y.x - o.x, d: y.y - o.y, tx: o.x, ty: o.y)
         let brass = Color(rgb: 0xF3CF55)
+        for place in session.view.chosenPlaces {
+            guard let p = host.project(place) else { continue }
+            let ring = Path(ellipseIn: CGRect(x: p.x - 6, y: p.y - 3, width: 12, height: 6))
+            c.stroke(ring, with: .color(.black.opacity(0.6)), lineWidth: 3)
+            c.stroke(ring, with: .color(brass), lineWidth: 1.5)
+        }
         if let p = session.pointer, let power = session.power, session.view.driven.isEmpty { switch power.use {
             case .brush, .basket, .hold: let ring = Outline.brush(session.brush, at: p).applying(flat); c.stroke(ring, with: .color(.black.opacity(0.45)), lineWidth: 3); c.stroke(ring, with: .color(brass), lineWidth: 1.5)
             default: let ring = Outline.brush(Brush(radius: 0), at: p).applying(flat); c.stroke(ring, with: .color(.black.opacity(0.45)), lineWidth: 3); c.stroke(ring, with: .color(brass), lineWidth: 1.5) } }
@@ -34,7 +40,7 @@ public struct GodOverlay: View { let session: GodSession, theme: GodTheme
         if let (a, b) = session.pull { line(&c, [a, b], flat, brass); line(&c, [a, a + (a - b)], flat, Color(rgb: 0xF4F1E6), isDashed: true) }
         if session.held > 0, let p = session.pointerAt { let r = CGRect(x: p.x - 16, y: p.y - 16, width: 32, height: 32); c.stroke(Path(ellipseIn: r), with: .color(.black.opacity(0.4)), lineWidth: 5); c.stroke(Path { $0.addArc(center: p, radius: 16, startAngle: .degrees(-90), endAngle: .degrees(-90 + Double(min(1, session.held / 4)) * 360), clockwise: false) }, with: .color(brass), lineWidth: 3) }
         let around = CGRect(origin: .zero, size: size).insetBy(dx: -40, dy: -40)
-        for m in session.view.marks where session.marksShown.contains(m.kind) { guard let p = host.project(m.at), around.contains(p) else { continue }
+        for m in session.view.marks where session.displays(m) { guard let p = host.project(m.at), around.contains(p) else { continue }
             if let to = m.to.flatMap(host.project) { arrow(&c, p, to, Color(rgb: m.colour)) }
             var x = p.x; let icon = Pictures.icon(m.icon), words = m.text.isEmpty ? nil : c.resolve(Text(m.text).font(.small.weight(.medium)).foregroundStyle(.white)), w = words?.measure(in: CGSize(width: 180, height: 40)) ?? .zero, whole = (icon == nil ? 0 : 16) + (words == nil ? 0 : w.width + (icon == nil ? 0 : 3))
             guard whole > 0 else { continue }; x -= whole / 2
@@ -59,7 +65,7 @@ struct MapView: View { let session: GodSession, width: CGFloat; @Environment(\.g
             for p in session.usher.dots(true) { let q = CGPoint(x: Double(p.x - o.x), y: Double(p.y - o.y)).applying(flat); c.fill(Path(CGRect(x: q.x - 0.75, y: q.y - 0.75, width: 1.5, height: 1.5)), with: .color(.white)) }
             if let m = session.host.middle() { let q = CGPoint(x: Double(m.x - o.x), y: Double(m.y - o.y)).applying(flat), r = CGRect(x: q.x - 11, y: q.y - 7, width: 22, height: 14); c.stroke(Path(r), with: .color(.black.opacity(0.5)), lineWidth: 3); c.stroke(Path(r), with: .color(Color(rgb: 0xF3CF55)), lineWidth: 1.5) } }
             .frame(width: width, height: height).contentShape(.rect)
-            .gesture(DragGesture(minimumDistance: 0).onChanged { g in let p = g.location.applying(flat.inverted()), v = session.view; guard p.x >= 0, p.y >= 0, p.x < CGFloat(v.width) else { return }; session.go(to: v.origin + SIMD2(Float(p.x), Float(p.y))) })
+            .gesture(DragGesture(minimumDistance: 0).onChanged { g in let p = g.location.applying(flat.inverted()), v = session.view; guard p.x >= 0, p.y >= 0, p.x < CGFloat(v.width), p.y < CGFloat(session.usher.land.depth) else { return }; session.go(to: v.origin + SIMD2(Float(p.x), Float(p.y))) })
             .onChange(of: session.view.ground, initial: true) { draw() }.onChange(of: session.view.zones) { draw() }
             .onDisappear { _ = session.usher.dots(false) }
             .accessibilityElement().accessibilityLabel("Map of the whole land") }
