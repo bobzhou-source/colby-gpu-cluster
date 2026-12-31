@@ -164,8 +164,8 @@ public struct SpawnPlan: Sendable, Equatable {
                 }
                 p += u * r
             }
-            let place = ground.spot(p, k, room, avoiding: out), modelScale: Float = k.kind == .kaiju || k.kind == .golem ? 4 : 1
-            out.append(Self(place: place ?? SIMD3(p, 0), look: look, yaw: yaw, size: modelScale * scale, sex: sex,
+            let place = ground.spot(p, k, room, avoiding: out)
+            out.append(Self(place: place ?? SIMD3(p, 0), look: look, yaw: yaw, size: scale, sex: sex,
                             failure: place != nil ? nil : k.habitat == .water ? "No water nearby." : "No room nearby."))
         }
         return out

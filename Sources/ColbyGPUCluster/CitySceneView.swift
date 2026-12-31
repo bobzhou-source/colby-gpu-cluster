@@ -945,7 +945,7 @@ private struct CitySceneWorld: View { let store: ClusterStore, palette: AppPalet
                       lastSoundSimulation.duration(to: now) < .seconds(cadence * 0.97) { return }
         }
         soundEngine.publish(owner: soundOwner, frame: publication.frame, scape: layout.scape, camera: listener,
-                            viewport: viewportSize, night: publication.palette.sample.night)
+                            viewport: viewportSize, night: publication.palette.sample.night, giants: box?.feeder.giants?.sounds() ?? [])
         lastSoundPublish = now
         lastSoundCamera = listener
         if !cameraOnly { lastSoundSimulation = now }
@@ -1442,10 +1442,12 @@ final class EngineFeeder: @unchecked Sendable { // `feed` belongs to the lane th
     private var dressed = false, layout: UUID?
     /// Also the peoples, animals and monsters of a God Box.
     fileprivate let figures: Bool
+    fileprivate let giants: CityGiantArt?
     /// Where the surveyed ground is kept.
     static let ground = CityEngine.cache?.deletingLastPathComponent().appendingPathComponent("ground")
     /// A clock of one's own keeps time by hand, for captures.
     init(clock: (@Sendable () -> Double)? = nil, figures: Bool = false, capture: (@Sendable ([SimEvent]) -> Void)? = nil) { let box = OSAllocatedUnfairLock(uncheckedState: Box()), now = clock ?? { CACurrentMediaTime() }; (self.box, self.figures) = (box, figures)
+        let art = figures ? CityGiantArt() : nil; giants = art
         var hooks = SimDriver.Hooks(now: now) { world, time, duration in
             let events = world.events // valid until the next step
             capture?(events)
@@ -1455,13 +1457,14 @@ final class EngineFeeder: @unchecked Sendable { // `feed` belongs to the lane th
                 box.withLockUnchecked { b in b.walls.dress(rows, n, events)
                     // No duration: a cut or a still city, and neither bleeds.
                     if duration > 0, let gore = b.world?.gore { gore.add(b.fight.bursts(events, rows, n), at: time, over: duration) }; FightMarks.dress(rows, n, figures: figures) }
+                art?.hideCostumes(rows, n)
                 return n }
         }
         if !figures { hooks.cache = Self.ground }; hooks.dress = CityWindowWear.model
         life = SimDriver(hooks, automatic: clock == nil) }
     /// Whose land is whose, over the ground of a God Box.
     var veil: GroundVeil? { get { box.withLockUnchecked { $0.veil } } set { box.withLockUnchecked { $0.veil = newValue } } }
-    func join(_ desk: Desk) { box.withLockUnchecked { $0.desk = desk } }
+    func join(_ desk: Desk) { desk.giantArt = giants; box.withLockUnchecked { $0.desk = desk } }
     /// Where the people are drawn.
     func populate(_ world: any VoxelRenderer) { world.costumes = CityWardrobe.shared.costumes + (figures ? Figures.costumes : []); let part = Unshared((world.crowd, world as? EngineRenderer)); box.withLockUnchecked { b in
         if figures, b.world != nil, b.world !== part.value.1 { b.restart = true }
@@ -1786,7 +1789,9 @@ private struct EngineCity: NSViewRepresentable {
         func person(at location: CGPoint, in view: CityCamera) -> (row: Int, generation: UInt8, position: SIMD3<Float>)? {
             guard var scene, let stage else { return nil }
             scene.camera = view
-            return scene.closeUp == nil ? nil : (stage.world as? EngineRenderer)?.pickCrowd(location, camera: scene.lens) }
+            if scene.closeUp != nil, let small = (stage.world as? EngineRenderer)?.pickCrowd(location, camera: scene.lens) { return small }
+            guard let giants = feeder?.giants, let hit = stage.world.query.pick(location, camera: scene.lens) else { return nil }
+            return giants.pick(hit.tag) }
         func ground(at location: CGPoint, in view: CityCamera) -> CGPoint? {
             guard var scene, let stage else { return nil }
             scene.camera = view

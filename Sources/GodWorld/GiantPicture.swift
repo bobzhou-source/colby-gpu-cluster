@@ -8,7 +8,7 @@ public struct GiantPose {
     public let time: Double, night: Bool, chargeAge: Double?, target: SIMD3<Float>?, warmth: Float, roaring: Bool, carrying: Bool
     public static let stride: Float = 2.4, windup = 2.0, recovery = 7.0
     public static func usesRig(_ species: String) -> Bool {
-        switch species { case "kaiju", "golem", "saucer", "deepOne", "yellowKing": true; default: false }
+        switch species { case "kaiju", "golem", "saucer", "deepOne", "yellowKing", "wyrm", "greatWyrm", "kraken": true; default: false }
     }
 }
 

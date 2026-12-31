@@ -228,6 +228,9 @@ enum CityWorldDirector {
             shroud: s.shroud, world: world, closing: closing, skyOmens: world.omens) }
     private static func window(_ x: Double, _ a: Double, _ b: Double) -> Double { min(max((x - a) / (b - a), 0), 1) }
     private static func envelope(_ x: Double, _ a: Double, _ b: Double, _ c: Double, _ d: Double) -> Double { Curve.ss(a, b, x) * (1 - Curve.ss(c, d, x)) }
+    static func torrent(_ step: Double) -> (beam: CGFloat, charge: Double) {
+        (step < 8 ? 0 : 1 - Curve.ss(19, 22, step), envelope(step, 0, 8, 22, 28))
+    }
     static func vignettes(layout l: CityFantasyLayout, sky: Sky, showcase show: CityFantasyShowcase?,
         reduceMotion still: Bool, kaiju: KaijuPose, plots: [CityPlot], world: WorldSnapshot) -> CityFantasyFrame {
         let s = sky.signals, p = sky.policy, sites = l.sites, omens = world.omens, live = show == nil
@@ -259,7 +262,8 @@ enum CityWorldDirector {
 
         if let target = kaiju.target, kaiju.strike != nil {
             let step = Double(world.beamPhase) + world.alpha, t = step * WorldClock.dt
-            f.kaiju = .init(skyBeam: world.beamPhase < 8 ? 0 : 1 - Curve.ss(19, 22, step), charge: envelope(step, 0, 8, 22, 28),
+            let pulse = torrent(step)
+            f.kaiju = .init(skyBeam: pulse.beam, charge: pulse.charge,
                 reasonText: kaiju.reasonText, target: target, elapsed: t - 2, targetZ: kaiju.targetZ) }
         if let stage = world.cthulhuStage, let site = l.abyss, stage == .stirring || world.cthulhuRise > 0.001 {
             f.cthulhu = .init(site: site, stage: stage, rise: world.cthulhuRise, clock: now,

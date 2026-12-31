@@ -392,9 +392,10 @@ enum CitySoundscape {
 
         /// The supplied tracker belongs to one stream; keep it across camera and simulation updates.
         @MainActor static func make(frame: CityFrameState, scape: CityScape, camera: CityCamera, viewport: CGSize,
-                                   night: Double, prefs: Preferences, tracker: inout Tracker) -> Slot {
+                                   night: Double, prefs: Preferences, tracker: inout Tracker, giants: [(EventKind, CGPoint)] = []) -> Slot {
             var build = Builder(frame: frame, scape: scape, camera: camera, viewport: viewport, night: night, prefs: prefs)
             tracker.update(&build, frame: frame)
+            for (kind, at) in giants { tracker.record(build.event(kind, at: at, level: 1)) }
             return tracker.finish(&build.slot)
         }
     }
@@ -1967,10 +1968,10 @@ extension CitySoundscape {
             if !live { owner = nil }
         }
         func publish(owner: UUID, frame: CityFrameState, scape: CityScape, camera: CityCamera,
-                     viewport: CGSize, night: Double) {
+                     viewport: CGSize, night: Double, giants: [(EventKind, CGPoint)] = []) {
             guard self.owner == owner, requested else { return }
             lastSlot = Scene.make(frame: frame, scape: scape, camera: camera, viewport: viewport,
-                                  night: night, prefs: settings, tracker: &tracker)
+                                  night: night, prefs: settings, tracker: &tracker, giants: giants)
             bridge.publish(lastSlot)
         }
         private func applyFadeToken() {
