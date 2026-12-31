@@ -41,7 +41,9 @@ enum FiguresMonsters {
         for p in Act.allCases.flatMap(\.postures) { var c = CrowdCostume(kind: BodyKind.round.rawValue, posture: p.rawValue, frames: flights, cloth: [[0xF7F2E4, 0xD8604A]]); for id in Set(flights.joined()) { c.joints[id] = SIMD3(0, 255, 0) }; costumes.append(c) }
         return (models, costumes) }()
     static func figure(_ a: Monster, _ act: Act, _ beat: Int, _ build: Int) -> [Box] { var c = Clay(); a.shape(&c, act, beat, build)
-        if act == .dead { switch a.falls { case .back: c.lieBack(); case .face: c.lieFace(); case .side: c.lay(); case .over: c.flip(); case .own: break } }; return c.boxes }
+        if act == .dead { switch a.falls { case .back: c.lieBack(); case .face: c.lieFace(); case .side: c.lay(); case .over: c.flip(); case .own: if c.boxes.contains(where: { $0.low.z < 0 }) { c.settle() } } }
+        // Claws and hems that hang lower than the ground end at it.
+        else { c.boxes.removeAll { $0.high.z <= 0 }; for i in c.boxes.indices where c.boxes[i].low.z < 0 { c.boxes[i].low.z = 0 } }; return c.boxes }
 
     // MARK: Clay
     static let coat = CrowdCostume.coat, second = CrowdCostume.trousers, ink: UInt32 = 0x1F1A28, bone: UInt32 = 0xEBDFC0, gore: UInt32 = 0xB3202A, meat: UInt32 = 0xD8545A, cream: UInt32 = 0xF7ECD2, gold: UInt32 = 0xF0B93A, steel: UInt32 = 0xAEB8C6
