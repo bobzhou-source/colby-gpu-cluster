@@ -20,6 +20,8 @@ public final class Picture {
     public func draw(_ r: Realm, blood: ((Int) -> UInt32)? = nil) {
         let n = r.land.tiles.count; var redo: [Int]
         if before.count != n { before = r.land.tiles; shown = Array(repeating: Shown(), count: n); plants = Array(repeating: 0, count: n); looses = plants; isNew = !before.contains { $0.isBuilt }; _ = r.land.drain()
+            // Of a world opened from a file nobody knows how the city looked there before, so whatever was touched is drawn as its own ground.
+            if !isNew { for i in before.indices where before[i].isTouched { let isBuilt = before[i].isBuilt; before[i] = Tile(); before[i].isBuilt = isBuilt } }
             redo = isNew ? Array(0..<n) : (0..<n).filter { r.land.tiles[$0].isTouched || r.land.tiles[$0].isMarked } }
         else { redo = r.land.drain().map(Int.init) }
         if !redo.isEmpty { ground(r, redo, blood) }
@@ -43,14 +45,14 @@ public final class Picture {
                 if t.fire >= 40 || t.cover == .solder { hot.insert(i) } else { hot.remove(i) }
                 guard s != shown[i] else { return }
                 if s.cells != shown[i].cells { list.append(i) }
-                let z = Float(t.rise) * 0.25 + (s.cells.heights[3].isNaN ? 0 : (s.cells.heights.sum() / 4 - Float(t.rise) * 0.25)), moved = s.cells.heights != shown[i].cells.heights && !(s.cells.heights.x.isNaN && shown[i].cells.heights.x.isNaN)
+                let z = Float(t.rise) * 0.25 + (s.cells.heights[3].isNaN ? 0 : (s.cells.heights.sum() / 4 - Float(t.rise) * 0.25)), moved = !s.cells.isLevel(with: shown[i].cells)
                 if s.plant != shown[i].plant || moved && s.plant != 0 { plant(r, i, s.plant, z) }
                 if s.loose != shown[i].loose || moved && s.loose != 0 { loose(r, i, s.loose, z) }
                 shown[i] = s }
             for i in first { paint(i); seen.insert(i) }
             guard !all else { return }
             // A hill leans on its neighbours and a wall runs on into the next one.
-            for i in first { let a = old[i], b = shown[i]; guard a.cells.heights != b.cells.heights || a.cells.water != b.cells.water || a.loose != b.loose else { continue }; let x = i % w, y = i / w
+            for i in first { let a = old[i], b = shown[i]; guard !a.cells.isLevel(with: b.cells) || a.cells.water != b.cells.water || a.loose != b.loose else { continue }; let x = i % w, y = i / w
                 for yy in max(0, y - 1)...min(d - 1, y + 1) { for xx in max(0, x - 1)...min(w - 1, x + 1) { let k = yy * w + xx; if isNew || tiles[k].isTouched || tiles[k].isMarked, seen.insert(k).inserted { paint(k) } } } } }
         tell(r, list.sorted(), w) }
     /// Neighbours in a row, and equal rows under one another, go as one patch.
