@@ -27,12 +27,10 @@ public final class SkyDomain: Domain {
     /// True when the clock, not the god, changed the age.
     private var byClock = false, before = 20.0
     private func order(_ r: Realm) { byClock = r.ages.left > before; before = r.ages.left }
-    /// The age itself acts on everybody, once a second each.
-    private func pulse(_ r: Realm) { let slot = Int(r.steps % 30), all = r.rota[slot]; if renewing > 0 { renewing -= 1; for id in all { r.renew(id) } }
-        guard let e = Lore.find(.age, r.age.rawValue) else { return }; let rules = e.rules.filter { $0.when == .always }
-        for id in all where r.isAlive(id) { let p = r.place(id); for x in rules { r.follow(x, Moment(me: id, other: nil, at: p, key: e.key)) } } }
+    /// Everybody bears the age, see `Realm.sources`: when it changes, everybody's numbers are made anew, spread over a second.
+    private func pulse(_ r: Realm) { guard renewing > 0 else { return }; renewing -= 1; for id in r.rota[Int(r.steps % 30)] { r.renew(id) } }
     /// Moonstone comes up where the light collects.
-    private func moonlight(_ r: Realm) { let n = r.land.tiles.count; r.note("event.fullmoon"); for _ in 0..<(n / 1500 + 1) { let i = r.dice.below(n), t = r.land[i]; if t.isOpen, t.growth == .none, [.glasswood, .cloudbed, .lanternHollow, .toadstool].contains(t.biome) { r.land.plant(i, .moonstone) } } }
+    private func moonlight(_ r: Realm) { let n = r.land.tiles.count; r.note("growth.moonstone"); for _ in 0..<(n / 1500 + 1) { let i = r.dice.below(n), t = r.land[i]; if t.isOpen, t.growth == .none, [.glasswood, .cloudbed, .lanternHollow, .toadstool].contains(t.biome) { r.land.plant(i, .moonstone) } } }
 
     // MARK: Clouds
     /// A new cloud. `chasing`: a storm that follows somebody. Known kinds are the entries of kind `.weather` whose names end in "cloud".

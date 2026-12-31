@@ -29,8 +29,8 @@ extension LandDomain {
         return max(t.cover.burns, t.growth.burns * (t.biome.burnt == 0 ? 0.3 : 1), t.biome.burnt) * max(0, 1 - Float(t.char) / 170) }
     /// Sets light to it, if it will burn.
     @discardableResult public func ignite(_ i: Int, _ r: Realm) -> Bool { let t = r.land[i]; guard t.fire == 0, t.cover != .solder, tinder(t, r) > 0.02 else { return false }; r.land.edit(i) { $0.fire = 90; $0.isTouched = true }; fires.add(i); tell(.burnt, i, r); return true }
-    /// Five times a second. It eats what there is and dies where nothing is left, at water, on stone and on its own ashes.
-    func burn(_ r: Realm) { guard !fires.list.isEmpty else { return }; let all = fires.take(), haste = r.age.climate.fire, spreads = !r.isLaw("ruin.mercy")
+    /// Five times a second. It eats what there is and dies where nothing is left, at water, on stone and on its own ashes. A large one draws its own breath away and slows.
+    func burn(_ r: Realm) { guard !fires.list.isEmpty else { return }; let all = fires.take(), haste = r.age.climate.fire * max(0.4, 1 - Float(all.count) / Float(r.land.tiles.count) * 12), spreads = !r.isLaw("ruin.mercy")
         if all.count > max(150, r.land.tiles.count / 40), r.years - (kept.told["great"] ?? -99) > 4 { kept.told["great"] = r.years; r.record("A great fire runs over the land.", 0xE88A3A, at: r.land.middle(Int(all[0])), in: .disasters) }
         for n in all { let i = Int(n), t = r.land[i]; guard t.fire > 0 else { continue }; if t.water > 20 || t.frost > 128 { r.land.edit(i) { $0.fire = 0 }; puff(i, r); continue }
             let fuel = tinder(t, r), eats = r.dice.roll() < 0.12
@@ -97,7 +97,7 @@ extension LandDomain {
             if bursts == 1 { r.tell(Tiding(.disaster, at: p, word: s.kind)); r.record("The solder vent boils over.", 0xE88A3A, at: p, in: .disasters, of: .structure(n)) } }
         let isDone = bursts >= 8; r.structures[n]!.numbers["burst"] = isDone ? 0 : bursts; r.structures[n]!.numbers["next"] = r.time + (isDone ? s.kind == "ventsolder" ? 45 : 14 : rest) } }
     /// Lightning turns vents on and off like a switch; so do heat and cold, one way each.
-    func flip(near p: SIMD2<Float>, _ d: Float, _ r: Realm, to on: Bool? = nil) { for n in r.structures.keys.sorted() { guard let s = r.structures[n], s.kind.hasPrefix("vent"), simd_distance(s.middle, p) <= d else { continue }; let next = on ?? !s.isAwake; if next != s.isAwake { r.structures[n]!.isAwake = next; r.structures[n]!.numbers["next"] = r.time; r.structures[n]!.numbers["burst"] = 0 } } }
+    func flip(near p: SIMD2<Float>, _ d: Float, _ r: Realm, to on: Bool? = nil) { for n in r.structures.keys.sorted() { guard let s = r.structures[n], s.kind.hasPrefix("vent"), simd_distance(s.middle, p) <= d else { continue }; let next = on ?? !s.isAwake; if next != s.isAwake { r.heed(.structure(n)); r.structures[n]!.isAwake = next; r.structures[n]!.numbers["next"] = r.time; r.structures[n]!.numbers["burst"] = 0 } } }
 }
 extension Biome { @inline(__always) var burnt: Float { Self.burnts[Int(rawValue)] }
     private static let burnts = allCases.map(\.info.burns) }
