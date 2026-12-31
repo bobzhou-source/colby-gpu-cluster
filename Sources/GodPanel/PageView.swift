@@ -12,7 +12,7 @@ extension ButtonStyle where Self == DeskButton { static var desk: DeskButton { .
 /// A small picture that is a button.
 struct SignButton: View { let sign, name: String, isOn: Bool, deed: () -> Void; @Environment(\.god) private var god; @State private var isOver = false
     init(_ sign: String, _ name: String, isOn: Bool = false, _ deed: @escaping () -> Void) { (self.sign, self.name, self.isOn, self.deed) = (sign, name, isOn, deed) }
-    var body: some View { Button(action: deed) { Image(systemName: sign).font(.system(size: 13, weight: .medium)).foregroundStyle(isOn ? god.brass : god.ink).frame(width: 28, height: 28).background(isOn ? god.brass.opacity(0.16) : isOver ? god.raised : .clear, in: .rect(cornerRadius: 6)).contentShape(.rect) }.buttonStyle(.plain).onHover { isOver = $0 }.help(name).accessibilityLabel(name).deskID(name).accessibilityAddTraits(isOn ? .isSelected : []) } }
+    var body: some View { Button(action: deed) { Image(systemName: sign).font(.system(size: 13, weight: .medium)).foregroundStyle(isOn ? god.brass : god.ink).frame(width: 28, height: 28).background(isOn ? god.brass.opacity(0.16) : isOver ? god.raised : .clear, in: .rect(cornerRadius: 6)).contentShape(.rect) }.buttonStyle(.plain).onHover { isOver = $0 }.deskTip(name).accessibilityLabel(name).deskID(name).accessibilityAddTraits(isOn ? .isSelected : []) } }
 /// Rows that break where they must.
 struct Flow: SwiftUI.Layout { var gap: CGFloat = 6
     func sizeThatFits(proposal p: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize { let w = p.width ?? .infinity, r = places(w, subviews); return CGSize(width: w.isFinite ? w : r.map(\.maxX).max() ?? 0, height: r.map(\.maxY).max() ?? 0) }
@@ -61,7 +61,7 @@ struct GraphView: View { let series: [(name: String, colour: UInt32, points: [Fl
                 for r in shown { c.stroke(Path { p in p.addLines(r.points.enumerated().map { CGPoint(x: wide * CGFloat($0.offset) / CGFloat(r.points.count - 1), y: y($0.element)) }) }, with: .color(Color(rgb: r.colour)), style: .init(lineWidth: 2, lineJoin: .round)) }
                 if let at, at < wide { c.stroke(Path { $0.move(to: CGPoint(x: at, y: 0)); $0.addLine(to: CGPoint(x: at, y: s.height)) }, with: .color(god.soft), lineWidth: 1) }
             }.frame(height: height).contentShape(.rect).onContinuousHover { if case let .active(p) = $0 { at = p.x } else { at = nil } }.background(GeometryReader { g in Color.clear.onAppear { width = g.size.width }.onChange(of: g.size.width) { _, w in width = w } }).accessibilityLabel("Graph of " + series.map(\.name).joined(separator: ", "))
-            Flow(gap: 4) { ForEach(series, id: \.name) { r in let isOn = !hidden.contains(r.name); Button { if isOn { hidden.insert(r.name) } else { hidden.remove(r.name) } } label: { HStack(spacing: 5) { RoundedRectangle(cornerRadius: 1.5).fill(Color(rgb: r.colour)).frame(width: 10, height: 3).opacity(isOn ? 1 : 0.3); Text(r.name).foregroundStyle(isOn ? god.ink : god.soft).strikethrough(!isOn); Text(value(r.points)).monospacedDigit().foregroundStyle(god.soft) }.font(.small).padding(.horizontal, 6).frame(minHeight: 28).contentShape(.rect) }.buttonStyle(.plain).accessibilityAddTraits(isOn ? .isSelected : []) } } } }
+            Flow(gap: 4) { ForEach(series, id: \.name) { r in let isOn = !hidden.contains(r.name); Button { if isOn { hidden.insert(r.name) } else { hidden.remove(r.name) } } label: { HStack(spacing: 5) { RoundedRectangle(cornerRadius: 1.5).fill(Color(rgb: r.colour)).frame(width: 10, height: 3).opacity(isOn ? 1 : 0.3); Text(r.name).foregroundStyle(isOn ? god.ink : god.soft).strikethrough(!isOn); Text(value(r.points)).monospacedDigit().foregroundStyle(god.soft) }.font(.small).padding(.horizontal, 6).frame(minHeight: 28).contentShape(.rect) }.buttonStyle(.plain).accessibilityAddTraits(isOn ? .isSelected : []).deskTip(r.name, value(r.points), action: isOn ? "Hide this line." : "Show this line.") } } } }
     @State private var width: CGFloat = 1
     private func value(_ p: [Float]) -> String { guard !p.isEmpty else { return "" }; let i = at.map { Int(($0 / max(1, width - 38) * CGFloat(p.count - 1)).rounded()) } ?? p.count - 1; return Self.short(p[min(p.count - 1, max(0, i))]) }
     static func short(_ v: Float) -> String { abs(v) >= 10_000 ? "\(Int(v / 1000))k" : abs(v) >= 10 || v == v.rounded() ? "\(Int(v.rounded()))" : v.formatted(.number.precision(.fractionLength(1))) }
@@ -69,7 +69,9 @@ struct GraphView: View { let series: [(name: String, colour: UInt32, points: [Fl
 
 /// Any `Page`: its tabs, its sections and whatever can be done with their lines, without knowing what it is about.
 struct PageBody: View { let page: Page, tab: String, pick: (String) -> Void, open: (Subject) -> Void, use: (String, Value?) -> Void
-    @State private var reading: Page.Cell?; @Environment(\.god) private var god
+    @State private var reading: Page.Cell?
+    @State private var entry: Entry?
+    @Environment(\.god) private var god
     static func shown(_ p: Page, _ tab: String) -> [Page.Section] { let t = p.tabs, now = t.contains(tab) ? tab : t.first ?? ""; return p.sections.filter { $0.tab == now } }
     var body: some View { let tabs = page.tabs
         VStack(alignment: .leading, spacing: 0) {
@@ -88,12 +90,36 @@ struct PageBody: View { let page: Page, tab: String, pick: (String) -> Void, ope
                 Divider().overlay(god.line)
             }
             ScrollView { LazyVStack(alignment: .leading, spacing: 14) { ForEach(Array(Self.shown(page, tab).enumerated()), id: \.offset) { _, s in section(s) } }.padding(12).frame(maxWidth: .infinity, alignment: .leading) }.id(tab)
-            // Where a board has no room for words, they stand here.
-            if let c = reading { HStack(alignment: .firstTextBaseline, spacing: 6) { Text(c.name).fontWeight(.semibold).foregroundStyle(god.ink); Text(c.line).foregroundStyle(god.soft).lineLimit(2); Spacer(minLength: 0) }.font(.plain).padding(.horizontal, 12).padding(.vertical, 7).background(god.raised) } } }
+            if let c = reading {
+                HStack(spacing: 6) {
+                    Text(c.name).fontWeight(.semibold).foregroundStyle(god.ink)
+                    Text(c.line).foregroundStyle(god.soft).fixedSize(horizontal: false, vertical: true)
+                    Spacer(minLength: 0)
+                    SignButton("xmark", "Close details") { reading = nil }
+                }.font(.plain).padding(.horizontal, 12).padding(.vertical, 7).background(god.raised)
+            }
+        }
+        .onChange(of: tab) { reading = nil; entry = nil }
+        .environment(\.openURL, OpenURLAction { url in
+            guard url.scheme == "god-entry", let e = Lore.byKey[url.path] else { return .discarded }
+            entry = e; return .handled
+        })
+        .popover(item: $entry) { e in
+            VStack(alignment: .leading, spacing: 6) {
+                HStack { Text(e.name).font(.head); Spacer(); SignButton("xmark", "Close entry") { entry = nil } }
+                ScrollView { Text(e.explanation).font(.plain).fixedSize(horizontal: false, vertical: true).frame(maxWidth: .infinity, alignment: .leading) }
+                    .frame(maxHeight: 180)
+            }.foregroundStyle(god.ink).padding(12).frame(width: 300).background(god.surface)
+        }
+    }
     @ViewBuilder private func section(_ s: Page.Section) -> some View { VStack(alignment: .leading, spacing: 6) { if !s.title.isEmpty { Text(s.title).font(.plain.weight(.semibold)).foregroundStyle(god.ink).accessibilityAddTraits(.isHeader) }
         ForEach(Array(s.blocks.enumerated()), id: \.offset) { _, b in switch b {
             case let .lines(l): EditorLines(lines: l, open: open, use: use)
-            case let .board(cells, across, power): BoardView(cells: cells, across: across, reading: $reading) { i, c in if let power { use(power, .cell(i, c.id)) } }
+            case let .board(cells, across, power): BoardView(cells: cells, across: across, power: power) { i, c in
+                if let power { use(power, .cell(i, c.id)) }
+                else if let e = PageWords.lookup(c.name) { entry = e }
+                else { reading = c }
+            }
             case let .graph(g): GraphView(g) } } } }
 }
 /// Keep the everyday sliders together. Extra bookkeeping belongs below the main controls.
@@ -117,9 +143,14 @@ private struct EditorLines: View {
         ForEach(Array(rows.enumerated()), id: \.offset) { _, x in LineView(line: x, open: open, use: use) }
     }
 }
-struct BoardView: View { let cells: [Page.Cell], across: Int; @Binding var reading: Page.Cell?; let pick: (Int, Page.Cell) -> Void; @Environment(\.god) private var god
+struct BoardView: View { let cells: [Page.Cell], across: Int; let power: String?; let pick: (Int, Page.Cell) -> Void; @Environment(\.god) private var god
     var body: some View { let isRoomy = across <= 5
-        LazyVGrid(columns: .init(repeating: GridItem(.flexible(minimum: 28, maximum: isRoomy ? 120 : 64), spacing: 4), count: max(1, across)), alignment: .leading, spacing: 4) { ForEach(Array(cells.enumerated()), id: \.offset) { i, c in Button { pick(i, c) } label: { tile(c, isRoomy) }.buttonStyle(.plain).onHover { reading = $0 ? c : reading?.id == c.id ? nil : reading }.help("\(c.name): \(c.line)").accessibilityLabel(c.name).accessibilityHint(c.line) } }.frame(maxWidth: CGFloat(across) * (isRoomy ? 124 : 68), alignment: .leading) }
+        LazyVGrid(columns: .init(repeating: GridItem(.flexible(minimum: 28, maximum: isRoomy ? 120 : 64), spacing: 4), count: max(1, across)), alignment: .leading, spacing: 4) {
+            ForEach(Array(cells.enumerated()), id: \.offset) { i, c in
+                Button { pick(i, c) } label: { tile(c, isRoomy) }.buttonStyle(.plain).accessibilityLabel(c.name).deskTip(.board(c, power: power))
+            }
+        }.frame(maxWidth: CGFloat(across) * (isRoomy ? 124 : 68), alignment: .leading)
+    }
     private func tile(_ c: Page.Cell, _ isRoomy: Bool) -> some View { VStack(spacing: 3) { if c.icon.isEmpty { if !isRoomy { Monogram(name: c.name, size: 26) } } else { PixelIcon(rows: c.icon, size: 26) }; if isRoomy { Text(c.name).font(.small).foregroundStyle(god.ink).multilineTextAlignment(.center).lineLimit(2).minimumScaleFactor(0.9) } }
             .padding(4).frame(maxWidth: .infinity, minHeight: isRoomy ? 52 : 40).background(Color(rgb: c.colour).opacity(c.glow < 0 ? 0.08 : 0.26), in: .rect(cornerRadius: 5))
             .overlay { if c.edges.isEmpty { RoundedRectangle(cornerRadius: 5).strokeBorder(c.glow > 0 ? god.brass : Color(rgb: c.colour).opacity(0.7), lineWidth: c.glow > 0 ? 2 : 1) } else { edges(c) } }
@@ -130,7 +161,7 @@ struct BoardView: View { let cells: [Page.Cell], across: Int; @Binding var readi
 /// Twenty-four cloths, and the one it has now.
 struct SwatchRow: View { let now: UInt32, pick: (UInt32) -> Void; @Environment(\.god) private var god
     static let all: [UInt32] = [0xD1493F, 0xE88A3A, 0xF3CF55, 0x9BD45A, 0x4E9A45, 0x2C6140, 0x5FC9D6, 0x3E7BD1, 0x263F80, 0xA35BC9, 0x5D3387, 0xE889B5, 0x8A2A2C, 0x9A6A43, 0x5F4030, 0xE8C79A, 0xF4F1E6, 0x8A8F98, 0x4F5561, 0x1B1F2A]
-    var body: some View { Flow(gap: 4) { ForEach(Self.all.contains(now) ? Self.all : [now] + Self.all, id: \.self) { c in Button { pick(c) } label: { RoundedRectangle(cornerRadius: 4).fill(Color(rgb: c)).frame(width: 24, height: 24).overlay { RoundedRectangle(cornerRadius: 4).strokeBorder(god.line) }.overlay { if c == now { Image(systemName: "checkmark").font(.system(size: 11, weight: .bold)).foregroundStyle((c >> 16 & 255) * 3 + (c >> 8 & 255) * 6 + (c & 255) > 1500 ? .black : .white) } }.padding(2).contentShape(.rect) }.buttonStyle(.plain).help("Colour \(String(c, radix: 16))").accessibilityLabel("Colour \(String(c, radix: 16))").accessibilityAddTraits(c == now ? .isSelected : []) } } } }
+    var body: some View { Flow(gap: 4) { ForEach(Self.all.contains(now) ? Self.all : [now] + Self.all, id: \.self) { c in Button { pick(c) } label: { RoundedRectangle(cornerRadius: 4).fill(Color(rgb: c)).frame(width: 24, height: 24).overlay { RoundedRectangle(cornerRadius: 4).strokeBorder(god.line) }.overlay { if c == now { Image(systemName: "checkmark").font(.system(size: 11, weight: .bold)).foregroundStyle((c >> 16 & 255) * 3 + (c >> 8 & 255) * 6 + (c & 255) > 1500 ? .black : .white) } }.padding(2).contentShape(.rect) }.buttonStyle(.plain).deskTip("Colour", action: "Click to apply.").accessibilityLabel("Colour \(String(c, radix: 16))").accessibilityAddTraits(c == now ? .isSelected : []) } } } }
 struct LineView: View { let line: Page.Line, open: (Subject) -> Void, use: (String, Value?) -> Void; @Environment(\.god) private var god
     private func send(_ v: Value?) { if let p = line.power { use(p, v) } }
     var body: some View { VStack(alignment: .leading, spacing: 3) {
@@ -141,7 +172,7 @@ struct LineView: View { let line: Page.Line, open: (Subject) -> Void, use: (Stri
         if case .number = line.control { if let s = line.link { Button { open(s) } label: { Label(line.value.isEmpty ? "View" : line.value, systemImage: "arrow.up.right").font(.small).foregroundStyle(god.brass) }.buttonStyle(.plain) } else if !line.value.isEmpty { Text(line.value).font(.small).foregroundStyle(god.soft) } }
         if let bar = line.bar { BarView(value: bar, colour: line.colour ?? 0x9BD45A) }
         if let why = line.why { Text(why).font(.small).foregroundStyle(god.soft).fixedSize(horizontal: false, vertical: true) }
-    }.accessibilityElement(children: .contain) }
+    }.accessibilityElement(children: .contain).deskTip(.line(line)).deskID("line." + line.label) }
     @ViewBuilder private var control: some View { switch line.control {
         case nil: if let s = line.link { Button { open(s) } label: { words(isLink: true) }.buttonStyle(.plain) } else { words(isLink: false) }
         case .button: HStack(spacing: 8) { if let s = line.link { Button { open(s) } label: { words(isLink: true) }.buttonStyle(.plain); Button("Do it") { send(nil) }.buttonStyle(.desk) } else { Button(line.label) { send(nil) }.buttonStyle(.desk); if !line.value.isEmpty { Text(line.value).font(.small).foregroundStyle(god.soft).fixedSize(horizontal: false, vertical: true) } } }
@@ -160,10 +191,25 @@ struct LineView: View { let line: Page.Line, open: (Subject) -> Void, use: (Stri
                 return fractional ? value.formatted(.number.precision(.fractionLength(0...2))) : String(Int(value.rounded()))
             }) { send(.number(fractional ? $0 : $0.rounded())) }
         case let .colour(c): VStack(alignment: .leading, spacing: 4) { Text(line.label).font(.small).foregroundStyle(god.soft); SwatchRow(now: c) { send(.colour($0)) } }
-        case let .choice(all, now, many): if many || all.count <= 4 && all.allSatisfy({ $0.name.count < 14 }) { VStack(alignment: .leading, spacing: 4) { Text(line.label).font(.small).foregroundStyle(god.soft); Flow(gap: 4) { ForEach(all, id: \.id) { o in let isOn = now.contains(o.id); Button(o.name) { send(many ? .list(isOn ? now.filter { $0 != o.id } : now + [o.id]) : .text(o.id)) }.buttonStyle(.desk(isOn: isOn)).accessibilityAddTraits(isOn ? .isSelected : []) } } } }
+        case let .choice(all, now, many): if many || all.count <= 4 && all.allSatisfy({ $0.name.count < 14 }) { VStack(alignment: .leading, spacing: 4) { Text(line.label).font(.small).foregroundStyle(god.soft); Flow(gap: 4) { ForEach(all, id: \.id) { o in let isOn = now.contains(o.id); Button(o.name) { send(many ? .list(isOn ? now.filter { $0 != o.id } : now + [o.id]) : .text(o.id)) }.buttonStyle(.desk(isOn: isOn)).accessibilityAddTraits(isOn ? .isSelected : []).deskTip(r.name, value(r.points), action: isOn ? "Hide this line." : "Show this line.") } } } }
             else { HStack { Text(line.label).font(.plain).foregroundStyle(god.soft); Spacer(minLength: 8); ChoiceMenu(name: line.label, all: all, now: now.first) { send(.text($0)) } } } } }
     @ViewBuilder private var swatch: some View { if let c = line.colour, line.bar == nil { RoundedRectangle(cornerRadius: 2).fill(Color(rgb: c)).frame(width: 9, height: 9) } }
-    private func words(isLink: Bool) -> some View { HStack(alignment: .firstTextBaseline, spacing: 6) { swatch; Text(line.label).foregroundStyle(line.value.isEmpty ? god.ink : god.soft).fixedSize(horizontal: false, vertical: true).layoutPriority(line.value.isEmpty ? 1 : 0); if !line.value.isEmpty { Spacer(minLength: 8); Text(line.value).monospacedDigit().foregroundStyle(god.ink).multilineTextAlignment(.trailing).fixedSize(horizontal: false, vertical: true) }; if isLink { if line.value.isEmpty { Spacer(minLength: 4) }; Image(systemName: "chevron.right").font(.system(size: 9, weight: .bold)).foregroundStyle(god.brass) } }.font(.plain).frame(minHeight: isLink ? 24 : 18).contentShape(.rect) }
+    private func words(isLink: Bool) -> some View {
+        HStack(alignment: .firstTextBaseline, spacing: 6) {
+            swatch
+            PageWords.linked(line.label, enabled: !isLink).foregroundStyle(line.value.isEmpty ? god.ink : god.soft)
+                .fixedSize(horizontal: false, vertical: true).layoutPriority(line.value.isEmpty ? 1 : 0)
+            if !line.value.isEmpty {
+                Spacer(minLength: 8)
+                PageWords.linked(line.value, enabled: !isLink).monospacedDigit().foregroundStyle(god.ink)
+                    .multilineTextAlignment(.trailing).fixedSize(horizontal: false, vertical: true)
+            }
+            if isLink {
+                if line.value.isEmpty { Spacer(minLength: 4) }
+                Image(systemName: "chevron.right").font(.system(size: 9, weight: .bold)).foregroundStyle(god.brass)
+            }
+        }.font(.plain).frame(minHeight: isLink ? 24 : 18).contentShape(.rect)
+    }
 }
 struct BarView: View { let value: Float, colour: UInt32; @Environment(\.god) private var god
     var body: some View { GeometryReader { g in ZStack(alignment: .leading) { RoundedRectangle(cornerRadius: 2).fill(god.raised); RoundedRectangle(cornerRadius: 2).fill(Color(rgb: colour)).frame(width: g.size.width * CGFloat(min(1, max(0, value)))) } }.frame(height: 5).accessibilityElement().accessibilityValue("\(Int(min(1, max(0, value)) * 100)) percent") } }

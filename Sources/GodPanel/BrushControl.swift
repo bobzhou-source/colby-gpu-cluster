@@ -35,7 +35,7 @@ struct BrushControl: View {
             .accessibilityValue("\(shape.rawValue), \(width) tiles wide")
             .accessibilityAddTraits(.isButton).accessibilityAction { expanded.toggle() }
             .accessibilityAdjustableAction { session.widen($0 == .increment ? 1 : -1) }
-            .deskID("Brush").help("Drag sideways, scroll or press [ ] to resize. Click for settings.")
+            .deskID("Brush").deskTip("Brush · \(shape.rawValue)", "Drag sideways, scroll here or press [ ] to resize.", action: "Click for settings.")
             .popover(isPresented: $expanded, arrowEdge: .top) { BrushOptions(session: session, shapes: footprint == .free) }
     }
 }

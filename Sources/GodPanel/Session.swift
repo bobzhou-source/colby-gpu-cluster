@@ -58,6 +58,10 @@ public struct Key: Equatable, Sendable { public enum Code: Equatable, Sendable {
     public var amount = 1 { didSet { if oldValue != amount { saveTool() } } }
     @ObservationIgnored private var settings: [String: [Int]] = [:]
     @ObservationIgnored private var restoring = false
+    func amount(for p: Power) -> Int? {
+        guard p.takesAmount else { return nil }
+        return settings[family(of: p)?.id ?? p.id]?.last ?? 1
+    }
     private func saveTool() {
         guard !restoring, let p = power else { return }
         let id = family(of: p)?.id ?? p.id
@@ -91,6 +95,21 @@ public struct Key: Equatable, Sendable { public enum Code: Equatable, Sendable {
     private(set) var variants: [String: String] = [:]
     private(set) var choosing: PowerFamily? { didSet { typed = ""; gridChoice = choosing.map(variant) } }
     static let gridColumns = 10
+    /// These are the people of the live city, rather than the other peoples of a realm.
+    static let cityCrew = ["hand.spawn.human": "Townsfolk", "hand.spawn.worker": "Tech", "hand.spawn.rifle": "Soldier",
+                           "hand.spawn.heavy": "Heavy", "hand.spawn.hazmat": "Hazmat", "hand.spawn.firefighter": "Firefighter", "hand.spawn.medic": "Medic"]
+    static func gridOrder(_ f: PowerFamily) -> [String] {
+        guard f.members.contains("hand.spawn.hazmat") else { return f.members }
+        return f.members.filter { cityCrew[$0] != nil } + f.members.filter { cityCrew[$0] == nil }
+    }
+    private static let aliases = ["hand.spawn.human": "townsfolk civilian human citizens", "hand.spawn.worker": "technician worker mechanic",
+                                  "hand.spawn.rifle": "soldiers rifle guards", "hand.spawn.heavy": "heavy soldiers",
+                                  "hand.spawn.hazmat": "hazmat crew hazmat workers", "hand.spawn.medic": "medics doctors", "hand.spawn.firefighter": "firefighters fire crew"]
+    private static func matches(_ p: Power, _ text: String) -> Bool {
+        if p.name.localizedStandardContains(text) { return true }
+        guard p.id.hasPrefix("hand.spawn.") else { return false }
+        return aliases[p.id]?.localizedStandardContains(text) == true || p.id.dropFirst(11).localizedStandardContains(text)
+    }
     private(set) var gridChoice: Power?
     private(set) var typed = ""
     var gridName: String { gridChoice?.name ?? "No match" }
@@ -100,12 +119,20 @@ public struct Key: Equatable, Sendable { public enum Code: Equatable, Sendable {
         if power?.id == p.id { choosing = nil } else { take(p) }
     }
     private func gridKey(_ k: Key.Code, in f: PowerFamily) -> Bool {
-        let total = f.members.count, current = gridChoice.flatMap { f.members.firstIndex(of: $0.id) } ?? 0
+        let order = Self.gridOrder(f), total = order.count, current = gridChoice.flatMap { order.firstIndex(of: $0.id) } ?? 0
         switch k {
         case .left, .right, .up, .down:
-            let by = k == .left ? -1 : k == .right ? 1 : k == .up ? -Self.gridColumns : Self.gridColumns
+            let crew = order.prefix { Self.cityCrew[$0] != nil }.count
+            let by: Int
+            switch k {
+            case .left: by = -1
+            case .right: by = 1
+            case .up where current >= crew && current < crew + Self.gridColumns && crew > 0: by = min(crew - 1, current - crew) - current
+            case .up: by = -Self.gridColumns
+            default: by = current < crew ? crew : Self.gridColumns
+            }
             let i = (current + by % total + total) % total
-            if let p = power(named: f.members[i]) { pointTo(p) }
+            if let p = power(named: order[i]) { pointTo(p) }
             return true
         case .enter: if let p = gridChoice { choose(p) }; return true
         case .escape: choosing = nil; return true
@@ -116,7 +143,7 @@ public struct Key: Equatable, Sendable { public enum Code: Equatable, Sendable {
         default: return false
         }
         let all = members(f)
-        gridChoice = typed.isEmpty ? variant(f) : all.first { $0.name.range(of: typed, options: [.anchored, .caseInsensitive, .diacriticInsensitive]) != nil } ?? all.first { $0.name.localizedStandardContains(typed) }
+        gridChoice = typed.isEmpty ? variant(f) : all.first { $0.name.range(of: typed, options: [.anchored, .caseInsensitive, .diacriticInsensitive]) != nil } ?? all.first { Self.matches($0, typed) }
         return true
     }
     var query = "" { didSet { if oldValue != query { catalogue = false; candidate = nil } } }
@@ -176,7 +203,8 @@ public struct Key: Equatable, Sendable { public enum Code: Equatable, Sendable {
     var life = Lifetime()
 
     @ObservationIgnored private var painter = Painter()
-    @ObservationIgnored private var gesture = Gesture.none
+    private var gesture = Gesture.none
+    var acting: Bool { if case .none = gesture { return false }; return true }
     @ObservationIgnored private var painting: (spot: Spot, since: Double, next: Double)?
     @ObservationIgnored private var pressed: Set<Move> = []
     @ObservationIgnored private var turn = 0
@@ -232,6 +260,21 @@ public struct Key: Equatable, Sendable { public enum Code: Equatable, Sendable {
         }
         return page.subtitle
     }
+    /// These rows are already newest first; the last button in Remembers is not a memory.
+    var latest: String? {
+        guard let page, case .being? = page.subject else { return nil }
+        for section in page.sections where section.title == "Remembers" || section.title == "In the chronicle" {
+            for case let .lines(rows) in section.blocks {
+                if let event = rows.first(where: { $0.power == nil }) { return event.label + " · " + event.value }
+            }
+        }
+        for section in page.sections where section.title == "Mood" {
+            for case let .lines(rows) in section.blocks {
+                if let thought = rows.first(where: { $0.power == nil }) { return thought.label }
+            }
+        }
+        return nil
+    }
     /// A family's own picture and name: whichever of its members was last used.
     func variant(_ f: PowerFamily) -> Power {
         if let id = variants[f.id], f.members.contains(id), let p = byID[id] { return p }
@@ -248,7 +291,11 @@ public struct Key: Equatable, Sendable { public enum Code: Equatable, Sendable {
     }
     /// By name first, then by what the hint says.
     func found(_ q: String) -> [Power] { let q = q.trimmingCharacters(in: .whitespaces); guard !q.isEmpty else { return recent.compactMap(power(named:)) }
-        func rank(_ p: Power) -> Int? { p.name.range(of: q, options: [.caseInsensitive, .anchored, .diacriticInsensitive]) != nil ? 0 : p.name.localizedStandardContains(q) ? 1 : p.group.localizedStandardContains(q) || p.hint.localizedStandardContains(q) ? 2 : nil }
+        func rank(_ p: Power) -> Int? {
+            if p.name.range(of: q, options: [.caseInsensitive, .anchored, .diacriticInsensitive]) != nil { return 0 }
+            if Self.matches(p, q) { return 1 }
+            return p.group.localizedStandardContains(q) || p.hint.localizedStandardContains(q) ? 2 : nil
+        }
         return powers.enumerated().compactMap { i, p in rank(p).map { ($0, i, p) } }.sorted { ($0.0, $0.1) < ($1.0, $1.1) }.map(\.2) }
     func power(named id: String) -> Power? { byID[id] }
 

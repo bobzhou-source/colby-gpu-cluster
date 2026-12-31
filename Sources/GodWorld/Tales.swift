@@ -3,6 +3,17 @@ import simd
 import VoxelEngine
 import WorldSim
 
+/// A small snapshot; unlike opening a page, hovering must not discover anything or change the watched subject.
+public struct HoverFact: Sendable, Equatable {
+    public let subject: Subject, kind, title, state, reason, action: String
+    public var fraction: Float?
+}
+
+public extension Entry {
+    /// The same effects, conditions and units shown on the world's boards.
+    var explanation: String { Words.all(self) }
+}
+
 /// What can be known: windows, lists, maps, marks, graphs, the album and the deeds. It changes nothing but its own notebook.
 public final class TalesDomain: Domain {
     public static let name = "tales", group = "On the map"
@@ -50,6 +61,63 @@ public final class TalesDomain: Domain {
         case let .structure(b)?: guard let x = r.structures[b] else { return nil }; if wide, let h = home(x.group) { return h }; return called(x) + (x.health <= 0 ? ", a ruin" : x.done < 1 ? ", \(Int(x.done * 100))% built" : x.fire > 0 ? ", on fire" : "") + (r.groups[x.group].map { ", \($0.name)" } ?? "")
         case let .group(g)?: return home(g); case let .item(i)?: return r.items[i]?.name; case let .cloud(c)?: return title(.cloud(c), r)
         default: guard let i = r.land.index(s.at) else { return nil }; if wide { return home(r.land.owner[i]) ?? "Nobody's land." }; let t = r.land[i]; return [t.cover == .none ? nil : Words.name(.cover, "\(t.cover)"), t.growth == .none ? nil : Words.name(.growth, "\(t.growth)"), t.soil.isSea || t.biome == .none ? Words.title("\(t.soil)") : Words.name(.biome, "\(t.biome)"), t.fire > 0 ? "burning" : nil].compactMap { $0 }.joined(separator: ", ") } }
+
+    func hoverFact(_ s: Stroke, _ r: Realm, _ preview: String?) -> HoverFact? {
+        guard s.power == "look", s.value?.isOn != true else { return nil }
+        let inspect = "Click to inspect."
+        switch s.hit {
+        case let .being(id)?:
+            guard let x = r.souls[id], let b = r.people.being(id) else { return nil }
+            let alive = r.isAlive(id), species = Words.species(x.species)
+            let state = alive ? (x.isEgg ? "An egg" : x.task.isEmpty ? Words.title(Words.mood(x.mood)) : x.task) : "Dead"
+            var reason = ""
+            if !alive {
+                if let wound = r.lastBlow[id] { reason = "Cause of death: " + Words.plain("\(wound.cause)") + "." }
+            } else {
+                var facts = x.statuses.keys.sorted().prefix(3).map { Words.name(.status, $0) }
+                if x.mood < -0.25 || x.statuses["angry"] != nil, let thought = x.thoughts.last(where: { $0.change < 0 }) {
+                    facts.append("“\(thought.text)”")
+                }
+                if let love = x.lover, r.souls[love] != nil { facts.append("Loves " + name(love, r)) }
+                if let foe = x.feelings.min(by: { ($0.value, $0.key) < ($1.value, $1.key) }), foe.value < -0.7, r.souls[foe.key] != nil {
+                    facts.append("Hates " + name(foe.key, r))
+                }
+                reason = facts.joined(separator: " · ")
+            }
+            return HoverFact(subject: .being(id), kind: x.name.isEmpty ? "" : species,
+                             title: x.name.isEmpty ? species : x.name, state: state, reason: reason,
+                             action: "Click for actions. Drag to pick up.", fraction: max(0, b.health))
+        case let .item(id)?:
+            guard let item = r.items[id] else { return nil }
+            return HoverFact(subject: .item(id), kind: Words.name(.item, item.kind), title: item.name,
+                             state: Words.name(.material, item.material), reason: item.isEverlasting ? "Never wears out." : item.wear == 0 ? "Broken. Mend it to use it." : "",
+                             action: inspect, fraction: item.wear)
+        case .structure?, .tile?, nil:
+            guard let i = r.land.index(s.at) else { return nil }
+            let tile = r.land[i]
+            var house: Structure?
+            if case let .structure(id)? = s.hit { house = r.structures[id] }
+            else if tile.isBuilt {
+                let p = r.land.middle(i)
+                for b in r.structures.values where p.x > b.low.x && p.y > b.low.y && p.x < b.high.x && p.y < b.high.y {
+                    if house == nil || b.id < house!.id { house = b }
+                }
+            }
+            if let b = house {
+                let e = Lore.find(.building, b.kind) ?? Lore.find(.landmark, b.kind)
+                let state = b.health <= 0 ? "Ruined" : b.fire > 0 ? "On fire" : b.done < 1 ? "\(Int(b.done * 100))% built" : b.health < 1 ? "Needs repair" : ""
+                return HoverFact(subject: .structure(b.id), kind: r.groups[b.group]?.name ?? "", title: called(b),
+                                 state: state, reason: e?.line ?? "",
+                                 action: s.hit == nil ? "Click the tile, then its building." : inspect, fraction: max(0, b.health))
+            }
+            let ground = tile.soil.isSea || tile.biome == .none ? Words.title("\(tile.soil)") : Words.name(.biome, "\(tile.biome)")
+            let title = tile.cover != .none ? Words.name(.cover, "\(tile.cover)") : tile.growth != .none ? Words.name(.growth, "\(tile.growth)") : ground
+            return HoverFact(subject: .tile(i), kind: "", title: title, state: "", reason: "", action: "")
+        default:
+            guard let subject = s.hit, let preview else { return nil }
+            return HoverFact(subject: subject, kind: "", title: title(subject, r), state: preview, reason: "", action: inspect)
+        }
+    }
 
     // MARK: Lists and maps
     private static let kindOf: [Layer: GroupKind] = [.kingdoms: .kingdom, .villages: .village, .alliances: .alliance, .clans: .clan, .cultures: .culture, .religions: .religion, .languages: .language, .families: .family, .makes: .make, .armies: .army, .wars: .war, .plots: .plot, .books: .book]

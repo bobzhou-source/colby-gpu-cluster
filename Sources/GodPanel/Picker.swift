@@ -8,8 +8,12 @@ struct FamilyPicker: View {
     @FocusState private var focused: Bool
     private var columns: Int { min(GodSession.gridColumns, family.members.count) }
     var body: some View {
-        let rows = (family.members.count + columns - 1) / columns
-        let side = min(available.width >= 760 ? 52 : 40, floor((available.height - 60) / CGFloat(rows)) - 3,
+        let order = GodSession.gridOrder(family)
+        let crew = order.prefix { GodSession.cityCrew[$0] != nil }
+        let others = order.dropFirst(crew.count)
+        let rows = max(1, (others.count + columns - 1) / columns)
+        let reserve: CGFloat = crew.isEmpty ? 60 : 116
+        let side = min(available.width >= 760 ? 52 : 40, floor((available.height - reserve) / CGFloat(rows)) - 3,
                        floor((available.width - 32) / CGFloat(columns)) - 3)
         let width = max(min(available.width - 32, 318), CGFloat(columns) * (side + 3) - 3)
         VStack(spacing: 6) {
@@ -20,20 +24,18 @@ struct FamilyPicker: View {
                 Text(session.typed.isEmpty ? "Type a name" : session.typed).font(.small).foregroundStyle(god.soft).lineLimit(1)
                 SignButton("xmark", "Close choices") { _ = session.back() }
             }
-            LazyVGrid(columns: .init(repeating: GridItem(.fixed(side), spacing: 3), count: columns), spacing: 3) {
-                ForEach(session.members(family)) { q in
-                    let active = session.isOn(q), selected = session.gridChoice?.id == q.id
-                    Button { session.choose(q) } label: {
-                        PowerPicture(q, size: max(12, side - 4), isWalking: selected)
-                            .frame(width: side, height: side)
-                            .background(active ? god.brass.opacity(0.2) : god.raised, in: .rect(cornerRadius: 6))
-                            .overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(selected ? god.brass : .clear, lineWidth: 2))
-                            .contentShape(.rect)
-                    }.buttonStyle(.plain).accessibilityLabel(q.name).accessibilityAddTraits(active ? .isSelected : [])
-                        .deskID("variant.\(q.id)").pinActions(q, session).onHover { if $0 { session.pointTo(q) } }
+            if !crew.isEmpty {
+                HStack(spacing: 3) {
+                    ForEach(crew.compactMap(session.power(named:))) { q in
+                        cell(q, size: 28, caption: GodSession.cityCrew[q.id])
+                    }
                 }
+                Divider().overlay(god.line)
             }
-        }.frame(width: width).padding(8).plate(god).focusable().focused($focused).focusEffectDisabled()
+            LazyVGrid(columns: .init(repeating: GridItem(.fixed(side), spacing: 3), count: columns), spacing: 3) {
+                ForEach(others.compactMap(session.power(named:))) { q in cell(q, size: side) }
+            }
+        }.frame(width: crew.isEmpty ? width : min(available.width - 32, 550)).padding(8).plate(god).focusable().focused($focused).focusEffectDisabled()
             .onAppear { focused = true }
             .onKeyPress(phases: [.down, .repeat]) { k in
                 guard !k.modifiers.contains(.command), !k.modifiers.contains(.control) else { return .ignored }
@@ -51,6 +53,19 @@ struct FamilyPicker: View {
                 }
                 return session.key(Key(code)) ? .handled : .ignored
             }
+    }
+    private func cell(_ q: Power, size: CGFloat, caption: String? = nil) -> some View {
+        let active = session.isOn(q), selected = session.gridChoice?.id == q.id
+        return Button { session.choose(q) } label: {
+            VStack(spacing: 0) {
+                PowerPicture(q, size: max(12, size - 4), isWalking: selected).frame(width: size, height: size)
+                if let caption { Text(caption).font(.small).lineLimit(1).minimumScaleFactor(0.8).padding(.bottom, 3) }
+            }.frame(maxWidth: .infinity)
+                .background(active ? god.brass.opacity(0.2) : god.raised, in: .rect(cornerRadius: 6))
+                .overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(selected ? god.brass : .clear, lineWidth: 2))
+                .contentShape(.rect)
+        }.buttonStyle(.plain).accessibilityLabel(q.name).accessibilityAddTraits(active ? .isSelected : [])
+            .deskID("variant.\(q.id)").deskTip(.tool(q, in: session)).pinActions(q, session).onHover { if $0 { session.pointTo(q) } }
     }
 }
 
@@ -103,7 +118,7 @@ struct QuickTools: View {
         Button { session.take(p) } label: {
             PowerPicture(p, size: 24).frame(width: 26, height: 26)
                 .background(session.isOn(p) ? god.brass.opacity(0.18) : god.raised, in: .rect(cornerRadius: 5)).contentShape(.rect)
-        }.buttonStyle(.plain).accessibilityLabel(p.name).deskID("quick.\(p.id)")
+        }.buttonStyle(.plain).accessibilityLabel(p.name).deskID("quick.\(p.id)").deskTip(.tool(p, in: session))
             .pinActions(p, session).onHover { over = $0 ? p : over?.id == p.id ? nil : over }
     }
 }

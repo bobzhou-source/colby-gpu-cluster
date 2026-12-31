@@ -115,6 +115,19 @@ import XCTest
         XCTAssertTrue(w.ids("power.").contains("power." + next.id))
         try w.press("Live city"); XCTAssertEqual(s.left, 1)
     }
+    func testCityCrewHaveNamesAndDirectSearch() throws {
+        let s = Sitting(), g = GodSession(desk: s.desk, powers: Realm.powers, store: nil)
+        let p = try XCTUnwrap(g.power(named: "hand.spawn.hazmat"))
+        let family = try XCTUnwrap(g.family(of: p))
+        XCTAssertEqual(Set(GodSession.gridOrder(family).prefix(7)), Set(GodSession.cityCrew.keys))
+        for (query, id) in [("hazmat", "hazmat"), ("hazmat crew", "hazmat"), ("soldier", "rifle"), ("medic", "medic"), ("firefighter", "firefighter"), ("technician", "worker"), ("townsfolk", "human"), ("heavy soldier", "heavy")] {
+            XCTAssertEqual(g.found(query).first?.id, "hand.spawn." + id, query)
+        }
+        g.showGrid(family)
+        for c in "hazmat" { _ = g.key(Key(.char(c))) }
+        XCTAssertEqual(g.gridChoice, p)
+        _ = g.key(Key(.enter)); XCTAssertEqual(g.power, p)
+    }
     func testBrushAndCountAreSpecificToTheToolFamily() throws {
         let s = Sitting(), g = GodSession(desk: s.desk, powers: Realm.powers, store: nil)
         let soil = try XCTUnwrap(g.power(named: "land.soil")), sand = try XCTUnwrap(g.power(named: "land.sand"))
@@ -199,6 +212,35 @@ import XCTest
         XCTAssertEqual(stroke.power, "hand.heal"); XCTAssertEqual(stroke.chosen, [id])
         try w.press("action.Gear")
         XCTAssertEqual(g.pageTab, "Gear"); XCTAssertEqual(g.room, .page)
+    }
+
+    func testTipsAvoidTargetsAtEdgesAndCentre() {
+        for size in [CGSize(width: 460, height: 390), CGSize(width: 1200, height: 800)] {
+            let window = CGRect(origin: .zero, size: size)
+            for x in [0, size.width / 2, size.width - 36] {
+                for y in [0, size.height / 2, size.height - 36] {
+                    let source = CGRect(x: x, y: y, width: 36, height: 36)
+                    let tip = TipPlacement.box(CGSize(width: 288, height: 186), beside: source, in: window)
+                    XCTAssertTrue(window.contains(tip))
+                    XCTAssertFalse(source.intersects(tip))
+                    XCTAssertGreaterThanOrEqual(tip.height, 128)
+                }
+            }
+        }
+    }
+    func testHoverExplainsTroubleButNotEmptyGround() throws {
+        let t = Trial(side: 64), r = t.r, tales = r.part(TalesDomain.self)
+        let who = try XCTUnwrap(r.create("human", at: [22, 22]) { $0.name = "Pip"; $0.task = "running" })
+        let loved = try XCTUnwrap(r.create("human", at: [22, 23]) { $0.name = "May" })
+        r.souls[who]?.lover = loved; r.afflict(who, "burning", for: 20)
+        let target = Stroke("look", at: [22, 22], hit: .being(who))
+        let fact = try XCTUnwrap(tales.hoverFact(target, r, nil))
+        XCTAssertTrue(fact.reason.contains("May")); XCTAssertTrue(fact.reason.contains("Burning"))
+        let ground = try XCTUnwrap(tales.hoverFact(Stroke("look", at: [15, 15]), r, nil))
+        XCTAssertTrue(ground.reason.isEmpty && ground.state.isEmpty && ground.action.isEmpty)
+        let status = DeskTip.entry(try XCTUnwrap(Lore.find(.status, "burning")))
+        XCTAssertTrue(status.fact.contains("Can come from:")); XCTAssertTrue(status.fact.contains("Can cure:"))
+        XCTAssertNil(tales.hoverFact(Stroke("land.soil", at: [22, 22], hit: .being(who)), r, nil))
     }
 
     // MARK: From the hand to the stroke
@@ -344,6 +386,49 @@ import XCTest
         try room("driving") { s in s.desk.mail.withLockUnchecked { $0.view.driven = [BodyID(index: 1, generation: 1)] }; Self.now.refresh() }
         try room("chosen") { s in s.desk.mail.withLockUnchecked { $0.view.chosen = (0..<5).map { BodyID(index: $0, generation: 1) } }; Self.now.refresh() } }
     private static var now: GodSession!
+    /// Pin the production card to actual controls, with the same placement as a resting pointer.
+    func testTooltips() throws {
+        let size = CGSize(width: 760, height: 560)
+        let s = Sitting(), ids = Self.fill(s), theme = Self.dark
+        let session = GodSession(desk: s.desk, host: s.session.host, powers: Realm.powers, store: nil)
+        session.refresh()
+        let flat = CGAffineTransform(a: 7, b: 4, c: -7, d: 4, tx: 380, ty: 8)
+        let world = Whole(session: session, theme: theme, land: Pictures.image(session.view.ground.map { $0 | 0xFF00_0000 }, 64), flat: flat)
+        func picture(_ name: String, _ tip: DeskTip, on key: String? = nil) throws {
+            let view = world.overlayPreferenceValue(DeskBounds.self) { positions in
+                GeometryReader { proxy in
+                    let rect = key.flatMap { positions[$0] }.map { proxy[$0] } ?? CGRect(x: 350, y: 225, width: 60, height: 58)
+                    TipPlacement(target: rect) { TipCard(tip: tip) }
+                }.environment(\.god, theme)
+            }
+            try shoot("tip-" + name, view, size, dark: true)
+        }
+        let soil = try XCTUnwrap(session.power(named: "land.soil"))
+        session.tab = .land
+        try picture("power", .tool(soil, family: session.family(of: soil), in: session), on: "power.land.soil")
+        let sand = try XCTUnwrap(session.power(named: "land.sand"))
+        session.showGrid(try XCTUnwrap(session.family(of: sand)))
+        try picture("variant", .tool(sand, in: session), on: "variant.land.sand")
+        session.tab = nil
+        let t = Trial(side: 64), r = t.r, tales = r.part(TalesDomain.self)
+        let person = try XCTUnwrap(r.create("human", at: [22, 22]) { $0.name = "Ada Fennel"; $0.task = "running for water" })
+        let love = try XCTUnwrap(r.create("human", at: [23, 22]) { $0.name = "Pip" })
+        r.souls[person]?.lover = love; r.afflict(person, "burning", for: 20)
+        let house = r.ref(), village = r.found(.village, "Maple Hollow", by: person)
+        r.structures[house] = Structure(id: house, kind: "house", low: [18, 24], high: [20, 26])
+        r.structures[house]?.group = village; r.structures[house]?.done = 1; r.structures[house]?.fire = 0.4
+        let being = try XCTUnwrap(tales.hoverFact(Stroke("look", at: [22, 22], hit: .being(person)), r, nil))
+        let home = try XCTUnwrap(tales.hoverFact(Stroke("look", at: [19, 25], hit: .structure(house)), r, nil))
+        XCTAssertEqual(home.kind, "Maple Hollow"); XCTAssertEqual(home.state, "On fire")
+        try picture("being", .scene(being)); try picture("house", .scene(home))
+        let status = Page.Line("Burning", "Two months left", power: "hand.be.statusleft.burning", control: .number(2, 0...1200))
+        let blocked = Page.Line("Crown", power: "hand.be.crown", control: .button, why: "Maple Hollow has a queen already.")
+        let who = ids[1]
+        s.desk.mail.withLockUnchecked { $0.view.page = Page(.being(who), "Ada Fennel", "Townsperson", [.init("Health", [status, blocked])]) }
+        session.open(.being(who)); session.refresh(); session.inspect()
+        try picture("status", .line(status), on: "line.Burning")
+        try picture("disabled", .line(blocked), on: "line.Crown")
+    }
     func testSmallLight() throws { try all(CGSize(width: 460, height: 390), "small-light", Self.light, dark: false) }
     func testSmallDark() throws { try all(CGSize(width: 460, height: 390), "small-dark", Self.dark, dark: true) }
     func testMinimumWindow() throws { try all(CGSize(width: 760, height: 560), "minimum", Self.light, dark: false, ["laws", "drawer-Life", "basket", "search", "page", "chronicle"]) }

@@ -9,7 +9,7 @@ public struct GodPanel: View { @Bindable var session: GodSession; let theme: God
     public var body: some View { GeometryReader { g in let isLarge = g.size.width >= 760
             ZStack(alignment: .topLeading) {
                 if session.isHidden { SignButton("rectangle.bottomthird.inset.filled", "Show the desk (H)") { session.isHidden = false }.background(theme.surface, in: .rect(cornerRadius: 8)).padding(10).frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomTrailing) }
-                else { desk(g.size, isLarge).environment(\.wideDesk, isLarge) } } }.environment(\.god, theme).font(.plain).monospacedDigit().foregroundStyle(theme.ink).tint(theme.brass)
+                else { desk(g.size, isLarge).environment(\.wideDesk, isLarge) } } }.tipLayer(session).environment(\.god, theme).font(.plain).monospacedDigit().foregroundStyle(theme.ink).tint(theme.brass)
             .task(id: ObjectIdentifier(session)) { while !Task.isCancelled { session.tick(); try? await Task.sleep(for: .milliseconds(50)) } } }
     private func desk(_ size: CGSize, _ isLarge: Bool) -> some View {
         let room = session.browsing ? nil : session.room
@@ -67,12 +67,12 @@ extension View { func plate(_ t: GodTheme) -> some View { background(t.surface, 
 struct ClockPlate: View { let session: GodSession; @Environment(\.god) private var god
     static func time(_ h: Double) -> String { let m = Int(h * 60) % 1440; return String(format: "%02d:%02d", m / 60, m / 10 % 6 * 10) }
     var body: some View { let v = session.view; VStack(alignment: .leading, spacing: 0) {
-            Button { session.toggle(.ages) } label: { HStack(spacing: 5) { Image(systemName: v.isBloodMoon ? "moon.fill" : v.age != .blackout && v.hour >= 6 && v.hour < 20 ? "sun.max" : v.isFullMoon ? "moon.circle" : "moon").foregroundStyle(god.brass); Text("Year \(Int(v.year))").fontWeight(.semibold).foregroundStyle(god.ink); Text(Self.time(v.hour)).foregroundStyle(god.soft); Text(v.age.title).foregroundStyle(god.soft) }.font(.plain).monospacedDigit().lineLimit(1).minimumScaleFactor(0.85).padding(.horizontal, 8).frame(height: 28).contentShape(.rect) }.buttonStyle(.plain).help("Ages")
+            Button { session.toggle(.ages) } label: { HStack(spacing: 5) { Image(systemName: v.isBloodMoon ? "moon.fill" : v.age != .blackout && v.hour >= 6 && v.hour < 20 ? "sun.max" : v.isFullMoon ? "moon.circle" : "moon").foregroundStyle(god.brass); Text("Year \(Int(v.year))").fontWeight(.semibold).foregroundStyle(god.ink); Text(Self.time(v.hour)).foregroundStyle(god.soft); Text(v.age.title).foregroundStyle(god.soft) }.font(.plain).monospacedDigit().lineLimit(1).minimumScaleFactor(0.85).padding(.horizontal, 8).frame(height: 28).contentShape(.rect) }.buttonStyle(.plain).deskTip(v.age.title, v.age.line, action: "Click to choose or pause an age.")
             HStack(spacing: 0) { SignButton(session.speed == 0 ? "play.fill" : "pause.fill", session.speed == 0 ? "Play (Space)" : "Pause (Space)", isOn: session.speed == 0) { session.pause() }
                 let i = session.speedIndex, speeds = GodSession.speeds
                 Stepper(value: Binding { i } set: { session.setSpeed(speeds[$0]) }, in: 0...(speeds.count - 1)) {
                     Text(speeds[i] == 0.5 ? "½×" : "\(Int(speeds[i]))×").font(.plain).foregroundStyle(god.brass).frame(width: 34)
-                }.fixedSize().accessibilityLabel("Speed").accessibilityValue("\(speeds[i].formatted()) times as fast").help("Change speed (, and .)")
+                }.fixedSize().accessibilityLabel("Speed").accessibilityValue("\(speeds[i].formatted()) times as fast").deskTip("Speed", "Time passes at \(speeds[i].formatted())×.", action: "Use the stepper, comma or period.")
             }.padding(.horizontal, 4).padding(.bottom, 4)
         }
     }
@@ -86,20 +86,20 @@ struct ToolPlate: View { let session: GodSession
             Button(session.tool == .loop ? "Stop choosing" : "Choose many (B)") { session.pick(.loop) }
             Button("This world") { session.open(.world) }
             Divider()
-            ForEach(GodSession.Room.shelfOrder, id: \.self) { r in Button(r.title) { session.toggle(r) }.help(r.hint) }
+            ForEach(GodSession.Room.shelfOrder, id: \.self) { r in Button(r.title) { session.toggle(r) }.accessibilityHint(r.hint) }
             if viewMenu == nil, let e = session.host.enlarge { Divider(); Button("Open in its own window", action: e) }
         } label: { Text("More").padding(.horizontal, 6).frame(height: 28) }
-        .menuStyle(.button).buttonStyle(.plain).menuIndicator(.hidden).fixedSize().help("Choose many, worlds and settings")
+        .menuStyle(.button).buttonStyle(.plain).menuIndicator(.hidden).fixedSize().deskTip("More", "Choose a crowd, change worlds or adjust the rules.")
         if let viewMenu { viewMenu.menuStyle(.button).buttonStyle(.plain).menuIndicator(.hidden).fixedSize().padding(.horizontal, 4) }
         Button("Live city") { session.leave() }.buttonStyle(.desk(isOn: true)).padding(.leading, 4)
-            .help("Save and return to the live city").deskID("Live city").disabled(session.isSaving)
+            .deskID("Live city").disabled(session.isSaving).deskTip("Live city", session.isSaving ? "Wait for this world to finish saving." : "Save and return to the live city.")
     }.fixedSize().padding(4) }
 }
 struct ZoomPlate: View { let session: GodSession
     var body: some View { VStack(spacing: 0) {
         SignButton("plus", "Zoom in (+)") { session.host.zoom(1.25) }
         SignButton("minus", "Zoom out (−)") { session.host.zoom(0.8) }
-        Button { session.fit() } label: { Text("Fit").frame(width: 28, height: 28).contentShape(.rect) }.buttonStyle(.plain).help("Fit the whole world")
+        Button { session.fit() } label: { Text("Fit").frame(width: 28, height: 28).contentShape(.rect) }.buttonStyle(.plain).deskTip("Fit", "Bring the whole world into view.")
     }.padding(3) }
 }
 struct MapPlate: View { let session: GodSession, width: CGFloat; @Environment(\.god) private var god
@@ -133,7 +133,7 @@ struct MapPlate: View { let session: GodSession, width: CGFloat; @Environment(\.
                         Image(systemName: group.icon).font(.system(size: 14)).foregroundStyle(on ? god.brass : god.ink)
                             .frame(maxWidth: .infinity, minHeight: 28)
                             .background(on ? god.brass.opacity(0.18) : god.raised, in: .rect(cornerRadius: 5)).contentShape(.rect)
-                    }.buttonStyle(.plain).accessibilityLabel(group.title).help(group.title).deskID("map.\(group.title)")
+                    }.buttonStyle(.plain).accessibilityLabel(group.title).deskTip(group.title, testingMarks ? "Choose which marks appear." : group.layers.map(name).joined(separator: " · ")).deskID("map.\(group.title)")
                         .accessibilityAddTraits(on ? .isSelected : [])
                 }
             }
@@ -162,7 +162,7 @@ struct MapPlate: View { let session: GodSession, width: CGFloat; @Environment(\.
             Text(title).font(.small).foregroundStyle(on ? god.brass : god.ink)
                 .padding(.horizontal, 6).frame(minHeight: 24)
                 .background(on ? god.brass.opacity(0.18) : god.raised, in: .rect(cornerRadius: 5)).contentShape(.rect)
-        }.buttonStyle(.plain).deskID("map.\(title)").accessibilityAddTraits(on ? .isSelected : [])
+        }.buttonStyle(.plain).deskID("map.\(title)").deskTip(title, testingMarks ? (on ? "Click to hide these marks." : "Click to show these marks.") : "Colour the map by this layer.").accessibilityAddTraits(on ? .isSelected : [])
     }
 }
 struct DrivePlate: View { let session: GodSession; @Environment(\.god) private var god
@@ -174,12 +174,12 @@ struct PowerDesk: View {
     let width: CGFloat, isLarge: Bool
     @Environment(\.god) private var god
     @Binding var over: Power?
-    private var hovering: Power? { over ?? session.candidate }
+    private var hovering: Power? { session.candidate }
     private var feedback: String? {
         if session.saidAt.timeIntervalSinceNow > -4, let s = session.said { return s }
         if session.tool == .loop { return "Draw a line around those you mean." }
         if session.first != nil { return "Now the second one." }
-        if session.pointer != nil { return session.view.foretold }
+        if session.pointer != nil && session.power != nil { return session.view.foretold }
         return nil
     }
     var body: some View {
@@ -226,7 +226,7 @@ struct PowerDesk: View {
                 Text(n).font(.small).foregroundStyle(isOn ? god.brass : god.ink).lineLimit(1)
             }.frame(maxWidth: .infinity, minHeight: isLarge ? 44 : 34)
                 .background(isOn ? god.brass.opacity(0.16) : .clear, in: .rect(cornerRadius: 7)).contentShape(.rect)
-        }.buttonStyle(.plain).deskID("tab.\(n)").accessibilityAddTraits(isOn ? .isSelected : [])
+        }.buttonStyle(.plain).deskID("tab.\(n)").deskTip(n, n == "Search" ? "Find any power by name or effect. Press /." : isOn ? "Click to put this row away." : "Click to see these powers.").accessibilityAddTraits(isOn ? .isSelected : [])
     }
     private var search: some View {
         let hits = session.hits
@@ -287,6 +287,7 @@ struct PowerDesk: View {
                 Spacer()
                 Button("Let go") { session.letGo() }.buttonStyle(.desk).fixedSize()
             }
+            if let latest = session.latest { Text(latest).font(.small).foregroundStyle(god.soft).lineLimit(1).frame(maxWidth: .infinity, alignment: .leading) }
             LazyVGrid(columns: .init(repeating: GridItem(.flexible(), spacing: 4), count: isLarge ? 9 : 5), spacing: 4) {
                 action("Inspect", "person.text.rectangle") { session.inspect() }
                 action("Follow", "figure.walk.motion", session.following) { session.follow() }
@@ -303,18 +304,18 @@ struct PowerDesk: View {
             VStack(spacing: 4) { Image(systemName: sign); Text(name).font(.small).lineLimit(1) }
                 .frame(maxWidth: .infinity, minHeight: 48)
                 .background(active ? god.brass.opacity(0.2) : god.raised.opacity(0.55), in: .rect(cornerRadius: 6)).contentShape(.rect)
-        }.buttonStyle(.plain).deskID("action.\(name)").accessibilityAddTraits(active ? .isSelected : [])
+        }.buttonStyle(.plain).deskID("action.\(name)").deskTip(name, session.page?.title ?? "Selected being").accessibilityAddTraits(active ? .isSelected : [])
     }
     @ViewBuilder private func hand(_ p: Power) -> some View {
         PowerPicture(p, size: 24)
-        Text(Families.short(p)).fontWeight(.semibold).lineLimit(1).help(p.name + " · " + Self.how(p.use))
+        Text(Families.short(p)).fontWeight(.semibold).lineLimit(1).deskTip(.tool(p, in: session))
         if let f = session.family(of: p), !f.single {
             if f.isCreature || f.members.count > 5 || (!isLarge && f.members.count > 4) {
                 Button("Choices") { session.showGrid(f) }.buttonStyle(.desk).fixedSize().deskID("Choices")
             } else { variants(f) }
             Spacer(minLength: 0)
         } else {
-            Text(hovering.map { $0.name + " · " + $0.hint } ?? feedback ?? Self.how(p.use))
+            Text(feedback ?? Self.how(p.use))
                 .foregroundStyle(god.soft).lineLimit(1).frame(maxWidth: .infinity, alignment: .leading)
         }
         if p.use == .basket { Button("Set up") { session.visit(.basket) }.buttonStyle(.desk).fixedSize() }
@@ -343,7 +344,7 @@ struct PowerDesk: View {
                                 .background(on ? god.brass.opacity(0.18) : god.raised, in: .rect(cornerRadius: 5))
                                 .overlay(RoundedRectangle(cornerRadius: 5).strokeBorder(on ? god.brass : .clear))
                                 .contentShape(.rect)
-                        }.buttonStyle(.plain).accessibilityLabel(q.name).help(q.name + " · " + q.hint)
+                        }.buttonStyle(.plain).accessibilityLabel(q.name).deskTip(.tool(q, in: session))
                             .accessibilityAddTraits(on ? .isSelected : []).deskID("variant.\(q.id)").pinActions(q, session)
             }
         }.fixedSize()
@@ -381,7 +382,7 @@ private struct PowerPages: View {
     private func cell(_ q: Power) -> some View {
         let f = session.isSearching ? nil : session.family(of: q)
         let active = session.isOn(q), hover = over?.id == q.id || session.candidate?.id == q.id
-        let name = f?.name ?? q.name, hint = f?.line ?? q.hint
+        let name = f?.name ?? q.name
         return Button {
             if let f { session.take(f) } else { session.take(q) }
         } label: {
@@ -393,7 +394,7 @@ private struct PowerPages: View {
                     if let slot = session.slots.first(where: { $0.value == q.id })?.key { Text("\(slot)").font(.small).padding(2) }
                     else if f?.single == false { Image(systemName: "ellipsis").font(.system(size: 9, weight: .bold)).padding(3).foregroundStyle(god.soft) }
                 }.contentShape(.rect)
-        }.buttonStyle(.plain).help(name + " · " + hint).accessibilityLabel(name).accessibilityHint(hint)
+        }.buttonStyle(.plain).accessibilityLabel(name).deskTip(.tool(q, family: f, in: session))
             .accessibilityAddTraits(active ? .isSelected : []).deskID("power.\(q.id)")
             .onHover { over = $0 ? q : over?.id == q.id ? nil : over }
             .pinActions(q, session)
