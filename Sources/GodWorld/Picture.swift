@@ -7,6 +7,10 @@ import WorldSim
 /// The land's part keeps one, calls `draw` last in its step, and hands `glow` on with its own plumes.
 public final class Picture {
     public init() {}
+    /// Reissue definitions and puts with their original IDs. Keep the original city
+    /// survey: current elevations must not become the baseline after a window move.
+    private var whole = false
+    func redraw() { whole = true; defined.removeAll(keepingCapacity: true) }
     /// What a tile showed when it was last drawn.
     private struct Shown: Equatable { var cells = GroundCells(), plant: UInt32 = 0, loose: UInt32 = 0 }
     private struct Built { var look: Houses.Look, model: ModelID, id: InstanceID, at: SIMD3<Float>, yaw: UInt8, lit: Bool }
@@ -23,9 +27,14 @@ public final class Picture {
         let n = r.land.tiles.count; var redo: [Int]
         if before.count != n { before = r.land.tiles; shown = Array(repeating: Shown(), count: n); plants = Array(repeating: 0, count: n); looses = plants; isNew = !before.contains { $0.isBuilt }; _ = r.land.drain()
             redo = isNew ? Array(0..<n) : (0..<n).filter { r.land.tiles[$0].isTouched || r.land.tiles[$0].isMarked } }
-        else { redo = r.land.drain().map(Int.init) }
+        else if whole {
+            let dirty = r.land.drain()
+            redo = isNew ? Array(0..<n) : shown.indices.filter { shown[$0] != Shown() }
+            if !isNew, !dirty.isEmpty { redo += dirty.map(Int.init).filter { shown[$0] == Shown() } }
+        } else { redo = r.land.drain().map(Int.init) }
         if !redo.isEmpty { ground(r, redo, blood) }
-        if r.steps % 4 == 0 || r.structures.count != lastStructureCount { stand(r) } else { sail(r) } }
+        if whole || r.steps % 4 == 0 || r.structures.count != lastStructureCount { stand(r) } else { sail(r) }
+        whole = false }
 
     // MARK: Ground
     private func ground(_ r: Realm, _ first: [Int], _ blood: ((Int) -> UInt32)?) { let w = r.land.width, d = r.land.depth; var list: [Int] = [], edges: [Int] = []
@@ -44,12 +53,12 @@ public final class Picture {
                         s.plant = 1 << 31 | UInt32(t.growth.rawValue) << 24 | UInt32(of.rawValue) << 16 | v << 8 | stage } }
                 if t.cover.isWall || Self.hasThing(t.cover, i) { s.loose = 1 << 31 | UInt32(t.cover.rawValue) << 8 | UInt32(t.cover.isWall || t.cover == .tracks ? links(i, t.cover) : 0) }
                 if t.fire >= 40 || t.cover == .solder { hot.insert(i) } else { hot.remove(i) }
-                guard s != shown[i] else { return }
-                if s.cells != shown[i].cells { list.append(i) }
+                guard whole || s != shown[i] else { return }
+                if whole || s.cells != shown[i].cells { list.append(i) }
                 let z = s.cells.heights.x.isNaN ? Float(t.rise) * 0.25 : s.cells.heights.sum() / 4, moved = !s.cells.sameHeight(as: shown[i].cells)
                 if !all, moved || s.cells.water != shown[i].cells.water || s.loose != shown[i].loose { edges.append(i) }
-                if s.plant != shown[i].plant || moved && s.plant != 0 { plant(r, i, s.plant, z) }
-                if s.loose != shown[i].loose || moved && s.loose != 0 { loose(r, i, s.loose, z) }
+                if s.plant != shown[i].plant || (moved || whole) && s.plant != 0 { plant(r, i, s.plant, z) }
+                if s.loose != shown[i].loose || (moved || whole) && s.loose != 0 { loose(r, i, s.loose, z) }
                 shown[i] = s }
             for i in first { paint(i) }
             guard !edges.isEmpty else { return }
@@ -104,8 +113,8 @@ public final class Picture {
         for ref in gone.sorted() { let b = built.removeValue(forKey: ref)!; r.news.scene.append(.remove(b.id)); release(r, b.model) }
         for ref in r.structures.keys.sorted() { let x = r.structures[ref]!; guard x.picture == 0 else { continue }; let l = Self.look(x), yaw = Self.yaw(x), at = SIMD3(x.middle, foot(r, x)), lit = x.isAwake && x.done >= 0.999 && x.health > 0, old = built[ref]
             if Self.boats.contains(x.kind) { boatsAfloat.append(ref) }
-            if let o = old, o.look == l, o.lit == lit { if o.at != at || o.yaw != yaw { move(r, ref, at, yaw) }; continue }
-            let id = "god.house.\(l.kind).\(l.tier).\(l.people).\(l.w)x\(l.d).\(l.stage).\(l.wear).\(l.seed).\(l.extra)"; if old?.model != id { need(r, id) { Houses.model(l) }; users[id, default: 0] += 1 }
+            if !whole, let o = old, o.look == l, o.lit == lit { if o.at != at || o.yaw != yaw { move(r, ref, at, yaw) }; continue }
+            let id = "god.house.\(l.kind).\(l.tier).\(l.people).\(l.w)x\(l.d).\(l.stage).\(l.wear).\(l.seed).\(l.extra)"; if whole || old?.model != id { need(r, id) { Houses.model(l) } }; if old?.model != id { users[id, default: 0] += 1 }
             var i = Instance(model: id, position: at, yaw: yaw); i.solid = !Self.boats.contains(x.kind); i.lit = lit ? [2] : [0]; let b = Built(look: l, model: id, id: old?.id ?? r.instance(), at: at, yaw: yaw, lit: lit); built[ref] = b; r.news.scene.append(.put(b.id, i)); if let o = old, o.model != id { release(r, o.model) } } }
     private func sail(_ r: Realm) { for ref in boatsAfloat { guard let x = r.structures[ref] else { continue }; let at = SIMD3(x.middle, foot(r, x)), yaw = Self.yaw(x); if at != built[ref]!.at || yaw != built[ref]!.yaw { move(r, ref, at, yaw) } } }
     private func move(_ r: Realm, _ ref: Ref, _ at: SIMD3<Float>, _ yaw: UInt8) { built[ref]!.at = at; built[ref]!.yaw = yaw; r.news.scene.append(.move(built[ref]!.id, to: at, yaw: yaw, duration: Self.boats.contains(built[ref]!.look.kind) ? 0.15 : 0.4)) }

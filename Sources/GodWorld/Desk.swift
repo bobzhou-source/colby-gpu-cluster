@@ -21,7 +21,7 @@ public final class Desk: Companion, @unchecked Sendable { // `realm` belongs to 
         public var ground: [UInt32] = []
         public var zones: [UInt32] = [], origin = SIMD2<Float>.zero, width = 0
         public var counts: [String: Int] = [:], statistics: [String: [Int]] = [:], failure: String?; public init() {} }
-    struct Mail { var strokes: [Stroke] = [], laws: [(String, Bool)] = [], age: Age?, ages: AgeClock?, wantsSave = false, saved: Data?, haste = 1.0, look: Subject?, hover: Stroke?, layer = Layer.none, list: Layer?, chosen: [BodyID] = [], drive: Drive?, undos = 0, view = View() }
+    struct Mail { var redraw = false; var strokes: [Stroke] = [], laws: [(String, Bool)] = [], age: Age?, ages: AgeClock?, wantsSave = false, saved: Data?, haste = 1.0, look: Subject?, hover: Stroke?, layer = Layer.none, list: Layer?, chosen: [BodyID] = [], drive: Drive?, undos = 0, view = View() }
     let mail = OSAllocatedUnfairLock(uncheckedState: Mail()); private(set) var realm: Realm?
     private var start: Realm.Saved?, beats = 0; private let map: Land, plan: WorldPlan
     public init(map: Land, plan: WorldPlan) { (self.map, self.plan) = (map, plan) }
@@ -32,6 +32,7 @@ public final class Desk: Companion, @unchecked Sendable { // `realm` belongs to 
     public func setHaste(_ x: Double) { mail.withLockUnchecked { $0.haste = min(10, max(0, x)) } }
     public func wield(_ s: Stroke) { mail.withLockUnchecked { m in var s = s; if s.chosen.isEmpty { s.chosen = m.chosen }; m.strokes.append(s) } }
     public func undo() { mail.withLockUnchecked { $0.undos += 1 } }
+    public func redraw() { mail.withLockUnchecked { $0.redraw = true } }
     public func setLaw(_ id: String, _ on: Bool) { mail.withLockUnchecked { $0.laws.append((id, on)) } }
     public func setAge(_ a: Age) { mail.withLockUnchecked { $0.age = a } }
     public func setAges(_ c: AgeClock) { mail.withLockUnchecked { $0.ages = c } }
@@ -49,7 +50,7 @@ public final class Desk: Companion, @unchecked Sendable { // `realm` belongs to 
     public func takeSaved() -> Data? { mail.withLockUnchecked { m in defer { m.saved = nil }; return m.saved } }
 
     public func step(_ people: any Populace, truth: Truth, events: [SimEvent], dt: Double) -> CompanionNews {
-        let m = mail.withLockUnchecked { m in defer { (m.strokes, m.laws, m.age, m.ages, m.wantsSave, m.undos, m.drive) = ([], [], nil, nil, false, 0, nil) }; return m }
+        let m = mail.withLockUnchecked { m in defer { m.redraw = false; (m.strokes, m.laws, m.age, m.ages, m.wantsSave, m.undos, m.drive) = ([], [], nil, nil, false, 0, nil) }; return m }
         let isNew = realm == nil, r = realm ?? Realm(land: map, people: people, plan: plan); realm = r; r.people = people; r.truth = truth; r.events = events; r.news = CompanionNews(); r.watched = m.look; r.loop = m.chosen
         var said: String?, failure: String?, saved: Data?
         if isNew { if let s = start { start = nil; do { try r.open(s, map) } catch { failure = "This world could not be opened: \(error.localizedDescription)" } } else { r.begin() } }
@@ -64,7 +65,14 @@ public final class Desk: Companion, @unchecked Sendable { // `realm` belongs to 
         if dt > 0 { r.step(dt) }
         else if !r.drive.deeds.isEmpty { r.part(HandDomain.self).steer(r) }
         r.drive.deeds = []
-        r.part(LandDomain.self).draw(r)
+        let whole = m.redraw && !isNew
+        if whole {
+            r.worn.removeAll(keepingCapacity: true)
+            let ids = r.souls.keys.sorted()
+            for id in ids { r.renew(id) }
+            for id in ids { _ = r.build(id) }
+        }
+        r.part(LandDomain.self).draw(r, whole: whole)
         do { if m.wantsSave { saved = try r.saved() } } catch { failure = "This world could not be saved: \(error.localizedDescription)" }
         let edited = !m.strokes.isEmpty || m.undos > 0 || m.drive?.deeds.isEmpty == false || !m.laws.isEmpty || m.ages != nil || m.age != nil
         if isNew || (dt > 0 ? r.steps % 8 == 0 : beats % 8 == 0 || edited) {
