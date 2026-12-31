@@ -22,6 +22,26 @@ enum Customs {
         var e = Entry(k, id, name, line); e.group = group; shape(&e)
         // How it comes about, for all of them in `StatesFaith`: founders think it up, splits copy it, rulers read it in a book.
         let from: [String] = switch k { case .culture: ["plot.culture", "plot.culturesplit", "plot.book"]; case .religion: ["plot.religion", "plot.schism", "plot.book"]; case .language: ["plot.language", "plot.languagesplit", "plot.book"]; case .clan: ["plot.ascend", "plot.rebellion", "job.king"]; default: ["job.king", "plot.rebellion", "plot.usurp"] }
+        // Consumers of inherited stats and customs that don't appear in declarative rules.
+        switch e.key {
+        case "clan.bigbones": e.affects += ["urge.body.forage", "status.starving"]
+        case "clan.bloodpact": e.affects.append("job.chief")
+        case "clan.stonefists", "clan.bonebreakers": e.affects += ["urge.states.fight", "job.woodcutter"]
+        case "clan.starblood", "clan.fizzblood": e.affects += ["building.house", "building.hall"]
+        case "clan.goodpress": e.affects.append("urge.states.preach")
+        case "clan.longlived", "language.longsentences": e.affects += ["job.heir", "job.king"]
+        case "clan.nospark": e.affects += ["urge.gifts.cast", "status.spent"]
+        case "clan.secondwind": e.affects += ["urge.states.march", "urge.states.guard"]
+        case "clan.sparkfathers", "clan.sparkmothers": e.affects.append("urge.gifts.cast")
+        case "culture.eldersfirst": e.affects.append("urge.body.chat")
+        case "culture.statues": e.affects.append("job.builder")
+        case "language.brightwords", "language.dullwords", "religion.openeyes": e.affects += ["job.builder", "plot.book"]
+        case "language.elegantwords": e.affects += ["urge.body.mate", "urge.states.preach"]
+        case "language.strictspelling", "religion.loudfaith": e.affects += ["job.captain", "job.soldier"]
+        case "religion.onetable": e.affects += ["plot.league", "urge.states.preach"]
+        case "religion.orderly": e.affects += ["job.farmer", "job.carter"]
+        default: break
+        }
         e.affectedBy += from; var on = ways.keys.sorted { $0.rawValue < $1.rawValue }.flatMap(\.counts); if k == .culture, on.isEmpty { on = ["plot.culturesplit"] }; for x in on where !e.affects.contains(x) { e.affects.append(x) }; return (e, ways) }
     static let chosen = Set(["touched", "ascended"])
     static let plans = ["pebbles", "gardens", "giantsteps", "finemesh", "midmesh", "widemesh", "checkers", "diamond", "rows", "columns", "worldrings", "bricks", "rain", "diagonals", "cross", "honeycomb", "maze", "rings"]
@@ -42,7 +62,7 @@ enum Customs {
         c(.culture, "Homes", "stackedhomes", "Hot-Swap Homes", "Whoever gets up, somebody else lies down.", [.housing: 3]) { $0.rarity = .rare; $0.against = ["packedhomes", "oneporteach"]; $0.rules = [Rule(.always, if: [.status("sick"), .chance(0.04)], .near(.person, radius: 1.5, .afflict("sick", 40))), Rule(.to(.woke), .need(.company, 0.3))] },
         c(.culture, "Homes", "oneporteach", "One Port Each", "Good fences, better ditches.", [.housing: 0.34, .loyalty: -3]) { $0.against = ["packedhomes", "stackedhomes"]; $0.rules = [Rule(.to(.slept), .mood(0.1, "Nobody snored but me.")), Rule(.always, if: [.need(.company, below: 0.3), .chance(0.1)], .need(.company, 0.1))] },
         c(.culture, "Homes", "roads", "Cable Trays", "If two people walked there, it needs a surface.", [.roads: 1]) { $0.add = [.pace: 0.04]; $0.rules = [Rule(.seen(.built), .mood(0.06, "It is level. I checked."))] },
-        lay(0, "scattered", "Wherever It Fits", "Houses land like dropped screws."), lay(1, "strictgrid", "Everything at Right Angles", "The surveyor is also the priest."), lay(17, "wobblygrid", "A Grid, More or Less", "The plan was drawn on a napkin."), lay(16, "moonsteps", "Stair Streets", "One up, one down, and mind your knees."),
+        lay(18, "scattered", "Wherever It Fits", "Houses land like dropped screws."), lay(1, "strictgrid", "Everything at Right Angles", "The surveyor is also the priest."), lay(17, "wobblygrid", "A Grid, More or Less", "The plan was drawn on a napkin."), lay(16, "moonsteps", "Stair Streets", "One up, one down, and mind your knees."),
         plan(5, "pebbles", "Little Heaps", "Three houses and a bench."), plan(5, "gardens", "Courtyards", "Doors face inward, gossip too.", scale: 2), plan(5, "giantsteps", "Big Heaps", "From above it looks like something walked here.", scale: 3),
         plan(7, "finemesh", "Fine Mesh", "Woven tight, like a good sock."), plan(7, "midmesh", "Middling Mesh", "Woven like a basket.", scale: 2), plan(7, "widemesh", "Wide Mesh", "Woven like a net for whales.", scale: 3),
         plan(4, "checkers", "Chequered Town", "Nobody builds on the dark squares. Nobody says why."), plan(9, "diamond", "Tilted Square", "The town that stands on its corner."), plan(3, "rows", "Racks", "Rows. Beautiful rows."), plan(14, "columns", "Upright Racks", "Rows, but proud."),
@@ -146,9 +166,9 @@ enum Customs {
     static let terra: [String: Biome] = ["rustfaith": .rustland, "deepfaith": .abyssShore, "emberfaith": .emberfield, "sandfaith": .fanDunes, "nightfaith": .nightGarden]
     static let rites: [String: String] = ["rite.slow": "slow", "rite.harvest": "harvest", "rite.meteor": "meteor", "rite.embers": "embers", "rite.thunder": "thunder", "rite.quake": "quake", "rite.storm": "storm", "rite.demons": "demons", "rite.brew": "brew", "rite.bones": "bones", "rite.edges": "edges", "rite.shield": "shield", "rite.ascend": "ascend", "rite.lies": "lies", "rite.mad": "mad"]
     static let religions: [Row] = {
-        func spell(_ id: String, _ name: String, _ line: String, _ group: String, _ tag: Tag) -> Row { c(.religion, group, "spell." + id, name, line) { $0.affects = ["spell." + id]; $0.regard = [tag: 0.1]; $0.rules = [Rule(.by(.spell), .need(.belief, 0.15), .mood(0.04, "It was listening."))] } }
-        func rite(_ id: String, _ name: String, _ line: String, _ group: String, _ tag: Tag) -> Row { c(.religion, group, id, name, line) { $0.rarity = .rare; $0.affects = ["plot." + rites[id]!]; $0.regard = [tag: 0.08]; $0.rules = [Rule(.seen(.rite), .need(.belief, 0.4), .mood(0.1, "It worked. It actually worked."))] } }
-        func wild(_ id: String, _ name: String, _ line: String) -> Row { let b = terra[id]!; return c(.religion, "Ground", id, name, line) { $0.rarity = .legendary; $0.against = terra.keys.filter { $0 != id }.sorted(); $0.affects = ["biome.\(b)"]; $0.rules = [Rule(.always, if: [.biome(b), .chance(0.05)], .need(.belief, 0.1), .mood(0.03, "Home, as promised."))] } }
+        func spell(_ id: String, _ name: String, _ line: String, _ group: String, _ tag: Tag) -> Row { c(.religion, group, "spell." + id, name, line) { $0.affects = ["spell." + id, "urge.gifts.cast"]; $0.regard = [tag: 0.1]; $0.rules = [Rule(.by(.spell), .need(.belief, 0.15), .mood(0.04, "It was listening."))] } }
+        func rite(_ id: String, _ name: String, _ line: String, _ group: String, _ tag: Tag) -> Row { c(.religion, group, id, name, line) { $0.rarity = .rare; $0.affects = ["plot." + rites[id]!, "urge.states.preach"]; $0.regard = [tag: 0.08]; $0.rules = [Rule(.seen(.rite), .need(.belief, 0.4), .mood(0.1, "It worked. It actually worked."))] } }
+        func wild(_ id: String, _ name: String, _ line: String) -> Row { let b = terra[id]!; return c(.religion, "Ground", id, name, line) { $0.rarity = .legendary; $0.against = terra.keys.filter { $0 != id }.sorted(); $0.affects = ["biome.\(b)", "urge.states.preach"]; $0.rules = [Rule(.always, if: [.biome(b), .chance(0.05)], .need(.belief, 0.1), .mood(0.03, "Home, as promised."))] } }
         func gift(_ id: String, _ name: String, _ line: String, _ s: Stat, _ rules: [Rule]) -> Row { c(.religion, "Harmony", id, name, line) { $0.add = [s: 4]; $0.rules = rules } }
         return [
         gift("orderly", "The Orderly Drawer", "Heaven is alphabetical.", .stewardship, [Rule(.seen(.built), .need(.belief, 0.1))]), gift("openeyes", "The Open Eye", "Doubt is allowed on weekdays.", .wits, [Rule(.to(.learned), .need(.belief, 0.15))]), gift("onetable", "The One Table", "Sit down. All of you.", .diplomacy, [Rule(.to(.warEnded), .need(.belief, 0.3), .mood(0.15, "The table is whole."))]), gift("loudfaith", "The Louder Hymn", "If they cannot hear it, march closer.", .warfare, [Rule(.by(.captured), .need(.belief, 0.5)), Rule(.by(.killed), if: [.not(.sameGroup(.religion))], .need(.belief, 0.1))]),
