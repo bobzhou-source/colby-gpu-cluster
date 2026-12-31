@@ -105,7 +105,13 @@ enum Plants {
         case .tree: tree(b, v)
         case .wheat: wheat(stage, v)
         case .stone, .copper, .silicon, .gold, .cobalt, .moonstone: ore(g, b, v)
-        case .bones: bones(v % 2) } }
+        case .bones: bones(v % 2)
+        case .coral: coral(v) } }
+    /// Grows from the sea floor; only the tips look out of the water.
+    static func coral(_ v: Int) -> Kit { var k = Kit(); let c: [C] = [[0xFF7A8E, 0xFFB45E, 0xB46AE0], [0xFF9A5A, 0xF06AB0, 0x58D8C8], [0xE85A9E, 0x6AC8F0, 0xFFD46A]][v]
+        k.ball(0, 0, -4, 11, 0xC8A898, .stone, high: 0.7, step: 3)
+        for i in 0..<7 { let a = Float(i) * 0.9 + Float(v), h = 14 + Float((i * 5 + v) % 4) * 4, m = SIMD3(cos(a) * 6, sin(a) * 6, h * 0.55), e = SIMD3(cos(a) * 12, sin(a) * 12, h), hue = c[i % 3]; k.line(SIMD3(cos(a) * 2, sin(a) * 2, 2), m, 4, Kit.down(hue), .matte); k.line(m, e, 3, hue, .matte); k.block(Int(e.x), Int(e.y), Int(h), 4, 4, 3, Kit.up(hue, 0.4), glow: 50) }
+        k.disc(-9, 9, 0, 4, 9, c[2], .matte); k.disc(-9, 9, 9, 6, 3, Kit.up(c[2], 0.2), .matte); return k }
 
     /// Walls run on into walls beside them: bit 1 +x, 2 -x, 4 +y, 8 -y.
     static func wall(_ c: Cover, _ links: Int) -> Kit { var k = Kit(); let (a, b, m, glow): (C, C, Material, UInt8) = switch c { case .wallPlank: (0xB98352, 0x8A5C3A, .wood, 0); case .wallHedge: (0x4F9850, 0x8CCB62, .foliage, 0); case .wallBrass: (0xD6A046, 0x8E5E34, .metal, 0); case .wallIce: (0xBFE6F8, 0xF2FCFF, .glass, 30); case .wallGlass: (0xA8E4DC, 0xE6FFF8, .glass, 20); case .wallLight: (0xFFF0A0, 0xFFFFFF, .glass, 200); case .wallGrumbling: (0x7E7488, 0x5C5468, .stone, 0); default: (0xA9A4A6, 0x86808A, .stone, 0) }
