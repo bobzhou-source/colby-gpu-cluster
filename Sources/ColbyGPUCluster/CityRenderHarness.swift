@@ -1,5 +1,9 @@
 import AppKit
 import AVFoundation
+import GodWorld
+import os
+import VoxelEngine
+import WorldSim
 import SwiftUI
 import simd
 
@@ -83,8 +87,9 @@ private func pinned<T>(_ dayFraction: Double, dayOfYear: Double = CityPalette.mi
             let maxPreRoll = isCycle ? 360 : 120
             guard (0...Double(maxPreRoll)).contains(preRoll) else { throw ArgumentError("Pre-roll must be between 0 and \(maxPreRoll) seconds") } } }
     static func runIfRequested(_ args: [String] = CommandLine.arguments) -> Int32? {
-        guard let command = ["--record-video", "--render-city", "--replay-corpus", "--render-audio", "--island-classes", "--engine-models", "--engine-live-models", "--engine-ground"].first(where: args.contains) else { return nil }
+        guard let command = ["--record-video", "--render-city", "--render-god", "--replay-corpus", "--render-audio", "--island-classes", "--engine-models", "--engine-live-models", "--engine-ground"].first(where: args.contains) else { return nil }
         do {
+            if command == "--render-god" { try renderGod(args); return 0 }
             if command == "--render-audio" { return try audio(args.filter { $0 != command }) }
             if command == "--engine-ground" {
                 guard let s = args.firstIndex(of: "--city-scenario"), s+1 < args.count else { throw ArgumentError("--engine-ground [--ground-dir DIR] --city-scenario SNAPSHOT.json") }
@@ -108,6 +113,155 @@ private func pinned<T>(_ dayFraction: Double, dayOfYear: Double = CityPalette.mi
         } catch {
             FileHandle.standardError.write(Data("\(command): \(error.localizedDescription)\n".utf8))
             return 1 } }
+    /// --render-god DIR [--seed N --side N --shape islands --years Y --steps N --hour H]
+    /// [--power id@x,y ...] [--view whole|x,y[,z]|village|fight|boat ...] [--layer kingdoms]
+    /// [--frames N --step N --city-size WxH --city-scale N --city-camera-scale N --city-scenario colby]
+    /// Positions are world coordinates, not tile indices. An explicit hour pins the lighting, not the simulation.
+    private struct GodOptions {
+        var plan = WorldPlan(), views = [String](), strokes = [Stroke](), layer = Layer.none
+        let city: Options, frames, step, advance: Int, hour: Double?
+        static func point(_ text: String) throws -> SIMD3<Float> {
+            let parts = text.split(separator: ",", omittingEmptySubsequences: false)
+            let v = parts.compactMap { Float($0) }
+            guard (2...3).contains(v.count), v.count == parts.count, v.allSatisfy({ $0.isFinite && abs($0) <= 8192 }) else { throw ArgumentError("Expected x,y or x,y,z: \(text)") }
+            return [v[0], v[1], v.count == 3 ? v[2] : 1]
+        }
+        init(_ args: [String]) throws {
+            let o = try Options(args, command: "--render-god"); city = o
+            var it = args.makeIterator(), brush = Brush(), amount = 1
+            func integer(_ key: String, _ value: String, _ range: ClosedRange<Int>) throws -> Int {
+                guard let x = Int(value), range.contains(x) else { throw ArgumentError("Invalid \(key): \(value)") }; return x }
+            while let key = it.next() {
+                guard key.hasPrefix("--"), !o.flags.contains(key), let value = it.next() else { continue }
+                switch key {
+                case "--seed": guard let n = UInt64(value) else { throw ArgumentError("Invalid seed") }; plan.seed = n
+                case "--side": plan.side = try integer(key, value, 16...512)
+                case "--shape":
+                    guard let shape = WorldPlan.Shape.allCases.first(where: { "\($0)".lowercased() == value.lowercased() || $0.rawValue.lowercased() == value.lowercased() }) else { throw ArgumentError("Unknown shape \(value)") }
+                    plan.shape = shape
+                case "--layer":
+                    guard let l = Layer.allCases.first(where: { $0.rawValue.lowercased() == value.lowercased() }) else { throw ArgumentError("Unknown layer \(value)") }; layer = l
+                case "--radius": brush.radius = try integer(key, value, 0...64)
+                case "--amount": amount = try integer(key, value, 1...100)
+                case "--power":
+                    let pair = value.split(separator: "@")
+                    guard pair.count == 2, Realm.powers.contains(where: { $0.id == pair[0] }) else { throw ArgumentError("Expected a known God Box power id@x,y: \(value)") }
+                    let p = try Self.point(String(pair[1]))
+                    var stroke = Stroke(String(pair[0]), at: [p.x, p.y], brush: brush)
+                    stroke.amount = amount; strokes.append(stroke)
+                case "--view":
+                    if !["whole", "village", "fight", "boat"].contains(value) { _ = try Self.point(value) }
+                    views.append(value)
+                case "--render-god", "--city-size", "--city-scale", "--city-camera-scale", "--city-scenario", "--years", "--steps", "--frames", "--step", "--hour": break
+                default: throw ArgumentError("Unknown render-god option: \(key)")
+                }
+            }
+            if views.isEmpty { views = ["whole"] }
+            if o.values["--city-scenario"] != nil { plan.shape = .city }
+            guard let years = Double(o.values["--years"] ?? "0"), (0...10000).contains(years),
+                  (1...8192).contains(o.size.width * o.renderScale), (1...8192).contains(o.size.height * o.renderScale),
+                  (o.cameraScale ?? 1) <= 100 else { throw ArgumentError("Invalid years, size or scale") }
+            advance = try Int((years * Realm.year / SimDriver.dt).rounded()) + integer("--steps", o.values["--steps"] ?? "0", 0...10000000)
+            frames = try integer("--frames", o.values["--frames"] ?? "1", 1...100000)
+            step = try integer("--step", o.values["--step"] ?? "1", 1...100000)
+            if let text = o.values["--hour"] { guard let h = Double(text), (0..<24).contains(h) else { throw ArgumentError("Invalid hour") }; hour = h } else { hour = nil }
+        }
+    }
+    /// The public save is a consistent snapshot between beats. Only request one when tracking a town or vessel.
+    private struct Subjects: Decodable {
+        let groups: [Ref: GodWorld.Group], membership: [Ref: [BodyID]], structures: [Ref: Structure]
+        var village: SIMD2<Float>? {
+            groups.values.filter { $0.kind == .village && $0.ended == nil }.max {
+                (membership[$0.id]?.count ?? 0, $0.id) < (membership[$1.id]?.count ?? 0, $1.id)
+            }?.middle
+        }
+        var boat: SIMD2<Float>? { structures.values.filter { $0.kind.hasSuffix("Boat") && $0.health > 0 }.min { $0.id < $1.id }?.middle }
+    }
+    private static func renderGod(_ args: [String]) throws {
+        let g = try GodOptions(args), o = g.city, dir = URL(fileURLWithPath: o.outputPath, isDirectory: true)
+        guard let stage = EngineStage.capture else { throw ArgumentError("Metal renderer unavailable") }
+        let director = CityWorldSimulation(), wild = g.plan.shape != .city
+        director.decree = CityDecree()
+        var prior: ClusterSnapshot?
+        let copy = wild ? nil : try CityScenario.replay(o.values["--city-scenario"] ?? "colby", at: o.date, prior: &prior, ledger: director.siteLedger)
+        let box = try GodBox(wild ? .world(g.plan) : .city(g.plan))
+        let preview = CityScenePreview(.godBox, date: o.date, copying: copy, box: box)
+        let observation = preview.observation(at: o.date), snapshot = observation.snapshot
+        let scape = CityScape.build(snapshot: snapshot), paths = CitySceneStaticPaths(scape: scape)
+        director.reconcile(scape: scape, date: o.date, reduceMotion: false, identity: o.identity, observation: observation)
+        let clock = OSAllocatedUnfairLock(initialState: 0.0), fight = OSAllocatedUnfairLock<SIMD3<Float>?>(initialState: nil)
+        box.prepareCapture(on: paths, clock: { clock.withLock { $0 } }) { events in
+            for e in events { switch e {
+            case let .severed(_, _, p, _): fight.withLock { $0 = p }; return
+            case let .wound(_, p, _, _, _): fight.withLock { $0 = p }
+            default: break } }
+        }
+        guard let ground = box.ground, let desk = box.session?.desk else { throw ArgumentError("World did not open") }
+        let feed = box.feeder, size = o.size, scale = o.renderScale
+        let whole = CityCamera.fitting(worldScreenBounds: ground.projected, in: size, margin: 16)
+        let tracking = g.views.contains("village") || g.views.contains("boat")
+        feed.populate(stage.world); feed.life.show(); defer { feed.life.hide() }
+        desk.show(g.layer)
+        for s in g.strokes {
+            guard ground.land.index(s.at) != nil else { throw ArgumentError("\(s.at) outside \(ground.bounds)") }
+            desk.wield(s)
+        }
+        func publish(_ date: Date) -> CityScenePublication {
+            director.watch(feed.life.road)
+            return CityScenePublication(director: director, scape: scape, paths: paths, date: date, band: .street, reduceMotion: false, preview: .godBox, hour: g.hour ?? box.hour)
+        }
+        func send(_ p: CityScenePublication, _ camera: CityCamera) {
+            feed.step(.init(scape: scape, paths: paths, frame: p.frame, sample: p.palette.sample, stages: p.densityStages,
+                            date: p.date, density: camera.scale * scale, window: CityBaseLayerPolicy.visibleProjectedRect(camera: camera, viewport: size), god: ground))
+        }
+        send(publish(o.date), whole)
+        func tick(_ count: Int) {
+            desk.setHaste(Double(count))
+            clock.withLock { $0 += SimDriver.dt }
+            feed.life.stepOnce(); stage.apply(feed.take())
+        }
+        tick(0)
+        guard desk.view.width > 0 else { throw ArgumentError("God Box simulation did not start") }
+        if let said = desk.view.said { print(said) }
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        for frame in 0..<g.frames {
+            var n = frame == 0 ? g.advance : g.step
+            while n > 0 { let k = min(n, frame == 0 && n > 30 ? 10 : 1); tick(k); n -= k }
+            if tracking { desk.requestSave(); tick(0) }
+            let subjects = try desk.takeSaved().map { try PropertyListDecoder().decode(Subjects.self, from: $0) }
+            let view = desk.view, time = clock.withLock { $0 }, p = publish(o.date + Double(frame * g.step) * SimDriver.dt)
+            feed.veil = g.layer == .none || view.zones.isEmpty ? nil : GroundVeil(origin: view.origin, width: view.width, zones: view.zones)
+            _ = stage.lay(feed.veil)
+            let surface = Surface(scape: scape, paths: paths, stages: p.densityStages, snapshot: snapshot, size: size, scale: scale)
+            for (index, name) in g.views.enumerated() {
+                try autoreleasepool {
+                    let camera: CityCamera
+                    if name == "whole" { camera = whole }
+                    else {
+                        let point: SIMD3<Float>?
+                        switch name {
+                        case "village": point = subjects?.village.map { SIMD3($0, 1) }
+                        case "boat": point = subjects?.boat.map { SIMD3($0, 1) }
+                        case "fight": point = fight.withLock { $0 }
+                        default: point = try GodOptions.point(name)
+                        }
+                        guard let point else { throw ArgumentError("No \(name) to follow at year \(view.year)") }
+                        camera = .centered(on: IsoProjection.project(point), scale: o.cameraScale ?? 6, in: size)
+                    }
+                    send(p, camera)
+                    let plate = wild ? nil : CityGroundPlate.render(surface.request(at: camera, state: p.frame))
+                    let scene = EngineScene(frame: p.frame, date: p.date, colors: p.palette, skySample: p.skySample, stages: p.densityStages,
+                                            scape: scape, paths: paths, ground: plate, camera: camera, band: ZoomBand(scale: camera.scale),
+                                            viewport: size, scale: scale, isWild: wild)
+                    feed.life.look(at: scene.closeUp); stage.apply(feed.take())
+                    let stem = "\(index + 1)-\(name)" + (g.frames > 1 ? String(format: "-%05d", frame) : "")
+                    let url = dir.appendingPathComponent(stem + ".png")
+                    try save(stage.image(scene, time: time), to: url)
+                    print("\(url.path) year \(view.year), \(view.counts["souls"] ?? 0) souls")
+                }
+            }
+        }
+    }
     private static func audio(_ args: [String]) throws -> Int32 {
         typealias Sound = CitySoundscape
         let defaults = ["--audio-out", "/tmp/cgc-sound-qa"]
