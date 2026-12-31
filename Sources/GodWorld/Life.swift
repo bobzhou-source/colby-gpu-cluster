@@ -52,7 +52,10 @@ public final class LifeDomain: Domain {
     /// Where each biome lies: a few hundred tiles of each are enough.
     func survey(_ r: Realm) { grounds.removeAll(keepingCapacity: true); let n = r.land.tiles.count, by = max(1, n / 8000); for i in stride(from: Int(r.steps % UInt64(by)), to: n, by: by) { let t = r.land[i]; if t.biome != .none, !t.isBuilt { grounds[t.biome, default: []].append(i) } } }
     private func tidy(_ r: Realm) { func here(_ id: BodyID) -> Bool { r.souls[id] != nil }; aims = aims.filter { here($0.key) }; grudges = grudges.filter { here($0.key) && $0.value.until > r.time }; frights = frights.filter { here($0.key) }; lures = lures.filter { here($0.key) }; ready = ready.filter { $0.value > r.time }; eaten = eaten.filter { here($0.key) }; buried = buried.filter(here); walks = walks.filter { here($0.key) }; if nectar.count > 2000 { nectar = [:] }
-        for g in r.groups.keys.sorted() where r.groups[g]!.kind == .family && r.groups[g]!.ended != nil && !r.groups[g]!.isFavourite && herds.contains(g) { r.groups[g] = nil; herds.remove(g) } }
+        for g in herds.sorted() {
+            guard let x = r.groups[g] else { herds.remove(g); continue }
+            if x.kind == .family && x.ended != nil && !x.isFavourite { r.groups[g] = nil; r.members[g] = nil; herds.remove(g) }
+        } }
     var herds: Set<Ref> = []
 
     // MARK: Looks

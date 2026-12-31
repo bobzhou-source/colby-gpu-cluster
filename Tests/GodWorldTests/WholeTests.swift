@@ -55,10 +55,10 @@ final class WholeTests: XCTestCase {
             case .cloud(let c): r.clouds[c] != nil
             }
         }
-        var joined = Set<BodyID>()
+        var joined = Set<BodyID>(), actual = 0, expected = 0
         for (g, members) in r.members {
             guard let kind = r.groups[g]?.kind else { check(false, "\(when): missing group \(g) in membership list"); continue }
-            joined.removeAll(keepingCapacity: true)
+            joined.removeAll(keepingCapacity: true); actual += members.count
             for id in members { check(joined.insert(id).inserted && r.souls[id]?[kind] == g, "\(when): invalid member \(id) of \(g)") }
         }
         for (g, x) in r.groups {
@@ -71,10 +71,13 @@ final class WholeTests: XCTestCase {
         for (id, s) in r.souls {
             guard let b = r.people.being(id) else { check(false, "\(when): missing body \(id)"); continue }
             check(b.velocity.x.isFinite && b.velocity.y.isFinite && b.velocity.z.isFinite, "\(when): nonfinite velocity \(id)")
-            for k in GroupKind.allCases where s[k] != 0 { check(r.groups[s[k]]?.kind == k && r.members[s[k]]?.contains(id) == true, "\(when): \(id) missing from \(k) \(s[k])") }
+            for k in GroupKind.allCases where s[k] != 0 { expected += 1; check(r.groups[s[k]]?.kind == k, "\(when): \(id) missing \(k) \(s[k])") }
+            if let stats = r.builds[id]?.stats.all { check((0..<SIMD32<Float>.scalarCount).allSatisfy { stats[$0].isFinite }, "\(when): nonfinite stats for \(id)") }
             for n in [s.home, s.maker] where n != 0 { check(r.structures[n] != nil, "\(when): \(id) missing home/maker \(n)") }
             for (slot, i) in s.items { check(r.items[i]?.slot == slot && r.items[i]?.holder == .being(id), "\(when): \(id) invalid \(slot) \(i)") }
         }
+        // The reverse edges above are unique and valid, so equality also proves none were omitted.
+        check(expected == actual, "\(when): \(expected) memberships but \(actual) reverse links")
         for (i, x) in r.items {
             let valid: Bool = switch x.holder {
             case .being(let id): r.souls[id]?.items[x.slot] == i
@@ -110,9 +113,10 @@ final class WholeTests: XCTestCase {
         var seen = Set<String>()
         for power in Realm.powers {
             check(seen.insert(power.id).inserted, "Duplicate power \(power.id)")
-            let people = r.souls.keys.filter { r.isAlive($0) && r.souls[$0]?.species == "human" }.sorted()
-            guard let id = people.first, let p = r.place(id) else { check(false, "No target for \(power.id)"); continue }
-            var stroke = Stroke(power.id, at: p, from: power.use == .pair ? people.last.map(Subject.being) : nil, hit: .being(id))
+            let people = r.souls.keys.lazy.filter { r.isAlive($0) && r.souls[$0]?.species == "human" }
+            guard let id = people.min(), let p = r.place(id) else { check(false, "No target for \(power.id)"); continue }
+            let from = power.use == .pair ? people.filter { r.souls[$0]?[.kingdom] != r.souls[id]?[.kingdom] }.min() ?? people.max() : nil
+            var stroke = Stroke(power.id, at: p, from: from.map(Subject.being), hit: .being(id))
             stroke.held = 1; stroke.pull = [3, 2]; stroke.isLast = true
             if power.use == .basket { stroke.value = .fields(["species": .text("human"), "traits": .list(["brave"])]) }
             let land = r.land.tiles, owners = r.land.owner, laws = r.laws, age = r.age, count = r.souls.count
@@ -137,13 +141,14 @@ final class WholeTests: XCTestCase {
         let r = try XCTUnwrap(valley.desk.realm, "The headless driver never reached the Desk")
         check(Lore.byKey.count == Lore.entries.count, "Duplicate lore keys")
         let loners = Lore.loners(); print("WHOLE loners \(loners.count)"); for l in loners { print("WHOLE loner \(l)") }
-        var ns: [String: UInt64] = [:], elapsed: UInt64 = 0
+        var ns: [String: UInt64] = [:], elapsed: UInt64 = 0, powerHits = Set<String>()
         r.measure = { ns[$0, default: 0] += $1 }
         defer {
             let divisor = Double(max(1, r.steps)) * 1e6, domain = ns.values.reduce(0, +)
             ns["driver+crowd+desk"] = elapsed - min(elapsed, domain); ns["total"] = elapsed
             for k in ns.keys.sorted() { print("WHOLE ms/step \(k) \(Double(ns[k] ?? 0) / divisor)") }
-            let zero = Lore.entries.map(\.key).filter { r.tally[$0, default: 0] == 0 }.sorted()
+            let zero = Lore.entries.map(\.key).filter { r.tally[$0, default: 0] == 0 && !powerHits.contains($0) }.sorted()
+            print("WHOLE zero entries \(zero.count)")
             for i in stride(from: 0, to: zero.count, by: 24) { print("WHOLE zero " + zero[i..<min(i + 24, zero.count)].joined(separator: " ")) }
             print("WHOLE steps \(r.steps) elapsed \(start.duration(to: .now)) faults \(faults.count)")
         }
@@ -162,8 +167,9 @@ final class WholeTests: XCTestCase {
             compare(r, other, reopened: false)
             // Exercise destructive powers on the twin: delayed fallout must not bias the survival run.
             powers(other)
+            powerHits = Set(other.tally.keys)
         }
-        while r.steps < 40 * year {
+        while r.steps < UInt64(40 * year) {
             guard ContinuousClock.now < deadline else { check(false, "Eight-minute limit reached in year \(r.years)"); return }
             let before = r.steps; advance(30)
             guard r.steps == before + 30 else { check(false, "Driver lost steps after \(before)"); return }

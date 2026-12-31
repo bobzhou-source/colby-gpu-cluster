@@ -92,6 +92,7 @@ extension RuinDomain {
     func fell(_ ref: Ref, by id: BodyID?, _ r: Realm) { guard let s = r.structures[ref] else { return }; let place = near(r, s.middle)
         func reward(_ goods: [Good: Int]) { let v = id.flatMap { r.souls[$0]?[.village] } ?? r.owner(at: s.middle); if v != 0, r.groups[v] != nil { for (g, n) in goods { r.groups[v]!.goods[g, default: 0] += n } }; if let id { r.souls[id]?.renown += 20; r.cheer(id, 0.5, "It stopped, because of me.") } }
         if let n = kept.nests[ref], let k = NestKind.all[n.kind] { kept.nests[ref] = nil; r.structures[ref] = nil; reward(k.loot); r.counts["nests fell", default: 0] += 1; for x in everybody(s.middle, 9, r) { r.souls[x.id]?[.safety] += 0.5 }
+            for x in r.souls.keys.sorted() where r.souls[x]?.maker == ref { r.souls[x]?.maker = 0 }
             if n.kind == "tangle" || n.kind == "foundry", !kept.nests.values.contains(where: { $0.kind == n.kind }) {
                 let status = n.kind == "tangle" ? "plugged" : "hired"
                 for x in r.souls.keys.sorted() where r.has(status: status, x) { r.cure(x, status) }

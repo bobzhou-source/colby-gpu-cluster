@@ -75,7 +75,7 @@ extension HandDomain {
 
     // MARK: Belonging
     /// Out of one group and into another with all that hangs on it.
-    @discardableResult func settle(_ id: BodyID, _ k: GroupKind, _ to: Ref, _ r: Realm) -> String? { switch k { case .make, .army, .plot, .war, .alliance, .book: r.join(id, k, to); return nil; default: return r.part(StatesDomain.self).move(id, k, to: to, r) } }
+    @discardableResult func settle(_ id: BodyID, _ k: GroupKind, _ to: Ref, _ r: Realm) -> String? { switch k { case .make, .plot, .war, .alliance, .book: r.join(id, k, to); return nil; default: return r.part(StatesDomain.self).move(id, k, to: to, r) } }
     @discardableResult func enthrone(_ id: BodyID, _ office: String, _ r: Realm) -> String? { guard let x = r.souls[id] else { return nil }; let st = r.part(StatesDomain.self); switch office {
         case "king": guard x[.kingdom] != 0 else { return "A king needs a kingdom first." }; return st.crown(x[.kingdom], id, r)
         case "heir": guard x[.kingdom] != 0 else { return "An heir needs a kingdom first." }; return st.setHeir(x[.kingdom], id, r)
@@ -87,7 +87,9 @@ extension HandDomain {
     func establish(_ k: GroupKind, _ ids: [BodyID], _ r: Realm) -> String? { guard let a = ids.first(where: r.isAlive), let p = r.place(a) else { return "Somebody alive has to begin it." }; var g: Ref = 0
         switch k { case .village: g = settleHere(ids, at: p, "", r)
         case .make: let x = r.souls[a]!; var m = r.groups[x[.make]]?.make ?? Make(species: x.species, diet: Lore.species[x.species]!.diet); m.species = x.species; m.line = x[.make]; g = r.found(.make, "\(Words.species(x.species)) of \(r.christen(.make, by: a))", by: a) { $0.make = m; $0.banner = r.groups[x[.make]]?.banner ?? Banner() }
-        case .army, .plot, .war, .alliance, .book: g = r.found(k, "\(name(a, r))'s \(k)", by: a) { $0.parent = r.souls[a]![.kingdom] }; if k == .army { r.souls[a]!.office = "captain" }
+        case .army: let v = r.souls[a]![.village]; guard v != 0 else { return "An army needs a village to come home to." }; guard r.souls[a]!.office.isEmpty || r.souls[a]!.office == "captain" else { return "\(name(a, r)) has an office already. Begin with somebody else." }
+            r.heed(.being(a)); g = r.found(k, "\(name(a, r))'s company", by: a) { $0.parent = r.groups[v]!.parent; $0.seat = v }; r.groups[g]!.leader = a; r.souls[a]!.office = "captain"; r.renew(a)
+        case .plot, .war, .alliance, .book: g = r.found(k, "\(name(a, r))'s \(k)", by: a) { $0.parent = r.souls[a]![.kingdom] }
         default: _ = r.part(StatesDomain.self).found(k, by: a, r); g = r.souls[a]![k] }
         guard g != 0 else { return "It cannot be founded here." }; for i in ids where r.souls[i]![k] != g { settle(i, k, g, r) }; for i in ids { touch(i, r) }; return "\(r.groups[g]!.name) begins." }
 
@@ -106,7 +108,7 @@ extension HandDomain {
         case "leader": guard let id = who() else { return nil }; switch was.kind { case .kingdom: return seal(st.crown(g, id, r)); case .village: return seal(st.appoint(id, leaderOf: g, r))
             default: r.heed(.being(id)); if r.souls[id]![was.kind] != g, GroupKind.belonging.contains(was.kind) { settle(id, was.kind, g, r) }; let office = [GroupKind.army: "captain", .clan: "chief", .religion: "priest"][was.kind]; if let old = r.groups[g]!.leader, old != id, office != nil { r.heed(.being(old)); r.souls[old]?.office = ""; r.renew(old) }; r.groups[g]!.leader = id; if let office { r.souls[id]!.office = office; r.renew(id) }; return seal("\(name(id, r)) leads it now.") }
         case "heir": guard let id = who() else { return nil }; if was.kind == .kingdom { return seal(st.setHeir(g, id, r)) }; r.groups[g]!.heir = id; return seal()
-        case "parent": if was.kind == .village { return seal(st.move(village: g, to: other() ?? 0, r)) }; r.groups[g]!.parent = other() ?? 0; return seal()
+        case "parent": return seal(st.move(village: g, to: other() ?? 0, r))
         case "capital": guard let o = other() else { return nil }; return seal(st.setCapital(g, o, r))
         case "tax": guard let n = v?.number else { return nil }; return seal(st.setTax(g, n / 100, r))
         case "tribute": guard let n = v?.number else { return nil }; return seal(st.setTribute(g, n / 100, r))
@@ -116,7 +118,7 @@ extension HandDomain {
         case "ally": guard let o = other() else { return nil }; return seal(st.ally(g, o, r))
         case "take": let ids = s.chosen.filter { r.souls[$0] != nil }; guard !ids.isEmpty else { return "Put a loop around somebody first." }; for id in ids { settle(id, was.kind, g, r); touch(id, r) }; return seal("\(ids.count) more.")
         case "expel": guard let id = who(), r.souls[id]![was.kind] == g else { return nil }; settle(id, was.kind, 0, r); return seal("\(name(id, r)) may go.")
-        case "merge": guard let o = other() else { return nil }; if was.kind == .make || was.kind == .army || was.kind == .family { r.heed(.group(o)); for id in r.members[g] ?? [] { r.join(id, was.kind, o) }; r.end(g) } else if let why = st.merge(g, into: o, r) { return why }; return "It is all \(r.groups[o]!.name) now."
+        case "merge": guard let o = other() else { return nil }; if was.kind == .make { r.heed(.group(o)); for id in r.members[g] ?? [] { r.join(id, was.kind, o) }; r.end(g) } else if let why = st.merge(g, into: o, r) { return why }; return "It is all \(r.groups[o]!.name) now."
         case "split": let ids = r.members[g] ?? []; if [.make, .army, .family].contains(was.kind) { let half = Array(ids.sorted().suffix(ids.count / 2)).filter { $0 != was.leader }; guard half.count > 0 else { return "There is nothing to split." }; r.groups[g]!.isTouched = true; return establish(was.kind, half, r) }
             guard let id = s.chosen.first(where: ids.contains) ?? ids.last(where: { $0 != was.leader && r.isAlive($0) }) else { return "There is nobody to lead the other half." }; return seal(st.split(g, by: id, r))
         case "end": if was.kind == .plot { return st.foil(g, r) }; if was.kind == .war { return st.peace(g, r) }; if [.make, .army, .family, .book].contains(was.kind) { r.end(g); return "\(was.name) is over." }; if was.kind == .village { dissolve(village: g, r); return "\(was.name) is a place with a past." }; return st.dissolve(g, r)
