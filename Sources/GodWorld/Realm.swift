@@ -167,18 +167,19 @@ public final class Realm {
         }
         heed(.being(id))
         let until = seconds <= 0 ? Double.greatestFiniteMagnitude : time + duration
-        func apply(_ s: inout Soul, against: [String]) -> Bool {
+        func apply(_ s: inout Soul, against: [String]) -> (new: Bool, cancelled: Bool) {
             let old = s.statuses[status]
-            var changed = old == nil
+            var changed = false
             for other in against where s.statuses[other] != nil { s.statuses[other] = nil; changed = true }
             if old == nil || old! < until { s.statuses[status] = until }
-            return changed
+            return (old == nil, changed)
         }
         let against = Lore.byKind[.status]?[status]?.against ?? []
-        if apply(&souls[id]!, against: against) { renew(id) }
+        let change = apply(&souls[id]!, against: against)
+        if change.cancelled { renew(id) } else if change.new { changeStatus(id, status, adding: true) }
     }
     /// Ends it early, without its ending.
-    public func cure(_ id: BodyID, _ status: StatusID) { guard souls[id]?.statuses[status] != nil else { return }; heed(.being(id)); souls[id]?.statuses[status] = nil; renew(id) }
+    public func cure(_ id: BodyID, _ status: StatusID) { guard souls[id]?.statuses[status] != nil else { return }; heed(.being(id)); souls[id]?.statuses[status] = nil; changeStatus(id, status, adding: false) }
     /// Becomes another kind and stays itself: name, traits, family and all.
     public func turn(_ id: BodyID, into species: String, forSeconds s: Double = 0, by other: BodyID? = nil) { guard let k = Lore.species[species], let was = souls[id]?.species, was != species, let b = people.being(id) else { return }; heed(.being(id))
         if !dead.contains(id) { let life = part(LifeDomain.self); life.census[was, default: 0] -= 1; life.census[species, default: 0] += 1 }

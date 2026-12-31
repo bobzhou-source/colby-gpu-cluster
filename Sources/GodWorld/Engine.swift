@@ -10,6 +10,8 @@ extension Lore { public static let species: [String: Species] = Dictionary(Realm
 
 /// A page's stable effects. Never copy the entire Entry or re-parse its links on a rebuild.
 private final class Source: Sendable {
+    // A voice changes social perception and pulse rules, not the body or equipment.
+    let voice: Bool
     let entry: Entry, key: String, arts: [String], pulse: [Rule], events: [(Event, Rule)]
     let add, times: [(Stat, Float)], weights: [(UrgeID, Float)], likes: [(Tag, Float)]
     init(_ e: Entry) {
@@ -25,6 +27,9 @@ private final class Source: Sendable {
         arts = names
         pulse = e.rules.filter { $0.when == .always }
         events = e.rules.compactMap { r in r.when.event.map { ($0, r) } }
+        voice = e.kind == .status && e.tags == [.loud] && e.add.keys.allSatisfy { $0 == .charm }
+            && e.times.isEmpty && e.regard.isEmpty && e.urges.isEmpty && names.isEmpty
+            && !e.rules.isEmpty && e.rules.allSatisfy { $0.when == .always }
     }
     static let book = Lore.byKind.mapValues { $0.mapValues(Source.init) }
 }
@@ -33,6 +38,15 @@ private final class Source: Sendable {
 final class Build {
     var stats = Stats.plain, tags = Tags(), on: [Event: [(String, Rule)]] = [:], urges: [UrgeID: Float] = [:], regard: [(Tag, Float)] = []
     fileprivate var always: [Source] = [], ladder: [Choice]?, revision: UInt64 = 0
+    fileprivate var ordinaryCharm: Float = 0, charmScale: Float = 1, otherwiseLoud = false
+    fileprivate func projectVoice() {
+        var charm = ordinaryCharm, loud = otherwiseLoud
+        for source in always where source.voice {
+            charm += source.entry.add[.charm] ?? 0; loud = true
+        }
+        stats[.charm] = charm * charmScale
+        if loud { tags.insert(.loud) } else { tags.bits &= ~Tags(arrayLiteral: .loud).bits }
+    }
     var arts: [String] = []
     var alerted = true
     var previousNeeds = SIMD8<Float>(repeating: 1)
@@ -49,6 +63,7 @@ final class Wish: Sendable {
         urge = u
         func rank(_ c: Rule.If) -> Int {
             switch c {
+            case .me(.loud), .stat(.charm, _): 1
             case .me, .trait, .belongs, .age, .law, .stat: 0
             case .need, .mood, .night: 1
             case .status: 2
@@ -70,6 +85,22 @@ extension Realm {
     func note(_ key: String) { tally[key, default: 0] += 1 }
     /// Something it is made of changed.
     public func renew(_ id: BodyID) { builds[id] = nil }
+    func changeStatus(_ id: BodyID, _ key: StatusID, adding: Bool) {
+        guard let b = builds[id] else { return }
+        guard let source = Source.book[.status]?[key], source.voice else { renew(id); return }
+        if adding {
+            // Statuses follow species and traits, before jobs, in lexical order.
+            let index = b.always.firstIndex { other in
+                switch other.entry.kind {
+                case .species, .trait: false
+                case .status: other.entry.id > key
+                default: true
+                }
+            } ?? b.always.endIndex
+            b.always.insert(source, at: index)
+        } else { b.always.removeAll { $0 === source } }
+        b.projectVoice()
+    }
     /// Everything somebody is, bears, wears and belongs to that has a say in its numbers, and how strongly.
     func sources(_ id: BodyID) -> [(Entry, Float)] {
         guard let s = souls[id] else { return [] }
@@ -110,7 +141,7 @@ extension Realm {
         if let m = groups[s[.make]]?.make { for (k, v) in m.add { add[k.rawValue] += v }; for (k, v) in m.times { times[k.rawValue] *= v }; for (k, v) in s.sex == .male ? m.his : s.sex == .female ? m.hers : [:] { add[k.rawValue] += v } }
         for (i, k) in BodyDomain.skills.enumerated() { add[k.rawValue] += s.skills[i] }
         visitSources(id, s) { source, much, slot in
-
+            if source.voice { b.always.append(source); return }
             if source.entry.kind == .spell || source.entry.kind == .move { b.arts.append(source.entry.id) }
             for (k, v) in source.add where slot?.takes(k) != false { add[k.rawValue] += v * much }
             for (k, v) in source.times { times[k.rawValue] *= much == 1 ? v : 1 + (v - 1) * much }
@@ -125,6 +156,8 @@ extension Realm {
         b.stats.all = (b.stats.all + add) * times; b.stats.all.replace(with: 0, where: b.stats.all .< 0); if !Figures.hasYoung(Lore.species[s.species]?.kind ?? .civilian) { b.stats[.size] *= grown }; b.stats[.damage] *= grown; b.stats[.pace] = max(0.05, b.stats[.pace])
         for x in [Stat.loyalty, .charm, .diplomacy, .stealth, .will] { b.stats[x] = add[x.rawValue] * times[x.rawValue] }
         if !s.isGrown { b.tags.insert(.child) }; if ["king", "heir"].contains(s.office) { b.tags.insert(.royal) }; if s.renown >= 100 { b.tags.insert(.famous) }; if s.money >= 500 { b.tags.insert(.wealthy) }
+        b.ordinaryCharm = add[Stat.charm.rawValue]; b.charmScale = times[Stat.charm.rawValue]
+        b.otherwiseLoud = b.tags.contains(.loud); b.projectVoice()
         tune(id, b); return b }
     /// How the numbers show in the body. Parts may colour it further through `tints`.
     /// Whoever is drawn at every stage of life gets the look of the one it is in.
@@ -195,7 +228,7 @@ extension Realm {
             if !expiring.isEmpty {
                 expiring.sort()
                 for k in expiring {
-                    souls[id]?.statuses[k] = nil; renew(id)
+                    souls[id]?.statuses[k] = nil; changeStatus(id, k, adding: false)
                     if let e = Source.book[.status]?[k], !e.entry.ending.isEmpty {
                         let m = Moment(me: id, other: nil, at: place(id), key: e.key)
                         for t in e.entry.ending { act(t, m) }
@@ -211,7 +244,7 @@ extension Realm {
         for source in b.always {
             let m = Moment(me: id, other: nil, at: p, key: source.key)
             for rule in source.pulse {
-                if source.entry.kind == .status, builds[id] !== b, !has(status: source.entry.id, id) { break }
+                if source.entry.kind == .status, (source.voice || builds[id] !== b), !has(status: source.entry.id, id) { break }
                 follow(rule, m)
             }
         }

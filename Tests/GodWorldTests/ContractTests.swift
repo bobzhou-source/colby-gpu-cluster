@@ -30,6 +30,18 @@ final class ContractTests: XCTestCase {
     // Isolate passive fire and water rules: a mobile person otherwise rolls out the fire first.
     func testFireHurtsAndWaterPutsItOut() { let t = Trial(), a = t.r.create("human", at: [9.5, 9.5])!; t.r.people.order(a, .stay); t.r.souls[a]!.hushed = ["life.wander", "gifts.douse"]; t.r.afflict(a, "burning", for: 60); t.run(3); let hurt = t.r.people.being(a)!.health; XCTAssertLessThan(hurt, 1)
         for i in t.r.land.under([9.5, 9.5], Brush(radius: 3)) { t.r.land.edit(i) { $0.water = 200 } }; t.run(2); XCTAssertFalse(t.r.has(status: "burning", a)); XCTAssertTrue(t.r.has(status: "wet", a)) }
+    func testVoicesOverlapAndLeaveTheOriginalCharm() throws {
+        let t = Trial(), a = try XCTUnwrap(t.r.create("human", at: [10, 10]))
+        let charm = t.r.stats(a)[.charm], loud = t.r.has(a, tag: .loud)
+        t.r.afflict(a, "singing", for: 10); t.r.afflict(a, "laughing", for: 10)
+        let together = t.r.stats(a)[.charm]
+        XCTAssertGreaterThan(together, charm); XCTAssertTrue(t.r.has(a, tag: .loud))
+        t.r.renew(a); XCTAssertEqual(t.r.stats(a)[.charm], together)
+        t.r.cure(a, "singing"); XCTAssertTrue(t.r.has(a, tag: .loud))
+        XCTAssertLessThan(t.r.stats(a)[.charm], together)
+        t.r.cure(a, "laughing"); XCTAssertEqual(t.r.stats(a)[.charm], charm)
+        XCTAssertEqual(t.r.has(a, tag: .loud), loud)
+    }
     func testGroundActsOnWhoeverStandsThere() { let t = Trial(), a = t.r.create("human", at: [9, 9])!; t.r.souls[a]!.hushed = ["life.wander"]; t.run(0.1); for i in 0..<t.r.land.tiles.count { t.r.land.edit(i) { $0.biome = .emberfield } }; XCTAssertFalse(t.r.has(a, Biome.emberfield.bornTrait)); t.r.lose(a, "fireproof"); t.run(1); XCTAssertGreaterThan(t.r.tally["biome.emberfield"] ?? 0, 0); XCTAssertLessThan(t.r.people.being(a)!.health, 1) }
     func testRepeatedExposureDoesNotPostponeRecovery() throws {
         let t = Trial(), id = try XCTUnwrap(t.r.create("human", at: [20, 20]))
