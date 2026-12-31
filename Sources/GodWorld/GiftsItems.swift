@@ -15,7 +15,7 @@ extension Item {
 struct Handling { var spread: ClosedRange<Float> = 0.8...1.2, shot: Shot?, range: Float = 0, pellets = 1, way = "", isSpecial = false }
 
 enum Things {
-    private static func item(_ slot: Item.Slot, _ id: String, _ name: String, _ line: String, _ shape: (inout Entry) -> Void) -> Entry { Entry(.item, id, name, line) { $0.group = slot.rawValue; shape(&$0) } }
+    private static func item(_ slot: Item.Slot, _ id: String, _ name: String, _ line: String, _ shape: (inout Entry) -> Void) -> Entry { Entry(.item, id, name, line) { $0.group = slot.rawValue; $0.affectedBy = ["urge.gifts.equip", "urge.gifts.repair"]; shape(&$0) } }
     static let handling: [String: Handling] = [
         "sword": Handling(spread: 0.85...1.15, way: "forge.sword"), "axe": Handling(spread: 0.65...1.4, way: "forge.axe"), "hammer": Handling(spread: 0.4...1.7, way: "forge.hammer"), "spear": Handling(spread: 0.8...1.2, way: "forge.spear"), "bow": Handling(spread: 0.7...1.2, shot: .arrow, range: 7, way: "forge.bow"),
         "stick": Handling(way: "forge.staves", isSpecial: true), "solderingiron": Handling(way: "forge.flame", isSpecial: true), "soldermaul": Handling(spread: 0.4...1.7, way: "forge.flame", isSpecial: true), "frostmallet": Handling(spread: 0.4...1.7, way: "forge.ice", isSpecial: true),
@@ -44,7 +44,7 @@ enum Things {
         item(.weapon, "mosscrook", "Moss crook", "Still growing. Water it.") { $0.tags = [.wood, .plant]; $0.add = [.damage: 4, .spark: 20]; $0.takes = [.herbs: 2]; $0.affects = ["spell.seedlings", "spell.bloodrain", "spell.snare"]; $0.rules = [Rule(.by(.hurt), .other(.afflict("slowed", 5)))] },
         item(.weapon, "boilerstaff", "Boiler staff", "Under pressure at all times, like its owner.") { $0.tags = [.hot, .cruel]; $0.add = [.damage: 5, .spark: 20]; $0.takes = [.copper: 2, .scales: 1]; $0.affects = ["spell.fire", "spell.tornado"]; $0.rules = [Rule(.always, .cure("burning")), Rule(.by(.hurt), if: [.chance(0.5)], .other(.afflict("burning", 4)))] },
         item(.weapon, "bonerattle", "Bone rattle", "The band is getting back together.") { $0.tags = [.cursed]; $0.add = [.damage: 5, .spark: 25]; $0.takes = [.bones: 3]; $0.affects = ["spell.skeleton", "spell.curse"]; $0.rules = [Rule(.by(.killed), .afflict("sparkling", 15))] },
-        item(.weapon, "loudhorn", "The Loud Horn", "Plays one note, forward.") { $0.tags = [.loud, .metal]; $0.add = [.damage: 2, .accuracy: -0.2, .push: 2]; $0.times = [.haste: 0.6]; $0.takes = [.brass: 3]; $0.rules = [Rule(.by(.hurt), if: [.chance(0.2)], .other(.afflict("startled", 3)))] },
+        item(.weapon, "loudhorn", "The Loud Horn", "Plays one note, forward.") { $0.tags = [.loud, .metal]; $0.add = [.damage: 2, .accuracy: -0.2, .push: 2]; $0.times = [.haste: 0.6]; $0.takes = [.brass: 3]; $0.rules = [Rule(.by(.hurt), .near(.person, radius: 3, .afflict("nudged", 5))), Rule(.by(.hurt), if: [.chance(0.2)], .other(.afflict("startled", 3)))] },
         item(.weapon, "saucertorch", "Saucer torch", "The manual is a single, worrying diagram.") { $0.tags = [.bright, .machine]; $0.add = [.damage: 12, .push: 1]; $0.takes = [.starmetal: 1, .glass: 1]; $0.rules = [Rule(.by(.hurt), if: [.chance(0.4)], .other(.afflict("burning", 4))), Rule(.always, if: [.ground(.water, above: 0.3)], .health(-1, .shock))] }]
 
     private static func stuff(_ id: String, _ name: String, _ line: String, _ good: Good, _ likes: [String], _ shape: (inout Entry) -> Void) -> Entry { Entry(.material, id, name, line) { $0.takes = [good: 1]; $0.affects = likes.map { "quality." + $0 }; shape(&$0) } }
@@ -59,7 +59,7 @@ enum Things {
         stuff("silicon", "Silicon", "Keeps an edge and a secret. Werewolves object to it.", .silicon, ["keen", "clever", "venomous"]) { $0.tags = [.silicon]; $0.add = [.damage: 7, .armour: 5, .critical: 0.04, .spark: 5] },
         stuff("cobalt", "Cobalt", "Blue, cold and better than you.", .cobalt, ["freezing", "stout", "keen"]) { $0.tags = [.metal]; $0.add = [.damage: 9, .armour: 9] },
         stuff("gold", "Gold", "Soft, heavy and adored.", .gold, ["honest", "commanding", "sticky"]) { $0.tags = [.metal, .wealthy]; $0.add = [.damage: 6, .armour: 6, .charm: 2, .spark: 10] },
-        stuff("moonstone", "Moonstone", "Glows a little when nobody is looking.", .moonstone, ["clever", "quick", "dizzying", "sticky"]) { $0.tags = [.magic]; $0.add = [.damage: 12, .armour: 12, .spark: 15] },
+        stuff("moonstone", "Moonstone", "Glows a little when nobody is looking.", .moonstone, ["clever", "quick", "dizzying", "sticky"]) { $0.tags = [.magic]; $0.add = [.damage: 12, .armour: 12, .spark: 15]; $0.rules = [Rule(.always, if: [.night, .chance(0.003)], .afflict("enchanted", 15)), Rule(.always, if: [.night, .chance(0.003)], .afflict("whispered", 10))] },
         stuff("starmetal", "Star metal", "Fell out of the sky and is still annoyed about it.", .starmetal, ["burning", "freezing", "hearty", "sure", "dizzying", "venomous"]) { $0.tags = [.metal, .magic]; $0.add = [.damage: 16, .armour: 16, .critical: 0.05, .spark: 10] }]
     static let rank: [String: Int] = Dictionary(uniqueKeysWithValues: materials.enumerated().map { ($1.id, $0 + 1) })
     private static let metals: Set<String> = ["copper", "brass", "silicon", "cobalt", "gold", "moonstone", "starmetal"]
@@ -69,23 +69,25 @@ enum Things {
     /// The first ten come in five grades.
     static let qualities: [Entry] = [
         trait("light", "Light", "You keep checking that it is still there.") { $0.times = [.pace: 1.03]; $0.affects = ["move.dodge", "move.leap"] },
-        trait("sure", "Sure", "Goes where you meant it to.") { $0.add = [.critical: 0.03, .accuracy: 0.03]; $0.rules = [Rule(.by(.hurt), if: [.chance(0.06)], .other(.afflict("startled", 2)))] },
+        trait("sure", "Sure", "Goes where you meant it to.") { $0.add = [.critical: 0.03, .accuracy: 0.03]; $0.rules = [Rule(.by(.hurt), if: [.chance(0.1)], .other(.cure("onguard"))), Rule(.by(.hurt), if: [.chance(0.06)], .other(.afflict("startled", 2)))] },
         trait("quick", "Quick", "Finished before you started.") { $0.times = [.haste: 1.06]; $0.affects = ["move.dash", "move.dodge"] },
         trait("hearty", "Hearty", "Like wearing a good breakfast.") { $0.add = [.health: 8]; $0.rules = [Rule(.to(.ate), .health(6, .hand)), Rule(.always, .cure("pale"))] },
-        trait("clever", "Clever", "Has read more than its owner.") { $0.add = [.wits: 1.5, .spark: 4]; $0.rules = [Rule(.by(.spell), if: [.chance(0.1)], .afflict("sparkling", 10))] },
-        trait("commanding", "Commanding", "People stand up straighter near it.") { $0.add = [.warfare: 1.5, .armySize: 2]; $0.urges = ["gifts.train": 1.4]; $0.rules = [Rule(.by(.killed), .near(.person, radius: 4, .cure("afraid")))] },
-        trait("keen", "Keen", "Cuts the bread, the board and the table.") { $0.add = [.damage: 1.5]; $0.rules = [Rule(.by(.hurt), if: [.chance(0.08)], .other(.afflict("bleeding", 6)))] },
-        trait("honest", "Honest", "Nobody lies in front of it, or not well.") { $0.add = [.diplomacy: 1.5, .charm: 1]; $0.rules = [Rule(.to(.talked), .other(.feel(0.03)))] },
-        trait("heavy", "Heavy", "Does most of the arguing itself.") { $0.add = [.damage: 2, .push: 0.2]; $0.rules = [Rule(.by(.hurt), if: [.chance(0.04)], .other(.afflict("stunned", 1.5)))] },
-        trait("stout", "Stout", "Has been hit before and thought little of it.") { $0.add = [.armour: 2.5]; $0.rules = [Rule(.to(.hurt), if: [.chance(0.05)], .other(.afflict("winded", 3)))] },
+        trait("clever", "Clever", "Has read more than its owner.") { $0.add = [.wits: 1.5, .spark: 4]; $0.rules = [Rule(.by(.learned), .afflict("inspired", 15)), Rule(.by(.spell), if: [.chance(0.1)], .afflict("sparkling", 10))] },
+        trait("commanding", "Commanding", "People stand up straighter near it.") { $0.add = [.warfare: 1.5, .armySize: 2]; $0.urges = ["gifts.train": 1.4]; $0.rules = [Rule(.always, if: [.chance(0.01)], .near(.person, radius: 4, .afflict("nudged", 15))), Rule(.by(.killed), .near(.person, radius: 4, .cure("afraid")))] },
+        trait("keen", "Keen", "Cuts the bread, the board and the table.") { $0.add = [.damage: 1.5]; $0.rules = [Rule(.by(.hurt), .other(.cure("invisible"))), Rule(.by(.hurt), if: [.chance(0.08)], .other(.afflict("bleeding", 6)))] },
+        trait("honest", "Honest", "Nobody lies in front of it, or not well.") { $0.add = [.diplomacy: 1.5, .charm: 1]; $0.rules = [Rule(.to(.talked), if: [.chance(0.2)], .other(.cure("angry"))), Rule(.to(.talked), .other(.cure("sneaking"))), Rule(.to(.talked), .other(.feel(0.03)))] },
+        trait("heavy", "Heavy", "Does most of the arguing itself.") { $0.add = [.damage: 2, .push: 0.2]; $0.rules = [Rule(.by(.hurt), if: [.chance(0.05)], .other(.afflict("winded", 3))), Rule(.by(.hurt), if: [.chance(0.04)], .other(.afflict("stunned", 1.5)))] },
+        trait("stout", "Stout", "Has been hit before and thought little of it.") { $0.add = [.armour: 2.5]; $0.rules = [Rule(.to(.hurt), if: [.chance(0.05)], .afflict("onguard", 5)), Rule(.to(.hurt), if: [.chance(0.05)], .other(.afflict("winded", 3)))] },
         trait("burning", "Burning", "Comes with its own gloves.") { $0.tags = [.hot]; $0.rules = [Rule(.by(.hurt), if: [.chance(0.3)], .other(.afflict("burning", 5)))] },
-        trait("freezing", "Freezing", "Never leave it on your tongue.") { $0.tags = [.cold]; $0.rules = [Rule(.by(.hurt), if: [.chance(0.2)], .other(.afflict("frozen", 3)))] },
-        trait("sticky", "Sticky", "Nobody knows with what. Nobody asks.") { $0.rules = [Rule(.by(.hurt), if: [.chance(0.35)], .other(.afflict("slowed", 5)))] },
-        trait("dizzying", "Dizzying", "Hums in a key that does not exist.") { $0.rules = [Rule(.by(.hurt), if: [.chance(0.15)], .other(.afflict("stunned", 2)))] },
-        trait("venomous", "Venomous", "Do not lick. This keeps coming up.") { $0.tags = [.venomous]; $0.rules = [Rule(.by(.hurt), if: [.chance(0.35)], .other(.afflict("poisoned", 8)))] },
+        trait("freezing", "Freezing", "Never leave it on your tongue.") { $0.tags = [.cold]; $0.rules = [Rule(.by(.hurt), .cure("burning")), Rule(.by(.hurt), if: [.chance(0.2)], .other(.afflict("frozen", 3)))] },
+        trait("sticky", "Sticky", "Nobody knows with what. Nobody asks.") { $0.rules = [Rule(.by(.hurt), if: [.chance(0.35)], .other(.cure("hasty"))), Rule(.by(.hurt), if: [.chance(0.35)], .other(.afflict("slowed", 5)))] },
+        trait("dizzying", "Dizzying", "Hums in a key that does not exist.") { $0.rules = [Rule(.by(.hurt), if: [.chance(0.08)], .other(.afflict("confused", 2))), Rule(.by(.hurt), if: [.chance(0.15)], .other(.afflict("stunned", 2)))] },
+        trait("venomous", "Venomous", "Do not lick. This keeps coming up.") { $0.tags = [.venomous]; $0.rules = [Rule(.by(.hurt), if: [.chance(0.1)], .other(.afflict("swearing", 3))), Rule(.by(.hurt), if: [.chance(0.35)], .other(.afflict("poisoned", 8)))] },
         trait("everlasting", "Everlasting", "Will be here when the mountains have gone home.") { $0.rules = [Rule(.to(.dawn), .mood(0.02, "My grandchildren will drop this on their feet."))]; $0.affectedBy = ["material.starmetal", "material.moonstone"]; $0.affects = ["item.sword", "item.amulet"] },
-        trait("clingy", "Clingy", "Cannot be put down. Has separation issues.") { $0.tags = [.cursed]; $0.add = [.charm: -2]; $0.affectedBy = ["spell.curse", "item.bonerattle"]; $0.rules = [Rule(.always, if: [.chance(0.004)], .mood(-0.05, "It hums when I sleep."), .afflict("nightmare", 40))] },
-        trait("touched", "Touched by you", "Somebody very large held it for a moment.") { $0.tags = [.famous]; $0.rules = [Rule(.always, .need(.belief, 0.01)), Rule(.to(.talked), .other(.need(.belief, 0.05)))] }]
+        trait("clingy", "Clingy", "Cannot be put down. Has separation issues.") { $0.tags = [.cursed]; $0.add = [.charm: -2]; $0.affectedBy = ["spell.curse", "item.bonerattle"]; $0.rules = [Rule(.always, if: [.chance(0.004)], .afflict("afraid", 4)), Rule(.always, if: [.chance(0.004)], .mood(-0.05, "It hums when I sleep."), .afflict("nightmare", 40))] },
+        trait("touched", "Touched by you", "Somebody very large held it for a moment.") { $0.tags = [.famous]; $0.rules = [Rule(.always, if: [.chance(0.005)], .afflict("enchanted", 20)), Rule(.always, if: [.chance(0.005)], .afflict("whispered", 20)), Rule(.always, .need(.belief, 0.01)), Rule(.to(.talked), .other(.need(.belief, 0.05)))]; $0.affectedBy = ["status.blessed", "status.whispered"] }]
+    /// Everybody's things, in the order of the book.
+    static let known = Lore.all(.item)
     static let graded: Set<String> = ["light", "sure", "quick", "hearty", "clever", "commanding", "keen", "honest", "heavy", "stout"], magic = ["burning", "freezing", "sticky", "dizzying", "venomous"]
     static func fits(_ q: String, _ s: Item.Slot) -> Bool { switch q { case "light", "sure": true; case "quick": s == .weapon || s == .ring || s == .amulet; case "hearty": s != .weapon; case "clever", "commanding", "keen": s == .ring || s == .amulet; case "honest", "heavy", "burning", "freezing", "sticky", "dizzying", "venomous": s == .weapon; case "stout": s == .helmet || s == .armour || s == .boots; default: true } }
     static let entries = items + materials + qualities
@@ -134,7 +136,7 @@ extension GiftsDomain {
         let custom = smithing(village, r), tries = 1 + Int(r.stats(id)[.wits] / 5) + (s.job == "smith" ? 3 : 0) + custom.extra + (r.has(status: "inspired", id) ? 2 : 0)
         let slots = Item.Slot.allCases.sorted { (value(s.items[$0], r), Item.Slot.allCases.firstIndex(of: $0)!) < (value(s.items[$1], r), Item.Slot.allCases.firstIndex(of: $1)!) }
         for slot in slots { if s.items[slot].flatMap({ r.items[$0] })?.isClingy == true { continue }
-            let all = Lore.all(.item).filter { $0.group == slot.rawValue }, plain = all.filter { e in !(Things.handling[e.id]?.isSpecial ?? !Things.items.contains(where: { i in i.id == e.id })) }
+            let all = Things.known.filter { $0.group == slot.rawValue }, plain = all.filter { e in !(Things.handling[e.id]?.isSpecial ?? !Things.items.contains(where: { i in i.id == e.id })) }
             var wanted = plain.filter { custom.ways.contains(Things.handling[$0.id]?.way ?? "") }; if wanted.isEmpty { wanted = plain }
             // Half the time a village with a secret tries the secret.
             let secret = all.filter { e in !plain.contains { $0.id == e.id } && (custom.ways.contains(Things.handling[e.id]?.way ?? "forge.odd") || r.has(id, tag: .mage) && Things.handling[e.id]?.way == "forge.staves") }; if !secret.isEmpty, r.dice.roll() < 0.5 { wanted = secret }
@@ -146,6 +148,7 @@ extension GiftsDomain {
                 if isForStore, plainWorth < 30 { break }
                 for (g, n) in cost { r.groups[village]!.goods[g]! -= n }
                 let made = forge(kind.id, of: m.id, for: .group(village), by: id, tries: tries, r); if let made, !isForStore || value(made, r) > value(s.items[slot], r) { swap(id, made, r) }
+                if let made, r.has(status: "blessed", id) || r.has(status: "whispered", id), r.dice.roll() < 0.2 { r.items[made]?.qualities["touched"] = 1 }
                 r.counts["made", default: 0] += 1; r.cheer(id, 0.08, "It fits. I made it and it fits."); return made } }
         return nil }
     /// Takes it up and puts the old one where the new one came from.

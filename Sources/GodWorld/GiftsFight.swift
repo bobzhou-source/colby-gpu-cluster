@@ -5,17 +5,17 @@ import WorldSim
 
 /// What somebody can do besides hitting. A learned move is a trait of the same name; things and kinds lend theirs by naming "move.x".
 enum Moves {
-    private static func move(_ id: String, _ name: String, _ line: String, _ after: [Rule.Then], _ shape: (inout Entry) -> Void = { _ in }) -> Entry { Entry(.move, id, name, line) { $0.ending = after; shape(&$0) } }
+    private static func move(_ id: String, _ name: String, _ line: String, _ after: [Rule.Then], _ shape: (inout Entry) -> Void = { _ in }) -> Entry { Entry(.move, id, name, line) { $0.ending = after; shape(&$0); $0.affectedBy += ["status.winded", "status.slowed", "status.stunned"] } }
     static let trained = ["backstep", "block", "dash", "deflect", "dodge"]
     static let all: [Entry] = [
         move("dash", "Lunge", "Arrives slightly before the shout does.", [.afflict("winded", 2.5)]) { $0.affects = ["status.fighting", "status.winded"]; $0.affectedBy = ["quality.quick", "urge.gifts.train"] },
-        move("backstep", "Step back", "Remembers something urgent, over there.", [.afflict("winded", 2), .cure("bitten")]) { $0.affectedBy = ["item.spear", "item.bow", "urge.gifts.train"] },
+        move("backstep", "Step back", "Remembers something urgent, over there.", [.afflict("winded", 2), .cure("bitten"), .cure("angry")]) { $0.affectedBy = ["item.spear", "item.bow", "urge.gifts.train"] },
         move("dodge", "Sidestep", "Was here. Is here no longer.", [.afflict("winded", 1.5), .cure("startled")]) { $0.affectedBy = ["quality.light", "urge.gifts.train"] },
         move("block", "Block", "Puts something solid where the face was.", [.afflict("winded", 1.5), .other(.afflict("startled", 1))]) { $0.affectedBy = ["item.armour", "item.stick", "urge.gifts.train"] },
         move("deflect", "Return to sender", "The arrow has reconsidered.", [.afflict("winded", 2), .mood(0.05, "Did anybody see that?")]) { $0.affectedBy = ["item.sword", "urge.gifts.train"]; $0.affects = ["move.throwstone"] },
         move("leap", "Leap", "From above, for emphasis.", [.afflict("winded", 3), .other(.afflict("stunned", 1))]) { $0.affectedBy = ["item.hammer", "quality.light"] },
         move("throwbomb", "Throw a parcel bomb", "Handle with care. Then do not.", [.afflict("winded", 5), .afflict("onguard", 5), .tell(.blast)]) { $0.affectedBy = ["item.loudhorn", "status.raging"] },
-        move("throwtorch", "Throw a torch", "Sharing warmth, at speed.", [.afflict("winded", 4), .ground(.fire, 0.5, radius: 0)]) { $0.affectedBy = ["item.boilerstaff", "item.solderingiron"] },
+        move("throwtorch", "Throw a torch", "Sharing warmth, at speed.", [.afflict("winded", 4), .ground(.fire, 0.5, radius: 0), .near(.undead, radius: 5, .afflict("afraid", 5))]) { $0.affectedBy = ["item.boilerstaff", "item.solderingiron"] },
         move("throwstone", "Throw a stone", "The oldest message there is.", [.afflict("winded", 2.5), .other(.afflict("startled", 1))]) { $0.affectedBy = ["move.deflect", "item.stick"] },
         move("throwsnow", "Throw a snowball", "Loses nobody's respect except the target's.", [.afflict("winded", 2), .other(.afflict("slowed", 3)), .other(.need(.warmth, -0.1))]) { $0.affectedBy = ["item.frostmallet", "item.boots"] }]
     static let hostileBlows: Set<Wound> = [.claw, .bite, .bullet, .crush]
