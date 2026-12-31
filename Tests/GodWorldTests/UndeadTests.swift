@@ -82,7 +82,8 @@ final class UndeadTests: XCTestCase {
         r.souls[a]![.blood] = 0.08; r.souls[b]![.blood] = 0.08; t.run(4)
         XCTAssertEqual(r.people.being(a)?.health, 1); XCTAssertEqual(r.people.being(b)?.health, 1); XCTAssertNil(h.bites[a]); XCTAssertNil(h.bites[b])
         let p = r.place(a)!, cow = r.create("cow", at: p + [3, 0])!, z = walker(r, p + [0.5, 0]); r.driven.append(cow)
-        t.run(6); XCTAssertTrue(!r.isAlive(z) || r.far(z, cow) > 4 || (r.people.being(z)?.health ?? 1) < 0.8)
+        t.run(6); XCTAssertTrue(!r.isAlive(z) || r.far(z, cow) > 4 || (r.people.being(z)?.health ?? 1) < 0.8,
+            "court \(r.souls[a]?.urge ?? "") \(r.souls[b]?.urge ?? ""), alarms \(h.alarms), health \(r.people.being(z)?.health ?? -1), distance \(r.far(a, z)), \(r.far(b, z))")
         XCTAssertLessThan(r.regard(a, z), 0); XCTAssertLessThan(r.regard(b, z), 0)
     }
     func testOathAndRelease() {

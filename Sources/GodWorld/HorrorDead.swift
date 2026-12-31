@@ -169,14 +169,15 @@ extension HorrorDomain {
             let blood = x.statuses["bleeding"] != nil, quiet = x.statuses["hushedhouse"] != nil
             let moving = simd_length_squared(b.velocity) > 0.04 || r.has(v, tag: .bright)
             if !heard && !blood {
-                guard distance <= (quiet ? 2 : moving ? radius : 6.5), !r.has(v, tag: .hidden),
+                guard distance <= (quiet ? 2 : moving ? radius : 6.5), distance <= 1.25 || !r.has(v, tag: .hidden),
                       self.straight(p, q, sight: true, r) == q else { return true }
             }
-            let pull = distance - (v == order ? radius : heard || blood ? 1 : 0)
+            let pull = distance - (v == order ? radius : distance <= 1.25 ? 2 : heard || blood ? 1 : 0)
             if (pull, v) < (best, prey ?? v) { best = pull; prey = v }
             return true
         }
-        risen[id]?.leader = companion.flatMap { risen[$0]?.stage == 3 ? $0 : nil }
+        let following = companion.flatMap { risen[$0]?.stage == 3 ? $0 : nil }
+        risen[id]?.leader = following
         if let bell, best > 2, simd_distance(p, bell) > 0.6 {
             walkDead(id, p, to: bell, r); r.souls[id]?.task = "Following the dinner bell"; return .going
         }
@@ -242,7 +243,9 @@ extension HorrorDomain {
         r.people.order(id, .go(SIMD3(goal, 0), run: run))
     }
     private func meat(_ id: BodyID, _ r: Realm) -> Bool {
-        guard !r.held.contains(id), let s = r.souls[id], !s.isEgg, !s.traits.contains("vampirism"), let tags = r.build(id)?.tags else { return false }
+        // A stone club or a plant-fibre coat does not change what is underneath.
+        guard !r.held.contains(id), let s = r.souls[id], !s.isEgg, !s.traits.contains("vampirism"),
+              let tags = Lore.find(.species, s.species)?.tags, !r.has(status: "petrified", id) else { return false }
         return tags.contains(.living) && !tags.meets([.machine, .mechanical, .stone, .plant, .spirit, .undead, .rotten]) && (tags.meets([.person, .beast, .meat, .fish]) || Lore.species[s.species]?.drops[.meat] != nil)
     }
     func fightOverBody(_ id: BodyID, _ p: SIMD2<Float>, _ r: Realm) -> Pursuit? {
@@ -375,6 +378,7 @@ extension HorrorDomain {
         for x in court where veins[x] != nil && r.isAlive(x) && r.far(x, id) < 18 {
             if alarms[x] != foe { r.feel(x, for: foe, -0.8); r.cheer(x, 0, "Something is after our supper.") }
             alarms[x] = foe; r.afflict(x, "nightwatch", for: Realm.month)
+            if r.has(status: "asleep", x) { r.cure(x, "asleep") }
         }
     }
     func defendCourt(_ id: BodyID, _ p: SIMD2<Float>, _ r: Realm) -> Pursuit {
@@ -383,6 +387,13 @@ extension HorrorDomain {
             alarms[id] = nil; r.cure(id, "nightwatch"); return .done
         }
         if let meal = aim.removeValue(forKey: id) { r.cure(meal, "held") }
+        if let q = r.place(foe), simd_distance(p, q) <= 1.3 {
+            r.people.order(id, .stay)
+            if beats[id, default: 0] % 3 == 0 {
+                let away = q - p
+                r.people.launch(foe, SIMD3(away / max(0.1, simd_length(away)) * 3, 0.4))
+            }
+        }
         if r.far(id, foe) < 2, risen[foe]?.stage != 0 {
             r.afflict(foe, "afraid", for: Realm.month); risen[foe]?.foe = id
         }
