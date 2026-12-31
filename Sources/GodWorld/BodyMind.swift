@@ -66,7 +66,13 @@ extension BodyDomain {
         var best: (BodyID, Float)?, n = 0
         r.people.near(p, radius) { if $0.id != id, !$0.isDead { seen.initializeElement(at: n, to: $0.id); n += 1 }; return n < 40 }
         for i in 0..<n { let o = seen[i]; if let s = r.souls[o], !s.isEgg, let x = score(o, s), x > best?.1 ?? -.infinity { best = (o, x) } }; return best?.0 } }
-    private func isBusy(_ id: BodyID, _ r: Realm) -> Bool { r.held.contains(id) || r.driven.contains(id) || r.has(status: "asleep", id) || r.has(status: "stunned", id) || (Lore.urge[r.souls[id]?.urge ?? ""]?.layer.rawValue ?? 0) >= Urge.Layer.pressing.rawValue }
+    private func isBusy(_ id: BodyID, _ r: Realm) -> Bool {
+        guard let s = r.souls[id] else { return true }; return isBusy(id, s, r)
+    }
+    private func isBusy(_ id: BodyID, _ s: Soul, _ r: Realm) -> Bool {
+        r.held.contains(id) || r.driven.contains(id) || (s.statuses["asleep"] ?? 0) > r.time || (s.statuses["stunned"] ?? 0) > r.time ||
+        (!s.urge.isEmpty && (Lore.urge[s.urge]?.layer.rawValue ?? 0) >= Urge.Layer.pressing.rawValue)
+    }
     private func isKind(_ a: BodyID, _ s: Soul, _ r: Realm) -> Bool { s.isGrown && s.species == r.souls[a]?.species && r.isAlive(a) }
 
     // MARK: Doing it
@@ -97,8 +103,8 @@ extension BodyDomain {
         case "body.sip": guard diet.contains(.blood), !s.traits.contains("vampirism"), let v = who(id, Float(sight), r, { o, x in r.has(o, tag: .living) && x.lover != id ? (r.has(status: "asleep", o) ? 5 : 0) + (r.has(o, tag: .beast) ? 3 : 0) - r.regard(id, o) : nil }) else { return false }; return to(v)
         case "body.sleep", "body.doze", "body.hibernate", "body.nap": if u == "body.hibernate" { guard BodyMakes.slumbers.contains(where: { $0.value.contains(r.age) && r.isMade(id, $0.key) }) else { return false } }; guard r.has(id, tag: .living) || !r.has(id, tag: .machine) else { return false }
             if u != "body.nap", let h = r.structures[s.home], h.health > 0, h.fire == 0, simd_distance(h.middle, p) < 40 { a.goal = h.middle; a.stage = 1; head(id, h.middle, r) } else { r.people.order(id, .sleep) }; return true
-        case "body.fight": guard s.mood < 0.5 || s.traits.contains("bloodthirsty") else { return false }; let f = who(id, Float(sight) * 1.5, r) { o, x in let v = r.regard(id, o); return v < -0.6 && x.isGrown && !r.has(status: "asleep", o) ? -v : nil }; guard let f, s.traits.contains("bloodthirsty") || r.dice.roll() < 0.35 - s.mood * 0.3 else { return false }; a.who = f; r.people.order(id, .attack(f)); return true
-        case "body.court": guard s.lover == nil, r.can(id, .feeling) else { return false }; return to(who(id, Float(sight) + 4, r) { o, x in guard x.lover == nil, isKind(id, x, r), r.can(o, .feeling), !Self.isKin(id, o, r), !isBusy(o, r), suits(id, s, o, x, r), (s.feelings[o] ?? 0) > -0.4, (x.feelings[id] ?? 0) > -0.4 else { return nil }; return charm(id, o, r) + (s.friend == o ? 0.2 : 0) })
+        case "body.fight": guard s.mood < 0.5 || s.traits.contains("bloodthirsty") else { return false }; let f = who(id, Float(sight) * 1.5, r) { o, x in let v = r.regard(id, o); return v < -0.6 && x.isGrown && !r.has(status: "asleep", o) ? -v : nil }; guard let f, s.traits.contains("bloodthirsty") || s.statuses["angry"] != nil || r.dice.roll() < 0.35 - s.mood * 0.3 else { return false }; a.who = f; r.people.order(id, .attack(f)); return true
+        case "body.court": return court(id, s, p, sight, &a, r)
         case "body.mate": guard let l = s.lover, r.isAlive(l), let x = r.souls[l], !isBusy(l, r) else { return false }; if (s.feelings[l] ?? 0) < -0.2 { part(id, l, r); return false }
             let m = bearer(id, s, l, x, r); guard let m, mayBear(m, r), !r.has(status: "afterglow", m == id ? l : id) else { return false }; return to(l)
         case "body.solo": guard mayBear(id, r) else { return false }; let make = r.groups[s[.make]]?.traits ?? []
@@ -109,10 +115,11 @@ extension BodyDomain {
         case "body.warm": if let h = r.structures[s.home], h.health > 0, h.fire == 0, simd_distance(h.middle, p) < 30 { a.goal = h.middle; head(id, a.goal, r); return true }; return tile(sight) { t, i in guard !t.isBarred, t.fire < 20 else { return false }; if t.heat > 10 { return true }; var isWarm = false; r.land.around(i) { if r.land[$0].fire > 60 || r.land[$0].cover == .solder { isWarm = true } }; return isWarm }
         case "body.drink", "body.wash": if u == "body.wash" { guard more[id]?.dirt ?? 0 > 0.3 || s.traits.contains("tidy") else { return false } } else if r.diet(id).isEmpty { return false }; return tile(sight) { t, _ in (t.water > 40 || t.soil == .shallows) && t.taint < 60 && !t.isBarred }
         case "body.swim": return tile(sight) { t, _ in t.water > 100 || t.soil == .shallows }
-        case "body.chat": guard s[.company] < 0.9 || r.dice.roll() < 0.3 else { return false }; return to(who(id, 8, r) { o, x in guard r.has(o, tag: .person), r.can(o, .speech), !isBusy(o, r), r.regard(id, o) > -0.4 else { return nil }; return r.regard(id, o) + r.dice.roll() + (s.friend == o || s.lover == o ? 0.5 : 0) })
+        case "body.chat": guard s[.company] < 0.9 || r.dice.roll() < 0.3 else { return false }; return to(who(id, 8, r) { o, x in guard !isBusy(o, x, r), r.has(o, tag: .person), r.can(o, .speech) else { return nil }
+            let regard = r.regard(id, o); guard regard > -0.4 else { return nil }; return regard + r.dice.roll() + (s.friend == o || s.lover == o ? 0.5 : 0) })
         case "body.farchat": guard let group = r.members[s[.make]], group.count > 1 else { return false }; let start = r.dice.below(group.count)
             for j in group.indices { let o = group[(start + j) % group.count]; if o != id, r.isAlive(o), !isBusy(o, r) { a.who = o; r.people.order(id, .stay); return true } }; return false
-        case "body.comfort": guard s.mood > -0.2 else { return false }; return to(who(id, 14, r) { o, x in guard r.has(o, tag: .person), x.mood < -0.25 || r.has(status: "mourning", o), !isBusy(o, r) else { return nil }; let v = r.regard(id, o) + (s.lover == o || s.friend == o || Self.isKin(id, o, r) ? 1 : 0); return v > 0.15 ? v - x.mood : nil })
+        case "body.comfort": guard needsComfort, s.mood > -0.2 else { return false }; return to(who(id, 14, r) { o, x in guard x.mood < -0.25 || (x.statuses["mourning"] ?? 0) > r.time, !isBusy(o, x, r), r.has(o, tag: .person) else { return nil }; let v = r.regard(id, o) + (s.lover == o || s.friend == o || Self.isKin(id, o, r) ? 1 : 0); return v > 0.15 ? v - x.mood : nil })
         case "body.nurse": return to(who(id, 10, r) { o, x in guard let h = r.people.being(o)?.health, h < 0.7, r.regard(id, o) > 0 || x[.make] == s[.make] else { return nil }; return 1 - h })
         case "body.dreamwalk": guard r.dice.roll() < 0.5, let o = who(id, 24, r, { o, x in r.has(status: "asleep", o) && !x.isEgg && r.has(o, tag: .person) ? r.dice.roll() : nil }) else { return false }; a.who = o; r.people.order(id, .stay); return true
         case "body.called": guard let h = r.structures.values.filter({ x in Lore.find(.landmark, x.kind)?.affects.contains { $0.hasPrefix("trait.") && s.traits.contains(String($0.dropFirst(6))) } ?? false }).min(by: { (simd_distance($0.middle, p), $0.id) < (simd_distance($1.middle, p), $1.id) }) else { return false }; a.goal = h.middle; head(id, a.goal, r); return true
@@ -156,9 +163,18 @@ extension BodyDomain {
         case "body.sip": guard let (v, _) = partner(1.4) else { return .failed }; guard isNear(v, 1.4) else { return .going }; if a.since == 0 { a.since = now; r.people.order(id, .drink(v)) }; guard now - a.since > 2 else { return .going }; r.harm(v, r.stats(v)[.health] * 0.12, .drained, by: id); r.souls[id]![.blood] += 0.6; if r.isAlive(v) { muse(v, "sipped", r) }; r.tell(Tiding(.drained, v, by: id, at: p)); feast(id, "blood", .blood, r); return .done
         case "body.sleep", "body.doze", "body.hibernate", "body.nap": if a.stage == 1, !isAt(id, a.goal, 2.5, r) { return now - a.began > 30 ? { r.people.order(id, .sleep); a.stage = 0; return .going }() : .going }
             if a.stage == 1 { more[id, default: More()].isHidden = true; r.people.hide(id, true) }; let long = r.isMade(id, "deepsleepers") || r.isMade(id, "onelongsleep") ? 1.7 : r.isMade(id, "naps") ? 0.6 : 1; r.people.order(id, .sleep); r.afflict(id, "asleep", for: u == "body.nap" ? 9 : u == "body.hibernate" ? 28 : (8 + Double(1 - s[.sleep]) * 28) * long); return .done
-        case "body.court": guard let (o, x) = partner(1.7), s.lover == nil, x.lover == nil, s.isGrown, x.isGrown, s.species == x.species else { return .failed }; guard isNear(o, 1.7) else { return .going }; if a.stage == 0 { a.stage = 1; if !isBusy(o, r) { r.people.order(o, .stay) }; r.afflict(id, "singing", for: 3) }; guard stay(4) else { return .going }
-            let c = charm(o, id, r) + r.dice.roll() * 0.5; r.souls[id]![.company] = 1; if c > 0.3 { pair(id, o, r); return .done }; r.feel(o, for: id, 0.1); muse(id, "rejected", r); r.feel(id, for: o, -0.06); return .done
-        case "body.mate": guard let (o, x) = partner(1.7), s.lover == o, x.lover == id, s.species == x.species else { return .failed }; guard isNear(o, 1.7) else { return .going }; if a.stage == 0 { a.stage = 1; if !isBusy(o, r) { r.people.order(o, .stay) } }; guard stay(4) else { return .going }; r.feel(id, for: o, 0.05); r.feel(o, for: id, 0.05); muse(id, "lovers", r); muse(o, "lovers", r); guard let m = bearer(id, s, o, x, r) else { return .failed }; bear(m, m == id ? o : id, r); return .done
+        case "body.court":
+            if a.who == nil {
+                guard simd_distance(p, a.goal) < 1.7 else { return .going }
+                if a.since == 0 { r.afflict(id, "festive", for: 6); r.afflict(id, "singing", for: 6); r.cheer(id, 0, "Anybody for a dance by the fire?") }
+                guard stay(4) else { return .going }
+                return court(id, s, p, 5, &a, r) && a.who != nil ? .going : .done
+            }
+            guard let (o, x) = partner(1.7), available(id, s, r), available(o, x, r), s.species == x.species else { return .failed }
+            guard isNear(o, 1.7) else { return .going }; if a.stage <= 0 { a.stage = a.stage == -1 ? 2 : 1; a.since = 0; if !isBusy(o, r) { r.people.order(o, .stay) }; r.afflict(id, "singing", for: 3) }; guard stay(4) else { return .going }
+            let lonely = a.stage == 2 ? min(0.3, Float((now - (more[o]?.singleSince ?? now)) / Realm.year) * 0.1) : 0
+            let c = charm(o, id, r) + r.dice.roll() * 0.5 + lonely; r.souls[id]![.company] = 1; if c > 0.3 { pair(id, o, r); shareHome(id, o, r); return .done }; r.feel(o, for: id, 0.1); muse(id, "rejected", r); r.feel(id, for: o, -0.06); return .done
+        case "body.mate": guard let (o, x) = partner(1.7), s.lover == o, x.lover == id, s.species == x.species else { return .failed }; guard isNear(o, 1.7) || (s.home != 0 && s.home == x.home && r.people.being(id)?.isIndoors == true && r.people.being(o)?.isIndoors == true) else { return .going }; if a.stage == 0 { a.stage = 1; if !isBusy(o, r) { r.people.order(o, .stay) } }; guard stay(4) else { return .going }; r.feel(id, for: o, 0.05); r.feel(o, for: id, 0.05); muse(id, "lovers", r); muse(o, "lovers", r); guard let m = bearer(id, s, o, x, r) else { return .failed }; bear(m, m == id ? o : id, r); return .done
         case "body.solo": if a.stage >= 2 { guard let (o, _) = partner(1.7) else { return .failed }; guard isNear(o, 1.7) else { return .going }; guard stay(2) else { return .going }; more[o, default: More()].due = now + 4 * Realm.month; more[o]!.kind = a.stage == 2 ? .marked : .swapped; more[o]!.sire = id; r.souls[id]!.children += 1; r.afflict(id, "afterglow", for: 120); return .done }
             guard stay(3) else { return .going }; if a.stage == 1 { var twins: [BodyID] = []; for x in [Sex.female, .male] { if let c = child(id, nil, r, sex: x) { r.gain(c, "cometchild"); twins.append(c) } }; guard !twins.isEmpty else { return .failed }; r.gain(id, "cometparent"); r.tell(Tiding(.mated, id, at: p)); r.record("A comet passes, and \(name(id, s)) has twins.", 0xF3CF55, at: p, in: .beliefs, of: .being(id)); muse(id, "birth", r); return .done }; bear(id, nil, r); return .done
         case "body.mourn": guard isAt(id, a.goal, 1.8, r) else { return now - a.began > 25 ? .failed : .going }; if a.stage == 0 { a.stage = 1; r.afflict(id, "crying", for: 5) }; guard stay(7) else { return .going }; muse(id, "mourned", r); more[id]?.grave = nil; if r.dice.roll() < 0.5 { r.cure(id, "mourning") }; return .done
@@ -183,8 +199,18 @@ extension BodyDomain {
         case "body.kick": guard isAt(id, a.goal, a.stage == 1 ? 4 : 1.4, r) else { return .going }; guard stay(1.5) else { return .going }; if a.stage == 1 { r.batter(Ref(a.tile), 0.01, by: id) }; if r.dice.roll() < 0.15 { r.harm(id, 3, .crush) }; muse(id, "kicked", r); return .done
         case "body.throwhat": if a.stage == 0 { a.stage = 1; if let q = r.people.footing(near: p + SIMD2(r.dice.roll() - 0.5, r.dice.roll() - 0.5) * 6) { r.afflict(id, "tantrum", for: 2); r.people.near(SIMD2(q.x, q.y), 1.5) { if $0.id != id { r.feel($0.id, for: id, -0.05) }; return true } } }; guard stay(2) else { return .going }; muse(id, "hat", r); return .done
         case "body.light": guard isAt(id, a.goal, 1.5, r) else { return .going }; guard stay(1) else { return .going }; r.land.edit(a.tile) { $0[.fire] = 0.6; $0.isTouched = true }; r.tell(Tiding(.burnt, nil, by: id, at: a.goal)); muse(id, "fire", r); return .done
-        case "body.parade": if a.stage == 0 { a.stage = 1; r.afflict(id, "singing", for: 14); r.afflict(id, "festive", for: 14) }; if r.steps % 30 < 10 { r.people.near(p, 4) { if $0.id != id, let x = r.souls[$0.id], x.mood > 0, !isBusy($0.id, r), r.has($0.id, tag: .person) { r.people.order($0.id, .follow(id)) }; return true } }
-            guard now - a.began > 12 else { if isAt(id, a.goal, 1.2, r) { a.goal = p + SIMD2(r.dice.roll() - 0.5, r.dice.roll() - 0.5) * 8; head(id, a.goal, r) }; return .going }; var n = 0; r.people.near(p, 5) { if r.has($0.id, tag: .person) { n += 1; muse($0.id, "paraded", r); r.souls[$0.id]?[.company] += 0.3 }; return n < 20 }; return .done
+        case "body.parade":
+            // Invite bystanders at the start and at each turn, not every second
+            // while marching past the same people or stuck behind a wall.
+            let corner = simd_distance_squared(p, a.goal) < 1.44
+            if a.stage == 0 || corner && now - a.began <= 12 {
+                if a.stage == 0 { a.stage = 1; r.afflict(id, "singing", for: 14); r.afflict(id, "festive", for: 14) }
+                r.people.near(p, 4) { b in
+                    if b.id != id, !b.isDead, let x = r.souls[b.id], x.mood > 0, x.urge != "body.parade", !isBusy(b.id, x, r), r.has(b.id, tag: .person) { r.people.order(b.id, .follow(id)) }
+                    return true
+                }
+            }
+            guard now - a.began > 12 else { if corner { a.goal = p + SIMD2(r.dice.roll() - 0.5, r.dice.roll() - 0.5) * 8; head(id, a.goal, r) }; return .going }; var n = 0; r.people.near(p, 5) { if r.has($0.id, tag: .person) { n += 1; muse($0.id, "paraded", r); r.souls[$0.id]?[.company] += 0.3 }; return n < 20 }; return .done
         case "body.stroll", "body.potter", "body.frolic": if isAt(id, a.goal, 0.9, r) || now - a.began > (u == "body.stroll" ? 20 : 8) { if u == "body.stroll" { muse(id, "strolled", r) } else if u == "body.frolic" { muse(id, "laughed", r) }; return .done }; return .going
         case "body.stand": guard stay(3) else { return .going }; if s[.company] < 0.1 { muse(id, "lonely", r) }; return .done
         default: return .failed } }
@@ -198,7 +224,84 @@ extension BodyDomain {
     private func blow(_ id: BodyID, _ foe: BodyID, _ r: Realm) { let a = r.stats(id), b = r.stats(foe); guard r.dice.roll() < 0.85 * a[.accuracy] else { return }; let isCritical = r.dice.roll() < a[.critical]
         r.harm(foe, a[.damage] * 0.35 * (isCritical ? a[.criticalHit] : 1), .crush, by: id); if r.isAlive(foe) { r.souls[foe]![.safety] = min(r.souls[foe]![.safety], 0.6); more[foe, default: More()].foe = id; more[foe]!.foeUntil = r.time + 12 }; if a[.push] > 0.2, b[.mass] < 3, let p = r.place(id), let q = r.place(foe), p != q { let d = simd_normalize(q - p) * a[.push] * 2; r.people.launch(foe, SIMD3(d.x, d.y, 0.5)) }
         if r.isMade(id, "snatchers"), r.dice.roll() < 0.15, let i = r.souls[foe]?.items[.weapon], r.souls[id]?.items[.weapon] == nil, r.items[i]?.isClingy != true { r.give(i, to: id); r.renew(foe); r.tell(Tiding(.stole, foe, by: id, at: r.place(foe), subject: .item(i))) }; teach(id, .warfare, r) }
-    private func likesOwn(_ id: BodyID) -> Bool { Dice.hash(UInt64(id.index), 77) % 12 == 0 }
+    // Retain the preference when a save is remapped to different body IDs.
+    func preference(_ id: BodyID) -> UInt8 { more[id]?.preference ?? UInt8(Dice.hash(UInt64(id.index), 77) % 48) }
+    private func likesOwn(_ id: BodyID) -> Bool { preference(id) % 12 == 0 }
+    private func available(_ id: BodyID, _ s: Soul, _ r: Realm) -> Bool {
+        s.lover == nil && s.isGrown && !s.isEgg && s.turnsBack == nil && s.statuses["mourning"] == nil &&
+        preference(id) != 47 && !s.hushed.contains("body.court") && r.can(id, .feeling)
+    }
+    /// Work used to leave a person with no opportunity even to visit the fire.
+    /// After work, take the evening off for company. Emergencies take priority.
+    func socialCall(_ id: BodyID, _ s: Soul, _ m: More, _ r: Realm) {
+        let angry = s.statuses["angry"] != nil && s.feelings.values.contains { $0 < -0.6 }
+        let season = Realm.year / 4, phase = r.time + Double(id.index % 15)
+        guard angry || Int(phase / season) != Int((phase - beat) / season),
+              !r.driven.contains(id), !isBusy(id, s, r), s.urge != "body.court", s.urge != "body.mate", s.urge != "body.fight",
+              s[.food] > 0.35, s[.sleep] > 0.25, s[.safety] > 0.5, s[.warmth] > 0.25 else { return }
+        let urge: String
+        if angry { urge = "body.fight" }
+        else if let o = s.lover {
+            guard let x = r.souls[o], let mother = bearer(id, s, o, x, r), mother == id, mayBear(id, r), !isBusy(o, x, r) else { return }
+            urge = "body.mate"
+        } else {
+            guard let since = m.singleSince, r.time - since >= season, available(id, s, r) else { return }
+            urge = "body.court"
+        }
+        guard (s.rests[urge] ?? 0) <= r.time, !s.hushed.contains(urge), (r.build(id)?.urges[urge] ?? 0) > 0 else { return }
+        r.souls[id]?.urge = urge; r.souls[id]?.task = Lore.urge[urge]?.name ?? urge
+    }
+    /// A friend or parent can introduce somebody outside the immediate crowd.
+    /// If the village has no match, walk to the next village rather than pairing at a distance.
+    private func court(_ id: BodyID, _ s: Soul, _ p: SIMD2<Float>, _ sight: Int, _ a: inout BodyMind.Act, _ r: Realm) -> Bool {
+        guard available(id, s, r) else { return false }
+        func suitable(_ o: BodyID, _ x: Soul) -> Bool {
+            o != id && x.species == s.species && available(o, x, r) && r.isAlive(o) && !isBusy(o, x, r) &&
+            !Self.isKin(id, o, r) && suits(id, s, o, x, r) && (s.feelings[o] ?? 0) > -0.4 && (x.feelings[id] ?? 0) > -0.4 && !r.isAtWar(s[.kingdom], x[.kingdom])
+        }
+        var choices = 0
+        let near = who(id, Float(sight) + 4, r) { o, x in
+            guard suitable(o, x) else { return nil }; choices += 1
+            return charm(id, o, r) + (s.friend == o ? 0.2 : 0)
+        }
+        func visit(_ o: BodyID) -> Bool {
+            guard let q = r.place(o), simd_distance_squared(p, q) < 60 * 60 else { return false }
+            a.who = o; a.goal = q; a.stage = choices <= 1 ? -1 : 0
+            head(id, q, run: simd_distance_squared(p, q) > 144, r); return true
+        }
+        if let near { return visit(near) }
+        for kin in [s.friend, s.mother, s.father] {
+            guard let kin, r.isAlive(kin), let k = r.souls[kin] else { continue }
+            for o in k.feelings.keys.sorted() where (k.feelings[o] ?? 0) > 0 {
+                if let x = r.souls[o], suitable(o, x), visit(o) { r.cheer(id, 0, "\(r.say(kin)) knows somebody I ought to meet."); return true }
+            }
+        }
+        let v = s[.village], towns = r.part(TownsDomain.self)
+        if let folk = r.members[v], !folk.isEmpty {
+            let first = (Int(id.index) + Int(r.time / Realm.month)) % folk.count
+            for j in 0..<min(12, folk.count) {
+                let o = folk[(first + j) % folk.count]
+                if let x = r.souls[o], suitable(o, x), visit(o) { return true }
+            }
+        }
+        if let traveller = who(id, 50, r, { o, x in
+            guard x[.village] != 0, x[.village] != v, suitable(o, x) else { return nil }
+            return charm(id, o, r) - r.far(id, o) / 50
+        }), visit(traveller) { r.cheer(id, 0, "I hear they dance in the next village."); return true }
+        guard let town = towns.towns[v], !town.isAlarmed, let fire = towns.find("fire", town, near: p, r), r.structures[fire]?.fire == 0 else { return false }
+        a.goal = towns.door(fire, r); head(id, a.goal, r); return true
+    }
+    private func shareHome(_ id: BodyID, _ o: BodyID, _ r: Realm) {
+        guard let s = r.souls[id], let x = r.souls[o], s[.village] != x[.village], !r.isAtWar(s[.kingdom], x[.kingdom]) else { return }
+        for (visitor, host) in [(id, o), (o, id)] {
+            guard let a = r.souls[visitor], let b = r.souls[host], a.office.isEmpty, a[.army] == 0,
+                  let village = r.groups[b[.village]], village.ended == nil, (village.numbers["room"] ?? 0) > 0 else { continue }
+            r.part(TownsDomain.self).leave(visitor, r)
+            if a.home != 0 { r.structures[a.home]?.residents.removeAll { $0 == visitor }; r.souls[visitor]?.home = 0 }
+            r.souls[visitor]?.job = ""; r.join(visitor, .village, village.id)
+            r.record("\(r.say(visitor)) moved to \(village.name) to live with \(r.say(host)).", at: r.place(visitor), of: .being(visitor)); return
+        }
+    }
     /// Whether the two would look at each other at all.
     private func suits(_ a: BodyID, _ s: Soul, _ b: BodyID, _ x: Soul, _ r: Realm) -> Bool { if s.sex == .none || x.sex == .none || r.isMade(a, "anytwo") { return true }; return s.sex == x.sex ? likesOwn(a) && likesOwn(b) : !likesOwn(a) && !likesOwn(b) }
     /// What a thinks of b as a match.

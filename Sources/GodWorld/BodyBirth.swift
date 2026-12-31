@@ -129,5 +129,20 @@ extension BodyDomain {
         if s.level >= 3 || s.renown > 20 { r.counts["elders", default: 0] += 1 }; r.harm(id, max(1, r.stats(id)[.health]) * 1000, .age) }
 
     /// Close family, who do not court each other.
-    static func isKin(_ a: BodyID, _ b: BodyID, _ r: Realm) -> Bool { guard let x = r.souls[a], let y = r.souls[b] else { return false }; if x.mother == b || x.father == b || y.mother == a || y.father == a { return true }; return x.mother != nil && x.mother == y.mother || x.father != nil && x.father == y.father }
+    static func isKin(_ a: BodyID, _ b: BodyID, _ r: Realm) -> Bool {
+        guard let x = r.souls[a], let y = r.souls[b] else { return false }
+        if a == b || x.mother == b || x.father == b || y.mother == a || y.father == a { return true }
+        func siblings(_ u: Soul, _ v: Soul) -> Bool {
+            (u.mother != nil && (u.mother == v.mother || u.mother == v.father)) ||
+            (u.father != nil && (u.father == v.mother || u.father == v.father))
+        }
+        if siblings(x, y) { return true }
+        // Grandparents and a parent's siblings are close kin too. Look up only
+        // known parents; a clan or surname alone is not proof of kinship.
+        func through(_ parent: BodyID?, _ other: BodyID, _ soul: Soul) -> Bool {
+            guard let parent, let p = r.souls[parent] else { return false }
+            return p.mother == other || p.father == other || siblings(p, soul)
+        }
+        return through(x.mother, b, y) || through(x.father, b, y) || through(y.mother, a, x) || through(y.father, a, x)
+    }
 }

@@ -9,12 +9,20 @@ import simd
 struct HumanHazards {
     private var months = 0, available = 0, partnered = 0, conceptions = 0, pairs = 0, births = 0, living = 0
     private var deaths: [String: Int] = [:]
+    private var sickness: [String: SIMD8<Float>] = [:]
+    private var pairedAdults = 0, singleAdults = 0, noRoom = 0, noFood = 0, smallFamilies = 0
 
     mutating func sample(_ r: Realm) {
         let body = r.part(BodyDomain.self)
         living = 0
         for (id, s) in r.souls where s.species == "human" && r.isAlive(id) {
             living += 1
+            if s.sex == .female, s.isGrown, r.years - s.born < Double(r.stats(id)[.lifespan]) * 0.75 {
+                if let lover = s.lover, r.isAlive(lover) { pairedAdults += 1 } else { singleAdults += 1 }
+                if s[.food] < 0.5 { noFood += 1 }
+                if (r.groups[s[.village]]?.numbers["room"] ?? 1) <= 0 { noRoom += 1 }
+                if s.children >= BodyDomain.most(id, r) { smallFamilies += 1 }
+            }
             if s.sex == .female, body.mayBear(id, r) {
                 available += 1
                 if let lover = s.lover, r.isAlive(lover) { partnered += 1 }
@@ -29,7 +37,15 @@ struct HumanHazards {
             case .born, .died, .mated, .fellInLove:
                 guard let id = t.who, let s = r.souls[id], s.species == "human" else { continue }
                 switch t.event {
-                case .died: deaths[t.cause.map { "\($0)" } ?? "unknown", default: 0] += 1
+                case .died:
+                    deaths[t.cause.map { "\($0)" } ?? "unknown", default: 0] += 1
+                    if t.cause == .sickness || t.cause == .hunger {
+                        let marks = s.statuses.keys.filter { Illnesses.byStatus[$0] != nil || $0 == "poisoned" }.sorted().joined(separator: "+")
+                        let cause = t.cause == .hunger ? "hunger" : t.other.flatMap { r.souls[$0]?.species } ?? (marks.isEmpty ? "unmarked" : marks)
+                        let stores = r.part(TownsDomain.self).food(s[.village], r)
+                        let measures = SIMD8<Float>(1, r.resistance(id), s.nutrition ?? s[.food], s[.sleep], s[.warmth], s[.food], stores > 0 ? 1 : 0, s[.village] != 0 ? 1 : 0)
+                        sickness[cause, default: .zero] += measures
+                    }
                 case .born: if s.mother != nil { births += 1 }
                 case .mated: if t.other != nil, s.sex == .female { conceptions += 1 }
                 case .fellInLove: pairs += 1
@@ -49,6 +65,8 @@ struct HumanHazards {
         let years = Double(months) / 12
         func rate(_ n: Int) -> Double { years > 0 ? Double(n) / years : 0 }
         let danger = deaths.reduce(0) { $0 + ($1.key == "age" ? 0 : $1.value) }
+        print("HOUSEHOLDS \(name) reproductive woman-months paired=\(pairedAdults) single=\(singleAdults) lowFood=\(noFood) noRoom=\(noRoom) familyLimit=\(smallFamilies)")
+        for k in sickness.keys.sorted() { let m = sickness[k]!; print("CAUSE \(name) \(k) deaths=\(m[0]) means at death [count, resistance, recent food, rest, warmth, food, store available, in village]", m / m[0]) }
         let wait = conceptions == 0 ? Double.infinity : Double(available) / 12 / Double(conceptions)
         print("HAZARD \(name) humans=\(living) personYears=\(years) nonAge/year=\(rate(danger)) births=\(births) pairs=\(pairs) conceptions=\(conceptions) eligibleYears/conception=\(wait) eligibleMonths=\(available) partneredMonths=\(partnered) deaths/year", deaths.mapValues(rate).sorted { $0.key < $1.key })
     }
@@ -68,6 +86,19 @@ final class BodyTests: XCTestCase {
         XCTAssertGreaterThan(changed, 5); for (x, k) in zip(was, Stat.allCases) { XCTAssertEqual(x, t.r.stats(a)[k], accuracy: 0.01) }
         // Matching edges make a gene stronger: the same genes in another order are worth something else.
         let sum = { (c: [String]) in BodyGenes.sum(c, 1).all }, some = Array(BodyGenes.choices.prefix(12)); var d = Dice(seed: 5); let worths = Set((0..<200).map { _ in "\(sum(BodyGenes.reshuffled(some, 12, &d)))" }); XCTAssertGreaterThan(worths.count, 20); XCTAssertNotNil(t.r.geneBoard(g)) }
+    func testRemarriageWaitsForMourningAndExcludesCloseKin() throws {
+        let t = Trial(), r = t.r, body = r.part(BodyDomain.self)
+        let mother = try XCTUnwrap(r.create("human", at: [14, 14]))
+        let father = try XCTUnwrap(r.create("human", at: [14, 15]))
+        let child = try XCTUnwrap(r.create("human", at: [15, 14]) { $0.mother = mother; $0.father = father })
+        let grandchild = try XCTUnwrap(r.create("human", at: [15, 15]) { $0.father = child })
+        let sibling = try XCTUnwrap(r.create("human", at: [15, 16]) { $0.father = mother })
+        XCTAssertNotNil(r.fallInLove(mother, grandchild)); XCTAssertNotNil(r.fallInLove(child, sibling))
+        XCTAssertNotNil(r.fallInLove(sibling, grandchild)); XCTAssertNil(r.fallInLove(mother, father))
+        t.run(1); r.harm(father, 99999, .age); t.run(1)
+        XCTAssertNil(r.souls[mother]?.lover); XCTAssertTrue(r.has(status: "mourning", mother))
+        XCTAssertEqual(body.pursue("body.court", mother, r), .failed)
+    }
     func testInheritedResistanceTracksBothParents() throws {
         let t = garden(), r = t.r, body = r.part(BodyDomain.self)
         let a = try XCTUnwrap(r.create("human", at: [8, 8]) { $0.immunityGene = 0.2 })
@@ -119,7 +150,7 @@ final class BodyTests: XCTestCase {
         func barren() -> Trial { let t = Trial(); for law in ["gore.risen", "towns.found", "land.seeds", "sky.weather", "life.arrivals", "ruin.natural", "ruin.other"] { t.r.setLaw(law, false) }; return t }
         let u = barren(), b = u.r.create("human", at: [9, 9]) { $0.needs[Need.food.rawValue] = 0.05 }!; let events = watch(u, 110); XCTAssertFalse(u.r.isAlive(b)); XCTAssertEqual(events.first { $0.event == .died && $0.who == b }?.cause, .hunger)
         let v = barren(); v.r.laws["body.hunger"] = false; let c = v.r.create("human", at: [9, 9]) { $0.needs[Need.food.rawValue] = 0.05 }!; v.run(110); XCTAssertTrue(v.r.isAlive(c)) }
-    func testAGrudgeLeadsToAFight() { let t = garden(), a = t.r.create("human", at: [9, 9]) { $0.mood = -0.4 }!, b = t.r.create("human", at: [12, 9])!; t.r.setLaw("towns.found", false); t.run(1); for id in [a, b] { t.r.souls[id]!.traits = []; t.r.renew(id) }; t.r.feel(a, for: b, -0.9); let all = watch(t, 120)
+    func testAGrudgeLeadsToAFight() { let t = garden(), a = t.r.create("human", at: [9, 9]) { $0.mood = -0.4 }!, b = t.r.create("human", at: [12, 9])!; t.r.setLaw("towns.found", false); t.run(1); for id in [a, b] { t.r.souls[id]!.traits = []; t.r.renew(id) }; t.r.feel(a, for: b, -0.9); t.r.afflict(a, "angry", for: 20); let all = watch(t, 120)
         XCTAssertTrue(all.contains { [.hurt, .died].contains($0.event) && $0.who == b && $0.other == a }); XCTAssertTrue(t.r.isAlive(b), "a quarrel is not a murder") }
     func testACoupleHasAChild() { let t = garden(), a = t.r.create("human", at: [9, 9]) { $0.sex = .female }!, b = t.r.create("human", at: [10, 9]) { $0.sex = .male }!; t.r.setLaw("towns.found", false); t.run(1); for x in [a, b] { t.r.souls[x]!.traits = []; t.r.renew(x) }; t.r.fallInLove(a, b); XCTAssertEqual(t.r.souls[a]!.lover, b)
         var time = 0.0; while t.r.souls[a]?.children == 0, time < 300 { t.run(10); time += 10 }; XCTAssertGreaterThanOrEqual(living(t).count, 3, "\(t.r.souls[a]!) \(t.r.souls[b]!)"); let c = t.r.souls.first { $0.value.mother == a }; XCTAssertEqual(c?.value.father, b); XCTAssertEqual(t.r.souls[a]!.children, 1)
@@ -127,7 +158,11 @@ final class BodyTests: XCTestCase {
     func testLayersLayAndEggsHatch() { let t = garden(), a = t.r.create("hen", at: [9, 9]) { $0.sex = .female }!, b = t.r.create("hen", at: [10, 9]) { $0.sex = .male }!; let body = t.r.part(BodyDomain.self); t.r.setLaw("life.births", false); t.run(1.5); for x in [a, b] { t.r.souls[x]!.traits = []; t.r.renew(x) }; t.r.souls[a]![.food] = 1; XCTAssertTrue(t.r.isMade(a, "lays")); let eggs = body.bear(a, b, t.r); XCTAssertFalse(eggs.isEmpty); XCTAssertTrue(eggs.allSatisfy { t.r.souls[$0]!.isEgg }); XCTAssertFalse(body.mayBear(a, t.r))
         t.run(75); XCTAssertTrue(eggs.contains { t.r.souls[$0]?.isEgg == false }) }
     func testTheAloneHaveTheirWays() { for way in ["spores", "budding", "division", "alone", "rooting"] { let t = garden(), a = t.r.create("human", at: [9, 9])!; let body = t.r.part(BodyDomain.self); t.run(1.5); t.r.souls[a]!.traits = []; let g = t.r.souls[a]![.make]; for x in ["pairs", "carries"] { t.r.setTrait(g, x, false) }; t.r.setTrait(g, way, true); t.run(1.2); t.r.souls[a]![.food] = 1; XCTAssertTrue(body.mayBear(a, t.r), way); body.bear(a, nil, t.r); t.run(45); XCTAssertGreaterThan(living(t).count, 1, way) } }
-    func testLifeEndsOfAge() { let t = garden(), a = t.r.create("human", at: [9, 9])!; t.run(1.5); t.r.souls[a]!.traits = []; t.r.renew(a); t.r.souls[a]!.born = t.r.years - Double(t.r.stats(a)[.lifespan]) * 1.6; let events = watch(t, 150); XCTAssertFalse(t.r.isAlive(a)); XCTAssertEqual(events.first { $0.event == .died && $0.who == a }?.cause, .age) }
+    func testLifeEndsOfAge() { let t = garden(), a = t.r.create("human", at: [9, 9])!; t.run(1.5); t.r.souls[a]!.traits = []; t.r.renew(a); t.r.setLaw("body.hunger", false); t.r.setLaw("gore.risen", false); t.r.setLaw("body.age", false)
+        // Even extreme age is safe with the law off. Switching it on must kill
+        // by age, not rely on winning a random draw in a two-year window.
+        t.r.souls[a]!.born = t.r.years - Double(t.r.stats(a)[.lifespan]) * 40; t.run(2); XCTAssertTrue(t.r.isAlive(a))
+        t.r.setLaw("body.age", true); let events = watch(t, 2); XCTAssertFalse(t.r.isAlive(a)); XCTAssertEqual(events.first { $0.event == .died && $0.who == a }?.cause, .age) }
     func testTheMindPagesAnswer() { let t = garden(), a = t.r.create("human", at: [9, 9])!; t.run(3); XCTAssertEqual(t.r.mindBoard(a).count, 3); t.r.hush(a, "body.stroll", true); XCTAssertTrue(t.r.souls[a]!.hushed.contains("body.stroll")); XCTAssertNotNil(t.r.clone(a)); XCTAssertFalse(t.r.traitChoices.isEmpty); XCTAssertFalse(t.r.makeTraits(t.r.souls[a]![.make]).isEmpty) }
 
     /// The long run: neither the end of everybody nor everybody everywhere, and never two opposites in one head.

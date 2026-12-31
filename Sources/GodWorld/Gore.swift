@@ -120,7 +120,9 @@ public final class GoreDomain: Domain {
         if s[.village] != 0, r.dice.roll() < 0.12, r.take(.cloth, 1, from: s[.village]) || r.take(.herbs, 1, from: s[.village]) { r.cure(id, "bleeding"); r.cheer(id, 0.03, "It is a neat bandage."); return }
         if r.dice.roll() < 0.15 { call(r, to: p, from: id) }; let much: Float = r.isBloodMoon ? 2.4 : 1.2, left = (r.people.being(id)?.health ?? 1) * r.stats(id)[.health]; if left < 40 { r.afflict(id, "pale", for: 40) }
         // Whoever struck the wound is told only when it kills: otherwise every drop would count as a new blow.
-        r.harm(id, much, .drained, by: left <= much * 1.5 ? r.lastBlow[id]?.by : nil) }
+        let wound = r.lastBlow[id]
+        r.harm(id, much, .drained, by: left <= much * 1.5 ? wound?.by : nil)
+        if r.isAlive(id) { r.lastBlow[id] = wound } }
 
     // MARK: Remains
     private func fell(_ t: Tiding, _ r: Realm) { guard let id = t.who, !r.isAlive(id), let s = r.souls[id], let p = t.at ?? r.place(id), let b = r.build(id) else { return }

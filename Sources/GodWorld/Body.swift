@@ -19,7 +19,10 @@ public final class BodyDomain: Domain {
     static let skills: [Stat] = [.diplomacy, .warfare, .stewardship, .wits]
     enum Due: String, Codable { case egg, belly, bud, root, marked, swapped }
     /// What this part alone knows of somebody.
-    struct More: Codable { var dirt: Float = 0, birthday = 0, due: Double?, kind = Due.belly, sire: BodyID?, foe: BodyID?, foeUntil = 0.0, isHidden = false, isAsleep = false, grave: SIMD2<Float>?, lastBirth = -1e9 }
+    struct More: Codable { var dirt: Float = 0, birthday = 0, due: Double?, kind = Due.belly, sire: BodyID?, foe: BodyID?, foeUntil = 0.0, isHidden = false, isAsleep = false, grave: SIMD2<Float>?, lastBirth = -1e9; var preference: UInt8?, singleSince: Double? }
+    // Shared by would-be helpers. A newly unhappy person becomes visible at
+    // the next census; a candidate is still checked in person before setting out.
+    var needsComfort = true
     var more: [BodyID: More] = [:], acts: [BodyID: BodyMind.Act] = [:], crowd: [String: Int] = [:]
     /// Makes as they were when last worked out, to notice changes whoever makes them.
     var settled: [Ref: (traits: Set<String>, genes: [String])] = [:]
@@ -45,7 +48,10 @@ public final class BodyDomain: Domain {
         for id in r.rota[n] where !r.held.contains(id) { pulse(id, r) }
         if n == 7 { for id in more.keys.filter({ r.souls[$0] == nil }) { more[id] = nil }; for id in acts.keys.filter({ r.souls[$0] == nil }) { acts[id] = nil } } }
     /// How many of each kind there are, once a second; and makes nobody belongs to any more close their book.
-    private func muster(_ r: Realm) { var all: [String: Int] = [:]; for (id, s) in r.souls where !r.dead.contains(id) { all[s.species, default: 0] += 1; if let m = more[id], m.due != nil, m.kind == .belly || m.kind == .bud || m.kind == .root { all[s.species, default: 0] += 1 } }; crowd = all
+    private func muster(_ r: Realm) { var all: [String: Int] = [:]; needsComfort = false
+        for (id, s) in r.souls where !r.dead.contains(id) {
+            if !needsComfort, s.mood < -0.25 || s.statuses["mourning"] != nil { needsComfort = true }
+            all[s.species, default: 0] += 1; if let m = more[id], m.due != nil, m.kind == .belly || m.kind == .bud || m.kind == .root { all[s.species, default: 0] += 1 } }; crowd = all
         for g in r.groups.values.filter({ $0.kind == .make && $0.ended == nil }).map(\.id).sorted() {
             if r.years - r.groups[g]!.founded > 0.5, (r.members[g] ?? []).isEmpty { r.end(g); settled[g] = nil } else { settle(g, r) }
         } }
@@ -58,7 +64,12 @@ public final class BodyDomain: Domain {
         let isBorn = Lore.species[s.species].map { $0.birth != .made && $0.birth != .none } ?? false, isPerson = r.has(id, tag: .person), hasHunger = r.isLaw("body.hunger"); var m = more[id] ?? More(birthday: Int(r.years - s.born))
         // Food, blood and current: whoever lives on one of them alone does without the others.
         let drain = asleep ? (r.isMade(id, "dreamsaver") ? 0 : 0.4) : Float(1), was = s.needs
-        if let l = s.lover, r.souls[l] == nil { r.souls[id]!.lover = nil }
+        if let l = s.lover, !r.isAlive(l) || r.souls[l]?.lover != id { s.lover = nil; r.souls[id]!.lover = nil }
+        if isPerson, s.isGrown {
+            if m.preference == nil { m.preference = preference(id) }
+            if s.lover != nil || s.statuses["mourning"] != nil { m.singleSince = nil }
+            else if m.singleSince == nil { m.singleSince = r.time }
+        }
         if let f = s.friend, r.souls[f] == nil { r.souls[id]!.friend = nil }
         if hasHunger, !diet.subtracting([.blood, .current, .souls]).isEmpty { s[.food] -= b / 120 * st[.hunger] * drain } else { s[.food] = 1 }
         if hasHunger, diet.contains(.blood) || s.traits.contains("vampirism") { s[.blood] -= b / 240 * drain } else { s[.blood] = 1 }
@@ -87,6 +98,7 @@ public final class BodyDomain: Domain {
         if Int(age) > m.birthday { m.birthday = Int(age); if !s.office.isEmpty { learn(id, 8, r); teach(id, .stewardship, r) }; if s.isGrown, isPerson, r.dice.roll() < 0.05 { muse(id, "birthday", r) } }
         if let due = m.due, due <= r.time, s.turnsBack == nil { m.due = nil; let kind = m.kind, sire = m.sire; m.sire = nil; more[id] = m; arrive(id, kind, sire, r); return }
         more[id] = m
+        if isPerson, s.isGrown, !isIn, !asleep { socialCall(id, s, m, r) }
         if r.isLaw("body.age"), isBorn, !s.traits.contains("immortal"), age > span, r.dice.roll() < Float((0.02 + 2 * (age / max(1, span) - 1)) / 60 * beat) { expire(id, r) } }
     static func grownAt(_ span: Double) -> Double { max(0.5, min(14, span * 0.15)) }
 
@@ -124,7 +136,7 @@ public final class BodyDomain: Domain {
             if cause == .age { if make.contains("oreform") { plant(p, 0, [r.dice.pick([.stone, .copper, .silicon])!], r) }; if make.contains("plantform") { plant(p, 1, [.flower], r) }; if make.contains("treeform") { plant(p, 0, [.tree], r) } }
             if make.contains("fireform"), let e = Lore.species["fireElemental"]?.id { r.create(e, at: p) } }
         guard r.has(id, tag: .person) || !s.feelings.isEmpty else { return }
-        func grieve(_ who: BodyID?, _ key: String, _ seconds: Double) { guard let who, r.isAlive(who), r.can(who, .feeling) else { return }; muse(who, key, r); r.afflict(who, "mourning", for: seconds); if let p { more[who, default: More()].grave = p }; if let k = killer, k != who { r.feel(who, for: k, -0.7) } }
+        func grieve(_ who: BodyID?, _ key: String, _ seconds: Double) { guard let who, r.isAlive(who), r.can(who, .feeling) else { return }; muse(who, key, r); r.afflict(who, "mourning", for: seconds); needsComfort = true; if let p { more[who, default: More()].grave = p }; if let k = killer, k != who { r.feel(who, for: k, -0.7) } }
         if let l = s.lover { if r.souls[l]?.lover == id { r.souls[l]!.lover = nil }; grieve(l, "lostlove", 90) }; if let f = s.friend { if r.souls[f]?.friend == id { r.souls[f]!.friend = nil }; grieve(f, "lostfriend", 60) }
         grieve(s.mother, "lostchild", 90); grieve(s.father, "lostchild", 90); for c in r.members[s[.make]] ?? [] where r.souls[c]?.mother == id || r.souls[c]?.father == id { grieve(c, "lostparent", 60) }
         for (o, v) in s.feelings.sorted(by: { $0.key < $1.key }) where v < -0.6 && r.isAlive(o) && (r.souls[o]?.feelings[id] ?? 0) < -0.5 { muse(o, "rivaldied", r) } }
