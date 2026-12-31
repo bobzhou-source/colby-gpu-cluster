@@ -171,9 +171,9 @@ public final class Realm {
     /// Optional per-step measurements in nanoseconds, on the simulation queue.
     var measure: ((String, UInt64) -> Void)?
     func step(_ dt: Double) { time += dt; steps += 1; tidings = told; told = []
-        var start = measure == nil ? 0 : DispatchTime.now().uptimeNanoseconds
+        var start: UInt64 = 0
         live(dt)
-        if let measure { measure("engine", DispatchTime.now().uptimeNanoseconds - start) }
+        
         for p in parts where laws["hand.run." + type(of: p).name] ?? true {
             if measure != nil { start = DispatchTime.now().uptimeNanoseconds }
             p.step(self)

@@ -51,7 +51,13 @@ extension Realm {
         for p in parts { p.dress(id, &t, self) }; Figures.dress(id, &t, self); people.tune(id, t) }
 
     // MARK: A step
-    func live(_ dt: Double) { clock(dt); adopt(); hear(); react(); pulse(); think() }
+    func live(_ dt: Double) {
+        guard let measure else { clock(dt); adopt(); hear(); react(); pulse(); think(); return }
+        var start = DispatchTime.now().uptimeNanoseconds
+        func mark(_ key: String) { let end = DispatchTime.now().uptimeNanoseconds; measure(key, end - start); start = DispatchTime.now().uptimeNanoseconds }
+        clock(dt); adopt(); hear(); mark("engine.input")
+        react(); mark("engine.react"); pulse(); mark("engine.pulse"); think(); mark("engine.think")
+    }
     private func clock(_ dt: Double) {
         let y = time / Self.year; if Int(y * 12) != Int((time - dt) / Self.year * 12) { tell(Tiding(.month)) }; if Int(y) != Int((time - dt) / Self.year) { tell(Tiding(.year)) }
         if isNight != wasNight { wasNight = isNight; if isNight { nights += 1; isBloodMoon = isLaw("horror.bloodmoon") && nights % 12 == 0; if isBloodMoon { tell(Tiding(.bloodMoon)) } } else { isBloodMoon = false }; tell(Tiding(isNight ? .dusk : .dawn)) }

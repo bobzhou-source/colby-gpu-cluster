@@ -9,8 +9,8 @@ final class WholeTests: XCTestCase {
     private final class Clock: @unchecked Sendable { var now = 100.0 }
     private final class Valley {
         let clock = Clock(), driver: SimDriver, desk: Desk
-        init(opening data: Data? = nil) throws {
-            let plan = WorldPlan(), side = plan.side, low = SIMD2<Float>(repeating: -Float(side) / 2)
+        init(opening data: Data? = nil, plan: WorldPlan = WorldPlan()) throws {
+            let side = plan.side, low = SIMD2<Float>(repeating: -Float(side) / 2)
             if let data { desk = try Desk(opening: data) }
             else { desk = Desk(map: Land(origin: low, width: side, depth: side), plan: plan) }
             let clock = self.clock, cells = side * side * 4
@@ -156,6 +156,34 @@ final class WholeTests: XCTestCase {
             check(back?.species == s?.species && back?.traits == s?.traits && back?.items == s?.items && back?.groups == s?.groups && back?.statuses == s?.statuses && restored.flatMap { r.people.being($0) }?.health == body?.health, "\(power.id): undo did not restore target")
         }
         print("WHOLE powers \(seen.count)")
+    }
+
+    func testVillageCost() throws {
+        var plan = WorldPlan(); plan.shape = .blank; plan.side = 200
+        let valley = try Valley(plan: plan); defer { withExtendedLifetime(valley) {} }
+        let r = try XCTUnwrap(valley.desk.realm), towns = r.part(TownsDomain.self)
+        for n in 0..<100 {
+            let p = SIMD2(Float(n % 10 * 20 - 90), Float(n / 10 * 20 - 90))
+            let v = try XCTUnwrap(towns.settle(nil, at: p, r))
+            r.groups[v]!.goods = [.wood: 60, .stone: 60, .grain: 120]
+            for j in 0..<50 {
+                let id = try XCTUnwrap(r.create("human", at: p + SIMD2(Float(j % 5 - 2), Float(j / 5 - 5))))
+                r.join(id, .village, v)
+            }
+        }
+        XCTAssertEqual(r.souls.count, 5000); XCTAssertEqual(towns.order.count, 100)
+        for _ in 0..<90 { valley.beat() }
+        var times: [String: UInt64] = [:], population = 0
+        r.measure = { times[$0, default: 0] += $1 }
+        let start = DispatchTime.now().uptimeNanoseconds, before = r.steps
+        for _ in 0..<150 { population += r.souls.count - r.dead.count; valley.beat() }
+        let elapsed = DispatchTime.now().uptimeNanoseconds - start
+        r.measure = nil
+        XCTAssertEqual(r.steps - before, 150)
+        print("WHOLE COST average living \(Double(population) / 150), villages \(towns.order.count)")
+        let parts = times.values.reduce(0, +)
+        times["driver+crowd+desk"] = elapsed - min(parts, elapsed); times["total"] = elapsed
+        for k in times.keys.sorted() { print("WHOLE COST \(k) \(Double(times[k]!) / 150e6) ms/step") }
     }
 
     func testAWholeWorld() throws {
