@@ -247,9 +247,13 @@ vertex CrowdF crowdShade(uint v [[vertex_id]], uint i [[instance_id]], constant 
       o.heading = float2(cos(yaw), sin(yaw)); Legs g = planted(i, row, b, C, before, o.heading);
       o.left = g.left; o.right = g.right; o.kneeL = g.kneeL; o.kneeR = g.kneeR; o.hip = g.hip; }
     // Bound the receiver, not the foot plane. Airborne bodies can be many storeys above it.
-    int2 tile = clamp(int2(floor((b.foot.xy - S.land.xy) * S.land.z)), 0, int2(S.landSize.xy) - 1);
-    float2 land = S.ground[tile.y * int(S.landSize.x) + tile.x];
-    float floorZ = min(b.foot.z, max(land.x, land.y)), drop = b.foot.z - floorZ;
+    float floorZ = b.foot.z;
+    if (S.landSize.x) {
+      int2 tile = clamp(int2(floor((b.foot.xy - S.land.xy) * S.land.z)), 0, int2(S.landSize.xy) - 1);
+      float2 land = S.ground[tile.y * int(S.landSize.x) + tile.x];
+      floorZ = min(floorZ, max(land.x, land.y)); }
+    float drop = b.foot.z - floorZ;
+    o.r = drop / b.big;
     float3 base = float3(b.foot.xy, floorZ);
     float2 a = projectWorld(base), end = projectWorld(base - float3(F.sunRay.xy * (b.height + min(drop, 18.0)), 0));
     float radius = (length(o.span) + 4) * b.big;
@@ -273,8 +277,9 @@ fragment float4 crowdFoot(CrowdF in [[stage_in]], constant Frame& F [[buffer(0)]
     float2 pp = projectedOf(P, F), mid = (floor(pp / in.cell) + 0.5) * in.cell;
     float3 p = float3(groundOf(mid), 0) + under.s * float3(1, 1, RISE);
     float3 rel = (p - in.foot) / in.big, q = turnBack(rel, in.turn);
-    float gap = max(0.0, -rel.z), air = ramp(4, 30, gap);
-    float2 axes = max(float2(3.5), in.span * float2(0.91, 0.84) + 1.6);
+    // A lower receiver on a hillside does not make a grounded animal airborne.
+    float gap = max(0.0, -rel.z), air = ramp(4, 30, min(gap, in.r));
+    float2 axes = max(float2(3.5), in.span * float2(0.86, 0.84) + 1.6);
     float2 uv = q.xy / axes; float contact = (1 - ramp(0.32, 1.32, dot(uv, uv))) * (1 - ramp(1, 10, abs(q.z)));
     float3 walk = turnBack(rel, in.heading);
     if (in.hip > 0) contact = max(0.55 * contact, max(soleShade(walk, in.left), soleShade(walk, in.right)));
@@ -282,7 +287,8 @@ fragment float4 crowdFoot(CrowdF in [[stage_in]], constant Frame& F [[buffer(0)]
     float amount = contact * (sunny ? 0.48 : 0.30);
     // Keep a bird's landing point readable rather than sending it a whole hill away at dusk.
     float3 ray = turnBack(F.sunRay.xyz, in.turn);
-    float3 o = q + ray * gap; o.xy = mix(o.xy, q.xy, air) * (1 + 0.42 * air);
+    ray.xy *= 1 - air;
+    float3 o = q + ray * gap; o.xy *= 1 + 0.42 * air;
     bool hit = false;
     if (sunny || air > 0) {
       if (in.record) {
@@ -295,7 +301,7 @@ fragment float4 crowdFoot(CrowdF in [[stage_in]], constant Frame& F [[buffer(0)]
         if (!hit) hit = walkModel(m, S, o / m.origin.w - m.origin.xyz, ray / m.origin.w, low, 1e9, f);
       } else if (q.z < 4) { float2 d = (o.xy + ray.xy * 3) / axes; hit = dot(d, d) <= 1; }
       if (hit) {
-        float cast = mix(F.ink.w, max(0.18, F.ink.w * 0.8), air) / (1 + gap / 220);
+        float cast = mix(F.ink.w, max(0.21, F.ink.w * 0.92) / (1 + gap / 350), air);
         amount = max(amount, sunny ? cast : cast * 0.65); }
     }
     if (amount < 0.01) discard_fragment();
