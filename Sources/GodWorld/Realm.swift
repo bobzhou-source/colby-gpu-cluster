@@ -55,6 +55,7 @@ public final class Realm {
     public static func sketch(_ plan: WorldPlan, side: Int) -> [UInt32] { kinds.lazy.map { $0.sketch(plan, side: side) }.first { !$0.isEmpty } ?? [] }
     private let byName: [String: any Domain]
     private var nextInstance = CompanionNews.numbers.lowerBound; var nextRef: Ref = 1
+    var nextWitness: [BodyID: Double] = [:]
     var builds: [BodyID: Build] = [:], dead: Set<BodyID> = [], lastBlow: [BodyID: (by: BodyID?, cause: Wound)] = [:], rota: [[BodyID]] = .init(repeating: [], count: 30), wasNight = false, wasFull = false
     var undone: [Before] = [], before: Before?, renamed: [BodyID: BodyID] = [:], isDragged = false
 
@@ -85,7 +86,7 @@ public final class Realm {
     /// Its body is gone: so is the soul. Groups remain, even without anybody.
     func forget(_ id: BodyID) { guard let s = souls.removeValue(forKey: id) else { return }; for k in GroupKind.allCases where s[k] != 0 { members[s[k]]?.removeAll { $0 == id } }
         for i in s.items.values { if items[i]?.isLasting == true, let t = s.lastTile { items[i]?.holder = .ground(t) } else if case .being(id)? = items[i]?.holder { items[i] = nil } }
-        rota[Int(id.index) % 30].removeAll { $0 == id }; builds[id] = nil; dead.remove(id); lastBlow[id] = nil; held.remove(id); driven.removeAll { $0 == id } }
+        rota[Int(id.index) % 30].removeAll { $0 == id }; builds[id] = nil; dead.remove(id); lastBlow[id] = nil; nextWitness[id] = nil; held.remove(id); driven.removeAll { $0 == id } }
     /// Takes somebody out of the world at once, without a death.
     public func erase(_ id: BodyID) { heed(.being(id)); people.remove(id); forget(id) }
     public func place(_ id: BodyID) -> SIMD2<Float>? { people.being(id).map { SIMD2($0.place.x, $0.place.y) } }
