@@ -16,6 +16,8 @@ struct Creature: Sendable { var s: Species, e: Entry
         shape(&self); settle() }
     /// The habits that follow from what it eats and how it lives.
     private mutating func settle() { var u: [UrgeID: Float] = [:]
+        // Rain quenches bodies made of fire, not anybody carrying a hot tool or running a fever.
+        if e.tags.contains(.hot) { e.rules.append(Rule(.always, if: [.age(.greatRain), .not(.indoors)], .health(-2, .drowning))) }
         if diet.contains(.sunlight) { e.rules.append(Rule(.always, if: [.not(.night)], .need(.food, 0.03))) }
         if !s.isSapient, !Self.workers.contains(s.id) { u["life.wander"] = 1; u["life.defend"] = 1; u["life.mad"] = 1; if isTimid { u["life.flee"] = 1 }
             if diet.meets(Self.browse) { u["life.graze"] = 1 }; if diet.meets([.meat, .fish, .insects, .ownKind]) { u["life.hunt"] = 1 }; if diet.contains(.fish) { u["life.fish"] = 1 }; if diet.contains(.carrion) { u["life.scavenge"] = 1 }

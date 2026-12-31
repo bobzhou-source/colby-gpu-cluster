@@ -40,7 +40,7 @@ extension LifeDomain {
     func nest(_ v: Life, _ r: Realm) -> Pursuit { guard v.s.maker != 0, let n = r.structures[v.s.maker], n.health > 0 else { return .failed }; if simd_distance(n.middle, v.p) < 10 { aims[v.id] = nil; return .failed }; return go(v.id, about(n.middle, 5, r), run: true, r) ? .going : .failed }
     /// Eats ore until there is enough of it for two.
     func assemble(_ v: Life, _ r: Realm) -> Pursuit { guard census["assembler"] ?? 0 < v.c.s.limit, r.isLaw("life.births"), let i = tile(near: v.p, 4, r, worth: { $0.growth.isOre ? 1 : 0 }) else { return .failed }; r.land.edit(i) { $0.growth = .none; $0.stage = 0 }; r.part(RuinDomain.self).extend(v.s.maker, onto: i, r); r.souls[v.id]![.food] = 0.3
-        if let twin = r.create("assembler", at: r.land.middle(i), shape: { $0.maker = v.s.maker; $0.generation = v.s.generation + 1 }) { r.tell(Tiding(.built, twin, by: v.id, at: v.p)); census["assembler", default: 0] += 1 }; return .done }
+        if let twin = r.create("assembler", at: r.land.middle(i), shape: { $0.maker = v.s.maker; $0.generation = v.s.generation + 1 }) { r.tell(Tiding(.built, twin, by: v.id, at: v.p)) }; return .done }
 
     // MARK: Nuisances
 
