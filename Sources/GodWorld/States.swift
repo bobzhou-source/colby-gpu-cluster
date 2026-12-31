@@ -178,7 +178,7 @@ public final class StatesDomain: Domain {
             for k in [GroupKind.kingdom, .clan, .village, .religion, .culture] where o[k] != 0 { r.groups[o[k]]?.numbers["kills", default: 0] += 1 }
             // A family does not forget.
             if s[.family] != 0 { for x in (r.members[s[.family]] ?? []).prefix(12) where x != by { r.feel(x, for: by, -0.5) } } }
-        switch s.office { case "king": let k = s[.kingdom]; if r.groups[k]?.leader == id || r.groups[k]?.leader == nil { r.record(by.map { "\(called($0, r)) killed \(s.name), king of \(title(k, r))." } ?? "King \(s.name) of \(title(k, r)) is dead.", 0xD1493F, at: p, in: .rulers, of: .group(k)); close(k, by == nil ? "died" : "was slain by \(called(by, r))", r); set(k, "vacant", r.years, r); r.tell(Tiding(.dethroned, id, by: by, at: p, subject: .group(k)))
+        switch s.office { case "king": let k = s[.kingdom]; if r.groups[k]?.leader == id || r.groups[k]?.leader == nil { r.groups[k]?.leader = nil; office(id, "", r); r.record(by.map { "\(called($0, r)) killed \(s.name), king of \(title(k, r))." } ?? "King \(s.name) of \(title(k, r)) is dead.", 0xD1493F, at: p, in: .rulers, of: .group(k)); close(k, by == nil ? "died" : "was slain by \(called(by, r))", r); set(k, "vacant", r.years, r); r.tell(Tiding(.dethroned, id, by: by, at: p, subject: .group(k)))
                 if let by, let o = r.souls[by]?[.kingdom] { r.souls[by]?.renown += 60; if o != 0, o != k { grudge(k, against: o, "killed our king", r) } } }
             case "leader": if let v = Optional(s[.village]), r.groups[v]?.leader == id { r.groups[v]!.leader = nil }
             case "captain": r.groups[s[.army]]?.leader = nil
@@ -232,8 +232,10 @@ public final class StatesDomain: Domain {
             if r.souls[id]![.clan] != 0 { set(k, "clan", Double(r.souls[id]![.clan]), r) }
             // Sooner or later the realm does as the king does.
             if r.dice.roll() < 0.1 { adoptWays(k, of: id, r) }; if r.dice.roll() < 0.3 { scheme(by: id, r) }; if Int(r.time / Realm.month) % 12 == 0 { r.souls[id]!.experience += 6; r.souls[id]!.renown += 2 } }
-        set(k, "limit", Double(villageLimit(k, r)), r); let top = standings(r)
-        for o in all(.kingdom) where o != k { r.groups[k]!.regard[o] = Dictionary(opinion(of: k, about: o, r, top).map { ($0.text, $0.weight) }) { $0 + $1 } }; for o in r.groups[k]!.regard.keys where !lives(o, r) { r.groups[k]!.regard[o] = nil } }
+        set(k, "limit", Double(villageLimit(k, r)), r)
+        // Opinions are used by plots and leagues, not by every possible pair each month.
+        // Expire this kingdom's assessments; feeling() fills them when consulted.
+        r.groups[k]!.regard.removeAll(keepingCapacity: true) }
     /// The most crowded village left becomes the capital, and the king moves.
     func newSeat(_ k: Ref, _ r: Realm) { guard let v = villages(of: k, r).max(by: { (r.members[$0]?.count ?? 0, $1) < (r.members[$1]?.count ?? 0, $0) }) else { return }; r.groups[k]!.seat = v; if let id = ruler(k, r), r.souls[id]?[.village] != v { if r.groups[v]?.leader == id { r.groups[v]!.leader = nil }; r.join(id, .village, v) }; r.record("\(title(v, r)) is the capital of \(title(k, r)) now.", 0xE8C79A, at: middle(v, r), in: .places, of: .group(k)) }
     /// A king is dead or gone.

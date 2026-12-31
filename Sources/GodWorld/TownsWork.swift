@@ -114,12 +114,53 @@ extension TownsDomain {
         if isBow, let a = r.people.footing(near: p), let b = r.people.footing(near: q) { r.people.shoot(.arrow, from: a + SIMD3(0, 0, 0.5), to: b + SIMD3(0, 0, 0.3), by: id, harm: 0) }; r.harm(prey, max(8, r.stats(id)[.damage]), .bite, by: id)
         // Life deposits the prey’s drops once, on the kill event.
         return r.isAlive(prey) ? .going : .done }
-    /// Water from the nearest place that has any, else sand.
-    private func quench(_ id: BodyID, _ p: SIMD2<Float>, _ t: Town, _ d: inout Doing, _ r: Realm) -> Pursuit { let hot = t.builds.filter { r.structures[$0]?.fire ?? 0 > 0 }; guard !hot.isEmpty || !t.flames.isEmpty else { return .done }
-        if d.phase == 0 { var q: SIMD2<Float>?; if let w = find("well", t, near: p, r) { q = door(w, r) }; if let s = nearest(t.shore, p, r), simd_distance(r.land.middle(s), p) < simd_distance(q ?? SIMD2(repeating: 1e6), p) { q = r.land.middle(s) }; guard let q, simd_distance(q, p) < 16 else { d.phase = 2; return .going }; if walk(id, q, within: 1.2, run: true, r) { d.phase = 1 }; return .going }
-        let s = nearest(hot, p, r), tile = s == nil ? t.flames.min { simd_distance_squared(r.land.middle($0), p) < simd_distance_squared(r.land.middle($1), p) } : nil, goal = s.map { r.structures[$0]!.middle } ?? r.land.middle(tile!), size = s.map { (r.structures[$0]!.high.x - r.structures[$0]!.low.x) / 2 } ?? 0; guard walk(id, goal, within: 2 + size, run: true, r) else { return .going }; guard busy(d.phase == 2 ? 1.2 : 0.4, &d, r) else { return .going }
-        let wet = d.phase == 1; if let s { r.structures[s]!.fire = max(0, r.structures[s]!.fire - (wet ? 0.4 : 0.16)); if r.structures[s]!.fire == 0 { r.souls[id]!.renown += 1; r.cheer(id, 0.1, "We saved it. Most of it.") } }
-        for i in (s.map { covers(r.structures[$0]!, r) } ?? []) + r.land.under(goal, Brush(radius: 2)) where r.land[i].fire > 0 || s != nil { r.land.edit(i) { $0.fire = 0; $0.heat = min($0.heat, 10); if wet { $0.water = max($0.water, 30) } } }; t.flames.removeAll { r.land[$0].fire == 0 }; d.phase = 0; earn(id, 1, r); return .going }
+    /// Use a working wet building or a safe bank. A fisher's reservation doesn't block a bucket.
+    func waterForFire(_ id: BodyID, at p: SIMD2<Float>, _ r: Realm) -> SIMD2<Float>? {
+        guard let v = r.souls[id]?[.village], let t = towns[v] else { return nil }
+        var source: SIMD2<Float>?, best = Float.infinity
+        func consider(_ q: SIMD2<Float>) {
+            let distance = simd_distance_squared(q, p)
+            guard distance < best, let i = r.land.index(q), r.land[i].isFirm, r.land[i].fire == 0 else { return }
+            source = q; best = distance
+        }
+        for s in t.builds {
+            guard let x = r.structures[s], x.fire == 0, works(s, r), Lore.find(.building, x.kind)?.tags.contains(.wet) == true else { continue }
+            consider(door(s, r))
+        }
+        for i in t.shore {
+            var wet = false
+            r.land.around(i) { if r.land[$0].soil.isSea && !r.land[$0].isIced { wet = true } }
+            if wet { consider(r.land.middle(i)) }
+        }
+        return source
+    }
+    private func quench(_ id: BodyID, _ p: SIMD2<Float>, _ t: Town, _ d: inout Doing, _ r: Realm) -> Pursuit {
+        guard t.isAlarmed, let soul = r.souls[id], soul.job == "firefighter", canFightFire(id, soul, r) else { return .done }
+        t.flames.removeAll { r.land[$0].fire == 0 }
+        let hot = (t.builds + t.boats).filter { r.structures[$0]?.fire ?? 0 > 0 }; guard !hot.isEmpty || !t.flames.isEmpty else { return .done }
+        if d.phase == 0 {
+            if let q = waterForFire(id, at: p, r) {
+                if walk(id, q, within: 1.2, run: true, r) { d.phase = 1 }
+                return .going
+            }
+            d.phase = 2
+        }
+        let s = nearest(hot, p, r), tile = s == nil ? t.flames.min { simd_distance_squared(r.land.middle($0), p) < simd_distance_squared(r.land.middle($1), p) } : nil, goal = s.map { r.structures[$0]!.middle } ?? r.land.middle(tile!), size = s.map { (r.structures[$0]!.high.x - r.structures[$0]!.low.x) / 2 } ?? 0
+        if d.phase == 2 {
+            let tooHot = s.map { r.structures[$0]!.fire > 0.5 } ?? (r.land[tile!].fire > 127)
+            if tooHot {
+                let away = p - goal, distance = simd_length(away)
+                if distance < 5 + size {
+                    let dir = distance > 0 ? away / distance : SIMD2<Float>(1, 0)
+                    return walk(id, goal + dir * (6 + size), run: true, r) ? .done : .going
+                }
+                return .failed
+            }
+        }
+        guard walk(id, goal, within: 2 + size, run: true, r) else { return .going }; guard busy(d.phase == 2 ? 1.2 : 0.4, &d, r) else { return .going }
+        let wet = d.phase == 1; if let s { let fire = r.structures[s]!.fire; r.structures[s]!.fire = max(0, fire - (wet ? 0.4 : 0.16)); if r.structures[s]!.fire == 0 { r.souls[id]!.renown += 1; r.cheer(id, 0.1, "We saved it. Most of it.") } }
+        let touched = s.map { covers(r.structures[$0]!, r) } ?? [tile!]
+        for i in wet ? touched + r.land.under(goal, Brush(radius: 2)) : touched where wet || r.land[i].fire <= 127 { r.land.edit(i) { $0.fire = 0; $0.heat = min($0.heat, 10); if wet { $0.water = max($0.water, 30) } } }; t.flames.removeAll { r.land[$0].fire == 0 }; d.phase = 0; earn(id, 1, r); return .going }
     /// From each door to the fire, over free ground: the tiles that still lack a road.
     func roadsWanted(_ t: Town, _ r: Realm) -> [Int] { guard custom(t.id, "roads", r) ?? 1 > 0 || t.builds.contains(where: { r.structures[$0]?.kind == "hall" && r.structures[$0]!.tier > 0 }) else { return [] }; t.paths.removeAll { !r.land[$0].isFirm || r.land[$0].isBuilt || r.land[$0].cover != .none }; guard t.paths.isEmpty, let goal = r.land.index(r.groups[t.id]!.middle) else { return t.paths }
         // One flood from the fire over the village's own land, then each door walks back along it.

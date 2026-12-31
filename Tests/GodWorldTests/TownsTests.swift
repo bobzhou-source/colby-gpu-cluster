@@ -39,6 +39,43 @@ final class TownsTests: XCTestCase {
     func testAFerryTakesPeopleAcross() { let (t, v, _) = shores(), d = towns(t); t.r.groups[v]!.goods = [.wood: 60, .grain: 60]; var ids: [BodyID] = []; for _ in 0..<120 where ids.isEmpty { live(t, 1); if d.towns[v]!.boats.contains(where: { t.r.structures[$0]?.kind == "ferryBoat" }) { ids = Array(d.people(v, t.r).prefix(3)); XCTAssertTrue(d.ferry(ids, from: v, to: [50, 12], t.r)) } }; XCTAssertEqual(ids.count, 3); var across = Set<BodyID>(); live(t, 100) { _ in for id in ids where t.r.place(id)!.x >= 36 && !t.r.people.being(id)!.isIndoors { across.insert(id) } }; XCTAssertEqual(across.count, 3, "left on the wrong shore"); for id in ids { XCTAssertFalse(t.r.people.being(id)!.isIndoors && d.inside[id] == nil) } }
 
     func testARuinedHouseIsBuiltAgain() { let t = country(); band(t, 10, 30, 30); let d = towns(t); live(t, 200); guard let s = t.r.structures.values.filter({ $0.kind == "house" && $0.done >= 1 }).map(\.id).min() else { return XCTFail("no house") }; t.r.batter(s, 9); t.run(1); XCTAssertLessThanOrEqual(t.r.structures[s]!.health, 0); XCTAssertTrue(t.r.structures[s]!.residents.isEmpty); live(t, 400); tell(t, "ruin"); XCTAssertEqual(t.r.structures[s]?.done, 1); XCTAssertGreaterThan(t.r.structures[s]?.numbers["again"] ?? 0, 0); XCTAssertNil(t.r.structures[s]?.numbers["fell"]); _ = d }
+    func testFireCrewFetchesWellWaterOrBeatsSmallFlames() throws {
+        for wet in [true, false] {
+            let t = country(), r = t.r, d = towns(t), folk = band(t, 8, 30, 30)
+            let v = try XCTUnwrap(d.settle(folk[0], at: [31, 31], r))
+            for id in folk.dropFirst() { r.join(id, .village, v) }
+            for id in folk { r.souls[id]!.job = "farmer"; r.renew(id) }
+            r.gain(folk[0], "coward"); r.souls[folk[1]]!.isGrown = false
+            let i = try XCTUnwrap(r.land.index([33, 31]))
+            let house = try XCTUnwrap(d.raise("house", i, v, done: 1, r))
+            if wet { _ = try XCTUnwrap(d.raise("well", try XCTUnwrap(r.land.index([30, 32])), v, done: 1, r)) }
+            d.rezone(r); d.ignite(house, nil, r)
+            live(t, 1)
+            XCTAssertTrue(folk.contains { r.souls[$0]?.job == "firefighter" })
+            XCTAssertNotEqual(r.souls[folk[0]]?.job, "firefighter")
+            XCTAssertNotEqual(r.souls[folk[1]]?.job, "firefighter")
+            live(t, 14)
+            let saved = try XCTUnwrap(r.structures[house])
+            XCTAssertEqual(saved.fire, 0); XCTAssertGreaterThan(saved.health, 0)
+            XCTAssertEqual(r.land[i].water > 0, wet)
+            XCTAssertFalse(try XCTUnwrap(d.towns[v]).isAlarmed)
+            XCTAssertTrue(r.history.contains { $0.subject == .group(v) && $0.text.contains("buckets") })
+        }
+    }
+
+    func testOneBurningFieldRaisesTheAlarm() throws {
+        let t = country(), r = t.r, d = towns(t), folk = band(t, 4, 30, 30)
+        let v = try XCTUnwrap(d.settle(folk[0], at: [31, 31], r))
+        for id in folk.dropFirst() { r.join(id, .village, v) }
+        let i = try XCTUnwrap(r.land.index([32, 30]))
+        r.land.edit(i) { $0.cover = .field; $0.growth = .wheat; $0.fire = 90 }
+        d.alarm(at: r.land.middle(i), r)
+        XCTAssertTrue(try XCTUnwrap(d.towns[v]).isAlarmed)
+        live(t, 10)
+        XCTAssertEqual(r.land[i].fire, 0)
+        XCTAssertFalse(try XCTUnwrap(d.towns[v]).isAlarmed)
+    }
+
     func testNeighboursPutTheFireOut() { let t = country(); band(t, 12, 30, 30); let d = towns(t); live(t, 260); let v = d.order[0]; guard let s = t.r.structures.values.filter({ $0.kind == "house" && $0.done >= 1 && $0.tier < 3 }).map(\.id).min() else { return XCTFail("no house") }; d.ignite(s, nil, t.r); live(t, 2); XCTAssertTrue(d.people(v, t.r).contains { t.r.souls[$0]!.job == "firefighter" }); live(t, 50); XCTAssertEqual(t.r.structures[s]!.fire, 0); XCTAssertGreaterThan(t.r.structures[s]!.health, 0); XCTAssertFalse(d.towns[v]!.isAlarmed) }
     func testNoVillageBuildsInTheSea() { for seed in UInt64(2)...4 { let t = country(48, seed: seed) { p in sin(p.x * 0.35 + Float(seed)) + cos(p.y * 0.3) > 0.55 }; var made = 0; for k in 0..<400 where made < 12 { let p = SIMD2(Float(k % 20) + 14, Float(k / 20) + 14); if !t.hamlet.water(p), t.r.create("human", at: p) != nil { made += 1 } }; live(t, 700); tell(t, "coast"); XCTAssertFalse(towns(t).order.isEmpty); dry(t) } }
     func testAVillageOpensAsItWasKept() throws { let (t, v, _) = shores(); t.r.groups[v]!.goods = [.wood: 90, .grain: 90, .honey: 60]; live(t, 90); let (kept, land) = try Realm.read(t.r.saved()), b = Trial(seed: 9); b.hamlet.water = t.hamlet.water; try b.r.open(kept, land); b.r.thinker = nil; b.r.feeder = nil; let r = b.r, d = towns(b); XCTAssertEqual(r.structures.count, t.r.structures.count); XCTAssertEqual(d.boats.count, towns(t).boats.count); XCTAssertEqual(d.towns[v]?.zone.count, towns(t).towns[v]?.zone.count); live(b, 30); XCTAssertFalse(d.people(v, r).isEmpty) }
