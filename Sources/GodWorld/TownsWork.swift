@@ -115,7 +115,8 @@ extension TownsDomain {
         // Life deposits the prey’s drops once, on the kill event.
         return r.isAlive(prey) ? .going : .done }
     /// Use a working wet building or a safe bank. A fisher's reservation doesn't block a bucket.
-    private func bucket(_ t: Town, _ p: SIMD2<Float>, _ r: Realm) -> SIMD2<Float>? {
+    func waterForFire(_ id: BodyID, at p: SIMD2<Float>, _ r: Realm) -> SIMD2<Float>? {
+        guard let v = r.souls[id]?[.village], let t = towns[v] else { return nil }
         var source: SIMD2<Float>?, best = Float.infinity
         func consider(_ q: SIMD2<Float>) {
             let distance = simd_distance_squared(q, p)
@@ -138,7 +139,7 @@ extension TownsDomain {
         t.flames.removeAll { r.land[$0].fire == 0 }
         let hot = (t.builds + t.boats).filter { r.structures[$0]?.fire ?? 0 > 0 }; guard !hot.isEmpty || !t.flames.isEmpty else { return .done }
         if d.phase == 0 {
-            if let q = bucket(t, p, r) {
+            if let q = waterForFire(id, at: p, r) {
                 if walk(id, q, within: 1.2, run: true, r) { d.phase = 1 }
                 return .going
             }
@@ -151,7 +152,7 @@ extension TownsDomain {
                 let away = p - goal, distance = simd_length(away)
                 if distance < 5 + size {
                     let dir = distance > 0 ? away / distance : SIMD2<Float>(1, 0)
-                    _ = walk(id, goal + dir * (6 + size), run: true, r)
+                    return walk(id, goal + dir * (6 + size), run: true, r) ? .done : .going
                 }
                 return .failed
             }
