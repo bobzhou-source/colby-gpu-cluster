@@ -16,12 +16,15 @@ final class Vale { let t: Trial, r: Realm, s: StatesDomain; var d: Dice, spots: 
     func claim(_ v: Ref, _ p: SIMD2<Float>, _ w: Float) { for i in r.land.owner.indices where r.land.owner[i] == 0 && simd_distance(r.land.middle(i), p) < w { r.land.owner[i] = v } }
     func fast(_ years: Double, _ dt: Double = 0.2, each: (() -> Void)? = nil) { let end = r.time + years * Realm.year; var next = r.time; while r.time < end { t.hamlet.walk(Float(dt)); r.step(dt); if r.time >= next { next += Realm.year / 4; each?() } } }
     /// Four times a year: some die, some are born, everybody earns; crowded villages send settlers.
-    func live() { for v in s.all(.village) { let m = s.folk(v, r); guard !m.isEmpty else { r.end(v); for i in r.land.owner.indices where r.land.owner[i] == v { r.land.owner[i] = 0 }; continue }; r.groups[v]!.money = 50
-            for id in m { let x = r.souls[id]!; r.souls[id]!.loot += 2; r.souls[id]!.isGrown = r.years - x.born > 16; if r.years - x.born > 45 + Double(id.index % 30) { r.harm(id, 99_999, .age) }; r.mend(id, 30) }
+    func live() {
+        // Reap last quarter's dead after the domains have heard their death and the heirs have had a turn.
+        for (i, b) in t.hamlet.bodies.enumerated() where b.isThere && b.b.isDead { r.erase(BodyID(index: UInt32(i), generation: 1)) }
+        for v in s.all(.village) { let m = s.folk(v, r); guard !m.isEmpty else { r.end(v); for i in r.land.owner.indices where r.land.owner[i] == v { r.land.owner[i] = 0 }; continue }; r.groups[v]!.money = 50
+            for id in m { let x = r.souls[id]!; r.souls[id]!.loot += 2; r.souls[id]!.isGrown = r.years - x.born > 16; if r.years - x.born > 45 + Double(id.index % 30) { r.harm(id, 99_999, .age) } else { r.mend(id, 30) } }
             let g = s.adults(v, r), women = g.filter { r.souls[$0]!.sex == .female }, men = g.filter { r.souls[$0]!.sex == .male }; if m.count < 45 { for w in women where d.roll() < 0.05 { guard let p = r.place(w), let f = d.pick(men) else { continue }; r.create("human", at: p) { $0.born = self.r.years; $0.mother = w; $0.father = f; $0.isGrown = false } } }
             // Room for one more: settlers go out, as towns would have it.
             let k = r.groups[v]!.parent; if m.count > 32, s.all(.village).count < 14, d.roll() < 0.1, s.lives(k, r), s.villages(of: k, r).count < s.villageLimit(k, r) + 1 { let a = d.roll() * 6.283, p = s.middle(v, r) + SIMD2(cos(a), sin(a)) * 17; if all(p .> 8), all(p .< Float(r.land.width - 8)), !s.all(.village).contains(where: { simd_distance(s.middle($0, r), p) < 14 }), let first = g.first(where: { r.souls[$0]!.office.isEmpty }) { let n = r.found(.village, "", by: first) { $0.middle = p; $0.parent = k }; for id in [first] + g.filter({ $0 != first && r.souls[$0]!.office.isEmpty }).prefix(8) { r.join(id, .village, n); t.hamlet.place(id, at: SIMD3(p, 0)) }; claim(n, p, 9) } } }
-        for (i, b) in t.hamlet.bodies.enumerated() where b.isThere && b.b.isDead { r.erase(BodyID(index: UInt32(i), generation: 1)) } }
+    }
     func said(_ x: String) -> Bool { r.history.contains { $0.text.contains(x) } } }
 
 final class StatesTests: XCTestCase {
