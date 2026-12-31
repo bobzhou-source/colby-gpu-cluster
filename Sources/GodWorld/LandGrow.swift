@@ -69,7 +69,10 @@ extension LandDomain {
         let ice = r.land[i].isIce
         r.land.edit(i) { t in
             t.frost -= UInt8(snow)
-            if !t.soil.isSea, !t.isBuilt { t.water = UInt8(clamping: Int(t.water) + (snow + 7) / 8) }
+            if !t.soil.isSea, !t.isBuilt {
+                t.water = UInt8(clamping: Int(t.water) + (snow + 7) / 8)
+                if t.heat > -24 { t.heat = max(-24, t.heat - Int8((snow + 3) / 4)) }
+            }
         }
         if ice, !r.land[i].isIce { water.add(i); tell(.thawed, i, r) }
     }

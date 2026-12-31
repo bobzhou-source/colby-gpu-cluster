@@ -55,7 +55,9 @@ extension LandDomain {
         guard t.char < 160, t.cover != .road, t.water <= 20, !t.soil.isSea else { return 0 }
         if t.cover.isSealed { return t.cover.burns }
         guard t.soil.isFertile || t.isBuilt, !t.growth.isOre else { return 0 }
-        return max(t.cover.burns, t.growth.burns * (t.biome.burnt == 0 ? 0.3 : 1), t.biome.burnt)
+        // Only a dry grassland carries a continuous bed of litter. Elsewhere a clearing breaks the canopy.
+        let litter = t.biome.info.tags.contains(.dry) ? t.biome.burnt : t.biome.burnt * 0.25
+        return max(t.cover.burns, t.growth.burns * (t.biome.burnt == 0 ? 0.3 : 1), litter)
     }
 
     private func moisture(_ t: Tile, _ air: Air) -> Float {
@@ -149,10 +151,10 @@ extension LandDomain {
                     let readiness = max(0, 1 - (moisture(u, air) + Float(u.water) * 2 + Float(u.frost) / 2) / 100)
                     let chance = p * readiness * air.pace * (1 + wind * 0.75) * (u.cover == .wick ? 1 : 0.17)
                     guard r.dice.roll() < chance else { return }
-                    let spark = min(90, heat / (ember ? 4 : 2))
+                    let spark = min(90, Int(Float(heat) * (ember ? 0.25 : 0.5 + wind * 0.2)))
                     let left = dry(j, u, spark, r)
                     heat -= spark - left
-                    if r.land[j].frost == 0, r.land[j].water == 0 { kindle(j, left, r) }
+                    if r.land[j].frost == 0 { kindle(j, left, r) }
                 }
                 r.editNeighbours(i) { j in
                     let along = abs(j - i) == 1 ? air.wind.x : air.wind.y

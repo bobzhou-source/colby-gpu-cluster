@@ -27,7 +27,8 @@ final class FireWeatherTests: XCTestCase {
                 }
                 if weather == .falling { r.part(SkyDomain.self).send("snowcloud", at: [13.5, 12.5], r, size: 6) }
                 // A single hot strike, strong enough to reach wood even through three layers.
-                r.land.edit(12 * 24 + 13) { $0.fire = 156 }
+                r.land.edit(12 * 24 + 13) { $0.fire = 180 }
+                land.fires.add(12 * 24 + 13)
                 t.run(5)
                 area += r.land.tiles.filter { $0.char > 0 }.count
             }
@@ -47,7 +48,7 @@ final class FireWeatherTests: XCTestCase {
         XCTAssertLessThan(wet.fire, 90); XCTAssertEqual(wet.char, 0)
         t.run(2)
         XCTAssertEqual(t.r.land[i].growth, .tree)
-        XCTAssertFalse(t.r.land.tiles.contains { $0.fire > 0 || $0.char > 0 })
+        XCTAssertFalse(t.r.land.tiles.contains { $0.fire > 0 || $0.char > 0 }, "\(t.r.land[i])")
     }
 
     func testWinterHearthAndHouseStillWarmPeople() throws {
