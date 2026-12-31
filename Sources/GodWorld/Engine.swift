@@ -182,7 +182,7 @@ extension Realm {
     private func adopt() { let n = people.rows; guard n > 0 else { return }; for row in stride(from: Int(steps % 15), to: n, by: 15) { guard let b = people.being(row), souls[b.id] == nil, !b.isDead, let s = Lore.speciesOfKind[b.kind] else { continue }
         var x = Soul(species: s); x.traits = Set(Lore.species[s]!.traits); x.born = years - 18 - Double(Dice.hash(UInt64(b.id.index), 3) % 40); x.sex = Dice.hash(UInt64(b.id.index), 5) % 2 == 0 ? .female : .male; enrol(b.id, x); tell(Tiding(.joined, b.id, at: SIMD2(b.place.x, b.place.y), word: "city")) } }
     /// What the crowd did by itself.
-    private func hear() { for e in events { switch e { case let .fell(id): died(id); case let .gone(id): forget(id)
+    func hear() { for e in events { switch e { case let .fell(id): died(id); case let .gone(id): forget(id)
         case let .wound(id, at, _, force, cause): if isAlive(id) { let by = people.striker(of: id) ?? lastBlow[id]?.by; lastBlow[id] = (by, cause); tell(Tiding(cause == .bite ? .bitten : .hurt, id, by: by, at: SIMD2(at.x, at.y), amount: force, cause: cause)) }
         case let .severed(id, part, at, _): if let soul = souls[id], soul.lost & part.mark == 0 { souls[id]!.lost |= part.mark; renew(id); tell(Tiding(.maimed, id, by: lastBlow[id]?.by, at: SIMD2(at.x, at.y), word: "\(part)")) }
         default: break } } }

@@ -6,8 +6,8 @@ import WorldSim
 
 final class WholeTests: XCTestCase {
     // The clock only changes between synchronous driver beats. Drain the scene like the renderer would.
-    private final class Clock: @unchecked Sendable { var now = 100.0 }
-    private final class Valley {
+    final class Clock: @unchecked Sendable { var now = 100.0 }
+    final class Valley {
         let clock = Clock(), driver: SimDriver, desk: Desk
         init(opening data: Data? = nil, plan: WorldPlan = WorldPlan()) throws {
             let side = plan.side, low = SIMD2<Float>(repeating: -Float(side) / 2)
@@ -182,11 +182,11 @@ final class WholeTests: XCTestCase {
         for _ in 0..<90 { valley.beat() }
         var times: [String: UInt64] = [:], population = 0
         r.measure = { times[$0, default: 0] += $1 }
-        let start = DispatchTime.now().uptimeNanoseconds, before = r.steps
+        let start = DispatchTime.now().uptimeNanoseconds, before = r.frames
         for _ in 0..<150 { population += r.souls.count - r.dead.count; valley.beat() }
         let elapsed = DispatchTime.now().uptimeNanoseconds - start
         r.measure = nil
-        XCTAssertEqual(r.steps - before, 150)
+        XCTAssertEqual(r.frames - before, 150)
         print("WHOLE COST average living \(Double(population) / 150), villages \(towns.order.count)")
         let parts = times.values.reduce(0, +)
         times["driver+crowd+desk"] = elapsed - min(parts, elapsed); times["total"] = elapsed
@@ -211,16 +211,16 @@ final class WholeTests: XCTestCase {
         var ns: [String: UInt64] = [:], elapsed: UInt64 = 0, powerHits = Set<String>()
         r.measure = { ns[$0, default: 0] += $1 }
         defer {
-            let divisor = Double(max(1, r.steps)) * 1e6, domain = ns.values.reduce(0, +)
+            let divisor = Double(max(1, r.frames)) * 1e6, domain = ns.values.reduce(0, +)
             ns["driver+crowd+desk"] = elapsed - min(elapsed, domain); ns["total"] = elapsed
             for k in ns.keys.sorted() { print("WHOLE ms/step \(k) \(Double(ns[k] ?? 0) / divisor)") }
             let zero = Lore.entries.map(\.key).filter { r.tally[$0, default: 0] == 0 && !powerHits.contains($0) }.sorted()
             print("WHOLE zero entries \(zero.count)")
             for i in stride(from: 0, to: zero.count, by: 24) { print("WHOLE zero " + zero[i..<min(i + 24, zero.count)].joined(separator: " ")) }
-            print("WHOLE steps \(r.steps) elapsed \(start.duration(to: .now)) faults \(faults.count)")
+            print("WHOLE steps \(r.frames) elapsed \(start.duration(to: .now)) faults \(faults.count)")
         }
         seed(r)
-        let year = Int(Realm.year * 30), stretch = 300
+        let year = Int(Realm.secondsPerYear * 30), stretch = 300
         func advance(_ n: Int) {
             let t = DispatchTime.now().uptimeNanoseconds
             for _ in 0..<n { valley.beat() }
@@ -236,14 +236,14 @@ final class WholeTests: XCTestCase {
             powers(other)
             powerHits = Set(other.tally.keys)
         }
-        while r.steps < UInt64(40 * year) {
+        while r.frames < UInt64(40 * year) {
             guard ContinuousClock.now < deadline else { check(false, "Eight-minute limit reached in year \(r.years)"); return }
-            let before = r.steps; advance(30)
-            guard r.steps == before + 30 else { check(false, "Driver lost steps after \(before)"); return }
+            let before = r.frames; advance(30)
+            guard r.frames == before + 30 else { check(false, "Driver lost steps after \(before)"); return }
             let live = r.souls.count - r.dead.count
             check(live > 0 && r.souls.count <= SimDriver.capacity, "Population outside 1...\(SimDriver.capacity): \(live) alive, \(r.souls.count) bodies")
-            guard Int(r.steps) % (5 * year) == 0 else { continue }
-            let y = Int(r.steps) / year; var population: [String: Int] = [:]
+            guard Int(r.frames) % (5 * year) == 0 else { continue }
+            let y = Int(r.frames) / year; var population: [String: Int] = [:]
             for (id, s) in r.souls where r.isAlive(id) { population[s.species, default: 0] += 1 }
             print("WHOLE year \(y) alive \(live) " + population.keys.sorted().map { "\($0)=\(population[$0]!)" }.joined(separator: " "))
             links(r, "year \(y)")
