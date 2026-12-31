@@ -94,7 +94,7 @@ final class PopulaceTests: XCTestCase {
         XCTAssertEqual(l.w.lost(a), Part.leftArm.mark | Part.rightLeg.mark); XCTAssertEqual(l.w.store.live, start + 2); XCTAssertEqual(l.events.filter { if case .severed(a, _, _, _) = $0 { true } else { false } }.count, 2)
         for r in 0..<l.w.store.rows where l.w.store.columns.kind[r] == .limb { XCTAssertEqual(l.w.store.columns.infection[r], BodyKind.wolffolk.rawValue, "whose arm it was") }
         l.w.restore(a, .leftArm); XCTAssertEqual(l.w.lost(a), Part.rightLeg.mark); l.w.setGore(0); l.w.sever(b, .head, velocity: [0, 0, 2]); l.run(5); XCTAssertEqual(l.w.store.live, start + 2, "no gore: nothing flies"); XCTAssertEqual(l.w.lost(b), Part.head.mark)
-        l.w.withCrowd { XCTAssertTrue($0.allSatisfy { $0.reserved == 0 }, "blood though none is wanted") }
+        l.w.withCrowd { XCTAssertTrue($0.allSatisfy { $0.blood == 0 }, "blood though none is wanted") }
     }
 
     func testFeedingAndDrinkingHoldTheirVictims() {
