@@ -299,8 +299,11 @@ public final class Realm {
         land = l; for i in l.tiles.indices where l[i] != Tile() { land.redraw(i) }
         for b in s.beings { guard reborn[b.id] == nil, let kind = BodyKind(rawValue: b.kind), let id = people.reopen(kind, at: b.at, look: b.look, health: b.health) else { throw CocoaError(.fileReadCorruptFile) }; reborn[b.id] = id }
         func now(_ x: BodyID?) -> BodyID? { x.flatMap { reborn[$0] } }
+        // Rebuild marks without replaying amputations or emitting fresh debris.
+        people.setGore(0)
+        let showMarks = gore != .off
         for b in s.beings { guard let id = reborn[b.id] else { continue }; var t = b.soul; if s.structures[t.home] == nil { t.home = 0 }; if s.structures[t.maker] == nil { t.maker = 0 }; (t.mother, t.father, t.lover, t.friend) = (now(t.mother), now(t.father), now(t.lover), now(t.friend)); t.feelings = Dictionary(uniqueKeysWithValues: t.feelings.compactMap { k, v in now(k).map { ($0, v) } }); for i in t.memories.indices { t.memories[i].other = now(t.memories[i].other) }
-            enrol(id, t); for p in Part.allCases where t.lost & p.mark != 0 { people.sever(id, p, velocity: .zero) }; if b.health <= 0 { dead.insert(id) } }
+            enrol(id, t); for p in Part.allCases where showMarks && t.lost & p.mark != 0 { people.sever(id, p, velocity: .zero) }; if b.health <= 0 { dead.insert(id) } }
         if let saved = s.membership { members = saved.mapValues { $0.compactMap(now) } }
         groups = s.groups.mapValues { var g = $0; (g.leader, g.heir) = (now(g.leader), now(g.heir)); if case let .being(x)? = g.target { g.target = now(x).map { .being($0) } }; return g }
         items = s.items.compactMapValues { var i = $0; if case let .being(x) = i.holder { guard let y = now(x) else { return nil }; i.holder = .being(y) }; return i }

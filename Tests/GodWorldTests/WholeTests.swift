@@ -95,7 +95,14 @@ final class WholeTests: XCTestCase {
         let why = reopened ? "reopen" : "same seed"
         func now(_ id: BodyID) -> BodyID? { reopened ? b.reborn[id] : id }
         check(a.plan == b.plan && a.time == b.time && a.dice.state == b.dice.state && a.age == b.age && a.laws == b.laws && a.counts == b.counts, "\(why): world clock, random sequence, laws or totals changed")
-        check(a.land.tiles == b.land.tiles && a.land.owner == b.land.owner, "\(why): terrain or borders changed")
+        if a.land.tiles != b.land.tiles || a.land.owner != b.land.owner {
+            var differences = 0
+            for i in 0..<min(a.land.tiles.count, b.land.tiles.count) where a.land[i] != b.land[i] || a.land.owner[i] != b.land.owner[i] {
+                print("WHOLE \(why) tile \(i): owner \(a.land.owner[i]) -> \(b.land.owner[i]); \(a.land[i]) -> \(b.land[i])")
+                differences += 1; if differences == 5 { break }
+            }
+            check(false, "\(why): terrain or borders changed (\(a.land.tiles.count) -> \(b.land.tiles.count) tiles)")
+        }
         check(a.history.map(\.text) == b.history.map(\.text) && a.history.map(\.year) == b.history.map(\.year), "\(why): chronicle changed")
         check(a.souls.count == b.souls.count && a.groups.count == b.groups.count && a.structures.count == b.structures.count && a.items.count == b.items.count && a.clouds.count == b.clouds.count && a.wars == b.wars, "\(why): population, groups, structures, items, clouds or wars changed")
         for (id, s) in a.souls {

@@ -13,9 +13,14 @@ final class ContractTests: XCTestCase {
 
     func testAWorldOpensAsItWasKept() throws { let a = Trial(); let w = a.r.create("wolf", at: [20, 20])!, h = a.r.create("human", at: [24, 20]) { $0.name = "Ada"; $0.traits = ["greedy"] }!
         let v = a.r.found(.village, "Lower Fanside", by: h); a.r.join(h, .village, v); a.r.feel(h, for: w, -0.7); a.r.land.edit(70) { $0.cover = .solder; $0.depth = 3 }; a.r.land.owner[70] = v
+        let gore = a.r.part(GoreDomain.self)
+        gore.spill(a.r, at: a.r.land.middle(70), 0.3, .red)
+        a.r.land.edit(70) { $0.blood = 0 }
+        XCTAssertGreaterThan(gore.smell(70), 0)
         let (s, l) = try Realm.read(a.r.saved()), b = Trial(seed: 9); let spare = try XCTUnwrap(b.hamlet.spawn(.hen, at: .zero, look: 0))
         b.hamlet.remove(spare); try b.r.open(s, l)
         XCTAssertEqual(b.r.land[70].cover, .solder); XCTAssertEqual(b.r.land.owner[70], v)
+        XCTAssertEqual(b.r.land[70].blood, 0); XCTAssertEqual(b.r.part(GoreDomain.self).smell(70), gore.smell(70))
         let ada = try XCTUnwrap(b.r.souls.first { $0.value.name == "Ada" }), wolf = try XCTUnwrap(b.r.souls.first { $0.value.species == "wolf" })
         XCTAssertNotEqual(ada.key, h); XCTAssertNotEqual(wolf.key, w); XCTAssertEqual(ada.value.feelings, [wolf.key: -0.7], "a grudge must follow the wolf to its new number"); XCTAssertEqual(b.r.groups[v]?.leader, ada.key); XCTAssertEqual(b.r.members[v], [ada.key]) }
 
