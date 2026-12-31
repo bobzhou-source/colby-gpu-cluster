@@ -87,7 +87,7 @@ extension HandDomain {
     func establish(_ k: GroupKind, _ ids: [BodyID], _ r: Realm) -> String? { guard let a = ids.first(where: r.isAlive), let p = r.place(a) else { return "Somebody alive has to begin it." }; var g: Ref = 0
         switch k { case .village: g = settleHere(ids, at: p, "", r)
         case .make: let x = r.souls[a]!; var m = r.groups[x[.make]]?.make ?? Make(species: x.species, diet: Lore.species[x.species]!.diet); m.species = x.species; m.line = x[.make]; g = r.found(.make, "\(Words.species(x.species)) of \(r.christen(.make, by: a))", by: a) { $0.make = m; $0.banner = r.groups[x[.make]]?.banner ?? Banner() }
-        case .army: let v = r.souls[a]![.village]; guard v != 0 else { return "An army needs a village to come home to." }; guard r.souls[a]!.office != "king" else { return "Move the crown first." }
+        case .army: let v = r.souls[a]![.village]; guard v != 0 else { return "An army needs a village to come home to." }; guard r.souls[a]!.office.isEmpty || r.souls[a]!.office == "captain" else { return "\(name(a, r)) has an office already. Begin with somebody else." }
             r.heed(.being(a)); g = r.found(k, "\(name(a, r))'s company", by: a) { $0.parent = r.groups[v]!.parent; $0.seat = v }; r.groups[g]!.leader = a; r.souls[a]!.office = "captain"; r.renew(a)
         case .plot, .war, .alliance, .book: g = r.found(k, "\(name(a, r))'s \(k)", by: a) { $0.parent = r.souls[a]![.kingdom] }
         default: _ = r.part(StatesDomain.self).found(k, by: a, r); g = r.souls[a]![k] }
