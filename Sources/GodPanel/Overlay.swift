@@ -154,7 +154,7 @@ extension GodSession {
             if !power.requiresPerson(second: first != nil) || pull != nil || spot.seat != nil {
                 frame.footprint = world.preview(s, style: style)
             }
-            frame.small = style == .paint && brush.radius == 0
+            frame.small = style == .paint && brush.radius == 0 && frame.footprint.cells.count == 1
             if let why = frame.footprint.why { frame.label = why }
             else if frame.footprint.number > 12 { frame.label = "×\(frame.footprint.number)" }
         }

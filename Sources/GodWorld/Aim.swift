@@ -12,12 +12,13 @@ public extension Power {
         case "hand.made", "hand.kept", "hand.army", "hand.village", "hand.kingdom", "hand.family", "hand.unpack", "hand.stamp", "land.stamp",
              "ruin.tangle", "ruin.slumber", "ruin.gourd", "ruin.foundry", "ruin.backup", "ruin.egg", "ruin.harp", "ruin.mould", "ruin.screen": return .ghost
         case "hand.copy", "land.copy", "gore.blood", "gore.wash", "states.paint", "states.scissors": return .paint
-        case "gifts.rain": return .paint
+        case "gifts.rain", "land.gliderUp", "land.gliderDown": return .paint
         case "hand.send", "hand.gather", "gifts.drop", "horror.reveal", "sky.lightning", "sky.great": return .impact
         case "gore.limb", "gore.brass", "gore.mend", "states.crown", "states.scheme", "states.hush", "life.rise": return .person
         default: break
         }
         if id == "life.stock" { return .ghost }
+        if id.hasPrefix("land.plot.") { return .paint }
         if id.hasPrefix("hand.spawn.") || id.hasPrefix("towns.raise.") || id.hasPrefix("life.place.") || id.hasPrefix("land.plant.") || id.hasPrefix("land.vent") { return .ghost }
         if id.hasPrefix("hand.") || id.hasPrefix("gifts.") || id.hasPrefix("horror.") || id.hasPrefix("states.dust.") { return .person }
         if id.hasPrefix("ruin."), Bomb.all[String(id.dropFirst(5))] != nil { return .impact }
@@ -41,6 +42,19 @@ extension Stroke {
             return t.isOpen && t.soil.isFertile && (brush.radius == 0 || Dice.hash(UInt64(i), seed ^ salt) % 100 < chance) && ground.admits(g, at: i, stage: stage)
         }
         return (stage, indices)
+    }
+    func glider(_ land: Land, seed: UInt64) -> [Int] {
+        let turn = Dice.hash(seed, salt) & 3
+        return [SIMD2<Float>(1,0), [0,-1], [-1,1], [0,1], [1,1]].compactMap { offset in
+            var q = offset
+            for _ in 0..<turn { q = [-q.y, q.x] }
+            guard let i = land.index(at + q), !land[i].isBuilt else { return nil }
+            return i
+        }
+    }
+    var marbleVelocity: SIMD3<Float>? {
+        let l = simd_length(pull)
+        return l > 0.3 ? SIMD3(pull / l * min(12, l * 2), 3) : nil
     }
     func cluster(seed: UInt64, _ visit: (SIMD2<Float>) -> Void) {
         var dice = Dice(seed: salt ^ seed)
@@ -178,6 +192,17 @@ public struct AimWorld: Sendable {
             } else { out.add(building(kind, i, s)) }
         case .paint:
             var brush = s.brush
+            if id == "land.gliderUp" || id == "land.gliderDown" {
+                out.cells = s.glider(land, seed: seed).map { ($0, 0x92efcf) }
+                break
+            }
+            if id.hasPrefix("land.plot.") {
+                let k = max(9, s.brush.radius * 2)
+                for j in land.under(s.at, Brush(radius: k, shape: .square)) where !land[j].isBuilt {
+                    if LandDomain.isDrawn(kind, (land.middle(j) - s.at) / Float(k)) { out.cells.append((j, 0x92efcf)) }
+                }
+                break
+            }
             if id == "land.copy" { brush.shape = .square }
             if id == "ruin.bitrot" { brush.radius = max(0, brush.radius - 1) }
             if id == "ruin.wick" { brush.radius = 0 }
@@ -188,7 +213,6 @@ public struct AimWorld: Sendable {
             let radius: Float = switch id {
             case "ruin.gust": 3 + 2 * min(3, s.held)
             case "ruin.glass": 1.3
-            case "ruin.marble": Bomb.all["thumper"]!.radius
             case "sky.lightning": 2
             case "sky.great": 3
             case "horror.reveal": Float(s.brush.radius) + 1
@@ -196,7 +220,23 @@ public struct AimWorld: Sendable {
             }
             if ["ruin.popper", "ruin.thumper", "ruin.hermit", "ruin.shower"].contains(id) {
                 s.cluster(seed: seed) { out.impacts.append((point($0), radius)) }
-            } else { out.impacts.append((point(landing(s)), radius)) }
+            } else if id == "ruin.marble", let v = s.marbleVelocity {
+                var f = Faller(what: "marble", at: point(s.at) + [0,0,2], velocity: v)
+                while true {
+                    let q = f.advance()
+                    guard land.index(q) != nil else { break }
+                    let floor = point(q)
+                    if f.at.z <= floor.z, f.velocity.z < 0 {
+                        f.at.z = floor.z
+                        let bounced = f.bounce()
+                        out.impacts.append((floor, bounced ? radius : Bomb.all["thumper"]!.radius))
+                        if !bounced { break }
+                    }
+                }
+            } else {
+                let p = id == "ruin.glass" ? land.middle(i) : id == "hand.flick" ? landing(s) : s.at
+                out.impacts.append((point(p), radius))
+            }
         case .none, .person: break
         }
         return out
@@ -207,7 +247,12 @@ public struct AimWorld: Sendable {
         case "land.water": return !t.isBuilt && t.frost <= 128 && (t.water < 255 || t.fire > 0 || t.cover == .solder || t.cover == .etchant)
         case "land.axe": return !t.isBuilt && t.growth == .tree
         case "land.sickle": return !t.isBuilt && t.growth.isPlant && t.growth != .tree
-        case "land.pick": return !t.isBuilt && t.growth.isOre
+        case "land.pick": return !t.isBuilt && (t.growth.isOre || [.wallStone, .wallBrass, .wallGrumbling, .slag].contains(t.cover))
+        case "land.road": return !t.isBuilt && !t.soil.isSea
+        case "land.bucket": return t.water > 0 || t.cover == .solder || t.cover == .etchant
+        case "land.spade": return !t.isBuilt && (t.biome != .none || t.growth.isPlant)
+        case "land.compost": return !t.isBuilt && t.isOpen
+        case "land.treefeed": return !t.isBuilt && t.isOpen && t.soil.isFertile
         case "land.raise": return !t.isBuilt && t.rise < 12
         case "land.lower": return !t.isBuilt && t.rise > -3
         case "land.saltsand": return !t.isBuilt && !t.soil.isSea && t.water < 40
@@ -277,11 +322,12 @@ public struct AimWorld: Sendable {
         if out.cells.isEmpty { out.why = "No free ground here" }
     }
     private func landing(_ s: Stroke) -> SIMD2<Float> {
-        let l = simd_length(s.pull), marble = s.power == "ruin.marble"
-        guard l > 0.05, marble || s.power == "hand.flick" else { return s.at }
-        let velocity = s.pull / l * (marble ? min(12, l * 2) : min(16, l * 3))
-        var p = s.at, z = point(p).z + (marble ? 2 : 0), lift: Float = marble ? 3 : 3 + min(6,l)
-        for _ in 0..<180 { lift -= (marble ? 9 : 4.2) / 30; p += velocity / 30; z += lift / 30; if z <= point(p).z { break } }
+        let l = simd_length(s.pull)
+        guard l > 0.05 else { return s.at }
+        let velocity = s.pull / l * min(16, l * 3)
+        let low = land.origin + 0.7, high = land.origin + SIMD2(Float(land.width), Float(land.depth)) - 0.7
+        var p = s.at, z = point(p).z, lift: Float = 3 + min(6,l)
+        for _ in 0..<180 { lift -= 4.2 / 30; p = simd_clamp(p + velocity / 30, low, high); z += lift / 30; if z <= point(p).z { break } }
         return p
     }
 }

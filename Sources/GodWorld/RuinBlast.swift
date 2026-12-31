@@ -19,6 +19,19 @@ struct Bomb: Sendable { var id: String, radius, harm: Float, dig: Int, push: Flo
         Bomb(id: "marble", radius: 1.5, harm: 600, dig: 1, push: 3, strength: 3, isBare: true), Bomb(id: "meteor", radius: 5, harm: 260, dig: 3, push: 4, strength: 3, force: [.harm, .ground, .fire]), Bomb(id: "pebble", radius: 3, harm: 130, dig: 2, push: 3, strength: 2, force: [.harm, .ground, .fire])].map { ($0.id, $0) }) }
 /// Something on its way down.
 struct Faller: Codable { var what: String, at, velocity: SIMD3<Float>, by: BodyID?, bounces = 0, generation = 0, picture: InstanceID = 0, stroke = 0 }
+extension Faller {
+    mutating func advance() -> SIMD2<Float> {
+        let dt: Float = 1 / 30
+        velocity.z -= what == "rocket" ? -4 * dt : what == "meteor" || what == "pebble" ? 0 : 9 * dt
+        at += velocity * dt
+        return SIMD2(at.x, at.y)
+    }
+    mutating func bounce() -> Bool {
+        guard what == "marble", bounces < 3 else { return false }
+        bounces += 1; velocity.z = 5 - Float(bounces); velocity *= SIMD3(0.8, 0.8, 1)
+        return true
+    }
+}
 /// A charge that goes off at that second.
 struct Due: Codable { var tile: Int, at: Double }
 
@@ -83,13 +96,13 @@ extension RuinDomain {
 
     // MARK: Falling
     func drop(_ what: String, at p: SIMD3<Float>, velocity v: SIMD3<Float> = .zero, by id: BodyID? = nil, generation: Int = 0, _ r: Realm) { guard kept.falling.count < 200 else { return }; kept.falling.append(Faller(what: what, at: p, velocity: v, by: id, generation: generation, stroke: stroke)) }
-    func fall(_ r: Realm) { guard !kept.falling.isEmpty else { return }; let dt: Float = 1 / 30, all = kept.falling; kept.falling = []; var left: [Faller] = []
-        for var f in all { f.velocity.z -= f.what == "rocket" ? -4 * dt : f.what == "meteor" || f.what == "pebble" ? 0 : 9 * dt; f.at += f.velocity * dt; let q = SIMD2(f.at.x, f.at.y)
+    func fall(_ r: Realm) { guard !kept.falling.isEmpty else { return }; let all = kept.falling; kept.falling = []; var left: [Faller] = []
+        for var f in all { let q = f.advance()
             func end() { if f.picture != 0 { r.news.scene.append(.remove(f.picture)) } }
             guard r.land.index(q) != nil else { end(); continue }
             if f.what == "rocket" { if f.at.z > floor(q, r) + 7 { end(); bloom(f.at, r); continue } }
             else if f.at.z <= floor(q, r), f.velocity.z < 0 { f.at.z = floor(q, r)
-                if f.what == "marble", f.bounces < 3 { detonate("marble", at: q, by: f.by, r); f.bounces += 1; f.velocity.z = 5 - Float(f.bounces); f.velocity *= SIMD3(0.8, 0.8, 1) } else { end(); land(f, q, r); continue } }
+                if f.bounce() { detonate("marble", at: q, by: f.by, r) } else { end(); land(f, q, r); continue } }
             show(&f.picture, "ruin." + f.what, f.at, r); left.append(f) }
         left.append(contentsOf: kept.falling.prefix(max(0, 200 - left.count))); kept.falling = left }
     private func land(_ f: Faller, _ p: SIMD2<Float>, _ r: Realm) { switch f.what {

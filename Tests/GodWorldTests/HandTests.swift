@@ -102,7 +102,8 @@ final class HandTests: XCTestCase {
 
     @MainActor func testPointerStocksTheHerdItShows() throws {
         let h = HandPicture(), s = h.session, r = try XCTUnwrap(s.desk.realm), p = CGPoint(x: 240, y: 202)
-        r.land.edit(try XCTUnwrap(r.land.index(h.centre))) { $0.biome = .meadow }
+        let tile = try XCTUnwrap(r.land.index(h.centre))
+        r.land.edit(tile) { $0.biome = .meadow }
         try h.take("life.stock"); h.send(.mouseMoved, p); h.step()
         var prior: [SIMD3<Float>] = []
         for _ in 0..<2 {
@@ -139,11 +140,35 @@ final class HandTests: XCTestCase {
         h.click(tip)
         await withCheckedContinuation { continuation in DispatchQueue.main.async { continuation.resume() } }
         XCTAssertEqual(s.subject, .being(a))
-        s.close(); try h.take("hand.kill"); h.send(.mouseMoved, tip)
+        s.close()
+        h.send(.leftMouseDown, CGPoint(x: tip.x-3, y: tip.y-3), shift: true)
+        h.send(.leftMouseDragged, CGPoint(x: tip.x+3, y: tip.y-3), shift: true)
+        h.send(.leftMouseDragged, CGPoint(x: tip.x+3, y: tip.y+3), shift: true)
+        h.send(.leftMouseUp, CGPoint(x: tip.x-3, y: tip.y+3), shift: true)
+        h.step(); XCTAssertEqual(s.desk.view.chosen, [a])
+        s.desk.choose([]); s.refresh()
+        try h.take("hand.kill"); h.send(.mouseMoved, tip)
         try h.picture("target", try XCTUnwrap(s.aimFrame()))
         h.send(.mouseMoved, CGPoint(x: 10,y: 20))
         let empty = try XCTUnwrap(s.aimFrame()); XCTAssertNil(empty.target); XCTAssertEqual(empty.label, "Point at somebody")
         h.click(tip); XCTAssertFalse(r.isAlive(a)); XCTAssertTrue(r.isAlive(other))
+    }
+
+    @MainActor func testPointerShowsGliderAndMarbleBounces() throws {
+        let h = HandPicture(), s = h.session, p = CGPoint(x: 240, y: 202)
+        try h.take("land.gliderUp"); h.send(.mouseMoved, p)
+        let frame = try XCTUnwrap(s.aimFrame())
+        XCTAssertFalse(frame.small)
+        let cells = frame.footprint.cells.map(\.0).sorted()
+        XCTAssertEqual(cells.count, 5)
+        h.click(p)
+        let land = try XCTUnwrap(s.desk.realm).land
+        XCTAssertEqual(land.tiles.indices.filter { land[$0].cover == .gliderUp }, cells)
+        try h.take("ruin.marble")
+        h.send(.leftMouseDown, p); h.send(.leftMouseDragged, CGPoint(x: 132,y: 202))
+        let impacts = try XCTUnwrap(s.aimFrame()).footprint.impacts
+        XCTAssertEqual(impacts.map(\.1), [1.5, 1.5, 1.5, 4])
+        XCTAssertTrue(zip(impacts, impacts.dropFirst()).allSatisfy { $0.0.x < $1.0.x })
     }
 
     @MainActor func testPointerBrushGhostImpactAndCost() throws {
