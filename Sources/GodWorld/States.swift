@@ -79,7 +79,7 @@ public final class StatesDomain: Domain {
         if x.banner == Banner() { let flying = all(x.kind).compactMap { r.groups[$0]?.banner.colour }; r.groups[g]!.banner = Heraldry.new(beside: Array(flying.suffix(40)), &r.dice) }
         if x.kind == .culture, recipes[g] == nil { recipes[g] = Naming.recipes(for: x.leader.flatMap { r.souls[$0]?.species } ?? "human", &r.dice); tell(ways: g, r) }; if x.kind == .language, tongues[g] == nil { tongues[g] = Sounds.sets[Naming.people(x.leader.flatMap { r.souls[$0]?.species } ?? "human").sounds] } }
     /// Towns read the building customs of a culture as numbers.
-    func tell(ways c: Ref, _ r: Realm) { guard let t = r.groups[c]?.traits else { return }; func w(_ x: Way) -> Double { Customs.way(x, .culture, t) }; let plan = t.compactMap { Customs.ways["culture." + $0]?[.plan] }.sorted { ($0 == 0 || $0 == 1 || $0 > 15 ? 1 : 0, $0) < ($1 == 0 || $1 == 1 || $1 > 15 ? 1 : 0, $1) }.first ?? 0
+    func tell(ways c: Ref, _ r: Realm) { guard let t = r.groups[c]?.traits else { return }; func w(_ x: Way) -> Double { Customs.way(x, .culture, t) }; let plan = t.compactMap { Customs.ways["culture." + $0]?[.plan] }.min { (x: Double, y: Double) -> Bool in func key(_ p: Double) -> Double { p < 2 || p > 15 ? p + 100 : p }; return key(x) < key(y) } ?? 0
         r.groups[c]!.numbers.merge(["build.dense": w(.housing), "build.roads": w(.roads), "build.towers": w(.towers), "build.statues": w(.statues), "build.plan": plan, "build.scale": max(1, w(.scale)), "build.claims": w(.claims), "build.workAge": w(.workAge)]) { $1 } }
 
     // MARK: Running
@@ -108,7 +108,7 @@ public final class StatesDomain: Domain {
     private func islands(_ r: Realm) { let n = r.land.tiles.count; shore = .init(repeating: 0, count: n); var label: Int32 = 0, stack: [Int] = []; func dry(_ i: Int) -> Bool { let t = r.land[i]; return !t.soil.isSea && t.soil != .summit }
         for s in 0..<n where shore[s] == 0 && dry(s) { label += 1; shore[s] = label; stack = [s]; while let i = stack.popLast() { r.land.around(i) { if shore[$0] == 0, dry($0) { shore[$0] = label; stack.append($0) } } } } }
     private func sample(_ r: Realm) { for k in [GroupKind.kingdom, .village, .clan, .culture, .religion, .language, .alliance] { for g in all(k) { let m = r.members[g] ?? []
-            let people = k == .alliance ? kingdoms(of: g, r).reduce(0) { $0 + (r.members[$1]?.count ?? 0) } : m.count, land = k == .village ? area[g] ?? 0 : k == .kingdom ? villages(of: g, r).reduce(0) { $0 + (area[$1] ?? 0) } : 0
+            var people = m.count, land = 0; if k == .alliance { people = 0; for x in kingdoms(of: g, r) { people += r.members[x]?.count ?? 0 } }; if k == .village { land = area[g] ?? 0 } else if k == .kingdom { for v in villages(of: g, r) { land += area[v] ?? 0 } }
             for (n, x) in [("people", Float(people)), ("land", Float(land)), ("money", Float(r.groups[g]!.money)), ("kills", Float(num(g, "kills", r)))] { r.groups[g]!.years[n, default: []].append(x); if r.groups[g]!.years[n]!.count > 400 { r.groups[g]!.years[n]!.removeFirst(100) } } } }
         // Small things that are long over go out of the books.
         for (id, g) in r.groups { if let e = g.ended, !g.isFavourite, [.plot, .family, .army].contains(g.kind), r.years - e > (g.kind == .family ? 60 : 12) { r.groups[id] = nil; r.members[id] = nil } } }

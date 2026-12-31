@@ -120,7 +120,7 @@ enum Customs {
 
     // MARK: Languages, 26. A rule on `.to(.learned)` is also what happens to whoever reads a book written in it, speaker or not.
     static let languages: [Row] = {
-        func reads(_ id: String, _ name: String, _ line: String, _ ways: [Way: Double] = [:], rare: Entry.Rarity = .rare, _ chance: Float, _ ifs: [Rule.If] = [], tags: Tags = [], _ thens: Rule.Then...) -> Row { c(.language, "Side effects", id, name, line, ways) { $0.rarity = rare; $0.tags = tags; $0.affects = ["plot.book", "book.fable", "book.history"]; var r = Rule(.to(.learned), if: ifs + [.chance(chance)], .mood(0, "")); r.thens = thens; $0.rules = [r] } }
+        func reads(_ id: String, _ name: String, _ line: String, rare: Entry.Rarity = .rare, _ chance: Float, if ifs: [Rule.If] = [], tags: Tags = [], _ thens: Rule.Then...) -> Row { c(.language, "Side effects", id, name, line) { $0.rarity = rare; $0.tags = tags; $0.affects = ["plot.book", "book.fable", "book.history"]; var r = Rule(.to(.learned), if: ifs + [.chance(chance)], .mood(0, "")); r.thens = thens; $0.rules = [r] } }
         return [
         c(.language, "Learning", "brightwords", "Words That Fit", "Half of cleverness is having a word for it.") { $0.rarity = .rare; $0.against = ["dullwords"]; $0.times = [.wits: 1.6] },
         c(.language, "Learning", "dullwords", "One Word for Everything", "Pass the thing. No, the other thing.") { $0.against = ["brightwords"]; $0.times = [.wits: 0.6]; $0.rules = [Rule(.to(.talked), if: [.chance(0.1)], .mood(0.05, "Thing!"))] },
@@ -136,9 +136,9 @@ enum Customs {
         c(.language, "Beauty", "singsong", "Sing-Song", "Even the insults rhyme.", [.convert: 1.5]) { $0.tags = [.loud]; $0.rules = [Rule(.to(.talked), if: [.chance(0.2)], .afflict("festive", 10)), Rule(.always, if: [.chance(0.01)], .near(.person, radius: 3, .mood(0.05, "Somebody is singing.")))] },
         c(.language, "Beauty", "pageturners", "Page Turners", "You will finish it, and then you will move there.", [.pull: 2]),
         reads("chillwords", "Chilly Letters", "Store books in winter, readers in blankets.", 0.2, .afflict("frozen", 6), .need(.warmth, -0.3)), reads("hotwords", "Words That Smoke", "Turn the pages with tongs.", 0.12, .afflict("burning", 4), .ground(.heat, 0.2, radius: 0)), reads("ragewords", "All in Capitals", "EVEN THE COOKBOOK.", 0.25, .afflict("angry", 25)),
-        reads("muddle", "Every Word Means Two Things", "Readers come home and greet the coat stand.", 0.2, .afflict("confused", 15), .afflict("stunned", 3)), reads("cursedletters", "Letters That Look Back", "The librarian wears gloves and does not say why.", 0.15, [.not(.me(.cruel))], tags: [.cursed], .afflict("cursed", 60)),
-        reads("skyfall", "Heavy Sentences", "The full stop arrives from above.", rare: .legendary, 0.05, [.not(.me(.lucky))], .tell(.blast)), reads("lastword", "The Last Word", "Nobody has ever finished the final chapter twice.", rare: .legendary, 0.03, [.not(.me(.cruel)), .not(.status("blessed"))], .health(-500, .curse)),
-        reads("ghostwords", "Written by Nobody", "The author has been dead for years and keeps sending chapters.", rare: .legendary, 0.1, .spawn("ghost"), .afflict("afraid", 10)), reads("madwords", "Sentences That Continue", "and then and then and then and", rare: .legendary, 0.08, [.not(.me(.cruel)), .not(.status("blessed"))], .afflict("mad", 40)),
+        reads("muddle", "Every Word Means Two Things", "Readers come home and greet the coat stand.", 0.2, .afflict("confused", 15), .afflict("stunned", 3)), reads("cursedletters", "Letters That Look Back", "The librarian wears gloves and does not say why.", 0.15, if: [.not(.me(.cruel))], tags: [.cursed], .afflict("cursed", 60)),
+        reads("skyfall", "Heavy Sentences", "The full stop arrives from above.", rare: .legendary, 0.05, if: [.not(.me(.lucky))], .tell(.blast)), reads("lastword", "The Last Word", "Nobody has ever finished the final chapter twice.", rare: .legendary, 0.03, if: [.not(.me(.cruel)), .not(.status("blessed"))], .health(-500, .curse)),
+        reads("ghostwords", "Written by Nobody", "The author has been dead for years and keeps sending chapters.", rare: .legendary, 0.1, .spawn("ghost"), .afflict("afraid", 10)), reads("madwords", "Sentences That Continue", "and then and then and then and", rare: .legendary, 0.08, if: [.not(.me(.cruel)), .not(.status("blessed"))], .afflict("mad", 40)),
         c(.language, "Oddities", "longsentences", "Sentences without End", "Nobody dies in the middle of one, and none has finished.") { $0.rarity = .legendary; $0.times = [.lifespan: 5] },
         c(.language, "Oddities", "copywords", "Copy, Copy", "The reader is out. The reader is also in.", [.copying: 0.06]) { $0.rarity = .legendary; $0.rules = [Rule(.seen(.born), .mood(0.05, "I have seen that face."))] }] + special(.language) }()
 
@@ -177,3 +177,5 @@ enum Customs {
     static func random(_ k: GroupKind, _ n: Int, _ d: inout Dice) -> [String] { guard let kind = k.traits else { return [] }; let all = Self.all.filter { $0.entry.kind == kind && $0.entry.rarity != .legendary }.map(\.entry); var out: [Entry] = []
         for _ in 0..<n * 3 where out.count < n { if let e = d.pick(all), !out.contains(where: { $0.id == e.id || $0.against.contains(e.id) || e.against.contains($0.id) }), e.rarity == .common || d.below(1 + e.rarity.rawValue) == 0 { out.append(e) } }; return out.map(\.id) }
 }
+/// An entry by its full name, "plot.war".
+func lore(_ key: String) -> Entry? { Lore.byKey[key] }
