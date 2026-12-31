@@ -13,13 +13,16 @@ public final class Desk: Companion, @unchecked Sendable { // `realm` belongs to 
     /// What the windows show. Renewed four times a second.
     public struct View: Sendable { public var year = 0.0, hour = 8.0, isFullMoon = false, isBloodMoon = false, age = Age.morning, ages = AgeClock(), plan = WorldPlan(), laws: [String: Bool] = [:], history: [Happening] = [], said: String?, foretold: String?, page: Page?, list: [Page.Line] = [], marks: [Mark] = []
         public var chosen: [BodyID] = [], driven: [BodyID] = [], canUndo = false
+        public var switches: Set<String> = [], chosenPlaces: [SIMD3<Float>] = []
+        public var reply = 0, error = 0
         /// Colour per tile of the chosen layer, with the map's place, or empty. `statistics`: a sample every ten seconds.
         /// `ground`: the land itself in one colour per tile, for the small map, every two seconds.
         public var ground: [UInt32] = []
         public var zones: [UInt32] = [], origin = SIMD2<Float>.zero, width = 0
         public var counts: [String: Int] = [:], statistics: [String: [Int]] = [:], failure: String?; public init() {} }
-    struct Mail { var strokes: [Stroke] = [], laws: [(String, Bool)] = [], age: Age?, ages: AgeClock?, wantsSave = false, saved: Data?, haste = 1.0, look: Subject?, hover: Stroke?, layer = Layer.none, chosen: [BodyID] = [], drive: Drive?, undos = 0, view = View() }
-    let mail = OSAllocatedUnfairLock(uncheckedState: Mail()); private var realm: Realm?, start: Realm.Saved?, beats = 0; private let map: Land, plan: WorldPlan
+    struct Mail { var strokes: [Stroke] = [], laws: [(String, Bool)] = [], age: Age?, ages: AgeClock?, wantsSave = false, saved: Data?, haste = 1.0, look: Subject?, hover: Stroke?, layer = Layer.none, list: Layer?, chosen: [BodyID] = [], drive: Drive?, undos = 0, view = View() }
+    let mail = OSAllocatedUnfairLock(uncheckedState: Mail()); private(set) var realm: Realm?
+    private var start: Realm.Saved?, beats = 0; private let map: Land, plan: WorldPlan
     public init(map: Land, plan: WorldPlan) { (self.map, self.plan) = (map, plan) }
     /// A world that was kept, on its own land. The app shows `land` before the first step.
     public init(opening d: Data) throws { let (s, l) = try Realm.read(d); (map, plan, start) = (l, s.plan, s) }
@@ -38,6 +41,7 @@ public final class Desk: Companion, @unchecked Sendable { // `realm` belongs to 
     public func choose(_ ids: [BodyID]) { mail.withLockUnchecked { $0.chosen = ids; $0.view.chosen = ids } }
     public func drive(_ d: Drive) { mail.withLockUnchecked { m in var d = d; d.deeds = (m.drive?.deeds ?? []) + d.deeds; m.drive = d } }
     public func show(_ l: Layer) { mail.withLockUnchecked { $0.layer = l } }
+    public func list(_ l: Layer?) { mail.withLockUnchecked { $0.list = l } }
     public var view: View { mail.withLockUnchecked { $0.view } }
     /// Ask, then poll `takeSaved` until it is there.
     public func requestSave() { mail.withLockUnchecked { $0.wantsSave = true } }
@@ -48,17 +52,34 @@ public final class Desk: Companion, @unchecked Sendable { // `realm` belongs to 
         let isNew = realm == nil, r = realm ?? Realm(land: map, people: people, plan: plan); realm = r; r.people = people; r.truth = truth; r.events = events; r.news = CompanionNews(); r.watched = m.look; r.loop = m.chosen
         var said: String?, failure: String?, saved: Data?
         if isNew { if let s = start { start = nil; do { try r.open(s, map) } catch { failure = "This world could not be opened: \(error.localizedDescription)" } } else { r.begin() } }
-        for (id, on) in m.laws { r.setLaw(id, on) }; if let c = m.ages { r.ages = c }; if let a = m.age { r.setAge(a) }
+        if !m.laws.isEmpty || m.ages != nil || m.age != nil {
+            let edit = Stroke("world", hit: .world); r.beforehand(edit)
+            for (id, on) in m.laws { r.setLaw(id, on) }
+            if let c = m.ages { r.ages = c }; if let a = m.age { r.setAge(a) }
+            r.afterwards(edit)
+        }
         for s in m.strokes { said = r.wield(s) ?? said }; for _ in 0..<m.undos { said = r.undo() }
         if let d = m.drive { r.drive = d }
-        if dt > 0 { r.step(dt) }; r.drive.deeds = []
+        if dt > 0 { r.step(dt) }
+        else if !r.drive.deeds.isEmpty { r.part(HandDomain.self).steer(r) }
+        r.drive.deeds = []
         do { if m.wantsSave { saved = try r.saved() } } catch { failure = "This world could not be saved: \(error.localizedDescription)" }
-        if r.steps % 8 == 0 || dt == 0 { let all = r.parts.map { $0.plumes(r) }; r.news.plumes = all.flatMap(\.plumes); r.news.lights = all.flatMap(\.lights)
-            let page = m.look.map(r.page), list = r.parts.flatMap { $0.list(m.layer, r) }, zones = r.parts.lazy.compactMap { $0.zones(m.layer, r) }.first ?? [], marks = r.parts.flatMap { $0.marks(r) }, foretold = m.hover.flatMap { h in r.parts.lazy.compactMap { $0.foretell(h, r) }.first }
+        let edited = !m.strokes.isEmpty || m.undos > 0 || m.drive?.deeds.isEmpty == false || !m.laws.isEmpty || m.ages != nil || m.age != nil
+        if isNew || (dt > 0 ? r.steps % 8 == 0 : beats % 8 == 0 || edited) {
+            let all = r.parts.map { $0.plumes(r) }; r.news.plumes = all.flatMap(\.plumes); r.news.lights = all.flatMap(\.lights)
+            let page = m.look.map(r.page), list = r.parts.flatMap { $0.list(m.list ?? m.layer, r) }
+            let zones = r.parts.lazy.compactMap { $0.zones(m.layer, r) }.first ?? []
+            let foretold = m.hover.flatMap { h in r.parts.lazy.compactMap { $0.foretell(h, r) }.first }
+            let marks = r.parts.flatMap { $0.marks(r) }, switches = r.part(TalesDomain.self).on
+            let places = m.chosen.compactMap { people.being($0)?.place }
             var counts = r.counts; counts["souls"] = r.souls.count; for s in r.souls.values { counts[s.species, default: 0] += 1 }
             mail.withLockUnchecked { b in b.view.year = r.years; b.view.hour = r.hour; b.view.isFullMoon = r.isFullMoon; b.view.isBloodMoon = r.isBloodMoon; b.view.age = r.age; b.view.ages = r.ages; b.view.plan = r.plan; b.view.laws = r.laws; b.view.history = r.history; b.view.driven = r.driven; b.view.canUndo = !r.undone.isEmpty
                 if b.look == m.look { b.view.page = page }; if b.hover != nil { b.view.foretold = foretold }; b.chosen.removeAll { r.souls[$0] == nil }; b.view.chosen = b.chosen; b.view.list = list; b.view.zones = zones; b.view.marks = marks
-                b.view.origin = r.land.origin; b.view.width = r.land.width; b.view.counts = counts; if r.steps % 296 == 0 { for (k, n) in counts { b.view.statistics[k, default: []].append(n) } } } }
+                b.view.origin = r.land.origin; b.view.width = r.land.width; b.view.counts = counts
+                if dt > 0 && r.steps % 296 == 0 { for (k, n) in counts {
+                    b.view.statistics[k, default: []].append(n)
+                    if b.view.statistics[k]!.count > 2400 { b.view.statistics[k]!.removeFirst(300) }
+                } } } }
         if beats % 60 == 0 { let ground = r.land.picture(); mail.withLockUnchecked { $0.view.ground = ground } }; beats += 1
         if said != nil || failure != nil || saved != nil { mail.withLockUnchecked { b in b.view.said = said ?? b.view.said; b.view.failure = failure ?? b.view.failure; b.saved = saved ?? b.saved } }
         return r.news }
