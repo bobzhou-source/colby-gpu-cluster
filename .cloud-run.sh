@@ -1,0 +1,4 @@
+P=$(xcrun --show-sdk-platform-path)/Developer; F="-swift-version 6 -enable-testing -parse-as-library -wmo"; M=/tmp/m; mkdir -p $M; I="-I $M"
+one() { grep error: /tmp/log.txt | grep -v '^ ' | grep -v "Bundle.module\|'module'" | sort -u | head -40 >> $OUT/errors.txt; }
+for m in VoxelEngine WorldSim GodWorld GodPanel; do xcrun swiftc $F $I -module-name $m -emit-module -emit-module-path $M/$m.swiftmodule Sources/$m/*.swift > /tmp/log.txt 2>&1 || { one; exit 1; }; done
+(xcrun swiftc $F $I -F $P/Library/Frameworks -I $P/usr/lib -module-name GodWorldTests -typecheck Tests/GodWorldTests/*.swift > /tmp/t.txt 2>&1) & xcrun swiftc $F $I -module-name ColbyGPUCluster -typecheck Sources/ColbyGPUCluster/*.swift > /tmp/log.txt 2>&1; one; wait; cp /tmp/t.txt /tmp/log.txt; one; [ -s $OUT/errors.txt ] || echo "types ok" > $OUT/errors.txt; exit 0
