@@ -188,9 +188,8 @@ extension TownsDomain {
         if lean < 5, !t.fruit.isEmpty, lean >= 3 { want.append(("gatherer", 1)) }
         // First everybody once in order of need, then the rest.
         var seats: [String: Int] = [:], left = n; var going = true; while going, left > 0 { going = false; for (j, k) in want where left > 0 && seats[j, default: 0] < k { seats[j, default: 0] += 1; left -= 1; going = true } }
-        for j in held.keys.sorted() { let keep = seats[j] ?? 0; for id in held[j]!.dropFirst(keep) { r.souls[id]!.job = ""; free.append(id) }; seats[j] = max(0, keep - held[j]!.count) }
-        var changed: [BodyID] = []; for (j, _) in want { while seats[j, default: 0] > 0, !free.isEmpty { seats[j]! -= 1; let k = free.indices.max { (suits(free[$0], j, r), $1) < (suits(free[$1], j, r), $0) }!, id = free.remove(at: k); r.souls[id]!.job = j; changed.append(id) } }
-        for id in changed + free { r.renew(id) } }
+        for j in held.keys.sorted() { let keep = seats[j] ?? 0; for id in held[j]!.dropFirst(keep) { r.souls[id]!.job = ""; r.renew(id); free.append(id) }; seats[j] = max(0, keep - held[j]!.count) }
+        for (j, _) in want { while seats[j, default: 0] > 0, !free.isEmpty { seats[j]! -= 1; let k = free.indices.max { (suits(free[$0], j, r), $1) < (suits(free[$1], j, r), $0) }!, id = free.remove(at: k); r.souls[id]!.job = j; r.renew(id) } } }
     /// Those who are good at something get to do it.
     private static let tradeIDs = Set(jobs.map(\.id))
     private func suits(_ id: BodyID, _ j: String, _ r: Realm) -> Float { let s = r.stats(id); switch j { case "miner", "builder", "digger", "woodcutter": return s[.damage] / 20 + s[.health] / 200; case "hunter": return s[.damage] / 15 + s[.pace]; case "cook", "smith", "healer", "herbalist": return s[.wits] / 10; case "carter": return s[.charm] / 10 + s[.stewardship] / 10; case "farmer": return s[.stewardship] / 10 - s[.warfare] / 20; case "firefighter": return r.souls[id]!.traits.contains("fireproof") ? 5 : s[.pace]; default: return 0 } }
