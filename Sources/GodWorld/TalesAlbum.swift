@@ -11,7 +11,7 @@ extension TalesDomain {
     func keys(of id: BodyID, _ r: Realm) -> [String] { guard let s = r.souls[id] else { return [] }; var k = r.sources(id).map(\.0.key) + s.spells.map { "spell." + $0 }; if !s.urge.isEmpty { k.append("urge." + s.urge) }; for g in r.groups[s[.make]]?.make?.genes ?? [] where !g.isEmpty { k.append("gene." + g) }; if let f = s.favouriteFood { k.append("food." + f.rawValue) }; return k }
     func discover(_ s: Subject, _ r: Realm) { var k: [String] = []; switch s {
         case let .being(id): k = keys(of: id, r); if let t = r.place(id).flatMap(r.land.index) { k.append("biome.\(r.land[t].biome)") }
-        case let .group(g): if let x = r.groups[g] { if let t = x.kind.traits { k = x.traits.map { t.rawValue + "." + $0 } }; if let m = x.make { k += m.genes.map { "gene." + $0 } + m.newborn.map { "trait." + $0 } + ["species." + m.species] }; if x.kind == .plot || x.kind == .book { for w in [x.text, x.numbers.keys.sorted().first ?? "", x.name] { k += ["plot." + w, "book." + w] } }; k += x.traits.flatMap { ["plot." + $0, "book." + $0] } }
+        case let .group(g): if let x = r.groups[g] { if let t = x.kind.traits { k = x.traits.map { t.rawValue + "." + $0 } }; if let m = x.make { k += m.genes.map { "gene." + $0 } + m.newborn.map { "trait." + $0 } + ["species." + m.species] }; if x.kind == .plot { k.append("plot." + x.text) }; if x.kind == .book { k += x.traits.sorted() } }
         case let .item(i): if let x = r.items[i] { k = ["item." + x.kind, "material." + x.material] + x.qualities.keys.map { "quality." + $0 } }
         case let .structure(b): if let x = r.structures[b] { k = ["building." + x.kind, "landmark." + x.kind] }
         case let .cloud(c): if let x = r.clouds[c] { k = ["weather." + x.kind] }
