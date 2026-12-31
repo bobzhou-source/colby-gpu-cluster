@@ -51,8 +51,9 @@ struct Scene {                              // buffer(1) in every engine shader:
   device const uint* lit;                                        // one bit per emission group, per slot
   device const float2* ground;                                   // height, water surface (-1e9 = dry), both world texels, row-major
   device const uint* paint;                                      // ground colour per cell
-  float4 land;                                                   // ground origin in texels, 1 / cell, spare
-  uint4 landSize;                                                // columns, rows
+  device const uint4* skin;                                      // what each cell is made of and what lies on it, see GroundSkin
+  float4 land;                                                   // ground origin in texels, 1 / cell, its highest point
+  uint4 landSize;                                                // columns, rows, 1 = `skin` holds the whole ground
 };
 
 // ---- Addressing ----

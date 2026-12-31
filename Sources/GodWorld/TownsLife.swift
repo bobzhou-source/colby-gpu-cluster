@@ -1,0 +1,134 @@
+import Foundation
+import simd
+import VoxelEngine
+import WorldSim
+
+// What happens to a village by itself: its months, its plans, its homes, its fires.
+
+extension TownsDomain {
+    // MARK: What is told
+    func listen(_ r: Realm) { for t in r.tidings { switch t.event {
+        case .ruined: if case let .structure(s)? = t.subject { fall(s, t.who, r) }
+        case .blast: let reach = t.radius > 0 ? t.radius : 2, share = (t.amount > 0 ? t.amount : 60) / 400; guard let at = t.at else { continue }; let breaks: Float = t.force.contains(.ground) ? 1 : 0.3
+            for s in all { guard let x = r.structures[s], isMine(x) || boats[s] != nil else { continue }; let d = max(0, simd_distance(x.middle, at) - (x.high.x - x.low.x) / 2); guard d < reach else { continue }; let near = 1 - d / reach
+                if t.force.contains(.erase), near > 0.3 { clear(s, r); continue }; if t.force.contains(.fire) { ignite(s, t.other ?? t.who, r) }; r.batter(s, share * near * breaks, by: t.other ?? t.who) }
+        case .struck: guard let at = t.at else { continue }; for s in all { if let x = r.structures[s], isMine(x) || boats[s] != nil, simd_distance(x.middle, at) < 1.6 { ignite(s, t.who, r); r.batter(s, 0.08, by: t.who) } }
+        case .died: if let id = t.who { loads[id] = nil; inside[id] = nil; if let j = doing[id], taken[j.tile] == id { taken[j.tile] = nil }; doing[id] = nil }
+        default: break } } }
+
+    // MARK: Indoors
+    func enter(_ id: BodyID, _ s: Ref, _ urge: UrgeID, _ r: Realm) { inside[id] = (s, urge); r.people.hide(id, true); r.people.order(id, .stay) }
+    func leave(_ id: BodyID, _ r: Realm) { guard let i = inside.removeValue(forKey: id) else { return }; if r.structures[i.thing] != nil { if let q = r.people.footing(near: door(i.thing, r)) { r.people.place(id, at: q) } }; r.people.hide(id, false) }
+    /// Whoever was called away lets go of the tile, the boat and the bed.
+    func tidy(_ r: Realm) { for id in inside.keys.sorted() where r.souls[id]?.urge != inside[id]!.urge || r.structures[inside[id]!.thing] == nil { leave(id, r) }
+        for id in doing.keys.sorted() where r.time - doing[id]!.seen > 3 { let d = doing.removeValue(forKey: id)!; if taken[d.tile] == id { taken[d.tile] = nil } }
+        let night = r.isNight; for s in all { guard let x = r.structures[s], x.kind == "house" || x.kind == "hall", x.done >= 1 else { continue }; let lit = night && Dice.hash(UInt64(s), UInt64(r.time / 40)) % 8 != 0 && x.residents.contains { r.isAlive($0) && !r.has($0, tag: .undead) }; if lit != x.isAwake { r.structures[s]!.isAwake = lit } } }
+    /// What a building does to those in it and beside it.
+    func visit(_ s: Ref, _ r: Realm) { guard let x = r.structures[s], x.health > 0, x.done >= 1, x.fire == 0, isMine(x), let e = Lore.find(.building, x.kind), !e.rules.isEmpty else { return }
+        for id in inside.keys.sorted() where inside[id]!.thing == s { serve(id, e, x, isIn: true, r) }; let reach = (x.high.x - x.low.x) / 2 + (x.kind == "tower" ? 6 : 1.8); for id in near(x.middle, reach, r) where inside[id] == nil { serve(id, e, x, isIn: false, r) } }
+    private func serve(_ id: BodyID, _ e: Entry, _ x: Structure, isIn: Bool, _ r: Realm) { let m = Moment(me: id, other: nil, at: x.middle, key: e.key); for rule in e.rules where rule.when == .always { if isIn { let rest = rule.ifs.filter { if case .indoors = $0 { false } else { true } }; var q = rule; q.ifs = rest; r.follow(q, m) } else { r.follow(rule, m) } } }
+
+    // MARK: Seconds
+    func tick(_ t: Town, _ r: Realm) { let v = t.id; guard r.groups[v]?.ended == nil, r.groups[v] != nil else { return }; t.beat += 1; if people(v, r).isEmpty { fade(t, r); return }
+        burn(t, r); if t.beat % 2 == 0 { watch(t, r) }; if t.beat % 4 == 0 { survey(t, r) }; if t.beat % 5 == 0 { month(t, r) }
+        // Eight steps from seed to ripe, about three quarters of a year; twice as fast on muck.
+        if t.beat % 6 == 0 { for i in t.fields { let g = r.land[i]; guard g.cover == .field, g.growth == .wheat, g.stage < 200, !g.isIced, g.fire == 0, g.heat > -50 else { continue }; let add: UInt8 = t.rich.contains(i) ? 50 : 25; r.land.edit(i) { $0.stage = min(200, $0.stage + add) } } } }
+    /// An empty village: the land goes tile by tile, then the name.
+    private func fade(_ t: Town, _ r: Realm) { guard t.beat % 5 == 0 else { return }; for i in t.zone.sorted(by: { a, b in let m = r.groups[t.id]!.middle; return (simd_distance_squared(r.land.middle(a), m), a) > (simd_distance_squared(r.land.middle(b), m), b) }).prefix(max(8, t.zone.count / 20)) { r.land.owner[i] = 0 }
+        for s in t.builds { if let x = r.structures[s], x.health > 0, r.dice.roll() < 0.3 { r.batter(s, 0.25) } }
+        if t.zone.count <= 8 { let g = r.groups[t.id]!; for s in t.builds + t.boats { r.structures[s]?.group = 0 }; r.record("\(g.name) stands empty. The doors still open.", at: g.middle, in: .places, of: .group(t.id)); r.end(t.id); towns[t.id] = nil; order.removeAll { $0 == t.id } } }
+
+    /// Towers shoot at enemies at war and at whatever hunts people.
+    private func watch(_ t: Town, _ r: Realm) { let k = r.groups[t.id]!.parent; for s in t.builds { guard let x = r.structures[s], x.kind == "tower", x.done >= 1, x.health > 0, x.fire == 0 else { continue }
+        guard let o = near(x.middle, 9, r).first(where: { o in let y = r.souls[o]!; return y[.kingdom] != 0 && k != 0 && r.isAtWar(y[.kingdom], k) || y[.village] != t.id && r.has(o, tag: .monster) && !y.isFavourite }), let to = r.people.footing(near: r.place(o)!) else { continue }; r.people.shoot(.arrow, from: SIMD3(x.middle, to.z + 2.6), to: to + SIMD3(0, 0, 0.4), by: nil, harm: 0); r.harm(o, 14, .claw) }
+        guard k != 0 else { return }; for b in t.boats { guard let x = r.structures[b], x.health > 0.3, boats[b]?.kind != "fishingBoat", let foe = boats.keys.sorted().first(where: { o in guard let y = r.structures[o], y.health > 0, let q = r.groups[y.group]?.parent, q != 0 else { return false }; return r.isAtWar(k, q) && simd_distance(y.middle, x.middle) < 7 }) else { continue }
+            let y = r.structures[foe]!; r.people.shoot(.arrow, from: SIMD3(x.middle, 1), to: SIMD3(y.middle, 0.5), by: nil, harm: 0); r.batter(foe, 0.12) } }
+
+    // MARK: Fire
+    func ignite(_ s: Ref, _ by: BodyID?, _ r: Realm) { guard r.isLaw("towns.fires"), let x = r.structures[s], x.health > 0, x.fire == 0, isBurnable(x) else { return }; r.heed(.structure(s)); r.structures[s]!.fire = 0.2; r.tell(Tiding(.burnt, by, at: x.middle, word: x.kind, subject: .structure(s))); for id in inside.keys.sorted() where inside[id]!.thing == s { leave(id, r); r.cheer(id, -0.1, "Woke up in smoke.") } }
+    private func burn(_ t: Town, _ r: Realm) { var alarm = false; for s in t.builds + t.boats { guard let x = r.structures[s], x.health > 0 else { continue }; let tiles = covers(x, r)
+            if x.fire == 0 { guard isBurnable(x) else { continue }; var hot: UInt8 = 0; for i in tiles { hot = max(hot, r.land[i].fire); if boats[s] == nil { r.land.around(i) { hot = max(hot, r.land[$0].fire) } } }; if hot > 50, r.dice.roll() < 0.35 { ignite(s, nil, r) }; continue }
+            alarm = true; let wet = tiles.reduce(0) { $0 + Float(r.land[$1].water) } / Float(max(1, tiles.count)) / 255; r.structures[s]!.fire = min(1, max(0, x.fire + 0.035 - wet * 0.5)); if boats[s] == nil { for i in tiles { r.land.edit(i) { $0.char = UInt8(min(255, Int($0.char) + 8)); $0.heat = max($0.heat, Int8(x.fire * 100)) } } }
+            if x.fire > 0.35 { for o in t.builds where o != s { if let y = r.structures[o], y.fire == 0, simd_distance(y.middle, x.middle) < 1.8 + (y.high.x - y.low.x + x.high.x - x.low.x) / 2, r.dice.roll() < 0.045 * x.fire { ignite(o, nil, r) } }; if r.dice.roll() < 0.08, let i = tiles.first { r.land.around(i) { n in if !r.land[n].isBuilt, r.land[n].growth != .none { r.land.edit(n) { $0.fire = max($0.fire, 120) } } } } }
+            r.batter(s, 0.03 * x.fire) }
+        if t.beat % 2 == 0 || alarm { t.flames = t.zone.filter { r.land[$0].fire > 30 && !r.land[$0].isBuilt } }; alarm = alarm || t.flames.count > 1; if alarm != t.isAlarmed { t.isAlarmed = alarm; hire(t, r) } }
+
+    // MARK: Months
+    private func month(_ t: Town, _ r: Realm) { let v = t.id, folk = people(v, r); lodge(t, folk, r); let food = food(v, r), n = folk.count, month = t.beat / 5
+        // The land around leaves something at the fire.
+        if month % 2 == 0, let i = r.land.index(r.groups[v]!.middle), r.land[i].biome != .none, n < 30 { stock(v, r.land[i].biome == .toadstool ? .mushrooms : .fruit, 1, r) }
+        for s in t.builds { if let x = r.structures[s], x.kind == "house", x.done >= 1, !x.residents.isEmpty { let i = r.land.index(x.middle), luck = i.map { r.land[$0].biome == .luckyfield ? 2 : 1 } ?? 1; for id in x.residents where r.dice.roll() < 0.1 * Float(1 + x.tier) { earn(id, luck, r) } } }
+        // Muck: carried off it feeds the fields, left lying it makes people sick.
+        let muck = (r.groups[v]!.numbers["muck"] ?? 0) + Double(n) * 0.06; r.groups[v]!.numbers["muck"] = muck; if muck > 6 + Double(n) * 0.5, let h = r.dice.pick(t.builds.filter { r.structures[$0]?.kind == "house" }), let i = r.land.index(door(h, r)) { r.land.edit(i) { $0.taint = UInt8(min(255, Int($0.taint) + 25)) } }
+        if !t.isAlarmed { t.hasFoes = foes(t, r); if !t.hasFoes { plan(t, folk, r) } }; hire(t, r); hunger(t, folk, food, r)
+        if month % 12 == 0 { newcomers(t, folk, food, r); send(t, folk, r); lend(t, r); for (k, x) in [("people", Float(n)), ("land", Float(t.zone.count)), ("food", Float(food)), ("money", Float(r.groups[v]!.money)), ("houses", Float(t.builds.filter { r.structures[$0]?.kind == "house" && works($0, r) }.count))] { var y = r.groups[v]!.years["towns." + k] ?? []; y.append(x); r.groups[v]!.years["towns." + k] = Array(y.suffix(300)) } }
+        if month % 3 == 0 { launch(t, r) }; if r.isLaw("towns.homeground"), let home = r.groups[v]?.leader.flatMap({ r.souls[$0] }).flatMap({ Lore.species[$0.species]?.biomes.first }), t.builds.contains(where: { r.structures[$0]?.kind == "hall" && works($0, r) }), let i = r.dice.pick(t.zone), r.land[i].soil == .soil { r.land.edit(i) { $0.biome = home } } }
+    func stock(_ v: Ref, _ g: Good, _ n: Int, _ r: Realm) { guard n > 0, r.groups[v] != nil else { return }; let t = towns[v], stores = t?.builds.reduce(0) { r.structures[$1]?.kind == "store" && works($1, r) ? $0 + 1 : $0 } ?? 0, have = r.groups[v]!.goods[g] ?? 0; r.groups[v]!.goods[g] = max(have, min(have + n, 60 + stores * 60)) }
+    private func foes(_ t: Town, _ r: Realm) -> Bool { let k = r.groups[t.id]!.parent, m = r.groups[t.id]!.middle; return k != 0 && near(m, 9, r).contains { r.souls[$0]?[.kingdom] ?? 0 != 0 && r.isAtWar(r.souls[$0]![.kingdom], k) } }
+    /// Beds are shared out: families together, the best house first.
+    private func lodge(_ t: Town, _ folk: [BodyID], _ r: Realm) { let here = Set(folk); var free: [Ref: Int] = [:]; t.beds = 0
+        for s in t.builds { let b = beds(s, r); guard let x = r.structures[s], !x.residents.isEmpty || b > 0 else { continue }; t.beds += b; var stay = x.residents.filter { here.contains($0) && r.souls[$0]?.home == s }; while stay.count > b { let id = stay.removeLast(); r.souls[id]!.home = 0 }; r.structures[s]!.residents = stay; if stay.count < b { free[s] = b - stay.count } }
+        var without = 0; for id in folk { let s = r.souls[id]!; if s.home != 0, r.structures[s.home]?.residents.contains(id) == true { continue }; r.souls[id]!.home = 0
+            let kin = [s.lover, s.mother, s.father].compactMap { $0 }.compactMap { r.souls[$0]?.home }.first { free[$0, default: 0] > 0 }; guard let h = kin ?? free.keys.sorted().max(by: { r.structures[$0]!.tier < r.structures[$1]!.tier }) else { without += 1; if r.dice.roll() < 0.08 { r.cheer(id, -0.08, "No roof of my own.") }; continue }
+            r.souls[id]!.home = h; r.structures[h]!.residents.append(id); free[h]! -= 1; if free[h]! <= 0 { free[h] = nil }; r.cheer(id, 0.1, "A bed with my name on it.") }
+        r.groups[t.id]!.numbers["beds"] = Double(t.beds); r.groups[t.id]!.numbers["homeless"] = Double(without); r.groups[t.id]!.numbers["room"] = food(t.id, r) > 0 ? Double(max(0, t.beds - folk.count)) : 0 }
+    /// Is there a free bed, and something to put into another mouth?
+    public func hasRoom(_ v: Ref, _ r: Realm) -> Bool { (r.groups[v]?.numbers["room"] ?? 0) > 0 }
+    private func hunger(_ t: Town, _ folk: [BodyID], _ food: Int, _ r: Realm) { let v = t.id, thin = folk.reduce(0) { $0 + (r.souls[$1]!.needs[Need.food.rawValue] < 0.25 ? 1 : 0) }, was = r.groups[v]!.numbers["famine"], name = r.groups[v]!.name
+        if was == nil, food < max(1, folk.count / 6), thin * 4 > folk.count { r.groups[v]!.numbers["famine"] = r.years; r.record("Famine in \(name). The store has been swept twice, in case.", 0xD1493F, at: r.groups[v]!.middle, in: .disasters, of: .group(v)) }
+        else if let was { for id in folk where r.dice.roll() < 0.1 { r.cheer(id, -0.1, "Soup made of the idea of soup.") }; if food >= folk.count / 2, thin * 8 < folk.count { r.groups[v]!.numbers["famine"] = nil; r.record("There is bread in \(name) again.", 0x6FBF73, at: r.groups[v]!.middle, in: .places, of: .group(v)) }
+            else if r.years - was > 0.6, folk.count > 4, r.dice.roll() < 0.4, let id = r.dice.pick(folk.filter { r.souls[$0]!.isGrown && r.souls[$0]!.office.isEmpty && r.souls[$0]!.needs[Need.food.rawValue] < 0.3 }) { r.join(id, .village, 0); r.cheer(id, -0.1, "There had to be soup somewhere else.") } } }
+
+    // MARK: Plans
+    private func heaviest(_ w: [(kind: String, weight: Float)], _ r: Realm) -> (kind: String, weight: Float)? { var x = r.dice.roll() * w.reduce(0) { $0 + $1.weight }; for a in w { x -= a.weight; if x < 0 { return a } }; return w.last }
+    func count(_ kind: String, _ t: Town, _ r: Realm) -> Int { t.builds.reduce(0) { r.structures[$1].map { $0.kind == kind && $0.health > 0 } ?? false ? $0 + 1 : $0 } }
+    func pays(_ v: Ref, _ cost: [Good: Int], _ r: Realm) -> Bool { r.isLaw("towns.free") || cost.allSatisfy { (r.groups[v]?.goods[$0.key] ?? 0) >= $0.value } }
+    func pay(_ v: Ref, _ cost: [Good: Int], _ r: Realm) { guard !r.isLaw("towns.free") else { return }; for (g, n) in cost { r.groups[v]!.goods[g, default: 0] -= n } }
+    /// How many of a kind this many people want.
+    func wanted(_ kind: String, _ n: Int, _ v: Ref, _ r: Realm) -> Int { let b = Blueprint.all[kind]!; guard n >= b.from else { return 0 }; let more = kind == "tower" ? custom(v, "towers", r) : kind == "statue" ? custom(v, "statues", r) : nil; return 1 + (n - b.from) / b.per + Int(more ?? 0) }
+    /// One thing at a time: whatever is missed most among what can be paid.
+    private func plan(_ t: Town, _ folk: [BodyID], _ r: Realm) { let v = t.id, n = folk.count; guard t.builds.filter({ r.structures[$0].map { $0.health > 0 && $0.done < 1 } ?? false }).count < 1 + n / 20 else { return }
+        var wants: [(kind: String, weight: Float)] = []; let hall = t.builds.compactMap { r.structures[$0] }.first { $0.kind == "hall" && $0.done >= 1 }, houses = count("house", t, r)
+        if count("fire", t, r) == 0 { wants = [("fire", 99)] } else { if t.beds < n + 3, Double(houses) < Double(t.zone.count) / 14 * (custom(v, "dense", r) ?? 1) { wants.append(("house", t.beds < n ? 9 : 5)) }
+            for k in Blueprint.all.keys.sorted() where k != "house" && k != "fire" && count(k, t, r) < wanted(k, n, v, r) && Blueprint.all[k]!.after.allSatisfy({ count($0, t, r) > 0 }) { wants.append((k, ["hall": 6, "store": 5, "mill": 5, "dock": 4, "mine": 5, "well": 3][k] ?? 1.5)) } }
+        while let w = heaviest(wants, r) { wants.removeAll { $0.kind == w.kind }; if begin(w.kind, t, r) { return }; if w.kind == "house", t.beds < n { return } }
+        // Nothing is missing: make what there is bigger.
+        guard t.beds >= n || t.tillable.count < 8 else { return }; let level = hall?.tier ?? -1; for s in t.builds.filter({ s in guard let x = r.structures[s], x.done >= 1, x.fire == 0, let b = Blueprint.all[x.kind], x.tier + 1 < b.tiers.count else { return false }; return x.kind == "house" ? x.tier < [1, 3, 4, 5][level + 1] : true }).sorted(by: { (r.structures[$0]!.tier, $0) < (r.structures[$1]!.tier, $1) }).prefix(6) where enlarge(s, r) { return } }
+    /// First stones of something new, or of a ruin of the same kind, which costs half.
+    @discardableResult func begin(_ kind: String, _ t: Town, _ r: Realm) -> Bool { let b = Blueprint.all[kind]!, v = t.id
+        if let s = t.builds.first(where: { r.structures[$0].map { $0.kind == kind && $0.health <= 0 } ?? false }) { return revive(s, r) }; guard pays(v, b.tiers[0].cost, r), let c = spot(kind, t, r), let s = raise(kind, c, v, done: r.isLaw("towns.instant") ? 1 : 0, r) else { return false }; pay(v, b.tiers[0].cost, r); t.builds.append(s); return true }
+    func revive(_ s: Ref, _ r: Realm, isFree: Bool = false) -> Bool { guard let x = r.structures[s], let b = Blueprint.all[x.kind], covers(x, r).allSatisfy({ r.land[$0].isFirm }) else { return false }; r.heed(.structure(s)); let tier = max(0, x.tier - 1), cost = b.tiers[tier].cost.mapValues { ($0 + 1) / 2 }; if !isFree { guard pays(x.group, cost, r) else { return false }; pay(x.group, cost, r) }
+        for i in covers(x, r) { r.land.edit(i) { $0.isBuilt = true; $0.char = 0 } }; r.structures[s]!.tier = tier; r.structures[s]!.health = 1; r.structures[s]!.done = 0.3; r.structures[s]!.numbers["fell"] = nil; r.structures[s]!.numbers["again"] = (x.numbers["again"] ?? 0) + 1; if isFree || r.isLaw("towns.instant") { finish(s, nil, r) }; return true }
+    func enlarge(_ s: Ref, _ r: Realm, isFree: Bool = false) -> Bool { guard let x = r.structures[s], x.health > 0, x.done >= 1, let b = Blueprint.all[x.kind], x.tier + 1 < b.tiers.count else { return false }; r.heed(.structure(s)); let cost = b.tiers[x.tier + 1].cost; if !isFree { guard pays(x.group, cost, r) else { return false }; pay(x.group, cost, r) }
+        r.structures[s]!.tier += 1; if isFree || r.isLaw("towns.instant") { r.structures[s]!.health = 1; finish(s, nil, r) } else { r.structures[s]!.done = 0.35; r.structures[s]!.numbers["open"] = 1 }; return true }
+
+    // MARK: Trades
+    /// Who does what. A trade is kept while it is needed; soldiers and offices belong to others.
+    func hire(_ t: Town, _ r: Realm) { let v = t.id, mine = Set(Self.jobs.map(\.id)), workAge = custom(v, "workAge", r) ?? 0; var free: [BodyID] = [], held: [String: [BodyID]] = [:], n = 0
+        for id in people(v, r) { let s = r.souls[id]!; guard workAge > 0 ? r.years - s.born >= workAge : s.isGrown, s.office.isEmpty, isThinker(id, r), s.job.isEmpty || mine.contains(s.job), s.urge != "towns.board", s.urge != "towns.settle" else { continue }; n += 1; if s.job.isEmpty { free.append(id) } else { held[s.job, default: []].append(id) } }
+        guard n > 0 else { return }; let folk = people(v, r).count, g = r.groups[v]!.goods, food = food(v, r); func has(_ k: String) -> Int { t.builds.reduce(0) { r.structures[$1]?.kind == k && works($1, r) ? $0 + 1 : $0 } }
+        let lean = Float(food) / Float(max(1, folk)); var want: [(String, Int)] = []; let work = t.builds.contains { r.structures[$0].map { $0.health > 0 && $0.fire == 0 && ($0.done < 1 || $0.health < 0.85) } ?? false }
+        t.wantFields = lean > 6 ? folk / 2 + 4 : min(folk + 6, 70); let ripe = t.fields.contains { r.land[$0].growth == .wheat && r.land[$0].stage >= 200 }
+        if t.isAlarmed { want.append(("firefighter", max(3, n / 3))) }
+        if lean < 3, !t.fruit.isEmpty { want.append(("gatherer", lean < 1 ? min(6, 1 + n / 4) : 1)) }
+        want.append(("farmer", max(1, min(n / 2 + 1, t.wantFields / 7 + 1)))); if work { want.append(("builder", min(4, 1 + n / 8))) }; if g[.wood, default: 0] < 40, !t.trees.isEmpty { want.append(("woodcutter", min(3, 1 + n / 10))) }
+        if g[.stone, default: 0] < 40 { if has("mine") > 0 { want.append(("miner", 1 + n / 14)) }; if !t.ores.isEmpty { want.append(("digger", 1 + n / 20)) } }; if lean < 5, !t.shore.isEmpty { want.append(("fisher", 1 + n / 12)) }; if lean < 5, n > 5 { want.append(("hunter", 1 + n / 20)) }
+        if has("bakery") > 0 || food > 10 && n > 8 { want.append(("cook", max(1, has("bakery")))) }; if r.groups[v]!.numbers["muck", default: 0] > 4 { want.append(("mucker", 1)) }; if has("smithy") > 0 { want.append(("smith", has("smithy"))) }; if !t.herbs.isEmpty, n > 9, g[.herbs, default: 0] < 20 { want.append(("herbalist", 1)) }
+        if has("apiary") > 0, t.flowers > 0 { want.append(("beekeeper", has("apiary"))) }; if n > 9, !roadsWanted(t, r).isEmpty { want.append(("roadmaker", 1)) }; if t.builds.contains(where: { r.structures[$0]!.health <= 0 }) { want.append(("cleaner", 1)) }; if has("infirmary") > 0 { want.append(("healer", has("infirmary"))) }; if has("market") > 0 || n > 16, r.isLaw("towns.trade") { want.append(("carter", 1 + has("market"))) }
+        if lean < 5, !t.fruit.isEmpty, lean >= 3 { want.append(("gatherer", 1)) }
+        // First everybody once in order of need, then the rest.
+        var seats: [String: Int] = [:], left = n; var going = true; while going, left > 0 { going = false; for (j, k) in want where left > 0 && seats[j, default: 0] < k { seats[j, default: 0] += 1; left -= 1; going = true } }
+        for j in held.keys.sorted() { let keep = seats[j] ?? 0; for id in held[j]!.dropFirst(keep) { r.souls[id]!.job = ""; free.append(id) }; seats[j] = max(0, keep - held[j]!.count) }
+        var changed: [BodyID] = []; for (j, _) in want { while seats[j, default: 0] > 0, !free.isEmpty { seats[j]! -= 1; let k = free.indices.max { (suits(free[$0], j, r), $1) < (suits(free[$1], j, r), $0) }!, id = free.remove(at: k); r.souls[id]!.job = j; changed.append(id) } }
+        for id in changed + free { r.renew(id) } }
+    /// Those who are good at something get to do it.
+    private func suits(_ id: BodyID, _ j: String, _ r: Realm) -> Float { let s = r.stats(id); switch j { case "miner", "builder", "digger", "woodcutter": return s[.damage] / 20 + s[.health] / 200; case "hunter": return s[.damage] / 15 + s[.pace]; case "cook", "smith", "healer", "herbalist": return s[.wits] / 10; case "carter": return s[.charm] / 10 + s[.stewardship] / 10; case "farmer": return s[.stewardship] / 10 - s[.warfare] / 20; case "firefighter": return r.souls[id]!.traits.contains("fireproof") ? 5 : s[.pace]; default: return 0 } }
+
+    // MARK: Coming and going
+    private func newcomers(_ t: Town, _ folk: [BodyID], _ food: Int, _ r: Realm) { let v = t.id; guard r.isLaw("towns.migrants"), !t.isAlarmed, !t.hasFoes, folk.count < 120, food > folk.count, t.beds > folk.count, let kin = folk.first(where: { isThinker($0, r) }).flatMap({ r.souls[$0]?.species }), let from = r.dice.pick(t.edge.isEmpty ? t.zone.filter { r.land[$0].isFirm && !r.land[$0].isBuilt } : t.edge) else { return }
+        let n = min(t.beds - folk.count, 1 + r.dice.below(3)); var last: BodyID?; for _ in 0..<n { guard let id = r.create(kin, at: r.land.middle(from)) else { continue }; r.join(id, .village, v); r.cheer(id, 0.15, "They made room at the fire."); last = id }
+        if let last { r.record("\(n == 1 ? "A stranger" : "\(n) strangers") came to \(r.groups[v]!.name) and stayed.", at: r.land.middle(from), in: .places, of: .being(last)) } }
+    /// Villages of one kingdom give homes to each other's homeless.
+    private func lend(_ t: Town, _ r: Realm) { let k = r.groups[t.id]!.parent; guard k != 0, r.groups[t.id]!.numbers["homeless", default: 0] > 2, let to = order.first(where: { $0 != t.id && r.groups[$0]?.parent == k && r.groups[$0]!.numbers["room", default: 0] > 1 }) else { return }; let walk = charted(r); func label(_ v: Ref) -> Int32 { r.land.index(r.groups[v]!.middle).map { walk.land[$0] } ?? -1 }; guard label(t.id) == label(to) else { return }
+        for id in people(t.id, r).filter({ r.souls[$0]!.home == 0 && r.souls[$0]!.office.isEmpty && r.souls[$0]!.isGrown }).prefix(2) { r.join(id, .village, to) } }
+}
