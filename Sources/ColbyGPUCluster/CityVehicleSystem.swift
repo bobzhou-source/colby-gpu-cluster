@@ -3350,7 +3350,8 @@ enum CityVoxelVehicles { private static let unit = CityScale.groundTexelsPerWorl
   private static let marigold: UInt32 = 0xE1A42B
   static func ferryLantern(for ferry: CityVehicle, night: Double) -> CityPixelLight? { guard night > 0.25 else { return nil }
     let p = CityVoxelWatercraft.ferryLanternPoint(ferry)
-    return .world(.init(Float(p.x), Float(p.y), Float(p.z)), CityVoxelWatercraft.ferryLanternColor, 4.2, 1.25) }
+    return ferryLantern(at: .init(Float(p.x), Float(p.y), Float(p.z))) }
+  static func ferryLantern(at point: SIMD3<Float>) -> CityPixelLight { .world(point, CityVoxelWatercraft.ferryLanternColor, 4.2, 1.25) }
   static func key(_ w: CarWear) -> String { w.isWhole ? "" : ".wear.\(w.left.rawValue)\(w.right.rawValue)\(w.dents)\(w.door)\(w.isFlat ? 1 : 0)\(w.isDark ? 1 : 0)\(w.isTipped ? 1 : 0)" }
   /// The car itself with what a fight left on it: dents, cracked and broken windows, a door torn off, a flat tire, a burst headlight.
   static func fought(_ body: CityVoxelStack, _ wear: CarWear, _ style: CityScale.Vehicle) -> CityVoxelStack {

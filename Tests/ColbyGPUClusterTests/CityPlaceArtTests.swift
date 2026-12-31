@@ -7,11 +7,31 @@ import WorldSim
 final class CityPlaceArtTests: XCTestCase {
     private let art = CityPlaceArt()
 
+    func testGrowthHasColourAndShading() {
+        for g in GodWorld.Growth.allCases where g.isPlant || g == .coral {
+            for b in GodWorld.Biome.allCases { for v in 0..<3 { for stage in 0...(g == .wheat ? 2 : 0) {
+                for condition in Plants.Condition.allCases where g == .tree || condition == .healthy || condition == .tainted {
+                    let boxes = Plants.model(g, b, v, stage, condition, art: art).boxes
+                    let colours = Set(boxes.map(\.color))
+                    XCTAssertTrue(colours.contains { max($0 >> 16, $0 >> 8 & 255, $0 & 255) > 64 }, "\(g) \(b) \(condition)")
+                    XCTAssertGreaterThan(colours.count, 1, "\(g) \(b) \(condition)")
+                }
+            } } }
+        }
+    }
+
     func testGroveAndCampUseOriginalGeometry() {
-        let tree = art.tree(.blossom, variant: 0)
+        let tree = Plants.model(.tree, .blossom, 0, 2, art: art)
         XCTAssertEqual(tree.boxes, CityVoxelTree.cherry.build().engineBoxes())
         XCTAssertEqual(tree.scale, Float(CityVoxelTree.cherry.scale(Tree(x: 0, y: 0, size: Tree.plotSizes.lowerBound))))
-        XCTAssertEqual(art.shrub(2), CityVoxelTree.shrub(variant: 2).engineBoxes())
+        XCTAssertEqual(Plants.model(.bush, .meadow, 2, 2, art: art).boxes, CityVoxelTree.shrub(variant: 2).engineBoxes())
+        let sapling = Plants.model(.tree, .blossom, 0, 0, art: art)
+        XCTAssertLessThan((sapling.boxes.map(\.high.z).max() ?? 0) * sapling.scale * Picture.plantScale(.tree, 0), (tree.boxes.map(\.high.z).max() ?? 0) * tree.scale)
+        for state in [Plants.Condition.charred, .smouldering] {
+            let stump = Plants.model(.tree, .blossom, 0, 2, state, art: art)
+            XCTAssertFalse(stump.boxes.contains { $0.material == .foliage })
+            XCTAssertEqual(stump.boxes.contains { $0.emission > 0 }, state == .smouldering)
+        }
         let tent = Houses.Look(kind: "house", seed: 1)
         for lit in [true, false] {
             XCTAssertEqual(Houses.model(tent, art: art, lit: lit).boxes, CityVoxelProps.campTent(index: 1, occupied: lit).engineBoxes())
@@ -31,6 +51,14 @@ final class CityPlaceArtTests: XCTestCase {
         XCTAssertGreaterThan(ruin, 0)
     }
 
+    func testCityStrikeAndDecay() {
+        for time in [0.0, 0.12, 0.16, 0.27, 0.41] {
+            XCTAssertEqual(art.lightning(age: time), Float(CityWeatherFX.lightningPulse(time)))
+        }
+        XCTAssertNotNil(art.blast(at: .zero, id: 1, age: 0, energy: 27))
+        XCTAssertNil(art.blast(at: .zero, id: 1, age: 0.4, energy: 27))
+    }
+
     func testHelmedBoatsNeverSwapHullOnChangingPosture() throws {
         var models: [ModelID: [VoxelEngine.Box]] = [:]
         for case let .define(id, boxes) in Figures.boats(art) { models[id] = boxes }
@@ -38,6 +66,15 @@ final class CityPlaceArtTests: XCTestCase {
         XCTAssertEqual(Houses.model(.init(kind: "ferryBoat"), art: art, lit: false).boxes, ferry)
         for kind in [BodyKind.fishingBoat, .tradeBoat, .ferryBoat] {
             let costumes = Figures.costumes.filter { $0.kind == kind.rawValue }
+            func hull(_ pose: Posture, _ beat: Int = 0) throws -> [VoxelEngine.Box] {
+                let costume = try XCTUnwrap(costumes.first { $0.posture == pose.rawValue })
+                return try XCTUnwrap(models[costume.frames[0][beat]])
+            }
+            let floating = try hull(.standing), wreck = try hull(.dead)
+            XCTAssertNotEqual(try hull(.walking), try hull(.walking, 1))
+            XCTAssertNotEqual(try hull(.striking, 1), floating)
+            XCTAssertLessThan(wreck.map(\.high.z).max() ?? 0, floating.map(\.high.z).max() ?? 0)
+            XCTAssertTrue(floating.allSatisfy { $0.low.z >= 0 })
             for posture in FiguresMonsters.Act.allCases.flatMap(\.postures) {
                 let costume = try XCTUnwrap(costumes.first { $0.posture == posture.rawValue })
                 for frame in costume.frames.flatMap({ $0 }) { XCTAssertFalse(try XCTUnwrap(models[frame]).isEmpty) }

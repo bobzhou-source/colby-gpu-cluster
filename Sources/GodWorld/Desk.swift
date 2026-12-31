@@ -86,7 +86,7 @@ public final class Desk: Companion, @unchecked Sendable { // `realm` belongs to 
         if let art = placeArt {
             let strikes = r.part(SkyDomain.self).flashes
             let pulse = strikes.reduce(Float.zero) { max($0, art.lightning(age: r.seconds - $1.since)) }
-            if !strikes.isEmpty || lightning != nil { mail.withLockUnchecked { $0.lightning = strikes.isEmpty ? nil : Double(pulse) } }
+            if !strikes.isEmpty || m.lightning != nil { mail.withLockUnchecked { $0.lightning = strikes.isEmpty ? nil : Double(pulse) } }
         }
         let whole = m.redraw && !isNew
         if isNew || whole, let art = placeArt { r.news.scene += Figures.boats(art) }

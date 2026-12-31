@@ -4426,13 +4426,13 @@ final class CityEngineFeed {
     Self.flames(p, size: size, strength: strength, lean: (s.wind * 16).rounded() / 16) { kind, base, reach, r0, r1, strength, rate in
       plume(name, index * 2 + (kind == .fire ? 0 : 1), kind, base, reach, r0, r1, strength: strength, rate: rate)
     } }
-  static func blastIntensity(_ age: Float, _ energy: Float) -> Double { Double((1 - Curve.ss(0, 0.35, age)) * Curve.phi(energy * 0.35)) }
   static func blastFlash(_ id: UInt64, _ point: SIMD3<Float>, _ age: Float, _ energy: Float, hot: Bool) -> Plume? {
     effect(id, .glow, point, .init(0, 0, 0.6), 0.6, 2, strength: Double((1 - Curve.ss(0, 0.35, age)) * Curve.phi(energy * 0.35)), rate: 0, color: hot ? 0xB5F2FF : 0xFFC98E, age: Double(min(1, age / 0.35)))
   }
   static func meteorTrail(_ id: UInt64, at point: SIMD3<Float>, path: SIMD3<Float>, size: Double, fall: Double) -> Plume {
     effect(id, .fire, point, path * Float(size * (0.18 + fall * 0.22)), size, size * 0.3, strength: 1, rate: 1.7)!
   }
+  static func flames(_ p: SIMD3<Float>, size: Double, strength: Double, lean: Double,
                      _ emit: (Plume.Kind, SIMD3<Float>, SIMD3<Float>, Double, Double, Double, Double) -> Void) {
     let z = Float(size)
     emit(.fire, p, Self.at(0.29 * lean * size, -0.18 * lean * size, 2.35 * size), 0.52 * size, 0.08 * size, strength, 1)

@@ -6,6 +6,8 @@ import WorldSim
 /// Only the app knows the city's voxel recipes. No pictures are kept in a save.
 public protocol PlaceArt {
     func tree(_ biome: Biome, variant: Int) -> (boxes: [Box], scale: Float)
+    func ferryLamp(_ foot: SIMD3<Float>, yaw: UInt8) -> Light
+    func stroke(_ seconds: Double) -> Int
     func sapling(_ variant: Int) -> [Box]
     func shrub(_ variant: Int) -> [Box]
     func stem(_ height: Int, radius: Int, bark: UInt32) -> [Box]
@@ -235,8 +237,14 @@ public final class Picture {
         boatsAfloat.removeAll(keepingCapacity: true)
         let gone = built.keys.filter { r.structures[$0]?.picture != 0 }
         for ref in gone.sorted() { let b = built.removeValue(forKey: ref)!; remove(r, b.id); release(r, b.model) }
-        for ref in r.structures.keys.sorted() { let x = r.structures[ref]!; guard x.picture == 0 else { continue }; let l = Self.look(x), yaw = Self.yaw(x), at = SIMD3(x.middle, foot(r, x)), lit = x.isAwake && x.done >= 0.999 && x.health > 0, old = built[ref]
-            if Self.boats.contains(x.kind) { boatsAfloat.append(ref) }
+        for ref in r.structures.keys.sorted() { let x = r.structures[ref]!; guard x.picture == 0 else { continue }; var l = Self.look(x); let yaw = Self.yaw(x), at = SIMD3(x.middle, foot(r, x)), lit = x.isAwake && x.done >= 0.999 && x.health > 0 && (!Self.boats.contains(x.kind) || r.isNight), old = built[ref]
+            if Self.boats.contains(x.kind) {
+                boatsAfloat.append(ref)
+                if let vessel = r.part(TownsDomain.self).boats[ref] {
+                    if x.kind == "fishingBoat", vessel.path.count > 1, let art = r.placeArt { l.seed = 1 + art.stroke(r.seconds) }
+                    if x.kind == "ferryBoat" { l.extra = min(2, vessel.riders.count) }
+                }
+            }
             if !whole, let o = old, o.look == l, o.lit == lit { if o.at != at || o.yaw != yaw { move(r, ref, at, yaw) }; continue }
             let changesLight = l.kind == "house" && l.tier == 0 || ["fire", "lamp", "market", "stall", "tradeBoat", "infirmary", "ferryBoat"].contains(l.kind)
             let id = "god.house.\(l.kind).\(l.tier).\(l.people).\(l.w)x\(l.d).\(l.stage).\(l.wear).\(l.seed).\(l.extra)" + (changesLight && lit ? ".lit" : "")
@@ -257,7 +265,7 @@ public final class Picture {
                 }
             }
             if old?.model != id { users[id, default: 0] += 1 }
-            var i = Instance(model: id, position: at, yaw: yaw); i.solid = !Self.boats.contains(x.kind); i.lit = lit ? [2] : [0]; let b = Built(look: l, model: id, id: old?.id ?? r.instance(), at: at, yaw: yaw, lit: lit); built[ref] = b; put(r, b.id, &i, feet[id]); if let o = old, o.model != id { release(r, o.model) } } }
+            var i = Instance(model: id, position: at, yaw: yaw); i.solid = !Self.boats.contains(x.kind); i.lit = lit ? [2] : [0]; let b = Built(look: l, model: id, id: old?.id ?? r.instance(), at: at, yaw: yaw, lit: lit); built[ref] = b; put(r, b.id, &i, feet[id]); if let o = old, o.model != id { release(r, o.model, keep: x.kind == "fishingBoat") } } }
     private func sail(_ r: Realm) { for ref in boatsAfloat { guard let x = r.structures[ref] else { continue }; let at = SIMD3(x.middle, foot(r, x)), yaw = Self.yaw(x); if at != built[ref]!.at || yaw != built[ref]!.yaw { move(r, ref, at, yaw) } } }
     private func move(_ r: Realm, _ ref: Ref, _ at: SIMD3<Float>, _ yaw: UInt8) {
         built[ref]!.at = at; built[ref]!.yaw = yaw; let b = built[ref]!
@@ -265,8 +273,8 @@ public final class Picture {
         r.news.scene.append(.move(b.id, to: at, yaw: yaw, duration: Self.boats.contains(b.look.kind) ? 0.15 : 0.4))
     }
     /// A house that burnt down or was built higher leaves a model nobody needs.
-    private func release(_ r: Realm, _ id: ModelID) { users[id, default: 1] -= 1; if users[id]! <= 0 {
-        users[id] = nil; defined.remove(id); r.news.scene.append(.define(id, []))
+    private func release(_ r: Realm, _ id: ModelID, keep: Bool = false) { users[id, default: 1] -= 1; if users[id]! <= 0 {
+        users[id] = nil; if keep { return }; defined.remove(id); r.news.scene.append(.define(id, []))
         if feet.removeValue(forKey: id) != nil { defined.remove(id + ".foot"); r.news.scene.append(.define(id + ".foot", [])) }
     } }
 
@@ -279,6 +287,7 @@ public final class Picture {
         var smoking = 0; for ref in built.keys.sorted() { guard let x = r.structures[ref], let b = built[ref] else { continue }
             if x.fire > 0.05, x.health > 0 { let wide = (x.high.x - x.low.x) * 0.36; plumes.append(Plume(id: 0x60D0_0000 &+ UInt64(ref) * 4, kind: .fire, base: b.at + SIMD3(0, 0, 0.5), reach: SIMD3(0, 0, 1 + wide), radius: SIMD2(wide, wide * 0.4), strength: min(1, 0.4 + x.fire), rate: 1)); plumes.append(Plume(id: 0x60D0_0001 &+ UInt64(ref) * 4, kind: .smoke, base: b.at + SIMD3(0, 0, 1.4), reach: SIMD3(0.8, 0.2, 3.4), radius: SIMD2(wide * 0.6, 1), strength: 0.8, rate: 0.4)); lights.append(Light(position: b.at + SIMD3(0.6, 0.6, 1.2), color: 0xFF9040, radius: 6, intensity: min(1, 0.5 + x.fire))) }
             guard b.lit else { continue }
+            if x.kind == "ferryBoat" || x.kind == "tradeBoat", let art = r.placeArt { lights.append(art.ferryLamp(b.at, yaw: b.yaw)); continue }
             if x.kind == "fire", let art = r.placeArt { art.hearth(at: b.at, id: 0x60D0_0002 &+ UInt64(ref) * 4, plumes: &plumes, lights: &lights); continue }
             if let l = Self.lamps[x.kind], lights.count < 160 { lights.append(Light(position: b.at + SIMD3(0.5, 0.5, l.2), color: l.0, radius: l.1, intensity: 0.7)) }
             let vent: (Plume.Kind, UInt32)? = switch x.kind { case "geyser": (.steam, 0); case "acidGeyser": (.steam, 0xC8F070); case "fountain", "foundry", "kiln", "smithy": (.smoke, 0); case "house" where x.tier == 2 || x.tier == 3: (.smoke, 0); case "bakery": (.smoke, 0); default: nil }

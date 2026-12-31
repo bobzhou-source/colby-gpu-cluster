@@ -1136,6 +1136,14 @@ struct CityPlaceArt: PlaceArt {
     }
     return (species.build().engineBoxes(), Float(species.scale(t)))
   }
+  func ferryLamp(_ foot: XYZ, yaw: UInt8) -> Light {
+    let socket = Boat.ferryLanternSocket, density = Float(Scale.density(Boat.scale))
+    let d = Boat.worldOffset(CGFloat(socket.x), CGFloat(socket.y), angle: Int(yaw) / 16)
+    let point = foot + XYZ(Float(d.dx), Float(d.dy), socket.z / density)
+    let lamp = CityVoxelVehicles.ferryLantern(at: point)
+    return Light(position: point, color: lamp.color, radius: lamp.radius / Float(Scale.groundTexelsPerWorldUnit), intensity: lamp.intensity)
+  }
+  func stroke(_ seconds: Double) -> Int { Boat.stroke(seconds) }
   func sapling(_ variant: Int) -> [VoxelEngine.Box] {
     Voxels.sculpt { CityVoxelTree.sapling(&$0, x: 0, y: 0, z: 0, size: 23 + 6 * variant) }.engineBoxes()
   }
@@ -1171,16 +1179,18 @@ struct CityPlaceArt: PlaceArt {
       ward.magnify(by: Float(Scale.texels(2)) / Float(2 * CityVoxelCivic.Hospital.halfLength))
       return ward.engineBoxes(lamps: CityVoxelCivic.hospitalEmission(night: lit ? 1 : 0, powered: lit))
     case "ferryBoat", "tradeBoat":
-      stack = .sculpt(Boat.boardedFerry(lit: lit, port: nil, starboard: nil, trim: 0)) { s in
+      let port = kind == "ferryBoat" && load > 0 ? CityVoxelActors(crowd: .visitor, .wait, seed: 1) : nil
+      let starboard = kind == "ferryBoat" && load > 1 ? CityVoxelActors(crowd: .visitor, .wait, seed: 4) : nil
+      stack = .sculpt(Boat.boardedFerry(lit: lit, port: port, starboard: starboard, trim: 0)) { s in
         if kind == "tradeBoat" {
           let z = Int(Boat.scale) * Boat.ferryDeckTexels
-          for i in 0..<load { let x = -58 + i * 8
-            s.paint(x, -8, z, 7, 16, 8, .timber(Props.wood))
-            s.paint(x, -9, z + 3, 7, 18, 2, .timber(Props.woodEdge)) }
+          for i in 0..<load { Props.packedCrate(&s, x: -56 + 8 * i, y: -4, z: z, size: 8) }
         }
       }
     case "fishingBoat":
-      stack = .sculpt(Boat.rowboat(frame: variant < 0 ? nil : variant)) { s in
+      let frame = variant < 0 ? nil : variant
+      let rower = frame.map { CityVoxelActors(crowd: .visitor, .sit, seed: 1, oarGripX: Boat.rowerGripX(frame: $0)) }
+      stack = .sculpt(Boat.rowboat(frame: frame, rower: rower)) { s in
         for i in 0..<load { s.paint(-21 + i * 6, -5, Boat.rowerFloorTexels * Int(Boat.scale), 5, 10, 6, .metal(0x8AB8D0)) }
       }
     case "meteor": stack = CityVoxelFantasy.meteor()
@@ -1655,6 +1665,7 @@ enum CityVoxelWatercraft {
     for x in [-9, -1, 8] { let beam = rowboatBeam(x)
       s.paint(x, 1 - beam, rowerSeatTexels - 1, 2, 2 * beam - 2, 1, .timber(Props.wood)) }
     for side in [-7, 6] { s.paint(1, side, 5, 1, 1, 2, .metal(brass)) } } }
+  static func stroke(_ time: Double) -> Int { Int(Motion.cycle(time * 2.5, period: Double(rowerFrameCount))) }
   static func rowerStroke(frame: Int) -> (sweep: CGFloat, bladeZ: Int) {
     let f = ((frame % rowerFrameCount) + rowerFrameCount) % rowerFrameCount, sweep = cos(CGFloat.pi * CGFloat(f) / 4), bladeZ = f == 0 || f == 4 ? 1 : f < 4 ? 0 : 3
     return (sweep, bladeZ) }

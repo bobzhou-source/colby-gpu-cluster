@@ -4406,7 +4406,7 @@ struct Watercraft { private typealias Craft = CityVoxelWatercraft
     if let canyon, canyon.waterway.length > canyon.waterway.lagoon { let way = canyon.waterway, run = Double(way.length - way.lagoon), trip = Motion.cycle(time * 0.9 / run, period: 2), out = trip < 1, l = way.lagoon + CGFloat((out ? trip : 2 - trip) * run)
       func at(_ l: CGFloat) -> CGPoint { riverAvoidance?.position(way.point(l), bankClearance: 3) ?? way.point(l) }
       let p = at(l), a = at(l - 1.2), b = at(l + 1.2), heading = out ? atan2(b.y - a.y, b.x - a.x) : atan2(a.y - b.y, a.x - b.x)
-      return .init(position: p, angle: CityVoxelStack.angleStep(heading: heading), frame: Int(Motion.cycle(time * 2.5, period: Double(Craft.rowerFrameCount))), water: canyon.waterline(at: p)) }
+      return .init(position: p, angle: CityVoxelStack.angleStep(heading: heading), frame: Craft.stroke(time), water: canyon.waterline(at: p)) }
     let r = CityRenderer.rowboatLoopRadius, a = CityRenderer.rowboatWorldAnchor, hz = 1.0 / 48
     func orbit(_ beat: Double) -> CGPoint { .init(x: Motion.wave(beat, hz: hz, phase: .pi / 2), y: Motion.wave(beat, hz: hz)) }
     func point(_ u: CGPoint) -> CGPoint { let p = CGPoint(x: a.x + r * u.x, y: a.y + 0.8 * r * u.y)
@@ -4415,7 +4415,7 @@ struct Watercraft { private typealias Craft = CityVoxelWatercraft
     if riverAvoidance == nil { heading = atan2(0.8 * u.x, -u.y) }
     else { let dt = 0.025 / (2 * .pi * hz), ahead = point(orbit(time + dt)), behind = point(orbit(time - dt))
       heading = atan2(ahead.y - behind.y, ahead.x - behind.x) }
-    let stroke = Int(Motion.cycle(time * 2.5, period: Double(Craft.rowerFrameCount)))
+    let stroke = Craft.stroke(time)
     return .init(position: point(u), angle: CityVoxelStack.angleStep(heading: heading), frame: stroke) } }
 }
 extension CityVoxelActors { func addAboard(_ s: CityPathGraph.Watercraft.Station, to hull: inout CityVoxelStack, trim: CGFloat = 0) {

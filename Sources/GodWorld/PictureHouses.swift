@@ -15,7 +15,7 @@ enum Houses {
     private static func whole(_ l: Look, art: (any PlaceArt)?, lit: Bool) -> Kit {
         var s = Style.of(BodyKind(rawValue: l.people)); s.art = art
         if let art, (l.kind == "house" && l.tier == 0) || ["fire", "lamp", "market", "stall", "infirmary", "fishingBoat", "tradeBoat", "ferryBoat"].contains(l.kind) {
-            return Kit(boxes: art.prop(l.kind, variant: l.kind == "fishingBoat" ? -1 : l.seed, lit: lit, load: l.extra))
+            return Kit(boxes: art.prop(l.kind, variant: l.kind == "fishingBoat" ? l.seed - 1 : l.seed, lit: lit, load: l.extra))
         }
         let t = l.tier, w = l.w * 18, d = l.d * 18
         switch l.kind {
