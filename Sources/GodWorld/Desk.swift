@@ -31,7 +31,7 @@ public final class Desk: Companion, @unchecked Sendable { // `realm` belongs to 
     public var haste: Double { mail.withLockUnchecked { $0.haste } }
     public func setHaste(_ x: Double) { mail.withLockUnchecked { $0.haste = min(10, max(0, x)) } }
     public func wield(_ s: Stroke, singular: Bool = false) { mail.withLockUnchecked { m in
-        var s = s; if s.chosen.isEmpty { s.chosen = m.chosen }
+        var s = s; if s.chosen.isEmpty, s.power != "hand.lift" { s.chosen = m.chosen }
         // A pointed gift uses the same path as a loop of one. Never let a missed or stale row become a tile search.
         if singular, s.chosen.isEmpty {
             if case let .being(id)? = s.hit { s.chosen = [id] }

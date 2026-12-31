@@ -96,18 +96,177 @@ extension HandDomain {
         }
         return ids.sorted()
     }
-    func magnet(_ s: Stroke, _ r: Realm) -> String? { if s.isFirst { letGo(r); for id in meant(s, r) where r.isAlive(id) && !basket.contains(id) { r.heed(.being(id)); guard let p = r.place(id) else { continue }; r.onUndo { [weak self] r in if self?.hung.removeValue(forKey: id) != nil { r.held.remove(id); r.people.order(id, nil) } }; hung[id] = simd_clamp(p - s.at, [-2, -2], [2, 2]) * 0.4; r.held.insert(id); r.people.order(id, .stay); r.afflict(id, "carried", for: 0) } }
-        crane = s.at; dangle(r); if s.isLast { let n = hung.count; letGo(r); return n == 0 ? "Nobody to pick up here." : n == 1 ? "Put down." : "\(n) put down." }; return s.isFirst && !hung.isEmpty ? "\(hung.count) dangling." : nil }
-    func dangle(_ r: Realm) { guard !hung.isEmpty else { return }; let z = r.people.footing(near: crane)?.z ?? 0; for id in hung.keys.sorted() { let o = hung[id]!, swing = Float(sin(r.time * 5 + Double(id.index))) * 0.12; r.people.place(id, at: SIMD3(crane + o + SIMD2(swing, 0), z + 2.4)) } }
-    func letGo(_ r: Realm) { for id in hung.keys.sorted() { guard r.isAlive(id) else { r.held.remove(id); continue }; let p = crane + hung[id]!; put(id, at: p, r); r.cure(id, "carried"); r.cheer(id, -0.08, "Something large put me here."); r.tell(Tiding(.touched, id, at: p)) }; hung = [:] }
-    /// Down on the ground wherever that is, even in the sea. A ship on dry land breaks its back.
-    func put(_ id: BodyID, at p: SIMD2<Float>, _ r: Realm) { r.held.remove(id); let isSea = r.land.index(p).map { r.land[$0].soil.isSea } ?? false, q = isSea ? SIMD3(p, 0) : r.people.footing(near: p) ?? SIMD3(p, 0); r.people.place(id, at: q); r.people.order(id, nil); r.souls[id]?.urge = ""
-        if !isSea, !r.isLaw("hand.unhurt"), let k = Lore.species[r.souls[id]?.species ?? ""], k.habitat == .water, r.has(id, tag: .machine) { r.harm(id, r.stats(id)[.health] * 0.6, .crush); r.tell(Tiding(.ruined, id, at: p, word: k.id)) } }
+    enum Cargo: Codable {
+        case body(BodyID), part(CrowdWorld.LoosePart), gear(Item), bones(Int)
+        func reopened(_ r: Realm) -> Cargo? {
+            switch self {
+            case let .body(id): return r.reborn[id].map(Cargo.body)
+            case let .part(x): return (r.people as? CrowdWorld)?.reopenPart(x).map(Cargo.part)
+            default: return self
+            }
+        }
+        func name(_ r: Realm) -> String {
+            switch self { case let .body(id): r.say(id); case .part: "A severed limb"; case let .gear(i): i.name; case .bones: "A pile of bones" }
+        }
+    }
+    struct Load: Codable { var cargo: Cargo, offset: SIMD2<Float> }
+    struct Drop: Codable { var load: [Load], from: SIMD2<Float>, velocity: SIMD2<Float>, time: Double }
+    struct Flight { var drop: Drop, lift: Realm.Before.Lift }
+    static let height: Float = 2.4
+    func loose(_ s: Stroke, _ r: Realm) -> [Cargo] {
+        let single = s.power == "hand.lift", crowd = r.people as? CrowdWorld
+        var out: [Cargo] = []
+        func include(_ id: BodyID) {
+            guard !r.held.contains(id) else { return }
+            if r.souls[id] != nil, r.people.being(id)?.isIndoors == false { out.append(.body(id)) }
+            else if let x = crowd?.loosePart(Int(id.index)), x.id == id { out.append(.part(x)) }
+        }
+        if single || !s.chosen.isEmpty {
+            for id in s.beings { include(id) }
+            if case let .item(n)? = s.hit, let i = r.items[n], case .ground = i.holder { out.append(.gear(i)) }
+            if case let .tile(i)? = s.hit, r.land[i].growth == .bones { out.append(.bones(i)) }
+            return out
+        }
+        let tiles = Set(r.land.under(s.at, s.brush, salt: s.salt))
+        func under(_ p: SIMD3<Float>) -> Bool { r.land.index([p.x,p.y]).map(tiles.contains) == true }
+        var ids = Set(s.beings)
+        r.people.near(s.at, Float(s.brush.radius + 1) * 1.42) { b in if under(b.place) { ids.insert(b.id) }; return true }
+        for x in r.part(GoreDomain.self).remains where r.land.index(x.at).map(tiles.contains) == true { if let id = x.body { ids.insert(id) } }
+        crowd?.parts { if under($0.place) { ids.insert($0.id) } }
+        for id in ids.sorted() { include(id) }
+        for n in r.items.keys.sorted() { if let i = r.items[n], case let .ground(t) = i.holder, tiles.contains(t) { out.append(.gear(i)) } }
+        for i in tiles.sorted() where r.land[i].growth == .bones { out.append(.bones(i)) }
+        return out
+    }
+    private func take(_ x: Cargo, packed: Bool, _ r: Realm) -> SIMD2<Float> {
+        switch x {
+        case let .body(id):
+            let p = r.place(id)!
+            r.heed(.being(id)); r.part(GoreDomain.self).lifted(id, r)
+            r.held.insert(id); r.people.order(id, .stay)
+            if packed { r.people.hide(id, true) } else if r.isAlive(id) { r.afflict(id, "carried", for: 0) }
+            r.onUndo { r in r.held.remove(id); if packed { r.people.hide(id, false) }; r.people.order(id, nil) }
+            return p
+        case let .part(part):
+            (r.people as? CrowdWorld)?.movePart(part.id, to: part.place, held: true, hidden: packed)
+            r.onUndo { r in (r.people as? CrowdWorld)?.movePart(part.id, to: part.place, held: false) }
+            return SIMD2(part.place.x,part.place.y)
+        case let .gear(i):
+            r.heed(.item(i.id)); r.items[i.id] = nil
+            r.onUndo { r in
+                if case let .being(id)? = r.items[i.id]?.holder, r.souls[id]?.items[i.slot] == i.id { r.souls[id]?.items[i.slot] = nil; r.renew(id) }
+            }
+            if case let .ground(t) = i.holder { return r.land.middle(t) }
+            preconditionFailure("Only loose gear can be lifted")
+        case let .bones(i):
+            r.land.edit(i) { $0.growth = .none; $0.stage = 0 }; return r.land.middle(i)
+        }
+    }
+    func magnet(_ s: Stroke, _ r: Realm) -> String? {
+        if s.isFirst {
+            letGo(.zero, r)
+            let found = loose(s, r)
+            guard !found.isEmpty else { return "Nothing loose here." }
+            let token = Realm.Before.Lift(); lift = token; r.before?.lift = token
+            r.onUndo { [weak self] _ in
+                if self?.lift === token { self?.hung = []; self?.lift = nil }
+                self?.falling.removeAll { $0.lift === token }
+            }
+            hung = found.map { x in
+                let p = take(x, packed: false, r)
+                return Load(cargo: x, offset: found.count == 1 ? .zero : p - s.at)
+            }
+        }
+        guard !hung.isEmpty else { return nil }
+        crane = s.at; dangle(r)
+        if s.isLast { letGo(s.pull, r) }
+        return nil
+    }
+    func airborne(_ load: [Load], over p: SIMD2<Float>, height: Float, swing: Float, _ r: Realm) {
+        let z = r.people.footing(near: p)?.z ?? 0
+        for x in load {
+            let q = SIMD3(p + x.offset + SIMD2(swing,0), z + height)
+            switch x.cargo {
+            case let .body(id):
+                if let crowd = r.people as? CrowdWorld { crowd.suspend(id, at: q) } else { r.people.place(id, at: q) }
+            case let .part(part): (r.people as? CrowdWorld)?.movePart(part.id, to: q, held: true)
+            default: break
+            }
+        }
+    }
+    func dangle(_ r: Realm) { airborne(hung, over: crane, height: Self.height, swing: Float(sin(r.time * 5)) * 0.12, r) }
+    func letGo(_ velocity: SIMD2<Float>, _ r: Realm) {
+        guard let lift else { return }
+        falling.append(Flight(drop: Drop(load: hung, from: crane, velocity: velocity, time: r.time), lift: lift))
+        hung = []; self.lift = nil
+    }
+    func flight(_ d: Drop, _ r: Realm) -> (SIMD2<Float>, Float) {
+        let t = Float(r.time - d.time), p = d.from + d.velocity * t
+        let high = r.land.origin + SIMD2(Float(r.land.width),Float(r.land.depth))
+        return (simd_clamp(p, r.land.origin + 0.01, high - 0.01), Self.height - 2.1 * t * t)
+    }
+    func fall(_ r: Realm) {
+        var k = 0
+        while k < falling.count {
+            let f = falling[k], d = f.drop, (p,h) = flight(d,r)
+            if h > 0 { airborne(d.load, over: p, height: h, swing: 0, r); k += 1; continue }
+            falling.remove(at: k)
+            // Another edit may have been made while the load was falling.
+            let stroke = Stroke("hand.lift", at: p)
+            r.beforehand(stroke)
+            for x in d.load { put(x.cargo, at: p + x.offset, thrown: simd_length(d.velocity) > 2, r) }
+            r.afterwards(stroke, landing: f.lift)
+        }
+    }
+    func put(_ x: Cargo, at point: SIMD2<Float>, thrown: Bool, _ r: Realm) {
+        let high = r.land.origin + SIMD2(Float(r.land.width),Float(r.land.depth))
+        let p = simd_clamp(point, r.land.origin + 0.01, high - 0.01)
+        guard let i = r.land.index(p) else { return }
+        let t = r.land[i], q = SIMD3(p, t.soil.isSea ? 0 : r.people.footing(near: p)?.z ?? 0)
+        switch x {
+        case let .part(part): (r.people as? CrowdWorld)?.movePart(part.id, to: q, held: false)
+        case let .gear(item):
+            r.items[item.id] = item; r.part(GiftsDomain.self).lay(item.id, .ground(i), r)
+        case let .bones(origin):
+            let target = ([i] + r.land.under(p, Brush(radius: 1))).first { j in
+                !r.land[j].isBuilt && [.none, .flower, .grass].contains(r.land[j].growth)
+            } ?? origin
+            r.land.edit(target) { $0.growth = .bones; $0.stage = 0; $0.strain = $0.biome }
+        case let .body(id):
+            r.held.remove(id); guard r.souls[id] != nil else { return }
+            r.heed(.being(id)); r.people.place(id, at: q); r.people.order(id, nil); r.cure(id, "carried")
+            if !r.isAlive(id) { r.part(GoreDomain.self).landed(id, at: p, r); return }
+            r.souls[id]?.urge = ""; r.cheer(id, -0.08, "Something large put me here."); r.tell(Tiding(.touched, id, at: p))
+            guard !t.soil.isSea, !r.isLaw("hand.unhurt") else { return }
+            if r.souls[id]?.isEgg == true, thrown || t.growth.isOre || t.isBuilt { r.harm(id, r.stats(id)[.health] * 2, .crush) }
+            else if let k = Lore.species[r.souls[id]?.species ?? ""], k.habitat == .water, r.has(id, tag: .machine) { r.harm(id, r.stats(id)[.health] * 0.6, .crush); r.tell(Tiding(.ruined, id, at: p, word: k.id)) }
+        }
+    }
     func flick(_ s: Stroke, _ r: Realm) -> String? { guard s.isLast else { return nil }; let ids = meant(s, r, isBrush: false).filter(r.isAlive), l = simd_length(s.pull); guard l > 0.05 else { return ids.isEmpty ? "Pull somebody back and let go." : nil }; guard !ids.isEmpty else { return "Nobody to flick here." }
         let v = s.pull / l * min(16, l * 3); for id in ids { r.heed(.being(id)); if !r.isLaw("hand.unhurt") { r.harm(id, min(16, l * 3), .crush) }; guard r.isAlive(id) else { continue }; r.people.launch(id, SIMD3(v, 3 + min(6, l))); r.afflict(id, "flung", for: 2); r.cheer(id, -0.1, "I flew. I did not ask to.") }; return ids.count == 1 ? "Off goes \(name(ids[0], r))." : "\(ids.count) take to the air." }
-    func pack(_ s: Stroke, _ r: Realm) -> String? { let ids = meant(s, r).filter { r.isAlive($0) && !basket.contains($0) }; for id in ids { r.heed(.being(id)); r.held.insert(id); basket.append(id); r.people.order(id, .stay); r.people.hide(id, true) }; if !ids.isEmpty { r.onUndo { [weak self] r in for id in ids { self?.basket.removeAll { $0 == id }; r.held.remove(id); r.people.hide(id, false); r.people.order(id, nil) } } }; return ids.isEmpty ? nil : "\(basket.count) in the basket." }
-    /// One per stroke, or as many as the amount says.
-    func unpack(_ s: Stroke, _ r: Realm) -> String? { basket.removeAll { !r.isAlive($0) }; guard !basket.isEmpty else { return "The basket is empty." }
-        for p in s.unpacking(r.land, count: basket.count, seed: r.plan.seed) { let id = basket.removeFirst(); r.heed(.being(id)); r.onUndo { [weak self] r in guard r.isAlive(id), let self, !self.basket.contains(id) else { return }; self.basket.insert(id, at: 0); r.held.insert(id); r.people.order(id, .stay); r.people.hide(id, true) }; r.people.hide(id, false); put(id, at: p, r); r.cheer(id, -0.02, "It was dark, and it smelled of picnic.") }
-        return basket.isEmpty ? "The basket is empty again." : "\(basket.count) still in the basket." }
+    func pack(_ s: Stroke, _ r: Realm) -> String? {
+        let found = loose(s, r); guard !found.isEmpty else { return nil }
+        for x in found { _ = take(x, packed: true, r); basket.append(x) }
+        let n = found.count; r.onUndo { [weak self] _ in self?.basket.removeLast(n) }
+        return "\(basket.count) in the basket."
+    }
+    func unpack(_ s: Stroke, _ r: Realm) -> String? {
+        guard !basket.isEmpty else { return "The basket is empty." }
+        for p in s.unpacking(r.land, count: basket.count, seed: r.plan.seed) {
+            let x = basket.removeFirst()
+            if case let .body(id) = x { r.heed(.being(id)); r.part(GoreDomain.self).lifted(id, r); r.people.hide(id, false) }
+            put(x, at: p, thrown: false, r)
+            r.onUndo { [weak self] r in
+                self?.basket.insert(x, at: 0)
+                switch x {
+                case let .body(id): r.held.insert(id); r.people.order(id, .stay); r.people.hide(id, true)
+                case let .part(part): (r.people as? CrowdWorld)?.movePart(part.id, to: part.place, held: true, hidden: true)
+                case let .gear(i): r.items[i.id] = nil
+                case .bones: break
+                }
+            }
+            if case let .gear(i) = x { r.before?.items[i.id] = nil }
+        }
+        return basket.isEmpty ? "The basket is empty again." : "\(basket.count) still in the basket."
+    }
 }

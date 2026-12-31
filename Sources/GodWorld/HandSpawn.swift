@@ -258,8 +258,9 @@ extension HandDomain {
             if let m = r.makeNear(kind, s.at), let g = r.groups[m] { let next = (r.members[m] ?? []).compactMap { id in r.people.being(id).map { (id, simd_distance(SIMD2($0.place.x, $0.place.y), s.at)) } }.min { ($0.1, $0.0) < ($1.1, $1.0) }; if let next, let b = r.people.being(next.0) { thread = (SIMD3(s.at, b.place.z + 0.6), b.place + SIMD3(0, 0, 0.6)) }; return "Joins \(g.name)." }
             return "Begins a new line of \(Words.species(kind))." }
         let n = { self.meant(s, r).count }
-        switch part[1] { case "magnet", "pack", "clone", "erase", "kill", "heal", "revive", "traits", "statuses", "turn", "groups", "home", "favourite": let k = n(); return k == 0 ? "Nobody here." : k == 1 ? "One is meant." : "\(k) are meant."
-        case "unpack": return basket.isEmpty ? "The basket is empty." : "\(name(basket[0], r)) comes out first."; case "stamp": return cut == nil ? "Copy some land first." : "Lays \(cut!.tiles.count) tiles down."
+        switch part[1] { case "magnet", "pack": let k = loose(s, r).count; return k == 0 ? "Nothing loose here." : "\(k) to pick up."
+        case "clone", "erase", "kill", "heal", "revive", "traits", "statuses", "turn", "groups", "home", "favourite": let k = n(); return k == 0 ? "Nobody here." : k == 1 ? "One is meant." : "\(k) are meant."
+        case "unpack": return basket.isEmpty ? "The basket is empty." : "\(basket[0].name(r)) comes out first."; case "stamp": return cut == nil ? "Copy some land first." : "Lays \(cut!.tiles.count) tiles down."
         case "send": return r.people.footing(near: s.at) == nil ? "Nobody can stand there." : nil; default: return nil } }
 
     // MARK: Whole groups

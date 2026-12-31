@@ -10,13 +10,13 @@ import XCTest
 /// A desk with a hand on it. A tile is ten points wide on its pretend screen. TEST DATA.
 @MainActor final class Sitting {
     let desk: Desk, session: GodSession, hamlet = Hamlet(), shelf: Shelf
-    var pans: [CGSize] = [], carried: [Usher.Seat] = [], drops = 0, starts: [GodStart] = [], left = 0
+    var pans: [CGSize] = [], starts: [GodStart] = [], left = 0
     static let powers: [Power] = [Power("t.paint", .land, "Paint", "Meadow", "Green and full of bees.", .brush), Power("t.click", .life, "Beasts", "Sheep", "It judges you.", .click), Power("t.pair", .ruin, "Between two", "Spark", "From one to the other.", .pair), Power("t.hold", .ruin, "Big", "Growing blast", "The longer, the worse.", .hold), Power("t.sling", .gifts, "Throws", "Bouncing ball", "Pull back and let go.", .sling), Power("t.now", .world, "At once", "Peace", "All of it stops.", .instant), Power("t.switch", .world, "At once", "Rain everywhere", "Until you say so.", .toggle), Power("t.basket", .gifts, "Baskets", "Blessing basket", "Fill it with moods.", .basket)]
     init(opening: Data? = nil) { desk = opening.map { try! Desk(opening: $0) } ?? Desk(map: Land(origin: .zero, width: 64, depth: 64), plan: WorldPlan())
         shelf = Shelf(folder: FileManager.default.temporaryDirectory.appending(path: "god-\(UUID().uuidString)")); session = GodSession(desk: desk, powers: Self.powers, shelf: shelf, store: nil)
         session.host.spot = { [unowned self] p in let g = SIMD2(Float(p.x / 10), Float(p.y / 10)); guard g.x >= 0, g.y >= 0, g.x < 64, g.y < 64 else { return nil }
             let row = hamlet.bodies.firstIndex { simd_distance(SIMD2($0.b.place.x, $0.b.place.y), g) < 0.3 }; return Spot(ground: g, seat: row.map { .init(row: $0, generation: 1) }) }
-        session.host.pan = { [unowned self] in pans.append($0) }; session.host.carry = { [unowned self] s, _ in carried.append(s) }; session.host.letGo = { [unowned self] in drops += 1 }
+        session.host.pan = { [unowned self] in pans.append($0) }
         session.host.start = { [unowned self] in starts.append($0) }; session.host.leave = { [unowned self] in left += 1 }; session.host.middle = { [32, 32] } }
     func add(_ x: Float, _ y: Float, _ k: BodyKind = .civilian) -> BodyID { hamlet.spawn(k, at: [x, y, 0], look: 0)! }
     func take(_ id: String) { session.take(session.power(named: id)!) }
@@ -49,8 +49,13 @@ import XCTest
         XCTAssertEqual(all.last!.held, 2, accuracy: 0.11); XCTAssertTrue(all.last!.isLast); XCTAssertEqual(all.map(\.held), all.map(\.held).sorted()); XCTAssertEqual(s.session.held, 0) }
     func testAnEmptyHandPansCarriesAndLooks() async throws { let s = Sitting(), who = s.add(10, 10)
         s.drag([(300, 300), (320, 300), (330, 310)]); XCTAssertEqual(s.pans.reduce(.zero) { CGSize(width: $0.width + $1.width, height: $0.height + $1.height) }, CGSize(width: 30, height: 10))
-        s.drag([(100, 100), (140, 100)]); XCTAssertEqual(s.carried, [.init(row: 0, generation: 1)]); XCTAssertEqual(s.drops, 1)
-        s.drag([(100, 100)]); s.settle(); try await Task.sleep(for: .milliseconds(50)); XCTAssertEqual(s.session.subject, .being(who)); XCTAssertEqual(s.session.room, .page); XCTAssertTrue(s.strokes().isEmpty) }
+        s.beat(15)
+        s.session.down(CGPoint(x: 100, y: 100)); s.session.drag(CGPoint(x: 140, y: 100)); s.beat(1)
+        let high = try XCTUnwrap(s.hamlet.being(who)).place
+        XCTAssertGreaterThan(high.z, 2); XCTAssertEqual(high.x, 14, accuracy: 0.15)
+        s.session.up(CGPoint(x: 140, y: 100)); s.beat(33)
+        XCTAssertEqual(s.hamlet.being(who)?.place, [14,10,0])
+        s.drag([(140, 100)]); s.settle(); try await Task.sleep(for: .milliseconds(50)); XCTAssertEqual(s.session.subject, .being(who)); XCTAssertEqual(s.session.room, .page); XCTAssertTrue(s.strokes().isEmpty) }
     func testALineChoosesThoseInsideAndARightClickSendsThem() { let s = Sitting(), a = s.add(10, 10), b = s.add(12, 11); _ = s.add(30, 30)
         s.session.pick(.loop); s.drag([(80, 80), (150, 80), (150, 140), (80, 140)]); s.settle(); XCTAssertEqual(s.desk.mail.withLockUnchecked { $0.chosen }, [a, b]); XCTAssertEqual(Usher.holds([[8, 8], [15, 8], [15, 14], [8, 14]], [10, 10]), true); XCTAssertEqual(Usher.holds([[8, 8], [15, 8], [15, 14], [8, 14]], [30, 30]), false)
         s.session.drop(); s.session.pick(.hand); s.desk.choose([a, b]); s.desk.mail.withLockUnchecked { $0.view.chosen = [a, b] }; s.session.refresh(); XCTAssertTrue(s.session.isAnybodyChosen)

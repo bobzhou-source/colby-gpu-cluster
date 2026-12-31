@@ -279,6 +279,8 @@ public final class Realm {
     // MARK: Undo
     /// What a stroke changed, as it was. Time that has passed since is not taken back.
     struct Before { var pendingStep: UInt64 = 0, pendingStart = 0, pendingEnd = 0
+        final class Lift {}
+        var lift: Lift?
         struct Body { var soul: Soul, place: SIMD3<Float>, kind: BodyKind, look: UInt16, health: Float, after: Float = 0, fell = false }
         var tiles: [Int: Tile] = [:], owners: [Int: Ref] = [:], souls: [BodyID: Body] = [:], groups: [Ref: Group] = [:], items: [Ref: Item] = [:], structures: [Ref: Structure] = [:], clouds: [Ref: Cloud] = [:], born: [BodyID] = [], made: [Ref] = [], wars: Set<SIMD2<Ref>>?, owner: [Ref] = [], skipped = 0.0, also: [(Realm) -> Void] = []
         var world: (plan: WorldPlan, laws: [String: Bool], age: Age, ages: AgeClock)?
@@ -301,9 +303,13 @@ public final class Realm {
     /// The calendar goes on, or back, and nobody's clock notices.
     func skip(_ s: Double) { time += s; before?.skipped += s; for id in souls.keys { souls[id]!.statuses = souls[id]!.statuses.mapValues { $0 > 1e9 ? $0 : $0 + s }; souls[id]!.rests = souls[id]!.rests.mapValues { $0 + s }; if let t = souls[id]!.turnsBack { souls[id]!.turnsBack = t + s } } }
     func beforehand(_ s: Stroke) { before = Before(pendingStep: steps, pendingStart: told.count, owner: land.owner); land.before = [:]; for id in s.beings { heed(.being(id)) }; for x in [s.hit, s.from] { if let x { heed(x) } } }
-    func afterwards(_ s: Stroke) { if lostBodies { clearVacancies() }; guard var b = before else { return }; let owner = b.owner; b.owner = []; before = nil; b.pendingEnd = told.count; b.tidy(); b.tiles = land.before ?? [:]; land.before = nil
+    func afterwards(_ s: Stroke, landing: Before.Lift? = nil) { if lostBodies { clearVacancies() }; guard var b = before else { return }; let owner = b.owner; b.owner = []; before = nil; b.pendingEnd = told.count; b.tidy(); b.tiles = land.before ?? [:]; land.before = nil
         if land.owner != owner { for i in owner.indices where land.owner[i] != owner[i] { b.owners[i] = owner[i] } }
         for id in b.souls.keys { let y = people.being(id); b.souls[id]!.after = y?.health ?? 0; b.souls[id]!.fell = souls[id] == nil || (b.souls[id]!.health > 0 && dead.contains(id)) }
+        if let landing {
+            if let k = undone.lastIndex(where: { $0.lift === landing }) { undone[k].add(b) }
+            return
+        }
         // A drag is one deed, even if its first touch changed nothing.
         if s.isFirst { isDragged = false }; guard !b.isEmpty else { return }; defer { isDragged = true }
         if !s.isFirst, isDragged, !undone.isEmpty { undone[undone.count - 1].add(b) } else { undone.append(b); if undone.count > 30 { undone.removeFirst() } } }
@@ -319,7 +325,7 @@ public final class Realm {
         for (n, original) in b.structures.sorted(by: { $0.key < $1.key }) { var x = original; if let now = structures[n], now.health > 0 { x.picture = now.picture } else { if x.picture != 0 { news.scene.append(.remove(x.picture)) }; x.picture = 0; tell(Tiding(.built, at: x.middle, word: x.kind, subject: .structure(n))) }; structures[n] = x }
         clouds.merge(b.clouds) { $1 }
         for (old, x) in b.souls.sorted(by: { $0.key < $1.key }) where !new.contains(old) { var id = old
-            if souls[old] == nil || people.being(old) == nil { guard x.fell, let n = people.reopen(x.kind, at: x.place, look: x.look, health: x.health) else { continue }; if souls[old] != nil { forget(old) }; var s = x.soul; s.groups = .zero; enrol(n, s); if x.health <= 0 { dead.insert(n) }; rename(old, n); id = n } else if x.fell { dead.remove(id); people.heal(id, x.health) }
+            if souls[old] == nil || people.being(old) == nil { guard x.fell || (b.lift != nil && x.health <= 0), let n = people.reopen(x.kind, at: x.place, look: x.look, health: x.health) else { continue }; if souls[old] != nil { forget(old) }; var s = x.soul; s.groups = .zero; enrol(n, s); if x.health <= 0 { dead.insert(n) }; rename(old, n); id = n } else if x.fell { dead.remove(id); people.heal(id, x.health) }
             let s = b.souls[old]!.soul; for k in GroupKind.allCases where souls[id]![k] != s[k] { join(id, k, s[k]) }
             if people.being(id)!.kind != x.kind || people.being(id)!.look != x.look { people.turn(id, into: x.kind, look: x.look) }
             for p in Part.allCases { if people.lost(id) & p.mark != 0, s.lost & p.mark == 0 { people.restore(id, p) } else if people.lost(id) & p.mark == 0, s.lost & p.mark != 0 { people.sever(id, p, velocity: .zero) } }

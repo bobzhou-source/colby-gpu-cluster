@@ -17,6 +17,13 @@ import WorldSim
     private static var cache: [String: Sprite] = [:]
     static func scale(_ b: CrowdBody) -> Float { b.size == 0 ? 1 : Float(b.size) / 32 }
     static func pose(_ b: CrowdBody) -> Pose? {
+        if b.kind == BodyKind.limb.rawValue {
+            let part = Part(rawValue: b.health & 15)
+            let half: SIMD3<Float> = part == .head ? [5,5,5] : part == .waist ? [10,7,5] : [7,3,3]
+            let boxes = [Box(low: [-half.x,-half.y,0], high: [half.x,half.y,2*half.z], color: 0xb8856e, material: .matte),
+                         Box(low: [-half.x-1,-half.y,0], high: [1-half.x,half.y,2*half.z], color: 0x8d2630, material: .matte)]
+            return Pose(key: "part.\(b.health & 15).\(b.yaw >> 4)", boxes: boxes, way: Int(b.yaw >> 4))
+        }
         let code = UInt16(b.kind) << 8 | UInt16(b.posture)
         guard let c = poses[code] ?? Pictures.costumes[b.kind], !c.frames.isEmpty else { return nil }
         let build = c.frames[Int(b.look >> 8) % c.frames.count]; guard !build.isEmpty else { return nil }
@@ -135,12 +142,17 @@ import WorldSim
 struct AimFrame {
     var at: CGPoint, spot: Spot, world: AimWorld, style: AimStyle, footprint = Footprint()
     var label: String?, target: Silhouette.Sprite?, origin: SIMD3<Float>?, small = false
+    var landing: Spot?
 }
 extension GodSession {
     func aimFrame() -> AimFrame? {
         guard let at = pointerAt, view.driven.isEmpty, trace.isEmpty, let spot = pointed(at) else { return nil }
         let world = desk.aim, style = power?.aim ?? .none
         var frame = AimFrame(at: at, spot: spot, world: world, style: style)
+        if let grip { frame.landing = grip; return frame }
+        if let loose = spot.loose, let i = world.land.index(spot.ground) {
+            frame.label = world.gear[i]?.subject == loose ? world.gear[i]?.name : "Bones"
+        }
         if power == nil || (power?.requiresPerson(second: first != nil) == true && pull == nil) {
             if let seat = spot.seat, let b = spot.body, let pose = Silhouette.pose(b) {
                 frame.target = Silhouette.sprite(pose)
@@ -251,6 +263,15 @@ public struct GodOverlay: View { let session: GodSession, theme: GodTheme
                     g.setAlpha(0.66); g.draw(image.image, in: bounds)
                     if blocked { g.setFillColor(red: 1, green: 0.09, blue: 0.05, alpha: 1); tint(bounds) }
                 }
+            }
+        }
+        if let grip = f.landing {
+            let feet = SIMD3(f.spot.ground, f.spot.height), p = project(feet)
+            let shadow = Path(ellipseIn: CGRect(x: p.x-unit*0.44, y: p.y-unit*0.19, width: unit*0.88, height: unit*0.38))
+            c.fill(shadow, with: .color(.black.opacity(0.36)))
+            c.stroke(shadow, with: .color(mint.opacity(0.85)), lineWidth: 1)
+            if let b = grip.body, let pose = Silhouette.pose(b), let image = Silhouette.sprite(pose) {
+                drawSprite(image, at: feet, scale: Silhouette.scale(b), target: false, blocked: false)
             }
         }
         for g in plan.ghosts { if let image = Silhouette.sprite(g) { drawSprite(image, at: g.place, scale: g.size, target: false, blocked: g.failure != nil) } }

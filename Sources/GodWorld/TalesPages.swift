@@ -30,6 +30,9 @@ extension TalesDomain {
     private func about(_ id: BodyID, _ r: Realm) -> [S] { guard let x = r.souls[id], let b = r.people.being(id), let e = Lore.find(.species, x.species), let k = Lore.species[x.species] else { return [S("Gone", [L("Nobody is there any more.")])] }
         let st = r.stats(id), isUp = r.isAlive(id), old = max(0, r.years - x.born), p = SIMD2(b.place.x, b.place.y), from = r.sources(id), dead = isUp ? nil : "It is dead."
         let who = "Who", mind = "Mind", body = "Body", ties = "Ties", numbers = "Numbers", past = "Past", hand = "Your hand"; var out: [S] = []
+        if !isUp, let x = r.part(GoreDomain.self).remains.first(where: { $0.body == id }) {
+            out.append(S("Remains", tab: who, [L("Died", GoreDomain.word(x.cause), link: x.killer.map(Subject.being))]))
+        }
         out.append(S("Who it is", tab: who, [
             L("Name", x.name, power: "hand.be.name", control: .text(x.name)), pick("Kind", "hand.be.species", Self.choices[.species]!, x.species), pick("Sex", "hand.be.sex", [("female", "Female"), ("male", "Male"), ("none", "Neither")], "\(x.sex)"),
             number("Age in years", "hand.be.age", old.rounded(), 0...1000, x.isEgg ? "still an egg" : "\(Words.years(old)) of about \(Int(st[.lifespan]))\(x.isGrown ? "" : ", a child")"), L("Egg", x.isEgg ? "yes" : "no", power: "hand.be.egg", control: .toggle(x.isEgg)), number("Level", "hand.be.level", Double(x.level), 1...200),

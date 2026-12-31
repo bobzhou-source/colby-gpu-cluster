@@ -40,7 +40,8 @@ public final class HandDomain: Domain {
         Law("hand.unhurt", hatch, "Nobody dies by hand", "Your flicks and drops never hurt.", false)] + [("land", "The ground lives"), ("sky", "Weather happens"), ("body", "Bodies age and hunger"), ("life", "Animals behave"), ("horror", "The night has teeth"), ("gore", "Blood flows and dries"), ("towns", "Towns work"), ("states", "Politics happen"), ("ruin", "Disasters happen"), ("gifts", "Illness and magic run")].map { Law("hand.run.\($0.0)", hatch, $0.1, "Off: this whole system stands still until you turn it on again.", true) }
 
     // What the hand holds at the moment, and what is kept with the world.
-    var tasks: [BodyID: Task] = [:], blows: [BodyID: Double] = [:], hung: [BodyID: SIMD2<Float>] = [:], crane = SIMD2<Float>.zero, basket: [BodyID] = [], chosenSpell = "", thread: (SIMD3<Float>, SIMD3<Float>)?
+    var tasks: [BodyID: Task] = [:], blows: [BodyID: Double] = [:], chosenSpell = "", thread: (SIMD3<Float>, SIMD3<Float>)?
+    var hung: [Load] = [], crane = SIMD2<Float>.zero, basket: [Cargo] = [], lift: Realm.Before.Lift?, falling: [Flight] = []
     struct Kept: Codable { var name: String, value: Value }
     var kept: [Kept] = [], keptIndex = 0; var keptNow: Kept? { kept.indices.contains(keptIndex) ? kept[keptIndex] : kept.first }
     struct Cut { var tiles: [SIMD2<Int32>: Tile] }
@@ -59,8 +60,8 @@ public final class HandDomain: Domain {
         }
     }
 
-    public func step(_ r: Realm) { steer(r); if !hung.isEmpty { dangle(r) }
-        if r.steps % 300 == 0 { tasks = tasks.filter { r.souls[$0.key] != nil }; blows = blows.filter { r.time - $0.value < 60 }; basket.removeAll { r.souls[$0] == nil } } }
+    public func step(_ r: Realm) { steer(r); if !hung.isEmpty { dangle(r) }; if !falling.isEmpty { fall(r) }
+        if r.steps % 300 == 0 { tasks = tasks.filter { r.souls[$0.key] != nil }; blows = blows.filter { r.time - $0.value < 60 } } }
 
     public func wield(_ s: Stroke, _ r: Realm) -> String? { let p = s.power.split(separator: ".", omittingEmptySubsequences: false).map(String.init); guard p.count > 1 else { return nil }; let rest = p.dropFirst(2).joined(separator: ".")
         switch p[1] {
@@ -70,7 +71,7 @@ public final class HandDomain: Domain {
             if let w = k.value["power"]?.text, !["hand.made", "hand.kept"].contains(w) { var t = s; (t.power, t.value) = (w, k.value); return r.ask(t) }; return spawn(k.value["species"]?.pick ?? "human", s, r, k.value)
         case "family", "army", "village", "kingdom": return raise(p[1], s, r)
         case "be": return change(rest, s, r); case "group": return changeGroup(rest, s, r); case "thing": return changeThing(rest, s, r); case "tile": return changeTile(rest, s, r); case "world": return changeWorld(rest, s, r); case "cloud": return changeCloud(rest, s, r)
-        case "magnet": return magnet(s, r); case "flick": return flick(s, r); case "pack": return pack(s, r); case "unpack": return unpack(s, r); case "send": return send(s, r); case "possess": return possess(meant(s, r, isBrush: false), r)
+        case "magnet", "lift": return magnet(s, r); case "flick": return flick(s, r); case "pack": return pack(s, r); case "unpack": return unpack(s, r); case "send": return send(s, r); case "possess": return possess(meant(s, r, isBrush: false), r)
         case "copy": return copy(s, r); case "stamp": return stamp(s, r)
         case "clone": var n = 0; for id in meant(s, r) where r.isAlive(id) && !r.held.contains(id) && r.souls[id]!.born < r.years { guard let at = r.place(id) else { continue }; n += double(id, at: at + SIMD2(0.7, 0.3), r) == nil ? 0 : 1 }; return n == 0 ? "Nobody here to copy." : n == 1 ? "One more of the same." : "\(n) more of the same."
         case "erase": let ids = meant(s, r); for id in ids { r.erase(id) }; return ids.isEmpty ? nil : ids.count == 1 ? "Rubbed out." : "\(ids.count) rubbed out."
@@ -125,11 +126,26 @@ public final class HandDomain: Domain {
 
     public func marks(_ r: Realm) -> [Mark] { guard let (a, b) = thread else { return [] }; thread = nil; return [Mark(.arrow, at: b, text: "", colour: 0xF3CF55, to: a)] }
 
-    struct Saved: Codable { var tasks: [BodyID: Task], basket: [BodyID], kept: [Kept], keptIndex: Int }
-    public func save(_ r: Realm) throws -> Data { try PropertyListEncoder.binary.encode(Saved(tasks: tasks, basket: basket, kept: kept, keptIndex: keptIndex)) }
-    public func load(_ d: Data, _ r: Realm) throws { guard !d.isEmpty else { return }; let s = try PropertyListDecoder().decode(Saved.self, from: d); (kept, keptIndex) = (s.kept, s.keptIndex); basket = s.basket.compactMap { r.reborn[$0] }; tasks = [:]
+    struct Saved: Codable { var tasks: [BodyID: Task], basket: [BodyID]?, kept: [Kept], keptIndex: Int, contents: [Cargo]?, drops: [Drop]? }
+    public func save(_ r: Realm) throws -> Data {
+        var drops = falling.map(\.drop)
+        if !hung.isEmpty { drops.append(Drop(load: hung, from: crane, velocity: .zero, time: r.time)) }
+        return try PropertyListEncoder.binary.encode(Saved(tasks: tasks, kept: kept, keptIndex: keptIndex, contents: basket, drops: drops))
+    }
+    public func load(_ d: Data, _ r: Realm) throws { guard !d.isEmpty else { return }; let s = try PropertyListDecoder().decode(Saved.self, from: d); (kept, keptIndex) = (s.kept, s.keptIndex); tasks = [:]
+        basket = (s.contents ?? (s.basket ?? []).map(Cargo.body)).compactMap { $0.reopened(r) }
+        lift = nil; hung = []; falling = []
+        for var drop in s.drops ?? [] {
+            drop.load = drop.load.compactMap { x in x.cargo.reopened(r).map { Load(cargo: $0, offset: x.offset) } }
+            for x in drop.load { if case let .body(id) = x.cargo { r.held.insert(id); r.people.order(id, .stay) } }
+            falling.append(Flight(drop: drop, lift: Realm.Before.Lift()))
+        }
+        fall(r)
         for (id, t) in s.tasks { guard let n = r.reborn[id] else { continue }; var t = t; if let o = t.other { guard let m = r.reborn[o] else { continue }; t.other = m }; tasks[n] = t }
-        for id in basket { r.held.insert(id); r.people.hide(id, true); r.people.order(id, .stay) }
-        // Whoever was steered or hung from the crane when the world was kept is on its own feet again.
+        for x in basket { switch x {
+        case let .body(id): r.held.insert(id); r.people.hide(id, true); r.people.order(id, .stay)
+        case let .part(part): (r.people as? CrowdWorld)?.movePart(part.id, to: part.place, held: true, hidden: true)
+        default: break
+        } }
         for id in r.souls.keys.sorted() { r.cure(id, "possessed"); r.cure(id, "carried") } }
 }
