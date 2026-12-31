@@ -316,7 +316,7 @@ public struct Key: Equatable, Sendable { public enum Code: Equatable, Sendable {
         case .paint: if let p = power, let s = painting { if p.use == .hold { var x = stroke(p, spot ?? s.spot, first: false, last: true); x.held = held; usher.hand(x) } else if p.use == .brush || p.use == .basket { send(p, spot ?? s.spot, at: at, first: false, last: true) } }
         // Dragged from one to the other in one go.
         case let .pair(from): if let p = power, first != nil, let spot, hypot(at.x - from.x, at.y - from.y) > 12 { finishPair(p, spot) }
-        case let .inspect(origin): if let origin { look(there: origin) }
+        case let .inspect(origin): if let origin { look(there: origin, details: power != nil || view.chosen.count > 1 || !view.driven.isEmpty) }
         case .pan, .none: break } }
     public func rightDown(_ at: CGPoint) {
         let spot = pointed(at, inspecting: true)
@@ -335,8 +335,14 @@ public struct Key: Equatable, Sendable { public enum Code: Equatable, Sendable {
         let old = adds ? view.chosen : [], desk = desk
         let seats = host.crowd.map { Silhouette.inside(path, host, $0) }
         usher.gather(line, seats: seats) { all in desk.choose(old + all.filter { !old.contains($0) }) } }
-    private func look(there spot: Spot) { let land = usher.land
-        usher.ask(at: spot.ground, seat: spot.seat, reach: 0) { who in Task { @MainActor [weak self] in if let s = who ?? land.index(spot.ground).map(Subject.tile) { self?.open(s) } } } }
+    private func look(there spot: Spot, details: Bool = false) { let land = usher.land
+        usher.ask(at: spot.ground, seat: spot.seat, reach: 0) { who in
+            Task { @MainActor [weak self] in
+                if let who { self?.open(who, tab: details ? "Mind" : "") }
+                else if let i = land.index(spot.ground) { self?.open(.tile(i)) }
+            }
+        }
+    }
     public func moved(_ at: CGPoint?, shift: Bool = false) {
         shiftHeld = shift; pointerAt = at
         guard let at, let spot = pointed(at) else { pointer = nil; usher.hover(nil); return }
