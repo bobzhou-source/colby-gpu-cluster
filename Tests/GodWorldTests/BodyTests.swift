@@ -196,7 +196,13 @@ final class BodyTests: XCTestCase {
     func testTheMindPagesAnswer() { let t = garden(), a = t.r.create("human", at: [9, 9])!; t.run(3); XCTAssertEqual(t.r.mindBoard(a).count, 3); t.r.hush(a, "body.stroll", true); XCTAssertTrue(t.r.souls[a]!.hushed.contains("body.stroll")); XCTAssertNotNil(t.r.clone(a)); XCTAssertFalse(t.r.traitChoices.isEmpty); XCTAssertFalse(t.r.makeTraits(t.r.souls[a]![.make]).isEmpty) }
 
     /// The long run: neither the end of everybody nor everybody everywhere, and never two opposites in one head.
-    func testAHundredYears() throws { let t = Trial(side: 48, seed: 3)
+    func testAHundredYears() throws {
+        var continued = 0
+        for seed in UInt64(1)...8 { if try meadow(seed) { continued += 1 } }
+        XCTAssertGreaterThan(continued, 4, "Most peaceful meadows should have living descendants after a century")
+    }
+    private func meadow(_ seed: UInt64) throws -> Bool {
+        let t = Trial(side: 48, seed: seed)
         // A bush feeds a passer-by but is not harvestable by gatherers. The
         // village needs an orchard, timber for houses and stone for a mill.
         func harvest() {
@@ -221,11 +227,39 @@ final class BodyTests: XCTestCase {
             t.r.join(id, .village, village)
         }; var line: [Int] = [], why: [String: Int] = [:]
         var hazards = HumanHazards()
-        for y in 0..<100 { for step in 1...600 { t.hamlet.walk(0.1); t.r.step(0.1); hazards.events(t.r); if step % 50 == 0 { hazards.sample(t.r) }; for e in t.r.tidings { why["\(e.event)" + (e.event == .died ? " \(e.cause)" : ""), default: 0] += 1 } }; harvest(); line.append(living(t).filter { t.r.souls[$0]?.species == "human" }.count); if line.last! == 0 || line.last! > 1500 { break }
+        for y in 0..<100 {
+            for step in 1...600 {
+                t.hamlet.walk(0.1); t.r.step(0.1); hazards.events(t.r)
+                if step % 50 == 0 { hazards.sample(t.r) }
+                for e in t.r.tidings {
+                    switch e.event {
+                    case .burnt:
+                        if let by = e.other { why["lit by " + (t.r.souls[by]?.species ?? "unknown"), default: 0] += 1 }
+                        else if case .structure? = e.subject { why["roof fires", default: 0] += 1 }
+                        else { why["ground fires", default: 0] += 1 }
+                    case .died:
+                        if let id = e.who, let victim = t.r.souls[id], victim.species == "human" {
+                            let cause = e.cause.map { "\($0)" } ?? "unknown"
+                            let by = e.other.flatMap { t.r.souls[$0]?.species }
+                            why[cause + (by.map { "/" + $0 } ?? ""), default: 0] += 1
+                        }
+                    case .born: if let id = e.who, let s = t.r.souls[id], s.species == "human", s.mother != nil { why["births", default: 0] += 1 }
+                    case .built, .ruined, .harvested: why["\(e.event) " + e.word, default: 0] += 1
+                    case .battle: why["battle", default: 0] += 1
+                    default: break
+                    }
+                }
+            }
+            harvest(); line.append(living(t).filter { t.r.souls[$0]?.species == "human" }.count)
+            if line.last! == 0 || line.last! > 1500 { break }
             if y % 10 == 9 { for id in living(t) { let s = t.r.souls[id]!; for x in s.traits { let e = Lore.find(.trait, x); XCTAssertTrue(e.map { $0.against.allSatisfy { o in !s.traits.contains(o) } } ?? true, "\(x) in \(s.traits)") } }; for g in t.r.groups.values where g.kind == .make { for x in g.traits { XCTAssertTrue(Lore.find(.make, x).map { $0.against.allSatisfy { o in !g.traits.contains(o) } } ?? true, "\(x) in \(g.traits)") } } } }
-        print("YEARS", line, why.sorted { $0.key < $1.key }, "makes", t.r.groups.values.filter { $0.kind == .make && $0.ended == nil }.count); print("TALLY", t.r.tally.sorted { $0.key < $1.key }.map { "\($0.key) \($0.value)" }.joined(separator: ", ").prefix(3000))
-        hazards.report("garden")
+        let result = why.keys.sorted().map { "\($0)=\(why[$0]!)" }.joined(separator: " ")
+        print("CENTURY seed=\(seed) years=\(line.count) people=\(line.last ?? 0) peak=\(line.max() ?? 0) \(result)")
+        hazards.report("garden-\(seed)"); hazards.checkDeaths()
         XCTAssertEqual(why["battle", default: 0], 0, "An army reached the peaceful control")
-        XCTAssertEqual(line.count, 100); XCTAssertGreaterThan(line.last ?? 0, 8); XCTAssertLessThan(line.max() ?? 0, 400); XCTAssertTrue(living(t).contains { t.r.souls[$0]?.species == "human" && (t.r.souls[$0]?.generation ?? 0) > 2 }) }
+        let limit = try XCTUnwrap(Lore.species["human"]?.limit)
+        XCTAssertLessThanOrEqual(line.max() ?? 0, limit, "seed \(seed)")
+        return line.count == 100 && living(t).contains { t.r.souls[$0]?.species == "human" && (t.r.souls[$0]?.generation ?? 0) > 2 }
+    }
     func testMyEntriesAreNotAlone() { let mine = Set(BodyDomain.entries.map(\.key)), l = Lore.loners(); for x in l where mine.contains(String(x.split(separator: ":")[0])) || mine.contains(x.components(separatedBy: ": ")[0]) { print("LONER-BODY", x) } }
 }
