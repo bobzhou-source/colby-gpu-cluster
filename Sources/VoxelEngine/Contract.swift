@@ -87,7 +87,8 @@ public enum Edit: Sendable, Equatable {
 /// A translucent volume: smoke, steam, spray, dust, fire, magic.
 public struct Plume: Sendable, Equatable {
     /// `light` is a lamp's cone: `reach` is where it has faded out, `radius` its half width at the lamp and there.
-    public enum Kind: UInt8, Sendable { case smoke, steam, spray, dust, fire, glow, light }
+    /// `cloud` floats at `base`, `radius.x` wide, and drifts by `reach` a second between two tellings; its shadow follows below.
+    public enum Kind: UInt8, Sendable { case smoke, steam, spray, dust, fire, glow, light, cloud }
     public var id: UInt64, kind: Kind, base: SIMD3<Float>, reach: SIMD3<Float>, radius: SIMD2<Float>, strength: Float, rate: Float
     /// 0 takes the kind's own colours.
     public var color: UInt32 = 0
@@ -119,6 +120,10 @@ public struct CrowdBody: Sendable, Equatable {
     public var leftX: Int8 = 0, leftY: Int8 = 0, rightX: Int8 = 0, rightY: Int8 = 0, leftLift: Int8 = 0, rightLift: Int8 = 0, stands: UInt8 = 0
     /// How far its knees bend under a load: 1/64 world unit.
     public var sag: UInt8 = 0
+    /// How one body differs from its costume; all 0 is as dressed. Laid over its colours, 0xRRGGBB with the amount in the top byte; its own coat and its own metal, 0xRRGGBB.
+    public var tint: UInt32 = 0, coat: UInt32 = 0, metal: UInt32 = 0
+    /// 32nds of its usual size, light of its own, and a pale rim for one who is singled out. `spare`, for a part torn off somebody: whose it was, if that kind does not fit into `health`.
+    public var size: UInt8 = 0, glow: UInt8 = 0, edge: UInt8 = 0, spare: UInt8 = 0
     public init(x: Int16 = 0, y: Int16 = 0, z: Int16 = 0, yaw: UInt8 = 0, phase: UInt8 = 0, kind: UInt8 = 0, posture: UInt8 = 0, look: UInt16 = 0, health: UInt8 = 255, generation: UInt8 = 0, flags: UInt16 = 0) {
         (self.x, self.y, self.z, self.yaw, self.phase, self.kind, self.posture) = (x, y, z, yaw, phase, kind, posture)
         (self.look, self.health, self.generation, self.flags) = (look, health, generation, flags) }
@@ -139,8 +144,8 @@ public enum SceneChange: Sendable {
     /// Ground heights in world units, row-major from `origin`. Paint is unlit: material raw value << 24 | rgb. Water is the surface height; below -1000 is dry.
     case terrain(origin: SIMD2<Float>, cell: Float, columns: Int, heights: [Float], paint: [UInt32], water: [Float])
     /// A rectangle of the terrain anew, in its cells; the rest stays as it is, and only what shows this part is drawn again. Rows run from `low`, `size.x` long.
-    /// `bare`: here the ground's own paint shows and the ink laid over it (turf, road paint) does not.
-    case patch(low: SIMD2<Int32>, size: SIMD2<Int32>, heights: [Float], paint: [UInt32], water: [Float], bare: [Bool])
+    /// A height that is not a number leaves that cell's height and water alone, and without a pattern also its paint. `skin`: what the ground is made of there; with a pattern, the ink laid over the ground (turf, road paint) does not show.
+    case patch(low: SIMD2<Int32>, size: SIMD2<Int32>, heights: [Float], paint: [UInt32], water: [Float], skin: [GroundSkin])
 }
 
 public struct Camera: Sendable, Equatable {

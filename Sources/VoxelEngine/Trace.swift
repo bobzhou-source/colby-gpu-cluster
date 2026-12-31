@@ -87,7 +87,10 @@ public final class EngineRenderer: VoxelRenderer {
     // Lists: one for the whole world, one near the view. `settling` slots join the kept surface when lists that hold them arrive.
     private struct Lists { var wide, near: ViewBins?, cells: DirectionCells? }
     private var lists = Lists(), building = false, listedAt = -1.0; private nonisolated(unsafe) var arrived: (Lists, [Int: Double], Int)?
-    private var lampRuns: (start: MTLBuffer, lamps: MTLBuffer, bins: ObjectIdentifier)?, ground2: (MTLBuffer, MTLBuffer)?
+    private var lampRuns: (start: MTLBuffer, lamps: MTLBuffer, bins: ObjectIdentifier)?, land: GroundCopies, landStale = false
+    private let veiling: GroundPass
+    /// Coloured zones, borders and the brush over the land; nil draws nothing.
+    public var veil: GroundVeil? { get { veiling.veil } set { veiling.veil = newValue } }
     private nonisolated(unsafe) var lastGPU = 0.0, perTile = 0.004, fixed = 1.5
     private var levelsFor: (View, Int)?, again = false
     /// Changes whose tiles are still to be marked. Until then those tiles keep their last picture.
@@ -104,12 +107,13 @@ public final class EngineRenderer: VoxelRenderer {
         if let g = ground, let o = oldValue, let r = g.changed, g.origin == o.origin, g.texelsPerUnit == o.texelsPerUnit { world.changes.inked.append(r.insetBy(dx: -1 / g.texelsPerUnit, dy: -1 / g.texelsPerUnit)) } else { world.changes.ink = true } } }
     public static let format = MTLPixelFormat.bgra8Unorm
 
-    init(device: MTLDevice, store: BrickStore, library: MTLLibrary? = nil) throws { self.device = device; self.store = store; world = World(store); arena = FrameArena(device)
+    init(device: MTLDevice, store: BrickStore, library: MTLLibrary? = nil) throws { self.device = device; self.store = store; world = World(store); arena = FrameArena(device); land = GroundCopies(device)
         let lib = try library ?? device.makeLibrary(source: ShaderSource.world(), options: nil); var p: [String: MTLComputePipelineState] = [:]; for n in ["traceView", "traceSun", "traceMovers", "reproject", "confirmSky", "lightTiles"] { p[n] = try device.makeComputePipelineState(function: lib.makeFunction(name: n)!) }; pipes = p
         let d = MTLRenderPipelineDescriptor(); d.vertexFunction = lib.makeFunction(name: "pictureCorner"); d.fragmentFunction = lib.makeFunction(name: "pictureOver"); let c = d.colorAttachments[0]!; c.pixelFormat = Self.format; c.isBlendingEnabled = true; c.sourceRGBBlendFactor = .one; c.sourceAlphaBlendFactor = .one; c.destinationRGBBlendFactor = .oneMinusSourceAlpha; c.destinationAlphaBlendFactor = .oneMinusSourceAlpha
         over = try device.makeRenderPipelineState(descriptor: d); answers = EngineQuery(store); volumes = try VolumesPass(device: device, library: lib, format: Self.format)
         crowdPass = try CrowdPass(device: device, library: lib, format: Self.format); crowd = crowdPass.steps; gore = try Gore(device: device, library: lib, format: Self.format)
-        water = try WaterPass(device: device, library: lib, format: Self.format); passes = [water, volumes, try WeatherPass(device: device, library: lib, format: Self.format)] }
+        veiling = try GroundPass(device: device, library: lib, format: Self.format)
+        water = try WaterPass(device: device, library: lib, format: Self.format); passes = [water, veiling, try EmberPass(device: device, library: lib, format: Self.format, embers: world.embers), volumes, try WeatherPass(device: device, library: lib, format: Self.format)] }
 
     /// The world's shaders, compiled from source. Slow the first time on a Mac: call it off the main thread.
     public static func library(on device: MTLDevice) throws -> MTLLibrary { try device.makeLibrary(source: ShaderSource.world(), options: nil) }
@@ -148,13 +152,13 @@ public final class EngineRenderer: VoxelRenderer {
     /// Bake lightning into the lit picture and relight every frame. The tool sets this to measure the cheap path, which leaves it false.
     public var bakeLightning = false
     private var clock = 0.0, lastScale: CGFloat?, turnedAt = -10.0, thinned = false
-    public func sleep() { keeper.sync {}; marks = []; (rays, spare, layer, picture, bolt, view, lampRuns, ground2) = (nil, nil, nil, nil, nil, nil, nil, nil); needs = []; arena.empty(); store.sleep(); lists = Lists(); crowdPass.sleep(); gore.sleep() }
+    public func sleep() { keeper.sync {}; marks = []; land.clear(); (rays, spare, layer, picture, bolt, view, lampRuns) = (nil, nil, nil, nil, nil, nil, nil); needs = []; arena.empty(); store.sleep(); lists = Lists(); crowdPass.sleep(); gore.sleep() }
     /// Everything Metal holds for the engine, whether it is in use or only reserved.
-    var residentBytes: Int { let c = lists.cells; var held: [MTLBuffer?] = [rays, spare, layer, ground2?.0, ground2?.1, lampRuns?.start, lampRuns?.lamps, c?.sunStart, c?.sunList, c?.mirrorStart, c?.mirrorList, store.models, store.grid, store.bricks, store.attrs, store.indices]
-        for b in [lists.wide, lists.near] { held += [b?.start, b?.list, b?.near] }; return held.reduce(arena.bytes + gore.bytes + gore.keptBytes + crowdPass.bytes + (picture?.allocatedSize ?? 0) + (bolt?.allocatedSize ?? 0)) { $0 + ($1?.length ?? 0) } }
+    var residentBytes: Int { let c = lists.cells; var held: [MTLBuffer?] = [rays, spare, layer, lampRuns?.start, lampRuns?.lamps, c?.sunStart, c?.sunList, c?.mirrorStart, c?.mirrorList, store.models, store.grid, store.bricks, store.attrs, store.indices]
+        for b in [lists.wide, lists.near] { held += [b?.start, b?.list, b?.near] }; return held.reduce(arena.bytes + land.bytes + gore.bytes + gore.keptBytes + crowdPass.bytes + (picture?.allocatedSize ?? 0) + (bolt?.allocatedSize ?? 0)) { $0 + ($1?.length ?? 0) } }
     /// Everything on screen is exact and final: no list, level, edit or tile is still on its way.
     var unsettled: String { "building \(building), tiles \(needs.filter { $0 != 0 }.count) of \(needs.count) \(Set(needs)), lists \(lists.cells != nil), movers \(world.bodies.filter(\.moving).count), levels due \(world.due), unmarked \(marks.count)" }
-    var isSettled: Bool { !building && marks.isEmpty && world.due == 0 && described && !answers.isBusy && !waiting && lists.cells != nil }
+    var isSettled: Bool { !building && marks.isEmpty && world.due == 0 && described && !landStale && !answers.isBusy && !waiting && lists.cells != nil }
     /// Has a tile in view still something to do? What is left over beyond the view does not count.
     private var waiting: Bool { guard let v = view else { return false }; var found = false; tiles(v, v.from, v.to) { if needs[at($0)] != 0 { found = true } }; return found }
 
@@ -303,11 +307,12 @@ public final class EngineRenderer: VoxelRenderer {
         tally.traced += traced.count; tally.sunned += traced.count + sunned.count; tally.lit += lit.count; tally.movers += order.count
         phase("tiles")
         // 6. Encode.
-        volumes.plumes = world.plumes
+        // Clouds are told of a few times a second and glide in between.
+        let glide = Float(min(0.6, max(0, time - world.plumesAt))); volumes.plumes = world.plumes.map { p in guard p.kind == .cloud else { return p }; var q = p; q.base += p.reach * glide; return q }; veiling.look(volumes.plumes)
         var F = FrameConstants(); F.cam = SIMD4(View.base.x, View.base.y, v.sample, v.lattice); F.bins = SIMD4(bins.low.x, bins.low.y, 1 / bins.size, bakeLightning ? 0 : world.drawn.flash); F.sunRay = SIMD4(-cells.lean.x, -cells.lean.y, 1, casts ? 1 : 0); F.sunCells = SIMD4(cells.origin.x, cells.origin.y, cells.cell, Float(DirectionCells.side))
         F.origin = SIMD4(Int32(v.origin.x), Int32(v.origin.y), Int32(v.side), Int32(torus.x / 16)); F.size = SIMD4(UInt32(torus.x), UInt32(torus.y), UInt32(bins.columns), UInt32(bins.rows)); let stamp = stampTexels(v)
         F.look = SIMD4(world.drawn.shadowsOnBuildings ? 1 : 0, min(1, stamp / v.texelsPerSample), v.lattice > 0 ? 1 : v.texelsPerSample / stamp, Float(time)); F.ink = SIMD4(16, 17, 38, world.drawn.shadowOpacity)
-        if ground2 == nil || ch.ground { ground2 = (device.buffer(world.terrain.surface), device.buffer(world.terrain.paintAndShoals())) }
+        world.terrain.tell(); let mine = land.take(world.terrain, whole: ch.ground, rows: ch.rows); land.hold(mine, until: commands)
         if lampRuns == nil || lampRuns!.bins != ObjectIdentifier(bins) || ch.lamps { lampRuns = sortLamps(bins) }
         let (scene, resources) = sceneTable(block, bins, cells)
         // The movers' layer follows how many tiles they touch, down as well as up: a crowd that left must not keep its memory.
@@ -331,17 +336,18 @@ public final class EngineRenderer: VoxelRenderer {
         func drawPicture(_ e: MTLRenderCommandEncoder) { e.setRenderPipelineState(self.over); e.setFragmentBytes(&F, length: MemoryLayout<FrameConstants>.stride, index: 0); var k = sharp; e.setFragmentBytes(&k, length: 4, index: 1); e.setFragmentTexture(picture, index: 0); e.setFragmentTexture(bolt, index: 1); e.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 3) }
         // People stand over the lit picture and the water, under smoke and rain. Their poses are traced on their own, so no tile is retraced for them.
         var crowdMissing = false
-        if PassClock.shared != nil { over("picture", drawPicture); lay(passes[0]); if gore.isLive { over("gore") { gore.paint(context, $0, world.table) } }; crowdMissing = crowdPass.draw(context, v, world: world, table: world.table, into: target, block, among: among); passes.dropFirst().forEach(lay) }
+        if PassClock.shared != nil { over("picture", drawPicture); lay(passes[0]); lay(passes[1]); if gore.isLive { over("gore") { gore.paint(context, $0, world.table) } }; crowdMissing = crowdPass.draw(context, v, world: world, table: world.table, into: target, block, among: among); passes.dropFirst(2).forEach(lay) }
         else if crowd.isEmpty, !gore.isLive { over("picture") { e in drawPicture(e); for p in passes { p.overPicture(context, e) } } }
-        else { over("picture") { e in drawPicture(e); passes[0].overPicture(context, e); gore.paint(context, e, world.table) }
+        else { over("picture") { e in drawPicture(e); for p in passes.prefix(2) { p.overPicture(context, e) }; gore.paint(context, e, world.table) }
             crowdMissing = crowdPass.draw(context, v, world: world, table: world.table, into: target, block, among: among)
-            over("air") { e in for p in passes.dropFirst() { p.overPicture(context, e) } } }
+            over("air") { e in for p in passes.dropFirst(2) { p.overPicture(context, e) } } }
         phase("encode")
         // 7. Learn what a tile costs, so the next frame can keep its budget.
         let tileCount = traced.count + sunned.count / 2, arena = arena; commands.addCompletedHandler { [weak self] c in arena.give(block); guard let self else { return }; let ms = (c.gpuEndTime - c.gpuStartTime) * 1000; self.lock.withLock { self.lastGPU = ms; if tileCount > 64 { let each = max(0.0005, (ms - self.fixed) / Double(tileCount)); self.perTile = min(0.05, max(each, self.perTile * 0.85 + each * 0.15)) } else { self.fixed = min(12, max(0.3, self.fixed * 0.8 + (ms - Double(tileCount) * self.perTile) * 0.2)) } } }
         // The table for questions about solidity follows on its own thread; movers are refreshed four times a second.
-        if ch.bodies && !ch.traced.isEmpty || ch.settled || ch.ground || first { described = false } else if ch.bodies, world.frame % 15 == 0 { described = false }
-        if !described { described = answers.describe(world, on: builder) }; answers.show(camera, v, torus: torus, rays: rays!, layer: layer!, table: slotTable)
+        if ch.bodies && !ch.traced.isEmpty || ch.settled || ch.ground || first { described = false } else if ch.bodies || landStale, world.frame % 15 == 0 { described = false }
+        // A land that changes many times a second is not told each time: the copy of all bodies costs more than the change.
+        landStale = landStale || ch.rows != nil; if !described { described = answers.describe(world, on: builder); if described { landStale = false } }; answers.show(camera, v, torus: torus, rays: rays!, layer: layer!, table: slotTable)
         phase("answers")
         report.gpuMilliseconds = lock.withLock { lastGPU }; report.tracedPixels = (traced.count + bare.count / 16) * 256
         // The visible picture is not final yet. A list build alone changes nothing on screen, unless the sun has moved.
@@ -369,9 +375,9 @@ public final class EngineRenderer: VoxelRenderer {
         var start = [UInt32](repeating: 0, count: b.columns * b.rows + 1); each { k, _ in start[k + 1] += 1 }; for k in 1..<start.count { start[k] += start[k - 1] }
         var next = start, out = [Lamp](repeating: Lamp(point: .zero, colour: .zero, beam: .zero), count: Int(start.last!)); each { k, n in out[Int(next[k])] = world.lamps[n]; next[k] += 1 }
         return (device.buffer(start), device.buffer(out), ObjectIdentifier(b)) }
-    private func sceneTable(_ block: FrameArena.Block, _ b: ViewBins, _ c: DirectionCells) -> ((MTLBuffer, Int), [MTLResource]) { let slots = block.put(world.slots), lit = block.put(world.lit), g = ground2!, l = lampRuns!; func p(_ x: MTLBuffer, _ o: Int = 0) -> UInt64 { x.gpuAddress + UInt64(o) }
-        var t = SceneTable(slots: p(slots.0, slots.1), models: p(store.models), grid: p(store.grid), bricks: p(store.bricks), attrs: p(store.attrs), indices: p(store.indices), viewStart: p(b.start), viewList: p(b.list), viewNear: p(b.near), sunStart: p(c.sunStart), sunList: p(c.sunList), mirrorStart: p(c.mirrorStart), mirrorList: p(c.mirrorList), lampStart: p(l.start), lamps: p(l.lamps), lit: p(lit.0, lit.1), ground: p(g.0), paint: p(g.1))
-        t.land = SIMD4(world.terrain.origin.x, world.terrain.origin.y, 1 / world.terrain.cell, world.terrain.highest); t.landSize = SIMD4(UInt32(world.terrain.columns), UInt32(world.terrain.rows), 0, 0)
-        return (block.put([t]), [slots.0, lit.0, store.models, store.grid, store.bricks, store.attrs, store.indices, b.start, b.list, b.near, c.sunStart, c.sunList, c.mirrorStart, c.mirrorList, l.start, l.lamps, g.0, g.1]) }
+    private func sceneTable(_ block: FrameArena.Block, _ b: ViewBins, _ c: DirectionCells) -> ((MTLBuffer, Int), [MTLResource]) { let slots = block.put(world.slots), lit = block.put(world.lit), g = land.now!, l = lampRuns!; func p(_ x: MTLBuffer, _ o: Int = 0) -> UInt64 { x.gpuAddress + UInt64(o) }
+        var t = SceneTable(slots: p(slots.0, slots.1), models: p(store.models), grid: p(store.grid), bricks: p(store.bricks), attrs: p(store.attrs), indices: p(store.indices), viewStart: p(b.start), viewList: p(b.list), viewNear: p(b.near), sunStart: p(c.sunStart), sunList: p(c.sunList), mirrorStart: p(c.mirrorStart), mirrorList: p(c.mirrorList), lampStart: p(l.start), lamps: p(l.lamps), lit: p(lit.0, lit.1), ground: p(g.surface), paint: p(g.paint), skin: p(g.skin))
+        t.land = SIMD4(world.terrain.origin.x, world.terrain.origin.y, 1 / world.terrain.cell, world.terrain.highest); t.landSize = SIMD4(UInt32(world.terrain.columns), UInt32(world.terrain.rows), world.terrain.skins.isEmpty ? 0 : 1, 0)
+        return (block.put([t]), [slots.0, lit.0, store.models, store.grid, store.bricks, store.attrs, store.indices, b.start, b.list, b.near, c.sunStart, c.sunList, c.mirrorStart, c.mirrorList, l.start, l.lamps, g.surface, g.paint, g.skin]) }
 }
 private func / (a: SIMD2<Int>, b: Int) -> SIMD2<Int> { SIMD2(a.x / b, a.y / b) }

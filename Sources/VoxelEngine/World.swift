@@ -25,6 +25,10 @@ struct Terrain {
     var surface: [SIMD2<Float>] = [], paint: [UInt32] = [] // height and water, texels
     /// Which blocks of 8 x 8 cells hold any water, and how low it lies.
     private var wet: [Bool] = []; private(set) var sea: Float = .infinity
+    /// One for each cell once anybody has given one; empty in a city nobody plays god in.
+    private(set) var skins: [SIMD4<UInt32>] = []
+    /// `paint` as the shaders read it, see paintAndShoals; made when first asked for.
+    private(set) var told: [UInt32] = []
     init() {}
     init(origin o: SIMD2<Float>, cell c: Float, columns n: Int, heights: [Float], paint p: [UInt32], water: [Float]) {
         precondition(n > 0 && heights.count % n == 0 && p.count == heights.count && water.count == heights.count, "terrain arrays must agree")
@@ -33,30 +37,47 @@ struct Terrain {
         for s in surface { let top = max(s.x, s.y); lowest = min(lowest, top); highest = max(highest, top) }
         wet = .init(repeating: false, count: (columns / 8 + 1) * (rows / 8 + 1))
         for y in 0..<rows { for x in 0..<columns { let s = surface[y * columns + x]; if s.y >= s.x { wet[y / 8 * (columns / 8 + 1) + x / 8] = true; sea = min(sea, s.y) } } } }
-    /// This ground with a rectangle of cells anew.
-    func patched(_ low: SIMD2<Int32>, _ size: SIMD2<Int32>, _ heights: [Float], _ p: [UInt32], _ water: [Float]) -> Terrain {
+    /// What a patch did: the cells whose shape changed and those that only look different, with everything that stood there before or stands there now.
+    struct Patched { let shape: Extent?, looks: Extent?, rows: ClosedRange<Int>, shores: Bool }
+    /// A rectangle of cells anew, in place. A height that is not a number keeps that cell's shape, and without a pattern also its paint.
+    mutating func patch(_ low: SIMD2<Int32>, _ size: SIMD2<Int32>, _ heights: [Float], _ p: [UInt32], _ water: [Float], _ skin: [GroundSkin]) -> Patched? {
         let w = Int(size.x), h = Int(size.y), x0 = Int(low.x), y0 = Int(low.y)
-        precondition(x0 >= 0 && y0 >= 0 && x0 + w <= columns && y0 + h <= rows && heights.count == w * h && p.count == w * h && water.count == w * h, "a patch must lie inside the terrain")
-        var z = surface.map { $0.x / texels }, tone = paint, wet = surface.map { $0.y / texels }
-        for y in 0..<h { for x in 0..<w { let k = (y0 + y) * columns + x0 + x, j = y * w + x; z[k] = heights[j]; tone[k] = p[j]; wet[k] = water[j] } }
-        return Terrain(origin: origin / texels, cell: cell / texels, columns: columns, heights: z, paint: tone, water: wet) }
+        precondition(x0 >= 0 && y0 >= 0 && x0 + w <= columns && y0 + h <= rows && heights.count == w * h && p.count == w * h && water.count == w * h && skin.count == w * h, "a patch must lie inside the terrain")
+        if skins.isEmpty, skin.contains(where: { !$0.isPlain }) { skins = .init(repeating: .zero, count: columns * rows) }
+        var shape = Extent(), looks = Extent(), shores = false, a = Int.max, b = -1
+        for y in 0..<h { for x in 0..<w { let k = (y0 + y) * columns + x0 + x, j = y * w + x, old = surface[k], keeps = heights[j].isNaN
+            let new = keeps ? old : SIMD2(heights[j] * texels, water[j] < -1000 ? -1e9 : water[j] * texels), tone = keeps && skin[j].pattern == .none ? paint[k] : p[j], over = skins.isEmpty ? false : skins[k] != skin[j].bits
+            guard new != old || tone != paint[k] || over else { continue }
+            let at = origin + SIMD2(Float(x0 + x), Float(y0 + y)) * cell, box = Extent(low: SIMD3(at, min(max(old.x, old.y), max(new.x, new.y), old.x, new.x)), high: SIMD3(at + cell, max(old.x, old.y, new.x, new.y)))
+            if new != old { shape.add(box); let top = max(new.x, new.y); lowest = min(lowest, top); highest = max(highest, top); if new.y >= new.x { wet[(y0 + y) / 8 * (columns / 8 + 1) + (x0 + x) / 8] = true; sea = min(sea, new.y) }; if isOpen(old) != isOpen(new) { shores = true } } else { looks.add(box) }
+            surface[k] = new; paint[k] = tone; if !skins.isEmpty { skins[k] = skin[j].bits }; if !told.isEmpty { told[k] = told[k] & 0xE000_0000 | tone & 0x1FFF_FFFF }; a = min(a, y0 + y); b = max(b, y0 + y) } }
+        guard b >= 0 else { return nil }
+        if shores, !told.isEmpty { let r = reach, x1 = max(0, x0 - r), x2 = min(columns - 1, x0 + w - 1 + r), y1 = max(0, y0 - r), y2 = min(rows - 1, y0 + h - 1 + r), new = paintAndShoals(x1, y1, x2, y2), n = x2 - x1 + 1
+            for y in y1...y2 { for x in x1...x2 { told[y * columns + x] = new[(y - y1) * n + x - x1] } }; a = min(a, y1); b = max(b, y2) }
+        return Patched(shape: shape.isEmpty ? nil : shape, looks: looks.isEmpty ? nil : looks, rows: a...b, shores: shores) }
+    mutating func tell() { if told.isEmpty, columns > 0 { told = paintAndShoals() } }
+    /// Water deep enough that no foam gathers over it.
+    private func isOpen(_ s: SIMD2<Float>) -> Bool { s.y > -1e8 && (s.y > -8 * texels || s.x < s.y - 1.3 * texels) }
+    /// How many cells away a bank can still matter.
+    private var reach: Int { Int((7 * texels / cell).rounded(.up)) + 1 }
     /// The rings of fxShore in Water.metal, in world units.
     private static let rings: [Float] = [0.4, 1.2, 2.2, 3.4, 5, 7]
     /// The paint, and in its top three bits the first of those rings that could meet a shoal or a bank from anywhere in the cell. 7: not even the 6.5 units of its first looks can.
     /// Most of the bay is open water, and without this every sample of it searches the map each time it is lit.
-    func paintAndShoals() -> [UInt32] {
-        let reach = Int((7 * texels / cell).rounded(.up)) + 1, none = reach + 1, w = columns + 2 * reach, h = rows + 2 * reach
+    func paintAndShoals() -> [UInt32] { paintAndShoals(0, 0, columns - 1, rows - 1) }
+    private func paintAndShoals(_ x0: Int, _ y0: Int, _ x1: Int, _ y1: Int) -> [UInt32] {
+        let reach = reach, none = reach + 1, wide = x1 - x0 + 1, high = y1 - y0 + 1, w = wide + 2 * reach, h = high + 2 * reach
         // How many whole cells lie between a cell and the nearest shoal of its row. Beyond the map everything counts as one, as it does in the shader.
         var across = [Int32](repeating: 0, count: w * h)
-        for y in 0..<rows { let row = (y + reach) * w + reach; for x in 0..<columns { let s = surface[y * columns + x]; across[row + x] = s.y > -1e8 && (s.y > -8 * texels || s.x < s.y - 1.3 * texels) ? Int32(none) : 0 }
-            for x in -reach + 1..<columns + reach { across[row + x] = min(across[row + x], across[row + x - 1] + 1) }
-            for x in (-reach..<columns + reach - 1).reversed() { across[row + x] = min(across[row + x], across[row + x + 1] + 1) } }
+        for y in max(0, y0 - reach)...min(rows - 1, y1 + reach) { let row = (y - y0 + reach) * w; for x in max(0, x0 - reach)...min(columns - 1, x1 + reach) where isOpen(surface[y * columns + x]) { across[row + x - x0 + reach] = Int32(none) }
+            for x in 1..<w { across[row + x] = min(across[row + x], across[row + x - 1] + 1) }
+            for x in (0..<w - 1).reversed() { across[row + x] = min(across[row + x], across[row + x + 1] + 1) } }
         // Two cells next to each other may touch, so the gap between two points is one cell less each way. A hundredth to spare for rounding.
         let least = Self.rings.map { let r = $0 * texels / cell + 0.01; return r * r }, open = 6.5 * texels / cell + 0.01
-        return across.withUnsafeBufferPointer { across in (0..<rows * columns).map { i in let x = i % columns + reach, y = i / columns + reach; var best = Float.infinity
+        return across.withUnsafeBufferPointer { across in (0..<wide * high).map { i in let x = i % wide + reach, y = i / wide + reach; var best = Float.infinity
             for d in -reach...reach { let a = Float(max(0, across[(y + d) * w + x] - 1)), b = Float(max(0, abs(d) - 1)); best = min(best, a * a + b * b) }
             let first = best > open * open ? 7 : least.firstIndex { $0 >= best } ?? 7
-            return paint[i] & 0x1FFF_FFFF | UInt32(first) << 29 } } }
+            return paint[(y0 + i / wide) * columns + x0 + i % wide] & 0x1FFF_FFFF | UInt32(first) << 29 } } }
     /// Is there water anywhere under this box?
     func isWet(_ e: Extent) -> Bool { guard sea < .infinity else { return false }; let a = (e.low.xy - origin) / cell / 8, b = (e.high.xy - origin) / cell / 8, x0 = max(0, Int(a.x.rounded(.down))), x1 = min(columns / 8, Int(b.x.rounded(.down))), y0 = max(0, Int(a.y.rounded(.down))), y1 = min(rows / 8, Int(b.y.rounded(.down)))
         guard x0 <= x1, y0 <= y1 else { return false }; for y in y0...y1 { for x in x0...x1 where wet[y * (columns / 8 + 1) + x] { return true } }; return false }
@@ -97,6 +118,8 @@ struct Focus { let middle: SIMD2<Float>, reach: Float
 final class World {
     private(set) var bodies: [Body] = [], index: [InstanceID: Int] = [:]
     var slots: [Slot] = [Slot()], lit: [UInt32] = [0], lamps: [Lamp] = [], sky = Sky(), plumes: [Plume] = [], terrain = Terrain()
+    /// When the plumes were told, and the cells of ground that burn, glow or sparkle.
+    var plumesAt = 0.0; let embers = Embers()
     let store: BrickStore
     /// The sky the picture is lit with, and its table. It follows `sky` in steps just too small to see, because each step lights the whole view again.
     private(set) var drawn = Sky(), table = SkyTable(Sky())
@@ -104,7 +127,7 @@ final class World {
     private(set) var listsBegun = 0; private var listsInUse = 0
     private var free: [(slot: Int, frame: Int, lists: Int)] = [], numbers: [ModelID: Int] = [:], litAt: [Int: Range<Int>] = [:]
     /// What changed since the renderer last looked.
-    struct Changes { var traced: [Extent] = [], relit: [Extent] = [], everything = false, light = false, sun = false, ground = false, settled = false, lamps = false, bodies = false, ink = false, inked: [CGRect] = [] }
+    struct Changes { var traced: [Extent] = [], relit: [Extent] = [], everything = false, light = false, sun = false, ground = false, settled = false, lamps = false, bodies = false, ink = false, inked: [CGRect] = [], rows: ClosedRange<Int>? }
     var changes = Changes(), frame = 0, now = 0.0
     // Damage is worked out on its own queue; the old bricks stay on screen until it is ready.
     private let smithy = DispatchQueue(label: "voxel.edits", qos: .userInitiated), done = NSLock()
@@ -166,9 +189,16 @@ final class World {
                 // A sun ray's far end moves by less than two texels on the tallest tower.
                 if simd_reduce_max(simd_abs(s.shadow - was.shadow)) > 0.004 { drawn.shadow = s.shadow }
                 if (drawn.shadowOpacity > 0) != (was.shadowOpacity > 0) { changes.sun = true }
-            case let .plumes(p): plumes = p
-            case let .terrain(origin, cell, columns, heights, paint, water): terrain = Terrain(origin: origin, cell: cell, columns: columns, heights: heights, paint: paint, water: water); changes.ground = true; changes.everything = true
-            case let .patch(low, size, heights, paint, water, _): terrain = terrain.patched(low, size, heights, paint, water); changes.ground = true; changes.everything = true } } }
+            case let .plumes(p): plumes = p; plumesAt = time
+            case let .terrain(origin, cell, columns, heights, paint, water): terrain = Terrain(origin: origin, cell: cell, columns: columns, heights: heights, paint: paint, water: water); changes.ground = true; changes.everything = true; changes.rows = nil; embers.clear()
+            case let .patch(low, size, heights, paint, water, skin): patch(low, size, heights, paint, water, skin) } } }
+    /// Only what shows these cells is drawn again. A raised cell shades its neighbours, and a new bank is felt across the water beside it.
+    private func patch(_ low: SIMD2<Int32>, _ size: SIMD2<Int32>, _ heights: [Float], _ paint: [UInt32], _ water: [Float], _ skin: [GroundSkin]) {
+        guard let p = terrain.patch(low, size, heights, paint, water, skin) else { return }
+        embers.note(terrain, low, size); changes.rows = changes.rows.map { min($0.lowerBound, p.rows.lowerBound)...max($0.upperBound, p.rows.upperBound) } ?? p.rows
+        func wider(_ e: Extent, _ by: Float) -> Extent { Extent(low: e.low - SIMD3(by, by, 0) * texels, high: e.high + SIMD3(by, by, 0) * texels) }
+        if let e = p.shape { changes.traced.append(wider(e, 0.6)); changes.relit.append(wider(e, p.shores ? 7.5 : 2.5)) }
+        if let e = p.looks { changes.relit.append(wider(e, 0.6)) } }
     /// The store's number for a model the scene has defined, or nil.
     func modelNumber(_ id: ModelID) -> Int? { numbers[id] }
     private func number(_ id: ModelID) -> Int? { if let n = numbers[id] { return n }; let n = store.define(id, nil); numbers[id] = n; return n }
