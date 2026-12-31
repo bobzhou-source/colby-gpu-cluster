@@ -19,6 +19,7 @@ struct Recording {
         case let .lights(l): put(UInt8(5)); many(l)
         case let .sky(s): put(UInt8(6)); put(s)
         case let .plumes(p): put(UInt8(7)); many(p)
+        case .patch: preconditionFailure("the city never patches its ground")
         case let .terrain(o, cell, n, h, paint, w): put(UInt8(8)); put(o); put(cell); put(n); many(h); many(paint); many(w) } } }
 }
 

@@ -27,6 +27,7 @@ struct FeedReplay {
             case let .lights(all): lights = all
             case let .sky(next): sky = next
             case let .plumes(all): plumes = all
+            case .patch: faults.append("the city never patches its ground")
             case let .terrain(_, _, columns, heights, paint, water): land = columns
                 if heights.count != paint.count || heights.count != water.count || heights.count % columns != 0 { faults.append("ragged terrain") }
         } } }
@@ -38,7 +39,8 @@ struct FeedReplay {
             case let .lights(all): all.count * 32
             case .sky: 144
             case let .plumes(all): all.count * 64
-            case let .terrain(_, _, _, heights, _, _): heights.count * 12 } }() } }
+            case let .terrain(_, _, _, heights, _, _): heights.count * 12
+            case let .patch(_, _, heights, _, _, _): heights.count * 13 } }() } }
 }
 
 @MainActor final class EngineFeedTests: XCTestCase {
@@ -52,7 +54,7 @@ struct FeedReplay {
             let took = clock.measure { changes = feed.update(input) }, ms = Double(took.components.attoseconds) / 1e15 + Double(took.components.seconds) * 1000, bytes = FeedReplay.bytes(changes)
             replay.apply(changes)
             if i == 0 { (first, firstBytes) = (ms, bytes) } else { times.append(ms); sizes.append(bytes); counts.append(changes.count)
-                for c in changes { let k = switch c { case .define: "define"; case .put: "put"; case .move: "move"; case .remove: "remove"; case .edit: "edit"; case .lights: "lights"; case .sky: "sky"; case .plumes: "plumes"; case .terrain: "terrain" }; tally[k, default: 0] += 1
+                for c in changes { let k = switch c { case .define: "define"; case .put: "put"; case .move: "move"; case .remove: "remove"; case .edit: "edit"; case .lights: "lights"; case .sky: "sky"; case .plumes: "plumes"; case .terrain: "terrain"; case .patch: "patch" }; tally[k, default: 0] += 1
                     if case let .put(id, _) = c, let kind = feed.kind(of: id) { puts["\(kind)", default: 0] += 1 } } } }
         let again = feed.update(last!)
         XCTAssertTrue(again.isEmpty, "\(name): the same input twice gave \(again.count) changes")
@@ -183,7 +185,7 @@ struct FeedReplay {
                     "castsShadow": b.castsShadow, "solid": b.solid, "outline": b.outline, "flat": b.flat, "tag": Int(b.tag)])
                 case let .edit(id, .sphere(c, r, char)): edits.append(["id": String(id), "center": v(c), "radius": Double(r), "char": char])
                 case let .edit(id, .box(lo, hi, char)): edits.append(["id": String(id), "low": v(lo), "high": v(hi), "char": char])
-                case .edit, .move, .remove: XCTFail("a fresh scene only puts")
+                case .edit, .move, .remove, .patch: XCTFail("a fresh scene only puts")
                 case let .lights(all): out["lights"] = all.map { ["position": v($0.position), "color": Int($0.color), "radius": Double($0.radius), "intensity": Double($0.intensity), "beam": $0.beam.map(Int.init) ?? -1] as [String: Any] }
                 case let .plumes(all): out["plumes"] = all.map { ["id": String($0.id), "kind": Int($0.kind.rawValue), "base": v($0.base), "reach": v($0.reach), "radius": v($0.radius), "strength": Double($0.strength), "rate": Double($0.rate), "color": Int($0.color), "age": Double($0.age)] as [String: Any] }
                 case let .sky(s): out["sky"] = ["sun": v(s.sun), "shadow": v(s.shadow), "shadowOpacity": Double(s.shadowOpacity), "ambient": Double(s.ambient), "direct": Double(s.direct), "local": Double(s.local), "horizon": v(s.horizon), "tint": Double(s.tint), "mist": v(s.mist),
