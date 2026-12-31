@@ -12,7 +12,7 @@ public final class LifeDomain: Domain {
     /// What somebody is about, for as long as one urge lasts.
     struct Aim { var urge: UrgeID, until: Double, who: BodyID? = nil, at = SIMD2<Float>.zero, tile = -1, phase = 0, next = 0.0 }
     var aims: [BodyID: Aim] = [:], grudges: [BodyID: (who: BodyID, until: Double)] = [:], frights: [BodyID: SIMD2<Float>] = [:], lures: [BodyID: SIMD2<Float>] = [:], ready: [BodyID: Double] = [:]
-    var census: [String: Int] = [:], grounds: [Biome: [Int]] = [:], buried: Set<BodyID> = [], eaten: [BodyID: Int] = [:], nectar: [Int: Int] = [:]
+    var census: [String: Int] = [:], grounds: [Biome: [Int]] = [:], buried: Set<BodyID> = [], nectar: [Int: Int] = [:]
     var beasts: [BodyID: Beast] = [:], walks: [BodyID: Walk] = [:], glows: [(Plume, Double)] = [], arrived: [String: Int] = [:], month = 0
     public init() {}
 
@@ -42,8 +42,8 @@ public final class LifeDomain: Domain {
     func tile(near p: SIMD2<Float>, _ reach: Float, _ r: Realm, tries: Int = 14, worth: (Tile) -> Float) -> Int? { var best: Int?, most: Float = 0
         for n in 0...tries { let q = n == 0 ? p : about(p, n < tries / 2 ? reach / 3 : reach, r); guard let i = r.land.index(q) else { continue }; let w = worth(r.land[i]) * (1.4 - simd_distance(q, p) / (reach * 2)); if w > most { most = w; best = i } }; return best }
     /// Nearest somebody who pleases, asleep or not.
-    func nearest(_ id: BodyID, _ reach: Float, dead: Bool = false, _ r: Realm, _ fits: (BodyID, Soul) -> Bool) -> BodyID? { guard let p = r.place(id) else { return nil }; var out: BodyID?, best = reach
-        r.people.near(p, reach) { b in let d = simd_distance(SIMD2(b.place.x, b.place.y), p); if d < best, b.id != id, b.isDead == dead, let s = r.souls[b.id], fits(b.id, s) { best = d; out = b.id }; return true }; return out }
+    func nearest(_ id: BodyID, _ reach: Float, _ r: Realm, _ fits: (BodyID, Soul) -> Bool) -> BodyID? { guard let p = r.place(id) else { return nil }; var out: BodyID?, best = reach
+        r.people.near(p, reach) { b in let d = simd_distance(SIMD2(b.place.x, b.place.y), p); if d < best, b.id != id, !b.isDead, let s = r.souls[b.id], fits(b.id, s) { best = d; out = b.id }; return true }; return out }
     func aim(_ id: BodyID, _ urge: UrgeID, _ r: Realm, _ make: () -> Aim?) -> Aim? { if let a = aims[id], a.urge == urge, r.time < a.until { return a }; aims[id] = make(); return aims[id] }
     func finish(_ id: BodyID, _ how: Pursuit = .done) -> Pursuit { aims[id] = nil; return how }
     /// Old quarrels and friendships by name, on top of what the shared words say.
@@ -51,7 +51,7 @@ public final class LifeDomain: Domain {
     private func count(_ r: Realm) { census.removeAll(keepingCapacity: true); for (id, s) in r.souls where !r.dead.contains(id) { census[s.species, default: 0] += 1 } }
     /// Where each biome lies: a few hundred tiles of each are enough.
     private func survey(_ r: Realm) { grounds.removeAll(keepingCapacity: true); let n = r.land.tiles.count, by = max(1, n / 8000); for i in stride(from: Int(r.steps % UInt64(by)), to: n, by: by) { let t = r.land[i]; if t.biome != .none, !t.isBuilt { grounds[t.biome, default: []].append(i) } } }
-    private func tidy(_ r: Realm) { func here(_ id: BodyID) -> Bool { r.souls[id] != nil }; aims = aims.filter { here($0.key) }; grudges = grudges.filter { here($0.key) && $0.value.until > r.time }; frights = frights.filter { here($0.key) }; lures = lures.filter { here($0.key) }; ready = ready.filter { $0.value > r.time }; eaten = eaten.filter { here($0.key) }; buried = buried.filter(here); beasts = beasts.filter { here($0.key) }; walks = walks.filter { here($0.key) }; if nectar.count > 2000 { nectar = [:] }
+    private func tidy(_ r: Realm) { func here(_ id: BodyID) -> Bool { r.souls[id] != nil }; aims = aims.filter { here($0.key) }; grudges = grudges.filter { here($0.key) && $0.value.until > r.time }; frights = frights.filter { here($0.key) }; lures = lures.filter { here($0.key) }; ready = ready.filter { $0.value > r.time }; buried = buried.filter(here); beasts = beasts.filter { here($0.key) }; walks = walks.filter { here($0.key) }; if nectar.count > 2000 { nectar = [:] }
         for g in r.groups.keys.sorted() where r.groups[g]!.kind == .family && r.groups[g]!.ended != nil && !r.groups[g]!.isFavourite && herds.contains(g) { r.groups[g] = nil; herds.remove(g) } }
     var herds: Set<Ref> = []
 
@@ -69,6 +69,6 @@ public final class LifeDomain: Domain {
     struct Kept: Codable { var beasts: [Pair<Beast>] = [], walks: [Pair<Walk>] = [], herds: [Ref] = [], arrived: [String: Int] = [:], nectar: [Int: Int] = [:] }
     struct Pair<T: Codable>: Codable { var id: BodyID, it: T }
     public func save(_ r: Realm) throws -> Data { try PropertyListEncoder.binary.encode(Kept(beasts: beasts.keys.sorted().map { Pair(id: $0, it: beasts[$0]!) }, walks: walks.keys.sorted().map { Pair(id: $0, it: walks[$0]!) }, herds: herds.sorted(), arrived: arrived, nectar: nectar)) }
-    public func load(_ d: Data, _ r: Realm) throws { guard !d.isEmpty else { return }; let k = try PropertyListDecoder().decode(Kept.self, from: d); (beasts, walks, aims, grudges, frights, lures, ready, buried, eaten) = ([:], [:], [:], [:], [:], [:], [:], [], [:])
+    public func load(_ d: Data, _ r: Realm) throws { guard !d.isEmpty else { return }; let k = try PropertyListDecoder().decode(Kept.self, from: d); (beasts, walks, aims, grudges, frights, lures, ready, buried) = ([:], [:], [:], [:], [:], [:], [:], [])
         for p in k.beasts { if let id = r.reborn[p.id] { var b = p.it; b.prey = b.prey.flatMap { r.reborn[$0] }; b.away = b.away.compactMap { r.reborn[$0] }; for x in b.away { r.people.hide(x, true) }; beasts[id] = b } }; for p in k.walks { if let id = r.reborn[p.id] { walks[id] = p.it } }; herds = Set(k.herds); arrived = k.arrived; nectar = k.nectar; month = Int(r.time / Realm.month); survey(r) }
 }

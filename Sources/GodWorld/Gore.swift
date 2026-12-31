@@ -84,7 +84,7 @@ public final class GoreDomain: Domain {
     /// Noses go up: whoever hungers for it, and whoever hunts those who do.
     func call(_ r: Realm, to p: SIMD2<Float>, from bleeding: BodyID? = nil) { var n = 0
         for (id, _) in r.around(p, 15) where id != bleeding && r.isAlive(id) { guard n < 3, let s = r.souls[id], !r.has(status: "scenting", id), let k = Lore.species[s.species] else { continue }
-            let isHungry = s[.food] < 0.7 && !k.diet.isDisjoint(with: [.meat, .carrion]) && !k.isSapient || s[.blood] < 0.8 && r.isNight || s.traits.contains("hunter") || s.traits.contains("cannibal") && s[.food] < 0.4
+            let isHungry = s[.food] < 0.7 && r.diet(id).meets([.meat, .carrion]) && !k.isSapient || s[.blood] < 0.8 && r.isNight || s.traits.contains("hunter") || s.traits.contains("cannibal") && s[.food] < 0.4
             guard isHungry else { continue }; noses[id] = p; r.afflict(id, "scenting", for: 18); n += 1 } }
 
     // MARK: Wounds
@@ -130,6 +130,7 @@ public final class GoreDomain: Domain {
         if r.has(status: "spored", id), Lore.species["mycel"] != nil { for (o, _) in r.around(p, 3) where o != id && r.has(o, tag: .living) { r.afflict(o, "spored", for: 0); if r.dice.roll() < 0.34 { break } }; return "mycel" }
         if r.has(status: "infected", id) { return k?.undead ?? "zombie" }
         if r.has(status: "cursed", id), b.tags.contains(.person) { return "skeleton" }
+        if b.tags.contains(.person), r.has(status: "raging", id) { return "emberling" }
         if b.tags.contains(.person), let i = r.land.index(p), [.nightGarden, .carcosa].contains(r.land[i].biome) || r.land[i].magic > 100, r.dice.roll() < 0.5, room(r) { haunt(s, at: p, r) }
         return nil }
     /// A ghost keeps the name, the job and the way home. The body stays where it is.
@@ -149,6 +150,11 @@ public final class GoreDomain: Domain {
     func clear(_ n: Int, _ r: Realm) { guard let k = remains.firstIndex(where: { $0.id == n }) else { return }; if let b = remains[k].body, !r.isAlive(b), r.souls[b] != nil { r.erase(b) }; remains.remove(at: k) }
     func nearest(_ p: SIMD2<Float>, within far: Float, _ ok: (Remain) -> Bool = { _ in true }) -> Remain? { var best = far, x: Remain?; for y in remains { let d = simd_distance(y.at, p); if d <= best, ok(y) { best = d; x = y } }; return x }
     /// A mouthful, 0...1 of what is on it. False: nothing left but bones.
+    /// Unlike devour, this answers whether the bite was possible, including the last bite.
+    func eatBody(_ body: BodyID, _ much: Float, _ r: Realm) -> Bool {
+        guard !r.isAlive(body), let x = remains.first(where: { $0.body == body }), x.meat > 0 else { return false }
+        devour(x.id, much, r); return true
+    }
     @discardableResult func devour(_ n: Int, _ much: Float, _ r: Realm) -> Bool { guard let k = remains.firstIndex(where: { $0.id == n }) else { return false }; remains[k].meat -= much; if remains[k].meat <= 0.01 { crumble(k, r); remains.remove(at: k); return false }; return true }
 
     private func rot(_ r: Realm) { let slot = Int(r.steps % 30); var gone: [Int] = []
@@ -167,7 +173,7 @@ public final class GoreDomain: Domain {
     private func restless(_ x: Remain, _ t: Tile, _ r: Realm) -> String? { guard r.isLaw("gore.risen") else { return nil }; if let s = r.part(HorrorDomain.self).claims(x, r) { return s }; guard room(r), !x.isMonster else { return nil }
         let odds: Float = r.isBloodMoon ? 0.6 : t.biome == .nightGarden ? 0.8 : t.magic > 100 ? 0.4 : t.taint > 80 ? 0.25 : 0.08; return r.dice.roll() < odds ? (t.biome == .nightGarden ? "skeleton" : Lore.species[x.species]?.undead ?? "zombie") : nil }
     /// Ravens, rats and worse.
-    private func gather(_ x: Remain, _ r: Realm) { guard x.meat > 0 else { return }; for (id, _) in r.around(x.at, 16) { guard r.isAlive(id), let s = r.souls[id], s[.food] < 0.75, let d = Lore.species[s.species]?.diet, !d.isDisjoint(with: [.carrion]) || s.species == "ghoul", !r.has(status: "scenting", id) else { continue }; noses[id] = x.at; r.afflict(id, "scenting", for: 25); return } }
+    private func gather(_ x: Remain, _ r: Realm) { guard x.meat > 0 else { return }; for (id, _) in r.around(x.at, 16) { guard r.isAlive(id), let s = r.souls[id], s[.food] < 0.75, r.diet(id).contains(.carrion), !r.has(status: "scenting", id) else { continue }; noses[id] = x.at; r.afflict(id, "scenting", for: 25); return } }
 
     // MARK: Burial
     /// The nearest who cared, or else the nearest of the village, takes a spade.
@@ -205,7 +211,7 @@ public final class GoreDomain: Domain {
     // MARK: Following a smell
     private func follow(_ id: BodyID, _ r: Realm) -> Pursuit { guard let p = r.place(id), let s = r.souls[id], let to = noses[id], let k = Lore.species[s.species] else { return .failed }; let n = bites[id] ?? 0
         func ends(_ x: Pursuit) -> Pursuit { noses[id] = nil; bites[id] = nil; r.cure(id, "scenting"); return x }
-        let isEater = !k.diet.isDisjoint(with: [.meat, .carrion]) || s.species == "ghoul" || s.traits.contains("cannibal"); bites[id] = n + 1; if n > 60 { return ends(.failed) }
+        let isEater = r.diet(id).meets([.meat, .carrion]) || s.traits.contains("cannibal"); bites[id] = n + 1; if n > 60 { return ends(.failed) }
         if isEater, let x = nearest(p, within: 2.5, { $0.meat > 0 && (k.isSapient == false || s.traits.contains("cannibal")) }) { if simd_distance(x.at, p) > 0.8 { r.people.order(id, .go(SIMD3(x.at, 0), run: false)); return .going }
             if let b = x.body { r.people.order(id, .feed(b)) }; guard n % 3 == 0 else { return .going }; r.souls[id]![.food] += 0.3; r.afflict(id, "bloodied", for: 20); r.tell(Tiding(.ate, id, by: x.body, at: p, word: "carrion")); if !devour(x.id, 0.25, r) || r.souls[id]![.food] >= 1 { return ends(.done) }; return .going }
         if isEater || s[.blood] < 0.8, let rank = Optional(k.rank), let v = r.around(p, 7, most: 16).first(where: { $0.id != id && r.isAlive($0.id) && r.has(status: "bleeding", $0.id) && r.souls[$0.id]!.species != s.species && (Lore.species[r.souls[$0.id]!.species]?.rank ?? 99) <= rank }) {
@@ -218,6 +224,7 @@ public final class GoreDomain: Domain {
     // MARK: A step
     public func step(_ r: Realm) { fit(r); settle(r)
         for t in r.tidings { switch t.event { case .hurt, .bitten: hurt(t, r); case .died: fell(t, r)
+            case .ate where t.amount > 0 && (t.word == "meat" || t.word == "fish"): if let prey = t.other { _ = eatBody(prey, t.amount, r) }
             case .maimed: if let id = t.who, r.souls[id] != nil, let p = t.at { limp(id, r); spill(r, at: p, 0.6, juice(id, r)); if r.isAlive(id), juice(id, r) != .none { r.afflict(id, "bleeding", for: 35); r.cheer(id, -0.4, "I am sure I had two of those.") } }
             case .month: count(r); for (id, _) in digs where r.souls[id] == nil || !r.has(status: "gravebound", id) { digs[id] = nil }; for id in noses.keys where r.souls[id] == nil { noses[id] = nil; bites[id] = nil }; for g in graves.keys where r.structures[g] == nil { graves[g] = nil }
             case .ruled where t.word.hasPrefix("gore."): rule(t.word, r)
