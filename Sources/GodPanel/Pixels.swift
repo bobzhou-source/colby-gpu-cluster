@@ -91,27 +91,62 @@ extension Power {
 }
 struct PowerPicture: View { let power: Power, size: CGFloat, isWalking: Bool
     init(_ p: Power, size: CGFloat = 26, isWalking: Bool = false) { (power, self.size, self.isWalking) = (p, size, isWalking) }
-    // A plot of a dog is not the dog one can bring to life. Some giants also
-    // share an ordinary creature's costume; give each its own still portrait.
+    // City events share their subject with a spawn power but act on the live
+    // city. Keep the skyline under that model so the two actions stay distinct.
+    private var citySubject: String? {
+        switch power.id {
+        case "city.soldiers": "rifle"
+        case "city.zombies": "zombie"
+        case "city.golem": "golem"
+        case "city.dragon": "wyrm"
+        case "city.godzilla": "kaiju"
+        case "city.saucer": "saucer"
+        case "city.cthulhu": "deepOne"
+        case "city.king": "yellowKing"
+        default: nil
+        }
+    }
+    private var subjectID: String {
+        if let citySubject { return "hand.spawn." + citySubject }
+        return power.id
+    }
+    var portrait: CGImage? { Pictures.portrait(subjectID) }
+    // A plot of a dog is not a dog. Only spawns and their city counterparts
+    // use costumes; giants without the app's rig get a distinct still portrait.
     var kind: BodyKind? {
-        let prefix = "hand.spawn."
-        guard power.id.hasPrefix(prefix), let kind = Lore.species[String(power.id.dropFirst(prefix.count))]?.kind,
+        let prefix = "hand.spawn.", id = subjectID
+        guard id.hasPrefix(prefix), let kind = Lore.species[String(id.dropFirst(prefix.count))]?.kind,
               Pictures.costumes[kind.rawValue] != nil else { return nil }
-        switch kind {
-        case .wyrm, .courtier, .tidespawn: return isWalking ? kind : nil
+        switch id {
+        case "hand.spawn.wyrm", "hand.spawn.greatWyrm", "hand.spawn.yellowKing", "hand.spawn.deepOne":
+            return isWalking ? kind : nil
         default: return kind
-        } }
+        }
+    }
     private var look: UInt16 { switch power.id {
         case "hand.spawn.greatWyrm": 2
         case "hand.spawn.deepOne", "hand.spawn.yellowKing": 1
         default: 0 } }
     var rows: [String] { PowerArt.art[power.id] ?? (power.icon.isEmpty ? Art.tab(power.tab) : power.icon) }
     var body: some View {
-        if let image = Pictures.portrait(power.id) {
-            Image(decorative: image, scale: 1).interpolation(.high).resizable()
-                .aspectRatio(contentMode: .fit).frame(width: size, height: size)
-        } else if let kind { FigureView(kind: kind, look: look, size: size, isWalking: isWalking) }
-        else { PixelIcon(rows: rows, size: size) } } }
+        if let image = portrait {
+            model { side in
+                Image(decorative: image, scale: 1).interpolation(.high).resizable()
+                    .aspectRatio(contentMode: .fit).frame(width: side, height: side)
+            }
+        } else if let kind {
+            model { side in FigureView(kind: kind, look: look, size: side, isWalking: isWalking) }
+        } else { PixelIcon(rows: rows, size: size) }
+    }
+    @ViewBuilder private func model<Content: View>(@ViewBuilder _ content: (CGFloat) -> Content) -> some View {
+        if citySubject != nil {
+            ZStack {
+                content(size * 0.8).offset(y: -size * 0.1)
+                PixelIcon(rows: PowerArt.controls["tab.skyline"]!, size: size)
+            }
+        } else { content(size) }
+    }
+}
 struct Monogram: View { let name: String, size: CGFloat; @Environment(\.god) private var god
     var body: some View { let n = name.unicodeScalars.reduce(UInt32(7)) { $0 &* 31 &+ $1.value }, tones: [UInt32] = [0x9A6A43, 0x4E9A45, 0x3E7BD1, 0xA35BC9, 0xD1493F, 0x2C6140, 0xE88A3A]
         Text(name.split(separator: " ").prefix(2).compactMap { $0.first.map(String.init) }.joined()).font(.system(size: size * 0.42, weight: .bold, design: .rounded)).foregroundStyle(.white).frame(width: size, height: size).background(Color(rgb: tones[Int(n) % tones.count]), in: .rect(cornerRadius: 4)) } }
