@@ -36,6 +36,68 @@ extension StatesDomain {
         }
     }
 
+    // Written once: copies still remember the old ruler and the village as it was then.
+    func excerpt(_ kind: String, _ s: Soul, _ v: Ref, _ r: Realm) -> String {
+        let town = title(v, r), king = called(ruler(s[.kingdom], r), r)
+        let n = r.members[v]?.count ?? 0, meals = r.part(TownsDomain.self).food(v, r)
+        switch kind {
+        case "family": return "There were \(r.members[s[.family]]?.count ?? 1) of us at the table in \(town). We still left a chair for the cat."
+        case "romance": return "Every evening in \(town) I took the long way home. One evening there were two of us."
+        case "friendship": return "I arrived in \(town) with one cup. By nightfall I needed two."
+        case "secrets": return "I have seen the inside of the crown of \(king). There is a small label saying Front."
+        case "fable": return "A kettle came to \(town) and asked to be king. It was the only candidate who could whistle."
+        case "warbook": return "We had \(soldiers(s[.kingdom], r)) soldiers when I wrote this. Count again before crossing the bridge."
+        case "economics": return "The store in \(town) held \(meals) meals. The smell alone was worth a copper."
+        case "governance": return "When \(king) asked for a list of urgent business, \(town) sent a leaking bucket."
+        case "diplomacy": return "At the court of \(king) I learnt to say perhaps. It bought us a whole winter."
+        case "sums": return "Divide \(meals) meals among \(n) neighbours. Now do it again with a hungry visitor."
+        case "beasts": return "Not one of the snails of \(town) would sit still for a portrait. I had expected better."
+        default: return "In year \(Int(r.years)), \(town) had \(n) people. Ask any of them and you will get a different history."
+        }
+    }
+
+    func absorbVillage(_ a: Ref, into b: Ref, _ r: Realm) {
+        let old = r.groups[a]!.parent, new = r.groups[b]!.parent
+        if old != new, lives(new, r) { move(a, to: new, r) }
+        if let army = armyOf[a], lives(army, r) { r.end(army) }
+        for id in r.members[a] ?? [] { r.join(id, .village, b); sync(id, r) }
+        for i in r.land.owner.indices where r.land.owner[i] == a { r.land.owner[i] = b }
+        for (id, x) in r.structures where x.group == a { r.heed(.structure(id)); r.structures[id]?.group = b }
+        for book in books(in: a, r) { r.heed(.group(book)); r.groups[book]?.parent = b }
+        let stock = r.groups[a]!.goods, coins = r.groups[a]!.money
+        for (good, count) in stock { r.groups[b]?.goods[good, default: 0] += count }
+        r.groups[b]?.money += coins; r.groups[a]?.goods = [:]; r.groups[a]?.money = 0
+        r.end(a); list(r)
+        if lives(old, r) {
+            if villages(of: old, r).isEmpty { fall(old, r) }
+            else if r.groups[old]?.seat == a { r.groups[old]?.seat = b }
+        }
+        r.part(TownsDomain.self).rezone(r)
+    }
+
+    func installHeir(_ id: BodyID?, in k: Ref, _ r: Realm) -> String? {
+        guard r.groups[k]?.kind == .kingdom else { return "Only kingdoms have heirs" }
+        if let id {
+            guard r.isAlive(id) else { return "Is dead" }
+            guard r.souls[id]?.office != "king" else { return "Is king already" }
+            let seat = r.groups[k]!.seat
+            if r.souls[id]?[.kingdom] != k {
+                guard lives(seat, r) else { return "There is no capital to move to" }
+                r.join(id, .village, seat); sync(id, r)
+            }
+        }
+        if let h = r.groups[k]?.heir, r.souls[h]?.office == "heir" { office(h, "", r) }
+        set(k, "heirByGod", id == nil ? nil : 1, r)
+        r.groups[k]?.heir = id
+        if let id {
+            r.heed(.being(id))
+            if r.souls[id]?.office == "" { office(id, "heir", r) }
+        } else {
+            let next = heir(of: k, r); r.groups[k]?.heir = next
+        }
+        return nil
+    }
+
     func embark(_ army: Ref, _ men: [BodyID], from v: Ref, to spot: SIMD2<Float>, _ r: Realm) -> Bool {
         let towns = r.part(TownsDomain.self)
         let home = coast(v, r)
@@ -60,6 +122,14 @@ extension TownsDomain {
             if landing(p, map: map, sea: map.sea[i], r) != nil { return true }
         }
         return false
+    }
+
+    func welcomes(_ s: Soul, to v: Ref, among residents: [BodyID], _ r: Realm) -> Bool {
+        guard let first = residents.first, let host = r.souls[first] else { return true }
+        let ways = r.part(StatesDomain.self).ways(v, r)
+        if ways.contains("openhouse") { return true }
+        if ways.contains("closedhouse") { return s.species == host.species && s[.culture] == host[.culture] }
+        return s.species == host.species || s.traits.contains("friendly")
     }
 
     func canTrade(_ v: Ref, _ o: Ref, _ r: Realm) -> Bool {

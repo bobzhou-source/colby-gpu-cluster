@@ -21,9 +21,8 @@ extension CrowdWorld: Populace {
 
     public func near(_ p: SIMD2<Float>, _ r: Float, _ visit: (Being) -> Bool) { var on = true
         func see(_ i: Int) { guard c.flags[i].contains(.alive), c.posture[i] != .working, simd_distance_squared(c.place[i], p) <= r * r, let b = being(i) else { return }; on = visit(b) }
-        grid.view.near(p, r + 0.3) { i in if i < store.rows, !(folk.isOn && isNew(i)) { see(i) }; return on }
-        if folk.isOn { for i in folk.newcomers where on { see(Int(i)) } } }
-    private func isNew(_ i: Int) -> Bool { !folk.newcomers.isEmpty && folk.newcomers.contains(Int32(i)) }
+        grid.view.near(p, r + 0.3) { i in if i < store.rows, !(folk.isOn && folk.isNew(i)) { see(i) }; return on }
+        if folk.isOn && on { for i in folk.newcomers { see(Int(i)); if !on { break } } } }
 
     public func footing(near p: SIMD2<Float>) -> SIMD3<Float>? { on(); return stand(near: p, .land) }
     private func stand(near p: SIMD2<Float>, _ e: Nature.Element) -> SIMD3<Float>? { let t = folk.turf.view, high = t.low + SIMD2(Float(t.width), Float(t.depth)) * Turf.cell
@@ -51,13 +50,23 @@ extension CrowdWorld: Populace {
 
     // MARK: Coming, going, changing
 
+    public func reopen(_ kind: BodyKind, at p: SIMD3<Float>, look: UInt16, health: Float) -> BodyID? {
+        on()
+        guard !kind.isThing, let id = add(kind, p, look, level: p.z - Nature.of(kind).hover) else { return nil }
+        let i = Int(id.index)
+        c.health[i] = UInt8((min(1, max(0, health)) * 255).rounded())
+        if c.health[i] == 0 { life.minds[i].act = .dead; c.posture[i] = .dead; c.flags[i].insert(.limp) }
+        return id
+    }
     public func spawn(_ kind: BodyKind, at p: SIMD3<Float>, look: UInt16) -> BodyID? { on(); var q = p; let n = Nature.of(kind); guard !kind.isThing else { return nil }
         // What lives in water comes to life in the nearest there is.
         if n.element == .water { q = stand(near: SIMD2(p.x, p.y), .water) ?? p }
-        guard let id = store.spawn(kind, at: SIMD2(q.x, q.y), height: q.z + n.hover) else { return nil }
+        let level = q.z; q.z += n.hover; return add(kind, q, look, level: level) }
+    private func add(_ kind: BodyKind, _ q: SIMD3<Float>, _ look: UInt16, level: Float) -> BodyID? {
+        guard let id = store.spawn(kind, at: SIMD2(q.x, q.y), height: q.z) else { return nil }
         let i = Int(id.index), r = keyed.bits(i, id.generation, 0, .look); c.look[i] = look; c.yaw[i] = UInt16(truncatingIfNeeded: r >> 16); c.stride[i] = UInt16(truncatingIfNeeded: r >> 32); c.flags[i] = [.alive, .ordered]
         life.minds[i] = Mind(); life.minds[i].generation = id.generation; life.minds[i].post = c.place[i]
-        folk.own[i] = id.generation; let e = folk.fresh(i, c); e.pointee.level = q.z; folk.newcomers.append(Int32(i)); note(.born(id)); return id }
+        folk.own[i] = id.generation; let e = folk.fresh(i, c); e.pointee.level = level; folk.arrived(i); note(.born(id)); return id }
     public func turn(_ id: BodyID, into kind: BodyKind, look: UInt16) { on(); guard let i = row(id), !kind.isThing, !isAtWork(i) else { return }; become(i); c.kind[i] = kind; c.look[i] = look; c.infection[i] = 0; c.fear[i] = 0; life.minds[i].turned = 0; folk.fresh(i, c).pointee.swing = 0 }
 
     /// From now on it does as the companion says.
@@ -115,9 +124,9 @@ extension CrowdWorld: Populace {
         if life.minds[i].doll != Store.none { life.drop(Int(life.minds[i].doll)) }
         c.velocity[i] = .zero; c.lift[i] = 0; c.push[i] = .zero; e.pointee.turns = 0; e.pointee.swing = 0
         if isHidden { c.posture[i] = .working; c.flags[i] = [.alive, .limp, .ordered]; return }
-        let isDead = life.minds[i].act == .dead; if !isDead { life.minds[i].act = .none }; c.posture[i] = isDead ? .dead : .standing; c.flags[i] = isDead ? [.alive, .limp, .ordered] : [.alive, .ordered]; folk.newcomers.append(Int32(i)); put(i, at: SIMD3(c.place[i].x, c.place[i].y, c.height[i])) }
+        let isDead = life.minds[i].act == .dead; if !isDead { life.minds[i].act = .none }; c.posture[i] = isDead ? .dead : .standing; c.flags[i] = isDead ? [.alive, .limp, .ordered] : [.alive, .ordered]; folk.arrived(i); put(i, at: SIMD3(c.place[i].x, c.place[i].y, c.height[i])) }
     public func place(_ id: BodyID, at p: SIMD3<Float>) { on(); guard let i = row(id), !isAtWork(i) else { return }; become(i); if life.minds[i].doll != Store.none { let isDead = life.minds[i].act == .dead; life.drop(Int(life.minds[i].doll)); if !isDead { life.minds[i].act = .none; c.flags[i] = [.alive, .ordered]; c.posture[i] = .standing } }
-        c.velocity[i] = .zero; c.lift[i] = 0; c.flags[i].remove(.airborne); put(i, at: p); if !folk.errants[i].isHidden, !isNew(i) { folk.newcomers.append(Int32(i)) } }
+        c.velocity[i] = .zero; c.lift[i] = 0; c.flags[i].remove(.airborne); put(i, at: p); if !folk.errants[i].isHidden { folk.arrived(i) } }
     /// On the ground there, unless it is meant to be above it.
     private func put(_ i: Int, at p: SIMD3<Float>) { let t = folk.turf.view, edge = t.low + 0.7, far = t.low + SIMD2(Float(t.width), Float(t.depth)) * Turf.cell - 0.7, q = simd_clamp(SIMD2(p.x, p.y), edge, far), k = t.cellOf(q), e = folk.fresh(i, c)
         let under = solids.support([q.x, q.y, max(p.z, t.z[k]) + 0.3]).z, low = under > -.infinity ? under : t.z[k], sea = t.wet[k] > Turf.deep ? t.z[k] + t.wet[k] - 0.4 : -.infinity

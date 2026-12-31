@@ -11,6 +11,7 @@ extension StatesDomain {
         func fades(_ key: String, _ g: Ref, _ from: Float, _ years: Double) -> Float { guard let t = r.groups[g]?.numbers[key] else { return 0 }; return from * Float(max(0, 1 - (r.years - t) / years)) }
         let king = ruler(k.id, r), lead = ruler(v, r), vs = villages(of: k.id, r), ks = king.map { r.stats($0) }, s = king.flatMap { r.souls[$0] }, l = lead.flatMap { r.souls[$0] }
         add("It is the capital", k.seat == v ? 100 : 0)
+        if k.seat != v { add(r.age.title, r.age == .overclock ? -7 : r.age == .blackout ? -5 : r.age == .morning ? 4 : 0) }
         if let ks { add("The king is good at this", min(20, (ks[.diplomacy] + ks[.stewardship]) * 1.2)) } else { add("There is no king", -10) }
         if let lead, k.seat != v { let t = r.stats(lead); add("Our leader could do it better", max(-25, -(t[.diplomacy] + t[.stewardship] + t[.warfare]) * 1.1)) }
         add("The paint is still wet here", max(0, 25 - Float(r.years - x.founded) * 1.7)); add("The kingdom is young", max(0, 14 - Float(r.years - k.founded) * 1.7)); add("We remember being taken", fades("taken", v, 45, 10)); add("We only just joined", fades("joined", v, 20, 10))
@@ -40,6 +41,7 @@ extension StatesDomain {
     /// What `of` thinks of `about`. Not the same the other way round.
     public func opinion(of a: Ref, about b: Ref, _ r: Realm) -> [Reason] { opinion(of: a, about: b, r, ranking(r)) }
     func opinion(of a: Ref, about b: Ref, _ r: Realm, _ top: [Ref]) -> [Reason] { guard a != b, let x = r.groups[a], let y = r.groups[b] else { return [] }; var out: [Reason] = []; func add(_ t: String, _ w: Float) { if abs(w) >= 0.5 { out.append((t, w.rounded())) } }
+        add(r.age.title, r.age == .overclock ? -9 : r.age == .morning ? 5 : 0)
         let king = ruler(b, r), own = ruler(a, r), s = king.flatMap { r.souls[$0] }, me = own.flatMap { r.souls[$0] }, near = areNeighbours(a, b, r), p = power(a, r), q = power(b, r)
         if let king { let t = r.stats(king); add("Their king has a way with words", min(20, t[.diplomacy] * 1.2)); add(t[.charm] < 0 ? "Their king's manner" : "Their king is charming", max(-20, min(20, t[.charm] * 2))); add("Their king is a child", s!.isGrown ? 0 : -14); if let own { let f = r.regard(own, king); add(f > 0 ? "Our king likes theirs" : "Our king cannot stand theirs", f * 12) } }
         if r.isAtWar(a, b) { add("We are at war", -200) } else { let now = Set(wars(of: a, r).flatMap { enemies(of: a, in: $0, r) }), foes = wars(of: b, r).flatMap { enemies(of: b, in: $0, r) }.filter { now.contains($0) }.count; add("We have an enemy in common", Float(min(3, foes)) * 22); add("Peace has lasted a while", min(12, Float(r.years - num(a, "calm.\(b)", r)) * 0.6)) }
@@ -73,7 +75,7 @@ extension StatesDomain {
     func endWar(_ w: Ref, _ outcome: String, winner: Int?, _ r: Realm) { guard lives(w, r) else { return }; let s = r.groups[w]!.sides; r.groups[w]!.motto = outcome; r.groups[w]!.numbers["winner"] = winner.map { Double($0) }
         for a in s[0] { for b in s[1] { truces[pair(a, b)] = r.years + 7; set(a, "calm.\(b)", r.years, r); set(b, "calm.\(a)", r.years, r) } }; r.end(w); isListed = false; list(r); refreshWars(r)
         r.tell(Tiding(.warEnded, ruler(s[0].first ?? 0, r), by: ruler(s[1].first ?? 0, r), at: r.groups[w]!.middle, word: outcome, subject: .group(w))); spread(.warEnded, to: s[0] + s[1], by: false, r); r.record("\(title(w, r)) is over after \(Wording.years(r.years - r.groups[w]!.founded)). \(outcome).", 0x9FD8CB, at: r.groups[w]!.middle, in: .wars, of: .group(w)) }
-    func wage(_ w: Ref, _ r: Realm) { guard lives(w, r) else { return }; let s = r.groups[w]!.sides.map { $0.filter { lives($0, r) && !villages(of: $0, r).isEmpty } }; r.groups[w]!.sides = s
+    func wage(_ w: Ref, _ r: Realm) { guard lives(w, r) else { return }; let s = r.groups[w]!.sides.map { $0.filter { lives($0, r) && !villages(of: $0, r).isEmpty } }; if !s[0].isEmpty && !s[1].isEmpty { r.groups[w]!.sides = s }
         if s[0].isEmpty { return endWar(w, s[1].isEmpty ? "Nobody is left to ask who won" : "The attackers have nothing left to attack with", winner: s[1].isEmpty ? nil : 1, r) }; if s[1].isEmpty { return endWar(w, "The attackers have won", winner: 0, r) }
         if let u = all(.war).first(where: { $0 < w && Set(r.groups[$0]!.sides[0] + r.groups[$0]!.sides[1]) == Set(s[0] + s[1]) }) { r.groups[u]!.numbers["dead0", default: 0] += num(w, "dead0", r); return endWar(w, "It has been filed together with \(title(u, r))", winner: nil, r) }
         refreshWars(r); let kind = r.groups[w]!.text, age = r.years - r.groups[w]!.founded
@@ -83,7 +85,7 @@ extension StatesDomain {
     func quit(_ w: Ref, _ k: Ref, _ r: Realm) { let foes = enemies(of: k, in: w, r); for i in 0..<2 { r.groups[w]!.sides[i].removeAll { $0 == k } }; for b in foes { truces[pair(k, b)] = r.years + 7 }; if r.groups[w]!.sides.contains(where: \.isEmpty) { r.groups[w]!.sides = r.groups[w]!.sides.map { $0.isEmpty ? [k] : $0 }; endWar(w, "They have shaken hands", winner: nil, r) } else { refreshWars(r) } }
 
     // MARK: Alliances
-    func league(_ a: Ref, _ r: Realm) { let ks = kingdoms(of: a, r); if ks.count < 2 { dissolveLeague(a, "There is only one chair left at", r); return }; if !r.groups[a]!.isFavourite, ks.contains(where: { k in ks.contains { $0 != k && feeling(k, $0, r) < -40 } }), r.dice.roll() < 0.1 { dissolveLeague(a, "Nobody is talking to anybody at", r) } }
+    func league(_ a: Ref, _ r: Realm) { let ks = kingdoms(of: a, r); if !ks.contains(r.groups[a]!.seat) { r.groups[a]!.seat = ks.first ?? 0 }; if ks.count < 2 { dissolveLeague(a, "There is only one chair left at", r); return }; if !r.groups[a]!.isFavourite, ks.contains(where: { k in ks.contains { $0 != k && feeling(k, $0, r) < -40 } }), r.dice.roll() < 0.1 { dissolveLeague(a, "Nobody is talking to anybody at", r) } }
     func leave(_ k: Ref, _ r: Realm) { let a = r.groups[k]!.parent; guard a != 0 else { return }; r.groups[k]!.parent = 0; if kingdoms(of: a, r).count < 2 { dissolveLeague(a, "There is only one chair left at", r) } }
     func dissolveLeague(_ a: Ref, _ why: String, _ r: Realm) { guard lives(a, r) else { return }; r.record("\(why) \(title(a, r)).", 0xE8C79A, in: .wars, of: .group(a)); for k in kingdoms(of: a, r) { r.groups[k]!.parent = 0 }; r.end(a); isListed = false; list(r) }
     func befriend(_ a: Ref, _ b: Ref, _ r: Realm) { let x = r.groups[a]!.parent, y = r.groups[b]!.parent; if x != 0, x == y { return }; for w in wars(of: a, r) where enemies(of: a, in: w, r).contains(b) { quit(w, a, r) }; if x != 0, y != 0 { leave(b, r) }

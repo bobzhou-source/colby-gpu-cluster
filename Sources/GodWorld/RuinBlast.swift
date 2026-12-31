@@ -90,7 +90,7 @@ extension RuinDomain {
             else if f.at.z <= floor(q, r), f.velocity.z < 0 { f.at.z = floor(q, r)
                 if f.what == "marble", f.bounces < 3 { detonate("marble", at: q, by: f.by, r); f.bounces += 1; f.velocity.z = 5 - Float(f.bounces); f.velocity *= SIMD3(0.8, 0.8, 1) } else { end(); land(f, q, r); continue } }
             show(&f.picture, "ruin." + f.what, f.at, r); left.append(f) }
-        kept.falling = left + kept.falling }
+        left.append(contentsOf: kept.falling.prefix(max(0, 200 - left.count))); kept.falling = left }
     private func land(_ f: Faller, _ p: SIMD2<Float>, _ r: Realm) { switch f.what {
         case "marble": detonate("thumper", at: p, by: f.by, r)
         case "present": if r.dice.roll() < 0.33 { detonate("popper", at: p, r) } else { unwrap(p, r) }
@@ -100,7 +100,7 @@ extension RuinDomain {
     /// What the smiths have been waiting for.
     private func crater(_ p: SIMD2<Float>, isGreat: Bool, _ r: Realm) { guard let i = r.land.index(p), !r.land[i].soil.isSea, !r.land[i].isBuilt else { return }; let low = SIMD2(p.x.rounded(.down), p.y.rounded(.down))
         var s = Structure(id: r.ref(), kind: "meteorstone", low: low, high: low + 1); s.goods = [.starmetal: isGreat ? 4 : 2]; r.structures[s.id] = s; ours.append(s.id)
-        if !bare(r) { r.land.edit(i) { $0[.magic] += 0.6 }; r.land.around(i) { n in if r.dice.roll() < 0.4, isPlaceable(n, r) { r.land.edit(n) { $0.growth = .moonstone; $0.stage = 2 } } } } }
+        if !bare(r) { r.land.edit(i) { $0[.magic] += 0.6 }; r.editNeighbours(i) { n in if r.dice.roll() < 0.4, isPlaceable(n, r) { r.land.edit(n) { $0.growth = .moonstone; $0.stage = 2 } } } } }
     private func unwrap(_ p: SIMD2<Float>, _ r: Realm) { let who = everybody(p, 5, r).filter { r.has($0.id, tag: .person) }; guard let x = who.min(by: { simd_distance(SIMD2($0.place.x, $0.place.y), p) < simd_distance(SIMD2($1.place.x, $1.place.y), p) }) else { return }
         r.souls[x.id]?.money += 15; r.cheer(x.id, 0.4, "A present. For me. From above."); r.act(.drop(.sweets, 3), Moment(me: x.id, other: nil, at: p, key: "power.sleigh")); r.act(.drop(.cloth, 1), Moment(me: x.id, other: nil, at: p, key: "power.sleigh")); r.tell(Tiding(.gave, x.id, at: p)) }
 
@@ -118,7 +118,7 @@ extension RuinDomain {
     private func goOff(_ i: Int, _ r: Realm) { let c = r.land[i].cover; guard c.isCharge else { return }; let p = r.land.middle(i); r.land.edit(i) { $0.cover = .none; $0.depth = 0 }
         switch c {
         case .wick: r.note("cover.wick"); if !bare(r) { r.land.edit(i) { $0[.char] += 0.3 } }; flash(SIMD3(p, floor(p, r) + 0.1), 0.3, 0xF3CF55, .glow, lasts: 0.4)
-            r.land.around(i) { n in let t = r.land[n]; if t.cover.isCharge { light(n, after: 0.12, r) } else if !bare(r), t.growth != .none, !t.soil.isSea, t.water < 40 { r.land.edit(n) { $0.fire = max($0.fire, 90) } } }
+            r.editNeighbours(i) { n in let t = r.land[n]; if t.cover.isCharge { light(n, after: 0.12, r) } else if !bare(r), t.growth != .none, !t.soil.isSea, t.water < 40 { r.land.edit(n) { $0.fire = max($0.fire, 90) } } }
         case .rockets: r.note("cover.rockets"); for k in 0..<3 { let a = r.dice.roll() * 6.28; drop("rocket", at: SIMD3(p, floor(p, r) + 0.2), velocity: SIMD3(cos(a) * 0.6, sin(a) * 0.6, 3 + Float(k)), r) }; r.land.around(i) { n in if r.land[n].cover.isCharge { light(n, after: 0.3, r) } }
         default: detonate(Self.charge(c), at: p, r) } }
     /// Fireworks harm nobody.
@@ -127,6 +127,15 @@ extension RuinDomain {
 
     /// Lightning, whoever sent it.
     func struck(_ p: SIMD2<Float>, _ r: Realm) { for i in r.land.under(p, Brush(radius: 1)) { let t = r.land[i]; if t.cover.isCharge { light(i, after: 0, r) } else if t.cover.isCreep, t.cover != .tracks, !bare(r) { r.land.edit(i) { $0.fire = max($0.fire, 160) } } }
+        if !bare(r), let i = r.land.index(p), r.land[i].cover == .solder, r.land[i].depth > 1 {
+            let land = r.part(LandDomain.self)
+            var open: [Int] = []
+            r.land.around(i) { j in let t = r.land[j]; if !t.isBuilt, !t.cover.isWall, !t.cover.isCharge, t.cover != .solder { open.append(j) } }
+            if let j = r.dice.pick(open) {
+                r.land.edit(i) { $0.depth -= 1 }; land.pour(.solder, j, 1, r)
+                flash(SIMD3(p, floor(p, r)), 1.5, 0xFF9438, .spray)
+            }
+        }
         for w in kept.whirls where simd_distance(w.at, p) < w.size + 2 { split(w.id, r) }
         for k in kept.sleighs.indices.reversed() where simd_distance(kept.sleighs[k].at, p) < 3 { crash(k, r) }
         for (ref, n) in kept.nests.sorted(by: { $0.key < $1.key }) { guard let s = r.structures[ref], inside(s, p) < 1.5 else { continue }

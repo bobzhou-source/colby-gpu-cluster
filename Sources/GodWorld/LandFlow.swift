@@ -1,13 +1,24 @@
 import Foundation
 import simd
 
+extension Realm {
+    /// Don't retain a value copy of Land while editing its neighbours: the first
+    /// write in each visit would have to detach the whole map and dirty list.
+    @inline(__always) func editNeighbours(_ i: Int, _ visit: (Int) -> Void) {
+        let w = land.width, x = i % w
+        if x > 0 { visit(i - 1) }
+        if x + 1 < w { visit(i + 1) }
+        if i >= w { visit(i - w) }
+        if i + w < land.tiles.count { visit(i + w) }
+    }
+}
 // Whatever runs: water, fire, solder, etchant, and the ground that lives.
 extension LandDomain {
     // MARK: Water
     /// Ten times a second. Water only moves: what leaves one tile arrives in another, to the drop.
     func flow(_ r: Realm) { guard !water.list.isEmpty else { return }; let all = water.take()
         for n in all { let i = Int(n), t = r.land[i]; guard t.water > 0, t.frost <= 128 else { continue }; var left = Int(t.water), moved = false; let floor = t.floor
-            r.land.around(i) { j in guard left > 0 else { return }; let u = r.land[j]; guard !u.cover.isWall, !u.isBuilt || u.soil.isSea, u.frost <= 128 || u.water == 0 else { return }
+            r.editNeighbours(i) { j in guard left > 0 else { return }; let u = r.land[j]; guard !u.cover.isWall, !u.isBuilt || u.soil.isSea, u.frost <= 128 || u.water == 0 else { return }
                 let d = floor + left - u.surface; guard d > 1 else { return }; let some = min(left, d / 2, 255 - Int(u.water)); guard some > 0 else { return }
                 left -= some; moved = true; let was = u.water; r.land.edit(j) { t in t.water += UInt8(some); if t.fire > 0, t.water > 20 { t.fire = 0 }; t.isTouched = true; if t.water >= 60, t.growth.isPlant, !t.soil.isSea { t.growth = .none; t.stage = 0 } }
                 if was < 60, Int(was) + some >= 60, !u.soil.isSea { tell(.flooded, j, r) }; water.add(j) }
@@ -41,7 +52,7 @@ extension LandDomain {
             if t.cover.isCharge { r.part(RuinDomain.self).light(i, after: 0, r) }
             if r.land[i].fire > 0 { fires.add(i) }
             guard spreads, r.land[i].fire > 40 else { continue }
-            r.land.around(i) { j in let u = r.land[j]; guard u.fire == 0 else { return }; if u.frost > 0, r.dice.roll() < 0.1 { r.land.edit(j) { $0.frost = UInt8(max(0, Int($0.frost) - 80)) } }; let p = tinder(u, r); if p > 0.02, r.dice.roll() < min(0.6, p * 0.17 * haste) * (u.cover == .wick ? 5 : 1) { ignite(j, r) } } } }
+            r.editNeighbours(i) { j in let u = r.land[j]; guard u.fire == 0 else { return }; if u.frost > 0, r.dice.roll() < 0.1 { r.land.edit(j) { $0.frost = UInt8(max(0, Int($0.frost) - 80)) } }; let p = tinder(u, r); if p > 0.02, r.dice.roll() < min(0.6, p * 0.17 * haste) * (u.cover == .wick ? 5 : 1) { ignite(j, r) } } } }
 
     // MARK: Solder and etchant
     /// Pours levels of something that runs. Etchant that comes a second time is marked: it leaves rust.
@@ -56,19 +67,19 @@ extension LandDomain {
     /// Three times a second.
     func creep(_ r: Realm) { guard !molten.list.isEmpty else { return }; let all = molten.take(), forever = r.isLaw("land.moltenforever")
         for n in all { let i = Int(n), t = r.land[i]
-            if t.cover == .solder { r.land.edit(i) { $0.heat = 100 }; var d = Int(t.depth); let high = Int(t.rise) * 4 + d; var isSet = false
-                r.land.around(i) { j in guard d > 0, !isSet else { return }; let u = r.land[j]; if u.frost > 0 { r.land.edit(j) { $0.frost = 0 } }; if u.isBuilt { return }
+            if t.cover == .solder { if t.heat != 100 || t.depth == 0 { r.land.edit(i) { $0.heat = 100; $0.depth = max(1, $0.depth) } }; var d = max(1, Int(t.depth))
+                r.editNeighbours(i) { j in guard d > 0 else { return }; let u = r.land[j]; if u.frost > 0 { r.land.edit(j) { $0.frost = 0 } }; if u.isBuilt { return }
                     if u.cover.isWall { if [.wallPlank, .wallHedge].contains(u.cover) { ignite(j, r) } else if u.cover == .wallIce { r.land.bare(j) }; return }
-                    if u.water > 30 { if d > 1 || r.dice.roll() < 0.2 { quench(j, r); d -= 1; isSet = d == 0 }; return }
+                    if u.water > 30 { if d > 1 || r.dice.roll() < 0.2 { quench(j, r); d -= 1 }; return }
                     if u.cover != .solder { ignite(j, r) }
-                    let low = Int(u.rise) * 4 + (u.cover == .solder ? Int(u.depth) : 0); if d > 1, high > low + 1, u.cover != .solder || u.depth < 4, r.dice.roll() < (d == 4 ? 0.9 : 0.35) { pour(.solder, j, 1, r); d -= 1 } }
-                if d < Int(t.depth) { r.land.edit(i) { if d > 0 { $0.depth = UInt8(d) } else { $0.cover = .slag; $0.depth = 1 } } }
+                    let low = Int(u.rise) * 4 + (u.cover == .solder ? Int(u.depth) : 0); if d > 1, Int(t.rise) * 4 + d > low + 1, u.cover != .solder || u.depth < 4, r.dice.roll() < (d == 4 ? 0.9 : 0.35) { pour(.solder, j, 1, r); d -= 1 } }
+                if d < max(1, Int(t.depth)) { r.land.edit(i) { if d > 0 { $0.depth = UInt8(d) } else { $0.cover = .slag; $0.depth = 1 } } }
                 if !forever, t.biome != .emberfield, d > 0, r.dice.roll() < 0.035 { cool(i, r) }
                 if r.land[i].cover == .solder { molten.add(i) } }
             else if t.cover == .etchant { bite(i, t, r); if r.land[i].cover == .etchant { molten.add(i) } } } }
     /// Etchant strips what grows, then the country, gnaws at walls, runs downhill and is used up. Copper holds out longest.
     private func bite(_ i: Int, _ t: Tile, _ r: Realm) { guard r.dice.roll() < (t.biome == .copperleaf ? 0.08 : 0.25) else { return }; let second = t.depth & 0x80, d = t.depth & 0x7F
-        if d > 1 { var low: [Int] = []; r.land.around(i) { j in let u = r.land[j]; if u.cover.isWall { if u.cover != .wallLight, u.cover != .wallGlass { r.land.edit(j) { if $0.depth > 25 { $0.depth -= 25 } else { $0.cover = .none; $0.depth = 0 } } } } else if !u.isBuilt, u.rise <= t.rise, u.cover != .solder, u.cover != .etchant || u.depth & 0x7F < d - 1 { low.append(j) } }
+        if d > 1 { var low: [Int] = []; r.editNeighbours(i) { j in let u = r.land[j]; if u.cover.isWall { if u.cover != .wallLight, u.cover != .wallGlass { r.land.edit(j) { if $0.depth > 25 { $0.depth -= 25 } else { $0.cover = .none; $0.depth = 0 } } } } else if !u.isBuilt, u.rise <= t.rise, u.cover != .solder, u.cover != .etchant || u.depth & 0x7F < d - 1 { low.append(j) } }
             if let j = r.dice.pick(low) { pour(.etchant, j, 1, r) }; r.land.edit(i) { $0.depth = (d - 1) | second }; return }
         r.land.edit(i) { t in t.growth = .none; t.stage = 0; if second != 0, t.soil.isFertile { t.biome = .rustland; t.cover = .none } else { t.biome = .none; t.cover = .etched }; t.depth = 0; t.isTouched = true } }
 

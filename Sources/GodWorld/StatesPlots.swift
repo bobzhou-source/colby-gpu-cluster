@@ -11,7 +11,7 @@ extension StatesDomain {
     public func temper(_ id: BodyID, _ r: Realm) -> String { let t = r.stats(id), a = t[.diplomacy], b = t[.warfare], c = t[.stewardship], m = max(a, b, c); return m < 1 || [a, b, c].filter({ $0 == m }).count > 1 ? "Balanced" : m == a ? "Diplomat" : m == b ? "Militarist" : "Administrator" }
     /// Whom it would be about, or why not. The god's own ideas skip money, standing and mood, never sense.
     func fits(_ p: Plan, _ id: BodyID, forced: Bool = false, _ r: Realm) -> (why: String?, target: Subject?) { func no(_ s: String) -> (String?, Subject?) { (s, nil) }; func yes(_ s: Subject? = nil) -> (String?, Subject?) { (nil, s) }
-        guard let s = r.souls[id], r.isAlive(id) else { return no("Is dead") }; let k = s[.kingdom], v = s[.village], isKing = s.office == "king", isLeader = s.office == "leader"
+        guard let s = r.souls[id], r.isAlive(id) else { return no("Is dead") }; let k = s[.kingdom], v = s[.village]
         if s[.plot] != 0 { return no("Is plotting already") }; if !thinks(id, r) { return no("Has never had an idea") }; if !lives(k, r) { return no("Belongs to no kingdom") }
         if !forced, !(p.by.contains(s.office) || p.by.contains("clan") && s[.clan] != 0) { return no("Is no \(p.by.sorted().filter { $0 != "clan" }.joined(separator: " or "))") }
         if !forced { if let l = p.law, !r.isLaw(l) { return no("The world laws forbid it") }; if s.money < p.cost { return no("Cannot pay for it: \(p.cost) coins") }; if standing(id, r) < p.standing { return no("Nobody would listen yet") } }

@@ -17,8 +17,8 @@ extension HandDomain {
         Urge("hand.heed", "Following a sudden conviction", "Something nice is over there. It is quite sure.", .now, rest: 0, if: [.status("ordered")]),
         Urge("hand.tag", "Tagging along", "That one talked so well that it has to see how it ends.", .pressing, rest: 1, if: [.status("follower")])]
     static let entriesOfUrges: [Entry] = [
-        Entry(.urge, "hand.heed", "Following a sudden conviction", "Something nice is over there. It is quite sure.") { $0.affectedBy = ["status.ordered"]; $0.affects = ["status.ordered"] },
-        Entry(.urge, "hand.tag", "Tagging along", "It has to see how this ends.") { $0.affectedBy = ["status.follower"]; $0.affects = ["status.follower"] }]
+        Entry(.urge, "hand.heed", "Following a sudden conviction", "Something nice is over there. It is quite sure.") { $0.affectedBy = ["status.ordered", "status.possessed"]; $0.affects = ["status.ordered", "status.newcomer"] },
+        Entry(.urge, "hand.tag", "Tagging along", "It has to see how this ends.") { $0.affectedBy = ["status.follower", "trait.strongminded"]; $0.affects = ["status.follower", "status.ordered"] }]
 
     func tell(_ ids: [BodyID], _ t: Task, _ r: Realm) { for id in ids where r.isAlive(id) && !r.driven.contains(id) { r.heed(.being(id)); if !r.souls[id]!.urge.isEmpty { r.souls[id]!.rests[r.souls[id]!.urge] = r.time + 1 }; r.souls[id]!.urge = ""; r.souls[id]!.rests["hand.heed"] = nil; tasks[id] = t; r.afflict(id, "ordered", for: t.until - r.time) } }
     /// A loop, or one, sent to where the god points: over there, at somebody's throat, or after a friend.
