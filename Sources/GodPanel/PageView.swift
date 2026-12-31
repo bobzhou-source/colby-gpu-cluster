@@ -31,7 +31,20 @@ struct SearchField: View { let hint: String; @Binding var text: String; var take
 struct SlideRow: View { let label: String, range: ClosedRange<Double>, now: Double, shows: (Double) -> String, done: (Double) -> Void; @State private var draft: Double?; @Environment(\.god) private var god
     init(_ label: String, _ now: Double, _ range: ClosedRange<Double>, shows: ((Double) -> String)? = nil, _ done: @escaping (Double) -> Void) { (self.label, self.now, self.range, self.done) = (label, now, range, done); self.shows = shows ?? { range.upperBound - range.lowerBound > 5 ? "\(Int($0.rounded()))" : $0.formatted(.number.precision(.fractionLength(2))) } }
     var body: some View { VStack(spacing: 2) { HStack { Text(label).foregroundStyle(god.soft); Spacer(minLength: 8); Text(shows(draft ?? now)).monospacedDigit().foregroundStyle(god.ink) }.font(.plain)
-            Slider(value: Binding { min(range.upperBound, max(range.lowerBound, draft ?? now)) } set: { draft = $0 }, in: range) { isGoing in if !isGoing, let d = draft { done(d); draft = nil } }.controlSize(.small).tint(god.brass).accessibilityLabel(label) } } }
+            // A month, coin or year must still be selectable when the high end is thousands.
+            let span = range.upperBound - range.lowerBound, wide = span >= 1000
+            let position = Binding<Double> {
+                let offset = min(span, max(0, (draft ?? now) - range.lowerBound))
+                return wide ? log1p(offset) : offset
+            } set: { value in
+                draft = range.lowerBound + min(span, wide ? expm1(value) : value)
+            }
+            Slider(value: position, in: 0...(wide ? log1p(span) : span)) { isGoing in
+                if !isGoing, let d = draft { done(d); draft = nil }
+            }.controlSize(.small).tint(god.brass).accessibilityLabel(label).accessibilityValue(shows(draft ?? now))
+        }
+    }
+}
 
 /// Several numbers over time. The names below switch their lines on and off.
 struct GraphView: View { let series: [(name: String, colour: UInt32, points: [Float])], height: CGFloat; @State private var hidden: Set<String> = []; @State private var at: CGFloat?; @Environment(\.god) private var god
@@ -56,7 +69,7 @@ struct PageBody: View { let page: Page, tab: String, pick: (String) -> Void, ope
     static func shown(_ p: Page, _ tab: String) -> [Page.Section] { let t = p.tabs, now = t.contains(tab) ? tab : t.first ?? ""; return p.sections.filter { $0.tab == now } }
     var body: some View { let tabs = page.tabs
         VStack(alignment: .leading, spacing: 0) {
-            if tabs.count > 1 { ScrollView(.horizontal, showsIndicators: false) { HStack(spacing: 4) { ForEach(tabs, id: \.self) { t in Button(t.isEmpty ? "Overview" : t) { pick(t) }.buttonStyle(.desk(isOn: t == (tabs.contains(tab) ? tab : tabs[0]))) } }.padding(.horizontal, 12).padding(.vertical, 8) }; Divider().overlay(god.line) }
+            if tabs.count > 1 { Flow(gap: 4) { ForEach(tabs, id: \.self) { t in Button(t.isEmpty ? "Overview" : t) { pick(t) }.buttonStyle(.desk(isOn: t == (tabs.contains(tab) ? tab : tabs[0]))) } }.padding(.horizontal, 12).padding(.vertical, 8); Divider().overlay(god.line) }
             ScrollView { LazyVStack(alignment: .leading, spacing: 14) { ForEach(Array(Self.shown(page, tab).enumerated()), id: \.offset) { _, s in section(s) } }.padding(12).frame(maxWidth: .infinity, alignment: .leading) }.id(tab)
             // Where a board has no room for words, they stand here.
             if let c = reading { HStack(alignment: .firstTextBaseline, spacing: 6) { Text(c.name).fontWeight(.semibold).foregroundStyle(god.ink); Text(c.line).foregroundStyle(god.soft).lineLimit(2); Spacer(minLength: 0) }.font(.plain).padding(.horizontal, 12).padding(.vertical, 7).background(god.raised) } } }
@@ -96,7 +109,18 @@ struct LineView: View { let line: Page.Line, open: (Subject) -> Void, use: (Stri
         case .button: HStack(spacing: 8) { if let s = line.link { Button { open(s) } label: { words(isLink: true) }.buttonStyle(.plain); Button("Do it") { send(nil) }.buttonStyle(.desk) } else { Button(line.label) { send(nil) }.buttonStyle(.desk); if !line.value.isEmpty { Text(line.value).font(.small).foregroundStyle(god.soft).fixedSize(horizontal: false, vertical: true) } } }
         case let .toggle(isOn): Toggle(isOn: Binding { isOn } set: { send(.switched($0)) }) { HStack(spacing: 6) { swatch; Text(line.label).foregroundStyle(god.ink); Spacer(minLength: 8); Text(line.value).foregroundStyle(god.soft) }.font(.plain) }.toggleStyle(.switch).controlSize(.mini).tint(god.brass).frame(minHeight: 24)
         case let .text(t): VStack(alignment: .leading, spacing: 3) { Text(line.label).font(.small).foregroundStyle(god.soft); EntryField(line.label, t, limit: line.label == "Name" ? 30 : 512) { send(.text($0)) } }
-        case let .number(n, r): SlideRow(line.label, n, r) { send(.number($0)) }
+        case let .number(n, r):
+            let months = line.power?.hasPrefix("hand.be.statusleft.") == true
+            let automatic = line.power == "look" || line.power == "age"
+            let fractional = line.power?.hasPrefix("hand.cloud.") == true && line.power != "hand.cloud.left" || r.upperBound - r.lowerBound <= 5
+            SlideRow(line.label, n, r, shows: { value in
+                if automatic && value.rounded() < 0 { return "Random" }
+                if months {
+                    let count = Int(value.rounded())
+                    return count == 0 ? "Until cured" : count == 1 ? "1 month" : "\(count) months"
+                }
+                return fractional ? value.formatted(.number.precision(.fractionLength(0...2))) : String(Int(value.rounded()))
+            }) { send(.number(fractional ? $0 : $0.rounded())) }
         case let .colour(c): VStack(alignment: .leading, spacing: 4) { Text(line.label).font(.small).foregroundStyle(god.soft); SwatchRow(now: c) { send(.colour($0)) } }
         case let .choice(all, now, many): if many || all.count <= 4 && all.allSatisfy({ $0.name.count < 14 }) { VStack(alignment: .leading, spacing: 4) { Text(line.label).font(.small).foregroundStyle(god.soft); Flow(gap: 4) { ForEach(all, id: \.id) { o in let isOn = now.contains(o.id); Button(o.name) { send(many ? .list(isOn ? now.filter { $0 != o.id } : now + [o.id]) : .text(o.id)) }.buttonStyle(.desk(isOn: isOn)).accessibilityAddTraits(isOn ? .isSelected : []) } } } }
             else { HStack { Text(line.label).font(.plain).foregroundStyle(god.soft); Spacer(minLength: 8); ChoiceMenu(name: line.label, all: all, now: now.first) { send(.text($0)) } } } } }

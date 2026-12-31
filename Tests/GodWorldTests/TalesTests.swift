@@ -48,6 +48,21 @@ final class TalesTests: XCTestCase {
                 XCTAssertEqual(hand.kept.map(\.value), setups); XCTAssertEqual(hand.keptIndex, active)
                 let back = text(r.page(s)); if back != before { let a = before.split(separator: "\n"), b = back.split(separator: "\n"); let d = zip(a, b).first { $0 != $1 }; XCTFail("\(name): \(u.power) not taken back: \(d.map { "\($0.0.prefix(200)) -> \($0.1.prefix(200))" } ?? "\(a.count) lines, now \(b.count)")") }
                 if case let .being(id) = s, r.souls[id] == nil { XCTFail("\(name): \(u.power) lost it"); break } } }; XCTAssertGreaterThan(tried, 300) }
+    func testAHealthyFounderNeedsVaccinationForSpecificProtection() throws {
+        let t = Trial(), r = t.r, p: SIMD2<Float> = [12, 12]
+        let id = try XCTUnwrap(r.create("human", at: p) { $0.immunityGene = 0.5; $0.born = -25 })
+        XCTAssertTrue((0.4...0.7).contains(r.resistance(id)))
+        XCTAssertFalse(text(r.page(.being(id))).contains("Protected against="))
+        r.souls[id]!.immunityGene = 1
+        let strong = r.resistance(id)
+        XCTAssertGreaterThan(strong, 0.85); XCTAssertLessThan(strong, 1)
+        XCTAssertFalse(text(r.page(.being(id))).contains("Protected against="))
+        _ = r.wield(Stroke("gifts.vaccinate", at: p))
+        XCTAssertEqual(r.resistance(id), strong)
+        let page = text(r.page(.being(id)))
+        let protection = try XCTUnwrap(page.split(separator: "\n").first { $0.hasPrefix("Protected against=") })
+        for illness in Illnesses.all { XCTAssertTrue(protection.contains(illness.entry.name)) }
+    }
     func testInheritedResistanceCanBeEditedWithoutChangingRecentMeals() throws {
         let t = Trial(), r = t.r
         let id = try XCTUnwrap(r.create("human", at: [12, 12]) { $0.immunityGene = 0.25; $0.nutrition = 0.5; $0.born = -25; $0.traits.insert("immune-coughing") })

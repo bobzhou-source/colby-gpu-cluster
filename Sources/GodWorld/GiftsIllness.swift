@@ -27,9 +27,12 @@ extension Realm {
         var value: Float = 0
         func add(_ label: String, _ amount: Float) { value += amount; explain?(label, amount) }
         let food = s.nutrition ?? s[.food]
-        add("Constitution", 0.23); add("Inherited", immunityGene(id) * 0.3)
+        // A strong constitution helps most at the exceptional end. Even fully fed and
+        // rested it is resistance, not the specific protection conferred by recovery.
+        let gene = immunityGene(id)
+        add("Constitution", 0.10); add("Inherited", gene * gene * 0.30)
         add("Recent meals", food * 0.38); if food < 0.3 { add("Undernourished", -0.2 * (1 - food / 0.3)) }
-        add("Rest", s[.sleep] * 0.15)
+        add("Rest", s[.sleep] * 0.12)
         let age = years - s.born, span = Double(stats(id)[.lifespan])
         if !s.isGrown { add("Still growing", -0.18 * Float(max(0, 1 - age / BodyDomain.grownAt(span)))) }
         else if age > span * 0.75 { add("Old age", -0.16) }
@@ -37,8 +40,7 @@ extension Realm {
         if s.statuses["wet"] != nil { add("Wet", -0.1) }
         if let health = people.being(id)?.health, health < 1 { add("Wounds", -0.2 * (1 - health)) }
         if s.statuses["bleeding"] != nil { add("Bleeding", -0.1) }
-        if s.traits.contains("immune") { add("Immune", 1 - value) }
-        return min(1, max(0, value))
+        return max(0, value)
     }
     func illnessDuration(_ id: BodyID, _ status: StatusID, _ seconds: Double) -> Double {
         guard seconds > 0, Illnesses.byStatus[status] != nil else { return seconds }

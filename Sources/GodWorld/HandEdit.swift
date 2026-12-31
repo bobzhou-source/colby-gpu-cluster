@@ -62,7 +62,7 @@ extension HandDomain {
         case "father": guard let o = somebody(), o != id else { return nil }; r.souls[id]!.father = o; touch(id, r); return nil
         case "feel": guard let n = v?.number, let o = BodyID(key: arg), r.souls[o] != nil else { return nil }; return all { i, x in if i != o { x.feelings[o] = Float(max(-100, min(100, n)) / 100) } }
         case "group": guard let k = GroupKind.allCases.first(where: { "\($0)" == arg }), let g = v?.pick else { return nil }; if g == "new" { return establish(k, ids, r) }; let to = Ref(g) ?? 0; guard to == 0 || r.groups[to]?.kind == k else { return nil }; var said: String?; for i in ids { said = settle(i, k, to, r) ?? said; touch(i, r) }; return said
-        case "look": guard let n = whole(0, 65535) else { return nil }; for i in ids { if let b = r.people.being(i) { r.people.turn(i, into: b.kind, look: UInt16(n)) }; touch(i, r) }; return nil
+        case "look": guard let n = whole(0, 255) else { return nil }; for i in ids { if let b = r.people.being(i) { r.people.turn(i, into: b.kind, look: (b.look & 0xff00) | UInt16(n)) }; touch(i, r) }; return nil
         case "favourite": var t = s; t.chosen = ids; return favour(t, r)
         case "forget": return all("It remembers nothing. It is quite cheerful about it.") { _, x in x.memories = []; x.thoughts = []; x.feelings = [:] }
         case "heal": for i in ids { heal(i, r) }; return "Good as new."
@@ -142,7 +142,7 @@ extension HandDomain {
         case "thread": guard let k = v?.pick, let n = was.selectedGene else { return nil }; let why = r.setGene(g, n, k); return why ?? seal("Woven in.")
         case "diet": guard let l = v?.picks, was.make != nil else { return nil }; r.groups[g]!.make!.diet = Diet.words.reduce(into: Diet()) { if l.contains($1.1) { $0.insert($1.0) } }; return seal()
         case "limit": guard let n = v?.number, was.make != nil else { return nil }; r.groups[g]!.make!.limit = max(0, Int(n)); return seal()
-        case "look": guard let n = v?.number, was.make != nil else { return nil }; let look = UInt16(max(0, min(65535, n))); r.groups[g]!.make!.look = look; for id in r.members[g] ?? [] { if let b = r.people.being(id) { r.heed(.being(id)); r.people.turn(id, into: b.kind, look: look) } }; return seal("They all look at each other.")
+        case "look": guard let n = v?.number, was.make != nil else { return nil }; let look = UInt16(max(0, min(255, n.rounded()))); r.groups[g]!.make!.look = (was.make!.look & 0xff00) | look; for id in r.members[g] ?? [] { if let b = r.people.being(id) { r.heed(.being(id)); r.people.turn(id, into: b.kind, look: (b.look & 0xff00) | look) } }; return seal("They all look at each other.")
         default: return nil } }
     /// People go free, the land lies open, the houses stand empty.
     func dissolve(village g: Ref, _ r: Realm) { r.heed(.group(g)); let k = r.groups[g]!.parent; if k != 0 { r.heed(.group(k)) }; for id in r.structures.keys.sorted() where r.structures[id]!.group == g { r.heed(.structure(id)); r.structures[id]!.group = 0; r.structures[id]!.residents = [] }
