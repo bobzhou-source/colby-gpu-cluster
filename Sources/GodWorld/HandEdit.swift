@@ -75,7 +75,7 @@ extension HandDomain {
 
     // MARK: Belonging
     /// Out of one group and into another with all that hangs on it.
-    @discardableResult func settle(_ id: BodyID, _ k: GroupKind, _ to: Ref, _ r: Realm) -> String? { switch k { case .make, .army, .plot, .war, .alliance, .book: r.join(id, k, to); return nil; default: return r.part(StatesDomain.self).move(id, k, to: to, r) } }
+    @discardableResult func settle(_ id: BodyID, _ k: GroupKind, _ to: Ref, _ r: Realm) -> String? { switch k { case .make, .plot, .war, .alliance, .book: r.join(id, k, to); return nil; default: return r.part(StatesDomain.self).move(id, k, to: to, r) } }
     @discardableResult func enthrone(_ id: BodyID, _ office: String, _ r: Realm) -> String? { guard let x = r.souls[id] else { return nil }; let st = r.part(StatesDomain.self); switch office {
         case "king": guard x[.kingdom] != 0 else { return "A king needs a kingdom first." }; return st.crown(x[.kingdom], id, r)
         case "heir": guard x[.kingdom] != 0 else { return "An heir needs a kingdom first." }; return st.setHeir(x[.kingdom], id, r)
@@ -87,7 +87,9 @@ extension HandDomain {
     func establish(_ k: GroupKind, _ ids: [BodyID], _ r: Realm) -> String? { guard let a = ids.first(where: r.isAlive), let p = r.place(a) else { return "Somebody alive has to begin it." }; var g: Ref = 0
         switch k { case .village: g = settleHere(ids, at: p, "", r)
         case .make: let x = r.souls[a]!; var m = r.groups[x[.make]]?.make ?? Make(species: x.species, diet: Lore.species[x.species]!.diet); m.species = x.species; m.line = x[.make]; g = r.found(.make, "\(Words.species(x.species)) of \(r.christen(.make, by: a))", by: a) { $0.make = m; $0.banner = r.groups[x[.make]]?.banner ?? Banner() }
-        case .army, .plot, .war, .alliance, .book: g = r.found(k, "\(name(a, r))'s \(k)", by: a) { $0.parent = r.souls[a]![.kingdom] }; if k == .army { r.souls[a]!.office = "captain" }
+        case .army: let v = r.souls[a]![.village]; guard v != 0 else { return "An army needs a village to come home to." }; guard r.souls[a]!.office != "king" else { return "Move the crown first." }
+            r.heed(.being(a)); g = r.found(k, "\(name(a, r))'s company", by: a) { $0.parent = r.groups[v]!.parent; $0.seat = v }; r.groups[g]!.leader = a; r.souls[a]!.office = "captain"; r.renew(a)
+        case .plot, .war, .alliance, .book: g = r.found(k, "\(name(a, r))'s \(k)", by: a) { $0.parent = r.souls[a]![.kingdom] }
         default: _ = r.part(StatesDomain.self).found(k, by: a, r); g = r.souls[a]![k] }
         guard g != 0 else { return "It cannot be founded here." }; for i in ids where r.souls[i]![k] != g { settle(i, k, g, r) }; for i in ids { touch(i, r) }; return "\(r.groups[g]!.name) begins." }
 
