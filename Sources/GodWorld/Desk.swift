@@ -15,6 +15,7 @@ public final class Desk: Companion, @unchecked Sendable { // `realm` belongs to 
         public var chosen: [BodyID] = [], driven: [BodyID] = [], canUndo = false
         public var switches: Set<String> = [], chosenPlaces: [SIMD3<Float>] = []
         public var reply = 0, error = 0
+        public var setups: [String] = []
         /// Colour per tile of the chosen layer, with the map's place, or empty. `statistics`: a sample every ten seconds.
         /// `ground`: the land itself in one colour per tile, for the small map, every two seconds.
         public var ground: [UInt32] = []
@@ -71,12 +72,18 @@ public final class Desk: Companion, @unchecked Sendable { // `realm` belongs to 
             let foretold = m.hover.flatMap { h in r.parts.lazy.compactMap { $0.foretell(h, r) }.first }
             let marks = r.parts.flatMap { $0.marks(r) }, switches = r.part(TalesDomain.self).on
             let places = m.chosen.compactMap { people.being($0)?.place }
+            let setups = r.part(HandDomain.self).kept.map(\.name)
             var counts = r.counts; counts["souls"] = r.souls.count; for s in r.souls.values { counts[s.species, default: 0] += 1 }
             mail.withLockUnchecked { b in b.view.year = r.years; b.view.hour = r.hour; b.view.isFullMoon = r.isFullMoon; b.view.isBloodMoon = r.isBloodMoon; b.view.age = r.age; b.view.ages = r.ages; b.view.plan = r.plan; b.view.laws = r.laws; b.view.history = r.history; b.view.driven = r.driven; b.view.canUndo = !r.undone.isEmpty
                 if b.look == m.look { b.view.page = page }; if b.hover != nil { b.view.foretold = foretold }; b.chosen.removeAll { r.souls[$0] == nil }; b.view.chosen = b.chosen; b.view.list = list; b.view.zones = zones; b.view.marks = marks
-                b.view.origin = r.land.origin; b.view.width = r.land.width; b.view.counts = counts; if r.steps % 296 == 0 { for (k, n) in counts { b.view.statistics[k, default: []].append(n) } } } }
-        if beats % 60 == 0 { let ground = r.land.picture(); mail.withLockUnchecked { $0.view.ground = ground } }; beats += 1
-        if said != nil || failure != nil || saved != nil { mail.withLockUnchecked { b in b.view.said = said ?? b.view.said; b.view.failure = failure ?? b.view.failure; b.saved = saved ?? b.saved } }
+                b.view.switches = switches; b.view.chosenPlaces = places; b.view.setups = setups
+                b.view.origin = r.land.origin; b.view.width = r.land.width; b.view.counts = counts
+                if dt > 0, r.steps % 296 == 0 { for (k, n) in counts { b.view.statistics[k, default: []].append(n) } } } }
+        if isNew || beats % 60 == 0 || m.wantsSave || (dt == 0 && edited) { let ground = r.land.picture(); mail.withLockUnchecked { $0.view.ground = ground } }; beats += 1
+        if said != nil || failure != nil || saved != nil { mail.withLockUnchecked { b in
+            if let said { b.view.said = said; b.view.reply += 1 }
+            if let failure { b.view.failure = failure; b.view.error += 1 }
+            if let saved { b.saved = saved } } }
         return r.news }
 }
 
