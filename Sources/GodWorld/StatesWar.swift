@@ -58,11 +58,16 @@ extension StatesDomain {
         for (key, year) in x.numbers.filter({ $0.key.hasPrefix("grudge.") && $0.key.hasSuffix(".\(b)") }).sorted(by: { $0.key < $1.key }) { let what = key.dropFirst(7).dropLast("\(b)".count + 1); add("They \(what)", Float(what.contains("king") ? -40 : what.contains("ours") ? -26 : -18) * Float(max(0, 1 - (r.years - year) / 20))) }
         if let u = y.numbers["shame"] { add("They were caught scheming", -18 * Float(max(0, 1 - (r.years - u) / 8))) }; if let t = king.flatMap({ r.souls[$0] }), t.statuses["dialtone"] != nil { add("Their king answers a voice nobody hears", -14) }; if num(a, "tea", r) > r.years { add("Tea, inexplicably", 40) }
         return out.sorted { abs($0.weight) > abs($1.weight) } }
-    func feeling(_ a: Ref, _ b: Ref, _ r: Realm) -> Float { r.groups[a]?.regard[b]?.values.reduce(0, +) ?? opinion(of: a, about: b, r).reduce(0) { $0 + $1.weight } }
+    func feeling(_ a: Ref, _ b: Ref, _ r: Realm, _ table: Standings? = nil) -> Float {
+        if let reasons = r.groups[a]?.regard[b] { return reasons.values.reduce(0, +) }
+        let reasons = opinion(of: a, about: b, r, table ?? standings(r))
+        if r.before == nil { r.groups[a]?.regard[b] = Dictionary(reasons.map { ($0.text, $0.weight) }, uniquingKeysWith: +) }
+        return reasons.reduce(0) { $0 + $1.weight }
+    }
 
     // MARK: War
     func enemies(of k: Ref, in w: Ref, _ r: Realm) -> [Ref] { guard let s = r.groups[w]?.sides, let i = s.firstIndex(where: { $0.contains(k) }) else { return [] }; return s[1 - i] }
-    func allEnemies(_ k: Ref, _ r: Realm) -> [Ref] { all(.kingdom).filter { r.isAtWar(k, $0) } }
+    func allEnemies(_ k: Ref, _ r: Realm) -> [Ref] { r.wars.isEmpty ? [] : all(.kingdom).filter { r.isAtWar(k, $0) } }
     /// One kingdom goes for another, and both call their friends. The war keeps the reasons as they were that day.
     @discardableResult func attack(_ a: Ref, on b: Ref, _ kind: String, _ r: Realm) -> Ref? { guard a != b, lives(a, r), lives(b, r), !r.isAtWar(a, b) else { return nil }; if r.groups[a]!.parent != 0, r.groups[a]!.parent == r.groups[b]!.parent { leave(a, r) }
         // Rebels already up against this king: the same quarrel.

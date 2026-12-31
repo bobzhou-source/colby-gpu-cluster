@@ -41,7 +41,7 @@ public final class GoreDomain: Domain {
     struct Grave: Codable { var name, species: String, born, died: Double, cause: UInt8, family: Ref, village: Ref, sealed: String? }
     struct Stir: Codable { var body: BodyID, into: String, at: Double }
     struct Digging: Codable { var remain: Int, spot: SIMD2<Float>?, isCarried = false, work = 0 }
-    struct Kept: Codable { var scent, juice: Data, remains: [Remain], graves: [Ref: Grave], stirs: [Stir], next: Int, digs: [BodyID: Digging]?, noses: [BodyID: SIMD2<Float>]?, bites: [BodyID: Int]? }
+    struct Kept: Codable { var scent, juice: Data, remains: [Remain], graves: [Ref: Grave], stirs: [Stir], next: Int, digs: [BodyID: Digging]?, noses: [BodyID: SIMD2<Float>]?, bites: [BodyID: Int]?, shown: Int? }
     private(set) var scent: [UInt8] = [], juice: [UInt8] = [], remains: [Remain] = [], graves: [Ref: Grave] = [:], stirs: [Stir] = []
     private var next = 1, digs: [BodyID: Digging] = [:], noses: [BodyID: SIMD2<Float>] = [:], bites: [BodyID: Int] = [:], shown = Gore.full
     /// Counts of the living by species, and of people, renewed every month.
@@ -145,7 +145,7 @@ public final class GoreDomain: Domain {
     /// No more risen than the living can stand.
     private func room(_ r: Realm) -> Bool { ["zombie", "skeleton", "ghost", "mycel", "ghoul"].reduce(0) { $0 + (census[$1] ?? 0) } < 4 + persons / 5 }
     /// The dead gets up as something else, with its name and without its village.
-    @discardableResult func raise(_ id: BodyID, into species: String, by other: BodyID? = nil, _ r: Realm) -> Bool { guard Lore.species[species] != nil, let s = r.souls[id], !r.isAlive(id), let at = r.place(id) else { return false }
+    @discardableResult func raise(_ id: BodyID, into species: String, by other: BodyID? = nil, _ r: Realm) -> Bool { guard let kind = Lore.species[species], r.hasRoom(for: kind), let s = r.souls[id], !r.isAlive(id), let at = r.place(id) else { return false }
         r.souls[id]!.statuses = [:]; r.lastBlow[id] = nil; r.renew(id); r.mend(id, max(1, r.stats(id)[.health])); guard r.isAlive(id) else { return false }
         if s.species != species { r.turn(id, into: species, by: other); r.souls[id]!.was = nil }; r.souls[id]!.turnsBack = nil; r.souls[id]!.urge = ""; for k in [GroupKind.village, .kingdom, .army, .clan, .alliance] where s[k] != 0 { r.join(id, k, 0) }
         r.souls[id]!.office = ""
@@ -288,9 +288,12 @@ public final class GoreDomain: Domain {
     public func plumes(_ r: Realm) -> (plumes: [Plume], lights: [Light]) { (remains.filter { $0.rot > 0.4 && $0.meat > 0.2 }.prefix(12).map { x in var p = Plume(id: 0x60_0000 + UInt64(x.id), kind: .dust, base: SIMD3(x.at, 0.2), reach: [0, 0, 0.7], radius: [0.15, 0.3], strength: 0.25, rate: 0.8); p.color = 0x3A3A22; return p }, []) }
 
     // MARK: Keeping
-    public func save(_ r: Realm) throws -> Data { try PropertyListEncoder.binary.encode(Kept(scent: Data(scent), juice: Data(juice), remains: remains, graves: graves, stirs: stirs, next: next, digs: digs, noses: noses, bites: bites)) }
+    public func save(_ r: Realm) throws -> Data { try PropertyListEncoder.binary.encode(Kept(scent: Data(scent), juice: Data(juice), remains: remains, graves: graves, stirs: stirs, next: next, digs: digs, noses: noses, bites: bites, shown: shown.rawValue)) }
     public func load(_ d: Data, _ r: Realm) throws { let k = try PropertyListDecoder().decode(Kept.self, from: d); func now(_ x: BodyID?) -> BodyID? { x.flatMap { r.reborn[$0] } }
         (scent, juice, graves, next) = ([UInt8](k.scent), [UInt8](k.juice), k.graves, k.next); remains = k.remains.map { var x = $0; (x.body, x.killer) = (now(x.body), now(x.killer)); return x }; stirs = k.stirs.compactMap { x in now(x.body).map { Stir(body: $0, into: x.into, at: x.at) } }; digs = [:]; noses = [:]; bites = [:]
         for (old, value) in k.digs ?? [:] { if let id = now(old) { digs[id] = value } }; for (old, value) in k.noses ?? [:] { if let id = now(old) { noses[id] = value; bites[id] = k.bites?[old] } }
-        fit(r); countedAt = nil; count(r); shown = r.gore == .off ? .full : .off; display(r) }
+        fit(r); countedAt = nil; count(r); // Rain and scavengers can clear visible blood before the scent dissipates.
+        // Preserve both; a pending law change belongs to the next simulation step.
+        shown = k.shown.flatMap(Gore.init(rawValue:)) ?? r.gore
+        r.people.setGore(UInt8(r.gore.rawValue)) }
 }

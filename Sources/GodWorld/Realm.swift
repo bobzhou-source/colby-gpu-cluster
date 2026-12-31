@@ -92,14 +92,21 @@ public final class Realm {
     public func ref() -> Ref { defer { nextRef += 1 }; before?.made.append(nextRef); return nextRef }
 
     // MARK: Beings
+    // Automatic arrivals share one live headcount, including eggs. Deliberate placements are not births.
+    private var simulating = false
+    func hasRoom(for species: Species) -> Bool { !simulating || part(LifeDomain.self).census[species.id, default: 0] < species.limit }
     /// Brings a new being to life with its soul; the usual way to make anybody. Nil where nobody can stand or the world is full.
     @discardableResult public func create(_ species: String, at p: SIMD2<Float>, shape: ((inout Soul) -> Void)? = nil) -> BodyID? {
         // Whoever swims or flies may begin far from any shore.
-        guard let s = Lore.species[species], let at = people.footing(near: p) ?? (s.habitat == .land ? nil : land.index(p).map { SIMD3(p, Float(land[$0].rise) * 0.25) }), let id = people.spawn(s.kind, at: at, look: Figures.look(UInt16(truncatingIfNeeded: dice.next()), s.kind)) else { return nil }
+        guard let s = Lore.species[species], hasRoom(for: s), let at = people.footing(near: p) ?? (s.habitat == .land ? nil : land.index(p).map { SIMD3(p, Float(land[$0].rise) * 0.25) }), let id = people.spawn(s.kind, at: at, look: Figures.look(UInt16(truncatingIfNeeded: dice.next()), s.kind)) else { return nil }
         var soul = Soul(species: species); soul.born = years; soul.traits = Set(s.traits); soul.sex = s.birth == .live || s.birth == .eggs ? (dice.roll() < 0.5 ? .female : .male) : .none; shape?(&soul); enrol(id, soul); tell(Tiding(.born, id, at: p)); return id }
-    func enrol(_ id: BodyID, _ soul: Soul) { before?.born.append(id); souls[id] = soul; rota[Int(id.index) % 30].append(id); builds[id] = nil; for k in GroupKind.allCases where soul[k] != 0 { members[soul[k], default: []].append(id) } }
+    func enrol(_ id: BodyID, _ soul: Soul) { before?.born.append(id); souls[id] = soul; part(LifeDomain.self).census[soul.species, default: 0] += 1
+        // A founder’s constitution belongs to it, not the row assigned on reload or undo.
+        if soul.immunityGene == nil { let gene = immunityGene(id); souls[id]!.immunityGene = gene }
+        rota[Int(id.index) % 30].append(id); builds[id] = nil; for k in GroupKind.allCases where soul[k] != 0 { members[soul[k], default: []].append(id) } }
     /// Its body is gone: so is the soul. Groups remain, even without anybody.
     func forget(_ id: BodyID) { guard let s = souls.removeValue(forKey: id) else { return }; lostBodies = true
+        if !dead.contains(id) { part(LifeDomain.self).census[s.species, default: 0] -= 1 }
         for k in GroupKind.allCases where s[k] != 0 { members[s[k]]?.removeAll { $0 == id } }
         for i in s.items.values { guard case .being(id)? = items[i]?.holder else { continue }; if items[i]?.isLasting == true, let t = s.lastTile { if items[i] != nil { items[i]!.holder = .ground(t) } } else { items[i] = nil } }
         rota[Int(id.index) % 30].removeAll { $0 == id }; builds[id] = nil; dead.remove(id); lastBlow[id] = nil; nextWitness[id] = nil; held.remove(id); driven.removeAll { $0 == id } }
@@ -135,8 +142,8 @@ public final class Realm {
     func harm(_ id: BodyID, _ amount: Float, _ cause: Wound, by other: BodyID?, push: SIMD3<Float> = .zero, isReaction: Bool) { guard isAlive(id), !has(status: "shielded", id), let b = build(id) else { return }; heed(.being(id)); let amount = other.map { part(GiftsDomain.self).met(id, amount, cause, by: $0, self) } ?? amount; guard amount > 0 else { return }
         let bare: Set<Wound> = [.sickness, .hunger, .age, .drowning, .hand, .curse], share = amount * (bare.contains(cause) ? 1 : 1 / (1 + max(0, b.stats[.armour]) / 50)) / max(1, b.stats[.health])
         lastBlow[id] = (other, cause); people.hurt(id, share, push: push, cause: cause); var hit = Tiding(.hurt, id, by: other, at: place(id), amount: share, cause: cause); hit.isReaction = isReaction; tell(hit); if let x = people.being(id), x.isDead || x.health <= 0 { died(id) } }
-    public func mend(_ id: BodyID, _ amount: Float, by other: BodyID? = nil) { guard amount > 0, let b = build(id) else { return }; heed(.being(id)); let share = amount / max(1, b.stats[.health]); people.heal(id, share); if dead.remove(id) != nil || other != nil { tell(Tiding(.healed, id, by: other, at: place(id), amount: share)) } }
-    func died(_ id: BodyID) { guard let s = souls[id], dead.insert(id).inserted else { return }; let blow = lastBlow[id], p = place(id); tell(Tiding(.died, id, by: blow?.by, at: p, cause: blow?.cause)); counts["died", default: 0] += 1; counts["died.\(blow.map { "\($0.cause)" } ?? "age")", default: 0] += 1
+    public func mend(_ id: BodyID, _ amount: Float, by other: BodyID? = nil) { guard amount > 0, let b = build(id) else { return }; heed(.being(id)); let share = amount / max(1, b.stats[.health]); people.heal(id, share); let revived = dead.remove(id) != nil; if revived { part(LifeDomain.self).census[souls[id]!.species, default: 0] += 1 }; if revived || other != nil { tell(Tiding(.healed, id, by: other, at: place(id), amount: share)) } }
+    func died(_ id: BodyID) { guard let s = souls[id], dead.insert(id).inserted else { return }; part(LifeDomain.self).census[s.species, default: 0] -= 1; let blow = lastBlow[id], p = place(id); tell(Tiding(.died, id, by: blow?.by, at: p, cause: blow?.cause)); counts["died", default: 0] += 1; counts["died.\(blow.map { "\($0.cause)" } ?? "age")", default: 0] += 1
         if let k = blow?.by, souls[k] != nil { souls[k]!.kills += 1; tell(Tiding(.killed, id, by: k, at: p, cause: blow?.cause)) }
         // What was carried through life has its say at the end.
         for t in s.traits.sorted() { if let e = Lore.find(.trait, t), !e.ending.isEmpty { note(e.key); for x in e.ending { act(x, Moment(me: id, other: blow?.by, at: p, key: e.key)) } } } }
@@ -144,12 +151,18 @@ public final class Realm {
     public func gain(_ id: BodyID, _ trait: TraitID) { guard souls[id] != nil, !souls[id]!.traits.contains(trait) else { return }; heed(.being(id)); for o in Lore.find(.trait, trait)?.against ?? [] { souls[id]!.traits.remove(o) }; souls[id]!.traits.insert(trait); renew(id) }
     public func lose(_ id: BodyID, _ trait: TraitID) { heed(.being(id)); if souls[id]?.traits.remove(trait) != nil { renew(id) } }
     /// Again: as long as the longer of the two. `for` 0 or less: until it is cured.
-    public func afflict(_ id: BodyID, _ status: StatusID, for seconds: Double) { guard isAlive(id) else { return }; if let i = Illnesses.byStatus[status], has(id, "immune") || has(id, i.immunity) { return }; heed(.being(id)); var changed = souls[id]!.statuses[status] == nil; for o in Lore.find(.status, status)?.against ?? [] { if souls[id]!.statuses.removeValue(forKey: o) != nil { changed = true } }
-        souls[id]!.statuses[status] = seconds <= 0 ? .greatestFiniteMagnitude : max(souls[id]!.statuses[status] ?? 0, time + seconds); if changed { renew(id) } }
+    public func afflict(_ id: BodyID, _ status: StatusID, for seconds: Double) { guard isAlive(id) else { return }; var duration = seconds
+        if let i = Illnesses.byStatus[status] {
+            if has(id, "immune") || has(id, i.immunity) || souls[id]?.statuses[status] != nil { return }
+            if seconds > 0 { duration = illnessDuration(id, status, seconds) }
+        }
+        heed(.being(id)); var changed = souls[id]!.statuses[status] == nil; for o in Lore.find(.status, status)?.against ?? [] { if souls[id]!.statuses.removeValue(forKey: o) != nil { changed = true } }
+        souls[id]!.statuses[status] = seconds <= 0 ? .greatestFiniteMagnitude : max(souls[id]!.statuses[status] ?? 0, time + duration); if changed { renew(id) } }
     /// Ends it early, without its ending.
     public func cure(_ id: BodyID, _ status: StatusID) { heed(.being(id)); if souls[id]?.statuses.removeValue(forKey: status) != nil { renew(id) } }
     /// Becomes another kind and stays itself: name, traits, family and all.
     public func turn(_ id: BodyID, into species: String, forSeconds s: Double = 0, by other: BodyID? = nil) { guard let k = Lore.species[species], let was = souls[id]?.species, was != species, let b = people.being(id) else { return }; heed(.being(id))
+        if !dead.contains(id) { let life = part(LifeDomain.self); life.census[was, default: 0] -= 1; life.census[species, default: 0] += 1 }
         people.turn(id, into: k.kind, look: b.look); souls[id]!.was = souls[id]!.was ?? was; souls[id]!.turnsBack = s > 0 ? time + s : nil; if souls[id]!.was == species { souls[id]!.was = nil }
         for t in Lore.species[was]?.traits ?? [] where !k.traits.contains(t) { souls[id]!.traits.remove(t) }; souls[id]!.traits.formUnion(k.traits); souls[id]!.species = species; renew(id); tell(Tiding(.turned, id, by: other, at: place(id), word: was)) }
     public func remember(_ id: BodyID, _ m: Memory) { guard souls[id] != nil else { return }; heed(.being(id)); souls[id]!.memories.append(m); if souls[id]!.memories.count > 12, let i = souls[id]!.memories.indices.min(by: { souls[id]!.memories[$0].weight < souls[id]!.memories[$1].weight }) { souls[id]!.memories.remove(at: i) } }
@@ -185,7 +198,7 @@ public final class Realm {
     func begin() { for p in parts { p.begin(self) } }
     /// Optional per-step measurements in nanoseconds, on the simulation queue.
     var measure: ((String, UInt64) -> Void)?
-    func step(_ dt: Double) { time += dt; steps += 1; tidings = told; told = []
+    func step(_ dt: Double) { simulating = true; defer { simulating = false }; time += dt; steps += 1; tidings = told; told = []
         var start: UInt64 = 0
         live(dt)
         
@@ -265,6 +278,7 @@ public final class Realm {
             for p in Part.allCases { if people.lost(id) & p.mark != 0, s.lost & p.mark == 0 { people.restore(id, p) } else if people.lost(id) & p.mark == 0, s.lost & p.mark != 0 { people.sever(id, p, velocity: .zero) } }
             if !x.fell { if x.after < x.health { people.heal(id, x.health - x.after) } else if x.after > x.health { people.hurt(id, x.after - x.health, push: .zero, cause: .hand); if x.health <= 0 { dead.insert(id) } } }
             var t = s; if !renamed.isEmpty { t = swap(t, renamed) }; souls[id] = t; people.place(id, at: x.place); renew(id) }
+        if !b.souls.isEmpty { part(LifeDomain.self).count(self) }
         // Leaving and joining moved crowns about.
         for (n, g) in b.groups { groups[n] = swap(g, renamed) }; for (n, i) in b.items { items[n] = swap(i, renamed) }
         if let w = b.wars { for x in wars.subtracting(w) { setWar(x.x, x.y, false) }; for x in w.subtracting(wars) { setWar(x.x, x.y, true) } }
@@ -299,8 +313,11 @@ public final class Realm {
         land = l; for i in l.tiles.indices where l[i] != Tile() { land.redraw(i) }
         for b in s.beings { guard reborn[b.id] == nil, let kind = BodyKind(rawValue: b.kind), let id = people.reopen(kind, at: b.at, look: b.look, health: b.health) else { throw CocoaError(.fileReadCorruptFile) }; reborn[b.id] = id }
         func now(_ x: BodyID?) -> BodyID? { x.flatMap { reborn[$0] } }
+        // Rebuild marks without replaying amputations or emitting fresh debris.
+        people.setGore(0)
+        let showMarks = gore != .off
         for b in s.beings { guard let id = reborn[b.id] else { continue }; var t = b.soul; if s.structures[t.home] == nil { t.home = 0 }; if s.structures[t.maker] == nil { t.maker = 0 }; (t.mother, t.father, t.lover, t.friend) = (now(t.mother), now(t.father), now(t.lover), now(t.friend)); t.feelings = Dictionary(uniqueKeysWithValues: t.feelings.compactMap { k, v in now(k).map { ($0, v) } }); for i in t.memories.indices { t.memories[i].other = now(t.memories[i].other) }
-            enrol(id, t); for p in Part.allCases where t.lost & p.mark != 0 { people.sever(id, p, velocity: .zero) }; if b.health <= 0 { dead.insert(id) } }
+            enrol(id, t); for p in Part.allCases where showMarks && t.lost & p.mark != 0 { people.sever(id, p, velocity: .zero) }; if b.health <= 0 { dead.insert(id) } }
         if let saved = s.membership { members = saved.mapValues { $0.compactMap(now) } }
         groups = s.groups.mapValues { var g = $0; (g.leader, g.heir) = (now(g.leader), now(g.heir)); if case let .being(x)? = g.target { g.target = now(x).map { .being($0) } }; return g }
         items = s.items.compactMapValues { var i = $0; if case let .being(x) = i.holder { guard let y = now(x) else { return nil }; i.holder = .being(y) }; return i }

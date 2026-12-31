@@ -155,6 +155,8 @@ public struct Soul: Sendable, Codable {
     public var born = 0.0, generation = 0, isEgg = false, isGrown = true
     /// By `Need`.
     public var needs = SIMD8<Float>(repeating: 1)
+    /// Inherited resistance and recent nourishment, each 0...1 once known.
+    public var immunityGene: Float?, nutrition: Float?
     /// -1 miserable ... 1 happy.
     public var mood: Float = 0, puff: Float = 1, spark: Float = 1
     public var level = 1, renown = 0, kills = 0, money = 0, loot = 0, children = 0; public var experience: Float = 0

@@ -98,11 +98,17 @@ extension Realm {
     func follow(_ r: Rule, _ m: Moment) { for c in r.ifs where !holds(c, m) { return }; note(m.key); for t in r.thens { act(t, m) } }
 
     /// Once a second for each: what it is, where it stands, and what runs out.
+    private static let biomeRules = Biome.allCases.map { terrainRules(.biome, "\($0)") }
+    private static let coverRules = Cover.allCases.map { terrainRules(.cover, "\($0)") }
+    private static func terrainRules(_ kind: Entry.Kind, _ name: String) -> [(String, Rule)] {
+        guard let e = Lore.find(kind, name) else { return [] }
+        return e.rules.compactMap { $0.when == .always ? (e.key, $0) : nil }
+    }
     private func pulse() { let slot = Int(steps % 30); for id in rota[slot] { guard isAlive(id), !held.contains(id), var s = souls[id] else { continue }
         var over: [StatusID] = []; for (k, until) in s.statuses where until <= time { over.append(k) }
         if !over.isEmpty { for k in over.sorted() { souls[id]?.statuses[k] = nil; renew(id); if let e = Lore.find(.status, k) { let m = Moment(me: id, other: nil, at: place(id), key: e.key); for t in e.ending { act(t, m) } } }; guard isAlive(id) else { continue }; s = souls[id]! }
         if let back = s.turnsBack, back <= time, let was = s.was { turn(id, into: was) }
-        guard let b = build(id), let p = place(id) else { continue }; let m = Moment(me: id, other: nil, at: p, key: "")
+        guard let b = build(id), let being = people.being(id) else { continue }; let p = SIMD2(being.place.x, being.place.y)
         // Five successive visits to a rota row cover one month. Only listeners pay for delivery.
         if b.on[.month] != nil, UInt64(id.index / 30) % 5 == steps / 30 % 5 { run(.month, .to(.month), id, nil, Tiding(.month, id, at: p)) }
         for (key, status, r) in b.always {
@@ -110,9 +116,9 @@ extension Realm {
             if let status, builds[id] !== b, !has(status: status, id) { continue }
             follow(r, Moment(me: id, other: nil, at: p, key: key))
         }
-        if let i = land.index(p), people.being(id)?.isIndoors == false, !b.tags.contains(.flying) { souls[id]?.lastTile = i; let t = land[i]
-            if t.biome != .none { ground(.biome, "\(t.biome)", m) }; if t.cover != .none { ground(.cover, "\(t.cover)", m) } } } }
-    private func ground(_ k: Entry.Kind, _ id: String, _ m: Moment) { guard let e = Lore.find(k, id) else { return }; for r in e.rules where r.when == .always { follow(r, Moment(me: m.me, other: nil, at: m.at, key: e.key)) } }
+        if let i = land.index(p), !being.isIndoors, !b.tags.contains(.flying) { if s.lastTile != i { souls[id]?.lastTile = i }; let t = land[i]
+            if t.biome != .none { ground(Self.biomeRules[Int(t.biome.rawValue)], id, p) }; if t.cover != .none { ground(Self.coverRules[Int(t.cover.rawValue)], id, p) } } } }
+    private func ground(_ rules: [(String, Rule)], _ id: BodyID, _ p: SIMD2<Float>) { for (key, rule) in rules { follow(rule, Moment(me: id, other: nil, at: p, key: key)) } }
 
     func holds(_ c: Rule.If, _ m: Moment) -> Bool { switch c {
         case let .me(t): has(m.me, tag: t); case let .other(t): m.other.map { has($0, tag: t) } ?? false; case let .trait(t): has(m.me, t); case let .status(s): has(status: s, m.me)
@@ -122,7 +128,7 @@ extension Realm {
         case let .sameGroup(k): m.other.map { souls[m.me]?[k] != 0 && souls[m.me]?[k] == souls[$0]?[k] } ?? false; case let .belongs(k): (souls[m.me]?[k] ?? 0) != 0; case let .chance(x): dice.roll() < x; case let .not(x): !holds(x, m) } }
     func act(_ t: Rule.Then, _ m: Moment) { let id = m.me; switch t {
         case let .need(n, x): if souls[id] != nil { souls[id]![n] += x }
-        case let .health(x, w): if x < 0 { harm(id, -x, w, by: m.other, isReaction: m.reactingToHurt) } else if isAlive(id) { mend(id, x) }
+        case let .health(x, w): if x < 0 { let damage = w == .sickness ? -x * (1.35 - 1.15 * resistance(id)) : -x; harm(id, damage, w, by: m.other, isReaction: m.reactingToHurt) } else if isAlive(id) { mend(id, x) }
         case let .afflict(s, x): afflict(id, s, for: Double(x)); case let .cure(s): cure(id, s); case let .gain(x): gain(id, x); case let .lose(x): lose(id, x)
         case let .ground(f, x, r): if let p = m.at { for i in land.under(p, Brush(radius: r)) { if f == .blood { part(GoreDomain.self).addBlood(self, i, x) } else { land.edit(i) { $0[f] += x; $0.isTouched = true } } } }
         case let .biome(b, r): if let p = m.at { for i in land.under(p, Brush(radius: r)) where !land[i].isBuilt && !land[i].soil.isSea { land.edit(i) { $0.biome = b; $0.isTouched = true } } }
@@ -136,15 +142,20 @@ extension Realm {
     // MARK: Minds
     /// About three times a second for each: go on with what it is at, or choose anew.
     private func think() { let n = Int(steps % 10); for slot in [n, n + 10, n + 20] { for id in rota[slot] { guard !dead.contains(id), !driven.contains(id), !held.contains(id), let s = souls[id], !s.isEgg else { continue }
-        if !s.urge.isEmpty { let part = pursuing[s.urge]; switch part?.pursue(s.urge, id, self) ?? .failed { case .going: if slot == Int(steps % 30), let u = choose(id, above: Lore.urge[s.urge]?.layer) { begin(u, id) }; continue
-            case .done, .failed: if souls[id] != nil { souls[id]!.rests[s.urge] = time + Double(Lore.urge[s.urge]?.rest ?? 5) }; souls[id]?.urge = "" } }
+        // Keep pursuit, danger and newly changed statuses responsive. Calm minds
+        // without a task need not search the whole ladder three times a second.
+        let turn = slot == Int(steps % 30)
+        let calm = s.statuses.isEmpty && s[.safety] > 0.5 && s[.food] > 0.4 && s[.sleep] > 0.3 && s[.blood] > 0.6 && s[.current] > 0.4 && s[.warmth] > 0.3 && s.mood > -0.3
+        if s.urge.isEmpty, !turn, calm, !s.rests.isEmpty { continue }
+        if !s.urge.isEmpty { let part = pursuing[s.urge]; switch part?.pursue(s.urge, id, self) ?? .failed { case .going: if turn, !calm || (UInt64(id.index / 30) + steps / 30) % 2 == 0, let u = choose(id, above: Lore.urge[s.urge]?.layer) { begin(u, id) }; continue
+            case .done, .failed: if souls[id] != nil { souls[id]!.rests[s.urge] = time + Double(Lore.urge[s.urge]?.rest ?? 5) }; souls[id]?.urge = ""; if !turn, calm { people.order(id, nil); continue } } }
         if let u = choose(id, above: nil) { begin(u, id) } else { people.order(id, nil) } } } }
     private func begin(_ u: Urge, _ id: BodyID) { souls[id]?.urge = u.id; souls[id]?.task = u.name; if pursuing[u.id]?.pursue(u.id, id, self) != .going { if souls[id] != nil { souls[id]!.rests[u.id] = time + Double(u.rest) }; souls[id]?.urge = "" } else { note("urge." + u.id) } }
 
     private static let ladder: [[Wish]] = Urge.Layer.allCases.reversed().map { l in Lore.urges.filter { $0.layer == l }.map { Wish($0, $0.weight) } }
     private func ladder(_ b: Build) -> [[Wish]] { if let l = b.ladder { return l }; let l = Self.ladder.map { $0.compactMap { x -> Wish? in guard let w = b.urges[x.urge.id] else { return x.urge.isCommon ? x : nil }; return w > 0 ? Wish(x.urge, x.weight * w) : nil } }.filter { !$0.isEmpty }; b.ladder = l; return l }
     /// The most pressing layer with something to do wins; within it chance decides by weight. `above`: only what is more pressing than that.
-    private func choose(_ id: BodyID, above: Urge.Layer?) -> Urge? { guard let b = build(id), let s = souls[id] else { return nil }; let m = Moment(me: id, other: nil, at: place(id), key: "")
+    private func choose(_ id: BodyID, above: Urge.Layer?) -> Urge? { guard let b = build(id), let s = souls[id] else { return nil }
         func fitsWish(_ c: Rule.If) -> Bool {
             switch c {
             case let .me(t): b.tags.contains(t)
@@ -154,7 +165,7 @@ extension Realm {
             case let .mood(x): s.mood < x
             case let .belongs(k): s[k] != 0
             case let .not(inner): !fitsWish(inner)
-            default: holds(c, m)
+            default: holds(c, Moment(me: id, other: nil, at: place(id), key: ""))
             }
         }
         for layer in ladder(b) { if let a = above, layer[0].urge.layer.rawValue <= a.rawValue { return nil }

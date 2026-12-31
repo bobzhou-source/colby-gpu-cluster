@@ -27,16 +27,16 @@ final class TalesTests: XCTestCase {
     /// All a reader sees, without numbers that only name a thing.
     func text(_ p: Page) -> String { var o = "\(p.title)|\(p.subtitle)|\(p.isFavourite)\(p.banner.map { "\($0)" } ?? "")\n"; for s in p.sections { o += "[\(s.tab)/\(s.title)]\n"; for b in s.blocks { switch b { case let .lines(l): for x in l { o += "\(x.label)=\(x.value)=\(x.bar ?? -1)=\(x.why ?? "")"; switch x.control { case let .toggle(v)?: o += "\(v)"; case let .text(v)?: o += v; case let .number(v, _)?: o += "\(v)"; case let .colour(v)?: o += "\(v)"; case let .choice(all, now, _)?: o += now.map { n in all.first { $0.id == n }?.name ?? "" }.joined(); default: break }; o += "\n" }
         case let .board(c, _, _): o += c.map { "\($0.id)\($0.glow)" }.joined(separator: ",") + "\n"; case let .graph(g): o += "\(g.map(\.points))\n" } } }; return o }
-    func uses(_ p: Page) -> [Use] { p.sections.flatMap(\.blocks).flatMap { b -> [Use] in switch b {
+    func uses(_ p: Page, selectedGene: Int?) -> [Use] { p.sections.flatMap(\.blocks).flatMap { b -> [Use] in switch b {
         case let .lines(l): return l.compactMap { x in guard let k = x.power, x.why == nil, let c = x.control else { return nil }; switch c { case .button: return Use(power: k, value: nil, isButton: true); case let .toggle(v): return Use(power: k, value: .switched(!v)); case let .text(v): return Use(power: k, value: .text(v.isEmpty ? "Marmalade" : v + "x")); case let .colour(v): return Use(power: k, value: .colour(v ^ 0x0F0F0F))
             case let .number(v, r): let w = r.upperBound - r.lowerBound; return Use(power: k, value: .number((v > r.lowerBound + w / 2 ? r.lowerBound + w / 4 : r.upperBound - w / 4).rounded())); case let .choice(all, now, many): guard let o = all.first(where: { !now.contains($0.id) && !["", "0", "new"].contains($0.id) }) ?? all.first(where: { !now.contains($0.id) }) else { return nil }; return Use(power: k, value: many ? .list(now + [o.id]) : .text(o.id)) } }
-        case let .board(c, _, k): guard let k else { return [] }; let off = c.firstIndex { $0.glow == 0 }, on = c.firstIndex { $0.glow == 1 }; return [off, on].compactMap { $0 }.map { Use(power: k, value: .cell($0, c[$0].id)) }
+        case let .board(c, _, k): guard let k else { return [] }; let selected = k == "hand.group.gene" ? selectedGene : nil; let off = c.indices.first { $0 != selected && c[$0].glow == 0 }, on = c.indices.first { $0 != selected && c[$0].glow == 1 }; return [off, on].compactMap { $0 }.map { Use(power: k, value: .cell($0, c[$0].id)) }
         case .graph: return [] } } }
 
     func testEveryControlOnEveryPageChangesWhatItSaysAndCanBeTakenBack() throws { let w = try rich(), r = w.t.r; var tried = 0
         // Said aloud, or shown in the world and not in the window.
         let silent: Set<String> = ["hand.be.poke", "hand.be.heal", "hand.be.goHome", "hand.be.cleanse", "hand.thing.awake"]
-        for (name, initial) in w.subjects { var s = initial; r.watched = s; let list = uses(r.page(s)); XCTAssertGreaterThan(list.count, 1, name); let at: SIMD2<Float> = if case let .being(id) = s { r.place(id)! } else { [20, 20] }
+        for (name, initial) in w.subjects { var s = initial; r.watched = s; let selected: Int? = if case let .group(g) = s { r.groups[g]?.selectedGene } else { nil }; let list = uses(r.page(s), selectedGene: selected); XCTAssertGreaterThan(list.count, 1, name); let at: SIMD2<Float> = if case let .being(id) = s { r.place(id)! } else { [20, 20] }
             for u in list where u.power.hasPrefix("hand.") { let hand = r.part(HandDomain.self), setups = hand.kept.map(\.value), active = hand.keptIndex, before = text(r.page(s)); let said = r.wield(Stroke(u.power, at: at, hit: s, value: u.value)), after = text(r.page(s)); tried += 1
                 if u.power == "hand.be.keep" {
                     XCTAssertEqual(hand.kept.count, setups.count + 1)
@@ -48,6 +48,21 @@ final class TalesTests: XCTestCase {
                 XCTAssertEqual(hand.kept.map(\.value), setups); XCTAssertEqual(hand.keptIndex, active)
                 let back = text(r.page(s)); if back != before { let a = before.split(separator: "\n"), b = back.split(separator: "\n"); let d = zip(a, b).first { $0 != $1 }; XCTFail("\(name): \(u.power) not taken back: \(d.map { "\($0.0.prefix(200)) -> \($0.1.prefix(200))" } ?? "\(a.count) lines, now \(b.count)")") }
                 if case let .being(id) = s, r.souls[id] == nil { XCTFail("\(name): \(u.power) lost it"); break } } }; XCTAssertGreaterThan(tried, 300) }
+    func testInheritedResistanceCanBeEditedWithoutChangingRecentMeals() throws {
+        let t = Trial(), r = t.r
+        let id = try XCTUnwrap(r.create("human", at: [12, 12]) { $0.immunityGene = 0.25; $0.nutrition = 0.5; $0.born = -25; $0.traits.insert("immune-coughing") })
+        let before = text(r.page(.being(id)))
+        XCTAssertTrue(before.contains("Inherited resistance=25%"))
+        let cough = try XCTUnwrap(Illnesses.byStatus["coughing"])
+        XCTAssertTrue(before.contains("Protected against=\(cough.entry.name)"))
+        let reasons = r.immunity(id).reasons
+        XCTAssertFalse(reasons.isEmpty)
+        for (reason, _) in reasons { XCTAssertTrue(before.contains("\(reason)="), reason) }
+        _ = r.wield(Stroke("hand.be.immunityGene", at: [12, 12], hit: .being(id), value: .number(80)))
+        XCTAssertEqual(r.immunityGene(id), 0.8); XCTAssertEqual(r.souls[id]?.nutrition, 0.5)
+        XCTAssertTrue(text(r.page(.being(id))).contains("Inherited resistance=80%"))
+        _ = r.undo(); XCTAssertEqual(text(r.page(.being(id))), before)
+    }
     func testEveryUrgeStatAndTraitHasItsReason() throws { let w = try rich(), r = w.t.r, id = w.folk[1]; let strong = try XCTUnwrap(Lore.all(.trait).first { $0.add[.damage] ?? 0 > 0 }); r.gain(id, strong.id); r.souls[id]!.urge = Lore.urges.first { !$0.ifs.isEmpty }!.id; let t = text(r.page(.being(id))); XCTAssertTrue(t.contains("\(strong.name)")); XCTAssertTrue(t.contains("Because=")) ; XCTAssertTrue(t.contains("to begin with")) }
     func testListsZonesMarksAndGraphsFollowTheWorld() throws { let w = try rich(), r = w.t.r, d = r.part(TalesDomain.self)
         for l in [Layer.beings, .biomes, .warmth, .crowds, .kingdoms, .villages, .clans, .cultures, .religions, .languages, .families, .makes, .armies, .wars, .plots, .books] { XCTAssertFalse(d.list(l, r).isEmpty, l.rawValue); XCTAssertTrue(d.list(l, r).allSatisfy { $0.link != nil && $0.value != "" }, l.rawValue) }

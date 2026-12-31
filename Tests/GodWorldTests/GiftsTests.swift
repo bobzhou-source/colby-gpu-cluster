@@ -49,13 +49,37 @@ final class GiftsTests: XCTestCase {
     func testTheKillerTakesWhatIsBetter() { let t = Trial(), g = gifts(t), a = human(t, 20, 20), b = human(t, 20.5, 20); let good = g.forge("axe", of: "gold", for: .being(b), t.r)!; g.forge("axe", of: "twig", for: .being(a), t.r); t.r.harm(b, 9999, .claw, by: a); t.run(1); XCTAssertEqual(t.r.souls[a]?.items[.weapon], good); XCTAssertEqual(t.r.items[good]?.kills, 0) }
     func testAVillageArmsItself() { let t = workshop(), all = (0..<4).map { human(t, 19 + Float($0), 20) }, v = village(t, all, [.brass: 60, .glass: 6]); t.run(400); let made = t.r.items.values.filter { $0.material == "brass" }; XCTAssertGreaterThan(made.count, 6); XCTAssertLessThan(t.r.groups[v]!.goods[.brass]!, 60, "it is paid for"); XCTAssertTrue(all.allSatisfy { t.r.souls[$0]?.items[.weapon] != nil }, "everybody is armed"); XCTAssertTrue(made.contains { !$0.maker.isEmpty || t.r.souls[all[0]]!.name.isEmpty }) }
     func testAThiefTakesAndTheOwnerMinds() { var stolen = 0; for seed in 1...6 { let t = workshop(UInt64(seed)), a = human(t, 20, 20) { $0.traits = ["greedy"] }, b = human(t, 23, 20) { $0.money = 100 }; for _ in 0..<1800 { t.r.step(1.0 / 30); if t.r.counts["thefts"] != nil { break }; t.hamlet.walk(1 / 30) }; if t.r.counts["thefts"] != nil { stolen += 1; XCTAssertGreaterThan(t.r.souls[a]!.money, 0); XCTAssertEqual(t.r.souls[b]!.money, 100 - t.r.souls[a]!.money - t.r.souls[a]!.loot, "coins only change hands"); XCTAssertLessThan(t.r.souls[b]!.feelings[a] ?? 0, 0) } }; XCTAssertGreaterThan(stolen, 0) }
-    func testPresentsMakeFriends() { let t = Trial(), b = human(t, 22, 20), a = human(t, 20, 20) { $0.money = 50; $0.lover = b }; t.r.afflict(a, "inlove", for: 400); t.run(300); XCTAssertGreaterThan(t.r.souls[b]!.money, 0); XCTAssertGreaterThan(t.r.regard(b, a), 0.2) }
+    func testPresentsMakeFriends() throws {
+        let t = workshop(), b = human(t, 22, 20), a = human(t, 20, 20) { $0.money = 50; $0.lover = b }
+        t.r.afflict(a, "inlove", for: 400); t.run(300)
+        let recipient = try XCTUnwrap(t.r.souls[b])
+        XCTAssertGreaterThan(t.r.counts["presents"] ?? 0, 0)
+        XCTAssertGreaterThan(recipient.money, 0); XCTAssertGreaterThan(t.r.regard(b, a), 0.2)
+    }
 
     // MARK: Moves
     func testMovesTurnBlowsAside() { func lost(_ moves: Set<String>, _ c: Wound) -> Float { let t = workshop(), a = human(t, 20, 20) { $0.spells = moves; $0.level = 20 }, b = human(t, 21, 20); t.r.driven = [a, b]; var sum: Float = 0; for _ in 0..<60 { t.r.people.heal(a, 1); t.r.people.heal(b, 1); t.r.cure(a, "winded"); t.r.souls[a]!.puff = 1; t.r.harm(a, 10, c, by: b); sum += 1 - health(t, a); t.run(0.5); t.r.people.place(a, at: [20, 20, 0]) }; return sum }
         let plain = lost([], .claw); XCTAssertLessThan(lost(["dodge"], .claw), plain * 0.9); XCTAssertLessThan(lost(["block"], .claw), plain * 0.9); XCTAssertLessThan(lost(["deflect"], .bullet), lost([], .bullet) * 0.9) }
-    func testFightersUseWhatTheyKnow() { let t = Trial(), a = human(t, 20, 20) { $0.spells = ["dash", "throwstone", "throwtorch"]; $0.level = 30 }, b = human(t, 24, 20); for _ in 0..<40 { t.r.people.heal(a, 1); t.r.people.heal(b, 1); t.r.harm(b, 1, .claw, by: a); t.r.people.place(a, at: [20, 20, 0]); t.r.people.place(b, at: [24, 20, 0]); t.run(0.5) }; XCTAssertTrue(t.hamlet.shots.contains { $0.0 == .stone }); XCTAssertGreaterThan(t.r.tally["move.dash"] ?? 0, 0); XCTAssertGreaterThan(t.r.tally["move.throwtorch"] ?? 0, 0) }
-    func testTrainingTeaches() { let t = Trial(), a = human(t, 20, 20); _ = village(t, [a]); t.run(1500); XCTAssertFalse(Moves.trained.allSatisfy { !(t.r.build(a)?.arts.contains($0) ?? false) }, "somebody who trains for 25 years learns a move") }
+    func testFightersUseWhatTheyKnow() {
+        // Leave both fighters in range even after half a second of closing on each other.
+        for move in ["dash", "throwstone", "throwtorch"] {
+            let t = workshop(), a = human(t, 20, 20) { $0.spells = [move]; $0.level = 30 }, b = human(t, 25.75, 20)
+            for _ in 0..<40 {
+                t.r.people.heal(a, 1); t.r.people.heal(b, 1); t.r.harm(b, 1, .claw, by: a)
+                t.r.people.place(a, at: [20, 20, 0]); t.r.people.place(b, at: [25.75, 20, 0]); t.run(0.5)
+            }
+            XCTAssertGreaterThan(t.r.tally["move." + move] ?? 0, 0, move)
+            if move == "throwstone" { XCTAssertTrue(t.hamlet.shots.contains { $0.0 == .stone }) }
+            if move == "throwtorch" { XCTAssertTrue(t.hamlet.shots.contains { $0.0 == .fireball }) }
+        }
+    }
+    func testTrainingTeaches() throws {
+        let t = workshop(), a = human(t, 20, 20); _ = village(t, [a])
+        t.run(1500)
+        XCTAssertGreaterThan(t.r.tally["urge.gifts.train"] ?? 0, 0)
+        let fighter = try XCTUnwrap(t.r.build(a))
+        XCTAssertTrue(Moves.trained.contains { fighter.arts.contains($0) }, "somebody who trains for 25 years learns a move")
+    }
 
     // MARK: Spells
     /// Casts until it works; the caster is rested each time.
