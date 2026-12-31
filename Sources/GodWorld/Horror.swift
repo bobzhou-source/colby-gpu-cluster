@@ -17,7 +17,8 @@ public final class HorrorDomain: Domain {
 
     struct Vein: Codable { var sire: BodyID?; var made: Double; var meals: Int = 0 }
     struct Bites: Codable { var n: Int, by: BodyID? }
-    struct Mask: Codable { var name: String, until: Double, doubt: Float = 0 }
+    struct Mask: Codable { var name: String, until: Double, doubt: Float = 0
+        var ownLook: UInt16?, weapon: String?, armour: Bool?, material: String? }
     /// Something that comes back: a wendigo not burnt, a lich whose box still ticks.
     struct Return: Codable { var species, name: String, at: SIMD2<Float>, due: Double, level: Int, box: Ref = 0, body: BodyID? }
     struct Kept: Codable { var veins: [BodyID: Vein], bites: [BodyID: Bites], masks: [BodyID: Mask], returns: [Return], dread: [Ref: Float], scene: [Ref: SIMD2<Float>], suspects: [BodyID: Float], grudges: [BodyID: BodyID], calm: [BodyID: Double], packs: Set<BodyID>, boxes: [BodyID: Ref], fresh: Set<BodyID>, buried: Set<BodyID>, isCalled: Bool, bloodMoon: Bool?, rite: SIMD2<Float>?, voices: [BodyID: BodyID]?, work: [BodyID: Int]?, deaths: [BodyID: Int]? }
@@ -122,6 +123,7 @@ public final class HorrorDomain: Domain {
         for (o, _) in r.around(p, 3, most: 8) where o != id && r.isAlive(o) { guard let x = r.souls[o] else { continue }; if x.lover == id || x.friend == id || x[.family] != 0 && x[.family] == s[.family] || (x.feelings[id] ?? 0) > 0.3 { m.doubt += r.dice.roll() < 0.15 ? 0.15 : 0; if r.dice.roll() < 0.05 { r.cheer(o, -0.08, "That is not how \(m.name) laughs.") } }; if r.has(o, tag: .glass), r.has(o, tag: .person) { m.doubt += 0.3 } }
         masks[id] = m; if m.doubt >= 1 || r.time > m.until || !s.traits.contains("borrowedface") { unmask(id, found: m.doubt >= 1, r) } }
     func unmask(_ id: BodyID, found: Bool, _ r: Realm) { guard let m = masks.removeValue(forKey: id), let p = r.place(id) else { return }; if let l = r.souls[id]?.lover, r.souls[l]?.lover == id { r.heed(.being(l)); r.souls[l]!.lover = nil }; if let f = r.souls[id]?.friend, r.souls[f]?.friend == id { r.heed(.being(f)); r.souls[f]!.friend = nil }; r.souls[id]!.friend = nil; r.souls[id]!.lover = nil; r.souls[id]!.office = ""; r.lose(id, "borrowedface"); for k in GroupKind.allCases { r.join(id, k, 0) }; r.turn(id, into: "shapeshifter"); r.souls[id]!.was = nil; r.souls[id]!.name = ""; r.souls[id]!.job = ""; r.souls[id]!.home = 0
+        if let own = m.ownLook { r.people.turn(id, into: .shapeshifter, look: own) }
         if found { r.afflict(id, "unmasked", for: 120); r.tell(Tiding(.discovered, id, at: p, word: "monster")); frighten(r.owner(at: p), 2.5, at: p, r); r.record("That was not \(m.name). Nobody knows for how long.", 0x9BD45A, at: p, in: .horrors, of: .being(id)) } else { calm[id] = r.time + 20 } }
 
     // MARK: Deeds heard of

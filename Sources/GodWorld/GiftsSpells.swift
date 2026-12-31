@@ -46,6 +46,8 @@ extension GiftsDomain {
     /// The spell arrives.
     func strike(_ spell: String, _ id: BodyID, _ target: BodyID?, _ at: SIMD2<Float>, _ r: Realm) { guard let e = Lore.find(.spell, spell), let x = Spells.all[spell], r.souls[id] != nil else { return }
         if x.isHostile, let t = target { if r.has(status: "shielded", t) { return }; if x.shot != nil, r.build(t)?.arts.contains("deflect") == true, canMove(t, r), r.dice.roll() < skill(t, r) { did("deflect", t, id, at: nil, r); if let p = r.place(id) { land(spell, t, id, p, 0.4, r) }; return } }
+        if let struck = x.isHostile || spell == "cure" ? target : nil { r.changes.show(.spell, struck, r) }
+        else if ["shield", "cure", "lamp", "bloodrain"].contains(spell) { r.changes.show(.spell, id, r) }
         if !x.isHostile || target != nil { let me = Moment(me: id, other: spell == "cure" ? target ?? id : target, at: spell == "teleport" ? r.place(id) : at, key: "spell." + spell); for t in e.ending { r.act(t, me) } }
         if x.isHostile, let t = target, r.isAlive(t) { r.feel(t, for: id, -0.4); engage(t, id, r) }
         switch spell { case "teleport": jump(id, r)

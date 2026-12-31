@@ -1,0 +1,239 @@
+import simd
+import VoxelEngine
+import WorldSim
+
+/// Short pieces of business on the actual crowd rows, not orders to the actors.
+/// The old costume lasts half a beat longer than the old species. None of this is saved.
+enum Change: UInt8, CaseIterable {
+    case face, unmask, vampire, wolf, undead, monster, stone, crumble
+    case drink, breath, illness, possession, release, spell, curse, blessing, soul
+    case oath, wedding, betrayal, secret, friend, gift, theft, belief, rite, level, heal
+    case revolt, forge, hunger, meal, chat, touch, brood, smile, struggle, scrap, fold, unfold, claim
+
+    var duration: UInt64 { switch self {
+    case .face, .unmask, .vampire, .wolf, .undead, .monster, .stone, .crumble: 42
+    case .illness, .soul, .curse, .blessing, .secret: 54
+    case .scrap: 120
+    case .struggle: 14
+    case .fold, .unfold: 10
+    case .chat, .meal, .touch, .forge: 18
+    default: 30
+    } }
+    var priority: Int { switch self {
+    case .face, .unmask, .wolf, .undead, .monster, .stone, .crumble, .soul, .struggle, .fold, .unfold: 4
+    case .vampire, .drink, .breath, .illness, .possession, .release, .curse, .blessing, .wedding, .betrayal, .revolt: 3
+    case .spell, .secret, .rite, .theft, .hunger: 2
+    case .touch, .chat, .meal, .forge: 0
+    default: 1
+    } }
+}
+
+final class Changes {
+    struct Beat {
+        let sign: Change, who: BodyID, other: BodyID?, start: UInt64, origin: SIMD3<Float>, serial: UInt8
+        var before: (kind: BodyKind, look: UInt16)?
+    }
+    var enabled = true { didSet { if !enabled && oldValue { cancel() } } }
+    private var active: [Beat] = [], serial: UInt8 = 16
+    private var flying: [BodyID: (bat: Bool, last: UInt64?)] = [:]
+    private var scraps: [(at: SIMD3<Float>, start: UInt64, colour: UInt32, serial: UInt8)] = []
+    func cancel() { active.removeAll(keepingCapacity: true); flying.removeAll(keepingCapacity: true); scraps.removeAll(keepingCapacity: true) }
+
+    func lost(_ face: Being, _ r: Realm) {
+        guard enabled, let cloth = FiguresPeoples.byKind[face.kind]?.cloth else { return }
+        if scraps.count == 8 { scraps.removeFirst() }
+        serial = serial == 255 ? 16 : serial + 1
+        let banner = r.souls[face.id].flatMap { s in r.groups[s[.kingdom]]?.banner ?? r.groups[s[.village]]?.banner }
+        let colour = banner?.colour ?? cloth[Int(face.look & 255) % cloth.count].x
+        scraps.append((face.place * 64 + [11, -5, -24], r.frames, colour, serial))
+    }
+
+    func turn(_ was: Being, into kind: BodyKind, _ species: String, _ r: Realm) {
+        guard enabled else { return }
+        let sign: Change
+        if was.kind == .shapeshifter { sign = .face }
+        else if kind == .shapeshifter { sign = .unmask }
+        else if kind == .werewolf || was.kind == .werewolf { sign = .wolf }
+        else if (kind == .bat || was.kind == .bat) && (r.has(was.id, "vampirism") || kind == .vampire || was.kind == .vampire) {
+            sign = kind == .bat ? .fold : .unfold
+            flying[was.id] = (kind == .bat, r.frames)
+        }
+        else if kind == .vampire || was.kind == .vampire { sign = .vampire }
+        else if Lore.find(.species, species)?.tags.contains(.undead) == true { sign = .undead }
+        else { sign = .monster }
+        show(sign, was.id, r, before: (was.kind, was.look))
+    }
+    func onset(_ status: String, _ id: BodyID, _ r: Realm) {
+        guard enabled else { return }
+        switch status {
+        case "possessed": show(.possession, id, r)
+        case "petrified": show(.stone, id, r)
+        case "blessed": show(.blessing, id, r)
+        case "cursed": show(.curse, id, r)
+        default: if Illnesses.byStatus[status] != nil || status == "moonfever" { show(.illness, id, r) }
+        }
+    }
+    func hear(_ t: Tiding, _ r: Realm) {
+        guard t.word != "news" else { return }
+        if t.event == .discovered, let ear = t.other { show(.secret, ear, r); return }
+        guard let id = t.who else { return }
+        switch t.event {
+        case .died: show(.soul, id, r)
+        case .drained: if let by = t.other { show(.drink, by, r, other: id) }
+        case .joined: if case let .group(g)? = t.subject, let k = r.groups[g]?.kind, k == .kingdom || k == .army || k == .clan { show(.oath, id, r) }
+        case .fellInLove, .befriended:
+            let s: Change = t.event == .fellInLove ? .wedding : .friend
+            show(s, id, r, other: t.other); if let o = t.other { show(s, o, r, other: id) }
+        case .mated: show(.brood, id, r)
+        case .betrayed: show(.betrayal, id, r)
+        case .learned, .discovered: show(.secret, id, r)
+        case .rebelled: show(.revolt, id, r)
+        case .rite: show(.rite, id, r)
+        case .stole: if let by = t.other { show(.theft, by, r, other: id) }
+        case .gave: if t.word != "tax" { show(.gift, id, r, other: t.other) }
+        case .converted: if t.word != "stone" && t.word != "vampire" { show(.belief, id, r) }
+        case .levelled: show(.level, id, r)
+        case .healed: show(.heal, id, r)
+        case .starved: show(.hunger, id, r)
+        case .made: show(.forge, id, r)
+        case .claimed: show(.claim, id, r)
+        case .touched: show(.touch, id, r)
+        case .talked: show(.chat, id, r)
+        case .ate, .feasted: show(.meal, id, r)
+        default: break // e.g. .spell is cast, not landed; .possessed can also mean it ended.
+        }
+    }
+
+    func show(_ sign: Change, _ id: BodyID, _ r: Realm, other: BodyID? = nil, before: (BodyKind, UInt16)? = nil) {
+        guard enabled, let b = r.people.being(id), !b.isIndoors, sign == .soul || !b.isDead else { return }
+        // A crowd swearing together needs a few standards, not a forest of them.
+        // Keep room for changes of body even in a busy market.
+        let frame = r.frames, rank = sign.priority
+        var replace: Int?
+        for (i, old) in active.enumerated() {
+            if frame >= old.start + old.sign.duration { replace = i; continue }
+            if old.who == id {
+                if old.sign.priority > rank || (old.sign == sign && before == nil && sign != .struggle) { return }
+                replace = i; break
+            }
+            if old.sign == sign, before == nil, sign != .wedding, sign != .friend,
+               simd_distance_squared(old.origin, b.place) < (rank == 0 ? 36 : 2.25) { return }
+        }
+        if replace == nil, active.count >= (rank < 1 ? 6 : rank < 3 ? 16 : 36) {
+            guard let i = active.firstIndex(where: { $0.sign.priority < rank }) else { return }; replace = i
+        }
+        serial = serial == 255 ? 16 : serial + 1
+        let beat = Beat(sign: sign, who: id, other: other, start: frame, origin: b.place, serial: serial, before: before)
+        if let i = replace { active[i] = beat } else { active.append(beat) }
+    }
+
+    /// The GPU interpolates these like all the other rows. A moved slot carries a
+    /// different generation, so a new effect never streaks from the last one's feet.
+    func draw(_ rows: UnsafeMutableBufferPointer<CrowdBody>, _ count: Int, _ r: Realm) -> Int {
+        let now = r.frames, horror = r.part(HorrorDomain.self)
+        guard enabled, !active.isEmpty || !scraps.isEmpty || !horror.masks.isEmpty || !flying.isEmpty || !horror.veins.isEmpty else { return count }
+        var n = count
+        func row(_ id: BodyID) -> Int? {
+            let i = Int(id.index)
+            guard i < count, rows[i].generation != 0, rows[i].generation == UInt8(truncatingIfNeeded: id.generation) else { return nil }
+            return i
+        }
+        func place(_ b: CrowdBody) -> SIMD3<Float> { SIMD3(Float(b.x), Float(b.y), Float(b.z)) }
+        func put(_ sign: Change, _ p: SIMD3<Float>, _ phase: UInt8, _ generation: UInt8, yaw: UInt8 = 0, size: UInt8 = 0) {
+            guard n < rows.count else { return }
+            var v = CrowdBody(x: Int16(clamping: Int(p.x)), y: Int16(clamping: Int(p.y)), z: Int16(clamping: Int(p.z)), yaw: yaw, phase: phase, kind: ChangeArt.kind, look: UInt16(sign.rawValue) << 8, generation: generation)
+            v.size = size; rows[n] = v; n += 1
+        }
+        // A running vampire is already drawn as a bat, without ever turning.
+        // Only watch the court; never search the crowd. Ignore short starts and stops.
+        if !flying.isEmpty || !horror.veins.isEmpty {
+            for id in flying.keys where horror.veins[id] == nil { flying[id] = nil }
+            for id in horror.veins.keys {
+                guard let i = row(id), rows[i].kind == BodyKind.vampire.rawValue else { continue }
+                let runs = rows[i].posture == Posture.running.rawValue
+                if let state = flying[id] {
+                    guard state.bat != runs else { continue }
+                    flying[id]?.bat = runs
+                    if let last = state.last, now < last + 75 { continue }
+                    flying[id]?.last = now
+                } else { flying[id] = (runs, runs ? now : nil); if !runs { continue } }
+                show(runs ? .fold : .unfold, id, r)
+            }
+        }
+        active.removeAll { now < $0.start || now >= $0.start + $0.sign.duration }
+        for beat in active {
+            let elapsed = now - beat.start, t = Float(elapsed) / Float(beat.sign.duration)
+            guard let i = row(beat.who) else { continue }
+            var body = rows[i], sign = beat.sign
+            let baseZ = body.z
+            if sign != .soul && body.posture == Posture.dead.rawValue { continue }
+            if let old = beat.before, t < 0.5 {
+                body.kind = old.kind.rawValue; body.look = old.look; body.tint = 0; body.coat = 0; body.size = 0
+                if sign == .face { body.posture = Posture.standing.rawValue }
+            }
+            let pulse = 1 - abs(2 * t - 1)
+            if sign == .fold || sign == .unfold {
+                let f = sign == .fold ? t : 1 - t
+                if body.kind == BodyKind.vampire.rawValue { body.posture = f < 0.5 ? Posture.standing.rawValue : Posture.running.rawValue }
+                if f < 0.5 {
+                    let size = Float(body.size == 0 ? 32 : body.size)
+                    body.size = UInt8(max(1, size * (1 - f)))
+                    body.z = Int16(clamping: Int(body.z) + Int(f * 24))
+                }
+            } else if sign == .struggle, let o = beat.other.flatMap(row) {
+                let d = place(body) - place(rows[o]), pull = (simd_length_squared(d) > 1 ? simd_normalize(d) : SIMD3<Float>(1, 0, 0)) * (pulse * 10)
+                body.posture = Posture.grabbed.rawValue; body.phase = t < 0.5 ? 0 : 140
+                body.x = Int16(clamping: Int(body.x) + Int(pull.x)); body.y = Int16(clamping: Int(body.y) + Int(pull.y))
+                rows[o].posture = Posture.striking.rawValue; rows[o].phase = UInt8(t * 255)
+            } else if beat.before != nil || sign == .stone || sign == .crumble || sign == .vampire {
+                body.edge = UInt8(215 * pulse)
+                if sign == .stone || sign == .crumble { body.tint = UInt32(255 * (sign == .stone ? t : 1 - t)) << 24 | 0x9A9A92 }
+                else if pulse > 0.35 { body.tint = UInt32(200 * (pulse - 0.35)) << 24 | ChangeArt.colour(sign) }
+            }
+            var p = place(body)
+            if sign == .drink || sign == .gift || sign == .theft {
+                if let o = beat.other.flatMap(row) {
+                    let q = place(rows[o])
+                    if simd_distance_squared(q, p) < 192 * 192 { p = q + (p - q) * t }
+                    else if sign == .drink { continue }
+                } else if sign == .drink { continue }
+                if sign == .drink {
+                    if r.gore == .off { sign = .breath }
+                    else { body.tint = UInt32(130 * pulse) << 24 | 0xD5364C }
+                }
+            }
+            rows[i] = body
+            // No fake shadow under a spark: the costume's origin is below ground.
+            if sign == .fold || sign == .unfold {
+                p.z = Float(baseZ)
+                if rows[i].kind == BodyKind.bat.rawValue { p.z -= 24 }
+                body.size = 0
+            }
+            let scale = body.size == 0 ? Float(1) : Float(body.size) / 32
+            p.z -= 24 * scale
+            put(sign, p, UInt8(t * 255), beat.serial, size: body.size)
+        }
+        scraps.removeAll { now < $0.start || now >= $0.start + Change.scrap.duration }
+        for scrap in scraps where n < rows.count {
+            put(.scrap, scrap.at, UInt8((now - scrap.start) * 255 / Change.scrap.duration), scrap.serial)
+            rows[n - 1].coat = scrap.colour
+        }
+        // A beat late, as if remembering that this face was meant to smile.
+        for id in horror.masks.keys where (now + UInt64(id.index)) % 110 >= 78 {
+            guard let i = row(id), let pose = Posture(rawValue: rows[i].posture), pose == .walking || pose == .standing || pose == .running,
+                  rows[i].kind != BodyKind.shapeshifter.rawValue, r.has(id, "borrowedface") else { continue }
+            let b = rows[i], scale = b.size == 0 ? Float(1) : Float(b.size) / 32
+            let phase = UInt8(((now + UInt64(id.index)) % 110 - 78) * 8)
+            put(.smile, place(b) - [0, 0, 24 * scale], phase, UInt8(id.index % 14) + 2, yaw: b.yaw, size: b.size)
+        }
+        return n
+    }
+}
+
+extension Desk {
+    /// Only from the simulation queue, after dressing the real rows and before publishing them.
+    public func dressChanges(_ rows: UnsafeMutableBufferPointer<CrowdBody>, _ n: Int) -> Int {
+        guard let realm else { return n }
+        return realm.changes.draw(rows, n, realm)
+    }
+}

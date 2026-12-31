@@ -133,6 +133,7 @@ extension HorrorDomain {
             r.souls[id]?[.blood] += portion; r.mend(id, 2)
             return sated(id, v, r)
         }
+        if !indoors { r.changes.show(.drink, id, r, other: v) }
         beats[id, default: 0] += 1; r.souls[id]![.blood] += 0.08; r.mend(id, 2); suspect(id, 0.25, at: r.place(id)!, r)
         // A sip leaves it standing, more or less. Only the starved, the cruel and the red moon go to the end.
         if r.souls[id]![.blood] < 0.97 || r.dice.roll() < 0.9 { r.harm(v, health * 0.03, .drained, by: id); if !r.isAlive(v) { r.record("\(r.say(v)) was found in the morning, very white.", 0xA3161C, at: r.place(v), in: .horrors, of: .being(v)); return done(id, v, r) }; return .going }
@@ -172,7 +173,10 @@ extension HorrorDomain {
         case "ghoul": let g = r.part(GoreDomain.self); if let x = g.nearest(p, within: 25, { $0.meat > 0 && $0.rot > 0.05 }) { if simd_distance(x.at, p) > 0.9 { go(id, x.at, r); return .going }; beats[id, default: 0] += 1; if let b = x.body { r.people.order(id, .feed(b)) }; if beats[id]! % 3 == 0 { r.souls[id]![.food] += 0.25; r.tell(Tiding(.ate, id, by: x.body, at: p, word: "carrion")); if !g.devour(x.id, 0.25, r) { return far() } }; return .going }
             if r.isNight, let n = g.grave(near: p, within: 25, r), let q = r.structures[n]?.middle { if simd_distance(q, p) > 0.9 { go(id, q, r); return .going }; tries[id, default: 0] += 1; r.people.order(id, .stay); if tries[id]! < 15 { return .going }; let v = g.graves[n]?.village ?? 0; g.rob(n, by: id, r); frighten(v, 1, at: q, r); r.souls[id]![.food] = 1; return far() }
             return r.isNight && s[.food] < 0.4 ? prey(9, 1, .bite, { self.isPrey($0, r) && (r.has(status: "asleep", $0) || r.has(status: "pale", $0) || self.company($0, r) == 0) ? self.scent(id, $0, .ghoul, r) : nil }) : .failed
-        case "shapeshifter": return chase(id, p, r, sight: 18, run: false) { v in self.isPrey(v, r) && self.company(v, r) == 0 && !r.has(v, tag: .glass) && !r.souls[v]!.isFavourite ? 0 : nil } touch: { v in r.afflict(v, "held", for: 2); self.tries[id, default: 0] += 1; if self.tries[id]! < 6 { return .going }; self.takeFace(id, v, r); return .done }
+        case "shapeshifter": return chase(id, p, r, sight: 18, run: false) { v in self.isPrey(v, r) && self.company(v, r) == 0 && !r.has(v, tag: .glass) && !r.souls[v]!.isFavourite ? 0 : nil } touch: { v in
+            r.afflict(v, "held", for: 2); self.tries[id, default: 0] += 1
+            if self.tries[id]! < 6 { r.changes.show(.struggle, v, r, other: id); return .going }
+            self.takeFace(id, v, r); return .done }
         case "hoppingVampire": guard r.isNight else { return .failed }
             // It cannot pass spilt grain without counting it.
             if here.cover == .field, r.dice.roll() < 0.9 { r.people.order(id, .stay); return .going }
@@ -206,10 +210,17 @@ extension HorrorDomain {
     /// It hides its life somewhere near and tells nobody.
     func box(at p: SIMD2<Float>, _ r: Realm) -> Ref { let q = p + SIMD2(r.dice.roll() - 0.5, r.dice.roll() - 0.5) * 24, i = r.land.index(q).flatMap { r.land[$0].soil.isSea ? nil : $0 } ?? r.land.index(p) ?? 0, n = r.ref(); var x = Item(id: n, kind: "soulcase", slot: .amulet, name: "Soul case", material: "gold", holder: .ground(i)); x.made = r.years; x.isEverlasting = true; r.items[n] = x; return n }
     /// Moves into a life: name, job, house and all who knew it.
-    private func takeFace(_ id: BodyID, _ v: BodyID, _ r: Realm) { guard let s = r.souls[v], let p = r.place(v) else { return }; let led = r.groups.values.filter { $0.leader == v }.map(\.id).sorted(); r.erase(v); r.souls[id]![.food] = 1; r.turn(id, into: s.species); r.gain(id, "borrowedface"); guard r.souls[id] != nil else { return }; r.people.place(id, at: SIMD3(p, 0))
+    func takeFace(_ id: BodyID, _ v: BodyID, _ r: Realm) { guard let s = r.souls[v], let face = r.people.being(v), let own = r.people.being(id) else { return }
+        // Borrow the dress, not the powers or ownership of the things that made it.
+        let weapon = s.items[.weapon].flatMap { r.items[$0] }, armour = (s.items[.armour] ?? s.items[.helmet]).flatMap { r.items[$0] }
+        let mask = Mask(name: s.name.isEmpty ? "the neighbour" : s.name, until: r.time + 260, ownLook: own.look, weapon: weapon?.kind, armour: armour != nil, material: (weapon ?? armour)?.material)
+        let p = SIMD2(face.place.x, face.place.y), led = r.groups.values.filter { $0.leader == v }.map(\.id).sorted()
+        r.changes.lost(face, r)
+        r.erase(v); r.souls[id]![.food] = 1; r.turn(id, into: s.species); r.gain(id, "borrowedface"); r.people.place(id, at: face.place)
+        r.people.turn(id, into: face.kind, look: face.look)
         r.souls[id]!.name = s.name; r.souls[id]!.sex = s.sex; r.souls[id]!.job = s.job; r.souls[id]!.home = s.home; r.souls[id]!.office = s.office; r.souls[id]!.lover = s.lover; r.souls[id]!.friend = s.friend; r.souls[id]!.money = s.money; r.souls[id]!.renown = s.renown; for k in GroupKind.allCases where s[k] != 0 { r.join(id, k, s[k]) }; for g in led { r.groups[g]!.leader = id }
         for (o, x) in r.souls where o != id { if x.lover == v { r.souls[o]!.lover = id }; if x.friend == v { r.souls[o]!.friend = id }; if let f = x.feelings[v] { r.souls[o]!.feelings[id] = f; r.souls[o]!.feelings[v] = nil } }
-        masks[id] = Mask(name: s.name.isEmpty ? "the neighbour" : s.name, until: r.time + 260); frighten(s[.village], 0.2, at: p, r) }
+        masks[id] = mask; r.renew(id); frighten(s[.village], 0.2, at: p, r) }
     private func befriend(_ id: BodyID, _ p: SIMD2<Float>, _ r: Realm) -> Pursuit { chase(id, p, r, sight: 12, run: false) { self.isPrey($0, r) ? 0 : nil } touch: { v in r.people.order(id, .stay); r.tell(Tiding(.talked, id, by: v, at: p)); r.souls[id]![.sleep] += 0.2; self.aim[id] = nil; return .done } }
     /// In the voice of somebody the victim loves, from where the fire does not reach.
     private func lure(_ id: BodyID, _ p: SIMD2<Float>, _ r: Realm) -> Pursuit { guard r.time > (calm[id] ?? 0), let v = r.around(p, 28).first(where: { o in canHear(o.id, r) && o.far > 5 }) else { return .failed }; let s = r.souls[v.id]!; voices[v.id] = id; r.afflict(v.id, "calledout", for: 14); let who = [s.lover, s.friend].compactMap { $0 }.first { r.souls[$0] != nil }.map(r.say); r.cheer(v.id, -0.05, who.map { "\($0) is calling from the trees." } ?? "Somebody is calling me from the trees."); r.people.order(id, .stay); return .done }

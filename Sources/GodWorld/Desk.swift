@@ -68,6 +68,7 @@ public final class Desk: Companion, @unchecked Sendable { // `realm` belongs to 
     public func step(_ people: any Populace, truth: Truth, events: [SimEvent], dt: Double) -> CompanionNews {
         let m = mail.withLockUnchecked { m in defer { m.redraw = false; m.queuedDeeds = []; (m.strokes, m.laws, m.age, m.ages, m.wantsSave, m.undos, m.drive) = ([], [], nil, nil, false, 0, nil) }; return m }
         let isNew = realm == nil, r = realm ?? Realm(land: map, people: people, plan: plan); realm = r; r.people = people; r.truth = truth; r.events = events; r.news = CompanionNews(); r.watched = m.look; r.loop = m.chosen
+        r.changes.enabled = m.haste < 5 && !truth.reduceMotion
         var said: String?, failure: String?, saved: Data?
         if isNew { if let s = start { start = nil; do { try r.open(s, map); if let statistics = s.statistics { mail.withLockUnchecked { $0.view.statistics = statistics } } } catch { failure = "This world could not be opened: \(error.localizedDescription)" } } else { r.begin() } }
         if !m.laws.isEmpty || m.ages != nil || m.age != nil {

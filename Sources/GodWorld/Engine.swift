@@ -86,6 +86,8 @@ extension Realm {
     /// Something it is made of changed.
     public func renew(_ id: BodyID) { builds[id] = nil }
     func changeStatus(_ id: BodyID, _ key: StatusID, adding: Bool) {
+        if !adding, key == "possessed" { changes.show(.release, id, self) }
+        if !adding, key == "petrified" { changes.show(.crumble, id, self) }
         guard let b = builds[id] else { return }
         guard let source = Source.book[.status]?[key], source.voice else { renew(id); return }
         if adding {

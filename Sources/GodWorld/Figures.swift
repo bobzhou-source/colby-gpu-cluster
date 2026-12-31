@@ -3,7 +3,7 @@ import WorldSim
 
 /// How everyone of the realm looks: models to define and costumes for the crowd. The city takes them in when a God Box opens, never before.
 public enum Figures {
-    public static let models: [SceneChange] = FiguresAnimals.models + FiguresPeoples.models + FiguresMonsters.models
+    public static let models: [SceneChange] = FiguresAnimals.models + FiguresPeoples.models + FiguresMonsters.models + ChangeArt.models
     public static let costumes: [CrowdCostume] = {
         // A kingdom's hull stays with the boat under sail. Keep the special monster
         // animations for the actions a hull doesn't provide.
@@ -12,7 +12,7 @@ public enum Figures {
         let monsters = FiguresMonsters.costumes.filter { c in
             !hulls.contains(c.kind) || ![Posture.standing, .walking, .running, .wading, .dead].contains { $0.rawValue == c.posture }
         }
-        return FiguresAnimals.costumes + people + monsters
+        return FiguresAnimals.costumes + people + monsters + [ChangeArt.costume]
     }()
 
     public enum Stage: Int, Sendable { case grown, young, egg }
