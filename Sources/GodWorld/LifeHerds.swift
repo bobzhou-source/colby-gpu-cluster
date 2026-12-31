@@ -24,7 +24,7 @@ extension LifeDomain {
             if into != 0 { r.join(id, .family, into) } else if let alone { let n = r.found(.family, Self.herdName(s.species, r), by: id) { $0.numbers["wild"] = 1 }; herds.insert(n); r.join(id, .family, n); r.join(alone, .family, n); r.groups[n]?.leader = id }
             return }
         guard let all = r.members[g] else { return }; if herds.contains(g), all.filter({ r.isAlive($0) }).count <= 1 { r.end(g); return }
-        if r.groups[g]?.leader.map({ !r.isAlive($0) }) ?? true { r.groups[g]?.leader = all.filter { r.isAlive($0) && r.souls[$0]?.isGrown == true }.min { (r.souls[$0]!.born, $0) < (r.souls[$1]!.born, $1) } }
+        if r.groups[g]?.leader.map({ !r.isAlive($0) }) ?? true { if r.groups[g] != nil { r.groups[g]!.leader = all.filter { r.isAlive($0) && r.souls[$0]?.isGrown == true }.min { (r.souls[$0]!.born, $0) < (r.souls[$1]!.born, $1) } } }
         // Too many mouths: the youngest who is grown finds a place of its own.
         if all.count > Self.herdMost, s.isGrown, r.groups[g]?.leader != id, id == all.filter({ r.souls[$0]?.isGrown == true }).max(by: { (r.souls[$0]!.born, $0) < (r.souls[$1]!.born, $1) }) { r.join(id, .family, 0); if let q = r.dice.pick([1, -1] as [Float]) { go(id, p + SIMD2(12 * q, r.dice.roll() * 16 - 8), r) } } }
     private static func herdName(_ species: String, _ r: Realm) -> String { let first = ["Tuesday", "Back Door", "Long Lunch", "Third Rack", "Loose Cable", "Quiet", "Upstairs", "Spare", "Second Best", "Early", "Left-hand", "Borrowed"], kind = Creature.of[species]?.e.name ?? species; return "The \(r.dice.pick(first)!) \(kind) \(r.dice.pick(["Committee", "Department", "Band", "Shift", "Party"])!)" }
@@ -59,6 +59,8 @@ extension LifeDomain {
             if k[.village] != 0, !c.s.isSapient, r.groups[k[.village]] != nil { for g in c.s.drops.keys.sorted(by: { $0.rawValue < $1.rawValue }) { r.groups[k[.village]]!.goods[g, default: 0] += c.s.drops[g]! } }
         case .converted, .rite: if t.word == "ascension", let id = t.who { ascend(id, r) }
         case .ruined: if case let .structure(x)? = t.subject { for b in r.structures[x]?.residents ?? [] where r.isAlive(b) && r.souls[b]?.species == "bee" { r.souls[b]?.maker = 0 } }
+            // A house fallen in gives up its rats.
+            if let p = t.at, !Self.ownMarks.contains(t.word), !r.structures.values.contains(where: { Self.ownMarks.contains($0.kind) && simd_distance($0.middle, p) < 0.1 }), census["rat"] ?? 0 < 60, r.dice.roll() < 0.4 { for k in 0..<2 where r.create("rat", at: about(p, 1.5, r), shape: { $0.sex = k == 0 ? .female : .male }) != nil { census["rat", default: 0] += 1 } }
         default: break } }
     func grudge(_ id: BodyID, _ by: BodyID, _ r: Realm) { grudges[id] = (by, r.time + 9); r.afflict(id, "angry", for: 9) }
     func defend(_ v: Life, _ r: Realm) -> Pursuit { guard let g = grudges[v.id], g.until > r.time, r.isAlive(g.who), let q = r.place(g.who), simd_distance(q, v.p) < 16 else { grudges[v.id] = nil; return .failed }; if simd_distance(v.p, q) > 1, v.c.shot == nil, !go(v.id, q, run: true, r) { return .failed }; r.people.order(v.id, .attack(g.who)); strike(v, g.who, r); return r.isAlive(g.who) ? .going : .done }
