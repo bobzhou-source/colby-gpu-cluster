@@ -89,6 +89,10 @@ extension StatesDomain {
         default: return "Those two do not mix" }; r.record("\(title(a, r)) is part of \(title(b, r)) now.", 0xF4F1E6, in: .god, of: .group(b)); isListed = false; return nil } }
     /// Half of it goes its own way behind somebody.
     public func split(_ g: Ref, by id: BodyID?, _ r: Realm) -> String? { edit(g, r) { let k = r.groups[g]!.kind, m = folk(g, r), lead = id ?? m.first { $0 != r.groups[g]!.leader }; switch k { case .kingdom: let vs = villages(of: g, r).filter { $0 != r.groups[g]!.seat }.sorted { (num($0, "loyalty", r), $0) < (num($1, "loyalty", r), $1) }; if vs.isEmpty { return "There is only the capital" }; breakAway(Array(vs.prefix((vs.count + 1) / 2)), from: g, by: nil, r)
+        case .village:
+            let towns = r.part(TownsDomain.self)
+            guard let town = towns.towns[g] else { return "The village has no ground." }
+            return towns.sendSettlers(town, m, forced: true, r)
         case .culture, .religion, .language: guard let lead, m.count > 1, m.contains(lead) else { return "Choose a member to lead the split" }; let n = think(up: k, by: lead, from: g, r); r.groups[n]!.isTouched = true
         case .clan, .family: guard let lead, m.count > 1, m.contains(lead) else { return "Choose a member to lead the split" }; let n = r.found(k, "", by: lead) { $0.traits = r.groups[g]!.traits; $0.parent = r.groups[g]!.parent }; isListed = false; list(r); complete(n, r); for x in [lead] + m.filter({ $0 != lead && $0 != r.groups[g]!.leader }).prefix(m.count / 2 - 1) { r.join(x, k, n) }; r.groups[n]!.leader = lead
         default: return "That does not split" }; return nil } }
