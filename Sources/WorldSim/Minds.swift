@@ -168,7 +168,7 @@ final class Life {
         t.healthy = 0; t.bitten = 0; t.horde = 0; t.fallen = 0; armedCount = 0; busyCount = 0
         for i in 0..<f.rows {
             let flags = c.flags[i]
-            guard flags.contains(.alive), Self.isPerson(c.kind[i]) else { continue }
+            guard flags.contains(.alive), Self.isPerson(c.kind[i]), !f.isOwn(i) else { continue }
             if minds[i].generation != c.generation[i] { greet(f, i) }
             if c.posture[i] == .dead { t.fallen += 1; busy[busyCount] = Int32(i); busyCount += 1; continue }
             let horde = f.traits[Int(c.kind[i].rawValue)].infected
@@ -303,7 +303,7 @@ final class Life {
     /// Everyone within `reach` who lies hurt or dead gets up well, and the sick who live here are themselves again.
     func heal(_ f: Frame, _ w: CrowdWorld, at p: SIMD2<Float>, reach: Float) {
         let c = f.c
-        for i in 0..<f.rows where c.flags[i].contains(.alive) && Self.isPerson(c.kind[i]) && c.posture[i] != .working && simd_distance_squared(c.place[i], p) < reach * reach {
+        for i in 0..<f.rows where c.flags[i].contains(.alive) && !f.isOwn(i) && Self.isPerson(c.kind[i]) && c.posture[i] != .working && simd_distance_squared(c.place[i], p) < reach * reach {
             let sick = f.traits[Int(c.kind[i].rawValue)].infected, lies = c.posture[i] == .dead
             guard sick || lies || c.infection[i] > 0 || c.health[i] < 255 || minds[i].marks != 0 else { continue }
             if sick, c.home[i] == Store.none { letGo(f, i); w.remove(f.id(i)); continue }
@@ -325,7 +325,7 @@ final class Life {
         if let h = held, hand.map({ $0.row != h.row || $0.generation != UInt8(truncatingIfNeeded: h.generation) }) ?? true {
             held = nil; if still(h) { c.posture[h.row] = .down; falling.append(h) } }
         if let hand, hand.row >= 0, hand.row < f.rows { let i = hand.row
-            if held == nil, UInt8(truncatingIfNeeded: c.generation[i]) == hand.generation, c.flags[i].contains(.alive), !c.flags[i].contains(.limp), Self.isPerson(c.kind[i]),
+            if held == nil, UInt8(truncatingIfNeeded: c.generation[i]) == hand.generation, c.flags[i].contains(.alive), !c.flags[i].contains(.limp), Self.isPerson(c.kind[i]) || f.isOwn(i),
                [.none, .stagger, .grabbing, .windup, .recover].contains(minds[i].act), c.posture[i] != .working, c.posture[i] != .dead {
                 letGo(f, i); minds[i].act = .none; held = Held(row: i, generation: c.generation[i], top: c.height[i]) }
             if let h = held, still(h), !c.flags[i].contains(.limp) {
@@ -348,7 +348,9 @@ final class Life {
         roundCount = 0; squadCount = 0; cutCount = 0; collapse.clear(); dollCount = 0; chunkCount = 0; limbCount = 0; freshCount = 0
         for g in giants { w.remove(g.id) }; giants.removeAll(keepingCapacity: true)
         strain.withMemoryRebound(to: UInt8.self, capacity: Self.strains * MemoryLayout<Strain>.stride) { $0.update(repeating: 0, count: Self.strains * MemoryLayout<Strain>.stride) }
-        for i in 0..<f.rows where f.c.flags[i].contains(.alive) && f.c.posture[i] != .working {
+        for i in 0..<f.rows where f.isOwn(i) && f.c.flags[i].contains(.alive) && minds[i].doll != Store.none { minds[i].doll = Store.none
+            if minds[i].act != .dead { minds[i].act = .none; f.c.flags[i] = [.alive, .ordered]; f.c.posture[i] = .down; f.c.timer[i] = 20 } }
+        for i in 0..<f.rows where f.c.flags[i].contains(.alive) && f.c.posture[i] != .working && !f.isOwn(i) {
             if f.c.flags[i].contains(.limp) || f.c.posture[i] == .grabbed || f.c.posture[i] == .feeding || f.c.posture[i] == .dead { f.c.posture[i] = .rising; f.c.timer[i] = 18; f.c.health[i] = 255; f.c.flags[i].remove(.limp); f.settle(i) }
             f.c.flags[i].remove([.ordered, .limp]); f.c.health[i] = 255
             let g = f.c.generation[i]; minds[i] = Mind(); minds[i].generation = g; minds[i].post = f.c.place[i]; minds[i].magazine = Arm.of(f.c.kind[i]).magazine
@@ -405,7 +407,7 @@ final class FoeMap {
     }
     func build(_ f: Frame, _ minds: UnsafeMutablePointer<Mind>) {
         count.update(repeating: .zero, count: width * depth); if isFeared { horde.update(repeating: .zero, count: 2 * width * depth) }
-        for i in 0..<f.rows where f.c.flags[i].contains(.alive) && Life.isPerson(f.c.kind[i]) && (!f.c.flags[i].contains(.limp) || f.c.posture[i] == .climbing) {
+        for i in 0..<f.rows where f.c.flags[i].contains(.alive) && !f.isOwn(i) && Life.isPerson(f.c.kind[i]) && (!f.c.flags[i].contains(.limp) || f.c.posture[i] == .climbing) {
             let q = cell(f.c.place[i]), k = q.y * width + q.x
             if f.traits[Int(f.c.kind[i].rawValue)].infected {
                 let e = RoofView.isUp(f.c.goal[i]) || f.c.posture[i] == .climbing ? width * depth + k : k
