@@ -39,6 +39,8 @@ public struct Tuning: Sendable, Equatable { public var pace: Float = 1, strength
 public enum Shot: UInt8, Sendable, Codable, CaseIterable { case arrow, stone, bolt, fireball, ice, orb, spark, acid, web, nut, bubble, cog, beam, snowball, bone, bottle }
 
 public protocol Populace: AnyObject {
+    /// Who struck this one last, if the crowd knows: it fights by itself, and its wounds do not say.
+    func striker(of id: BodyID) -> BodyID?
     /// Rows in use, some of them empty.
     var rows: Int { get }
     func being(_ row: Int) -> Being?
@@ -94,3 +96,4 @@ public protocol Companion: AnyObject, Sendable {
     /// After every step of the crowd. `events` are that step's.
     func step(_ people: any Populace, truth: Truth, events: [SimEvent], dt: Double) -> CompanionNews
 }
+public extension Populace { func striker(of id: BodyID) -> BodyID? { nil } }
