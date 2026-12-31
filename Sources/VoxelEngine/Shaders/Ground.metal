@@ -22,9 +22,9 @@ static inline float gLit(float2 d) { return -(d.x * 0.25 + d.y * 0.97); }
 static GroundFace gPattern(uint kind, float2 u, float q, float3 base, float3 A, float3 B, float lush) {
   // u already comes from projectedOf, the same art pixel that hits a roof or a face.
   // A second square grid in world space would turn those pixels into diamonds.
-  float broad = gNoise(u / 83, 3) * 0.58 + gNoise(u / 27, 5) * 0.29 + gNoise(u / 6, 9) * 0.13;
+  float broad = gNoise(u / 155, 3) * 0.68 + gNoise(u / 52, 5) * 0.23 + gNoise(u / 7, 9) * 0.09;
   float3 lo = base * 0.96, hi = min(255.0, base * 1.035 + 1);
-  GroundFace o = {broad < 0.40 ? lo : broad > 0.60 ? hi : base, 0, 0, 0, true};
+  GroundFace o = {broad < 0.36 ? lo : broad > 0.64 ? hi : base, 0, 0, 0, true};
   bool near = q <= 4;
   switch (kind) {
   case 1: case 2: case 3: case 11: case 14: case 27: case 30: { // turf, moss, marsh, night, rings, fallen petals, clover
@@ -34,7 +34,15 @@ static GroundFace gPattern(uint kind, float2 u, float q, float3 base, float3 A, 
     if (seed.x > 0.18 + lush * 0.52 || broad < 0.41) break;
     float2 d = fract(u / 32) * 32 - (9 + seed.yz * 14);
     float2 p = float2(d.x - d.y, d.x + d.y);
-    if (kind == 3) { // reed tips
+    if (kind == 1) {
+      // A small family of blades with the occasional blossom or pebble.
+      if (seed.w < 0.09 && length(d) < 2.4) { o.rgb = seed.w < 0.045 ? B : float3(177, 170, 139); break; }
+      if (seed.w < 0.72 && p.x < -4) p = (p + float2(8, seed.z * 12 - 6)) * 1.3;
+      else if (seed.w < 0.42 && p.x > 5) p = (p - float2(9, seed.y * 14 - 7)) * 1.45;
+      p.y *= 0.8 + 0.55 * seed.y;
+      if (abs(p.y) < 4 && (abs(abs(p.x) + p.y * 0.55 - 2) < 1.25 || (abs(p.x) < 1 && p.y < 0))) o.rgb = A;
+      else if (abs(p.x) < 4 && abs(p.y - 4) < 1.4) o.rgb = base * 0.89;
+    } else if (kind == 3) { // reed tips
       if ((abs(p.x) < 1.6 && abs(p.y) < 7) || (abs(p.x - 5) < 1.6 && abs(p.y - 2) < 4)) o.rgb = mix(base, A, 0.48);
     } else if (kind == 14 || kind == 30) {
       float r = length(d);
@@ -44,8 +52,7 @@ static GroundFace gPattern(uint kind, float2 u, float q, float3 base, float3 A, 
         o.rgb = mix(base, A, 0.6);
         if (kind == 11) { o.light = B; o.glow = 0.42; }
       }
-    } else if (kind == 2 ? length(d) < 4 : abs(abs(p.x) + p.y * 0.55 - 2) < 1.3 && abs(p.y) < 4) o.rgb = mix(base, A, 0.77);
-    else if (abs(p.x) < 4 && abs(p.y - 4) < 1.5) o.rgb = base * 0.89;
+    } else if (length(d) < 4) o.rgb = mix(base, A, 0.77);
     break; }
   case 4: { // a long, shallow windward edge
     float drift = fract((u.y + 0.3 * u.x + 28 * gNoise(u / 83, 51)) / 72);
@@ -98,6 +105,12 @@ static GroundFace gPattern(uint kind, float2 u, float q, float3 base, float3 A, 
     if (open < 0.22 + 0.5 * lush) { float lid = 4.2 - d.x * d.x * 0.075; if (abs(d.y) < lid) { o.rgb = float3(236, 226, 196); float r = length(d - float2((gUnit(c.id, 285) - 0.5) * 5, 0)); if (r < 3) { o.rgb = B; o.light = B; o.glow = 0.7; } if (r < 1.3) { o.rgb = 14; o.glow = 0; } } else if (abs(d.y) < lid + 1.6 && lid > -0.5) o.rgb = base * 0.45; } else if (open < 0.9 && abs(d.y - d.x * d.x * 0.05) < 0.9 && abs(d.x) < 5) o.rgb = base * 0.42; o.material = 6; break; }
   case 29: { int2 k = int2(floor(u / 6)); float4 r = gFour(k, 291); int2 big = int2(floor(u / 18)); float tear = gUnit(big, 293), wave = gNoise(u / 38, 295); o.rgb = r.x > 0.7 ? A : r.x > 0.3 ? base : lo * 0.8; if (tear < 0.2) o.rgb = base * 0.28; if (r.y < 0.1 + 0.2 * lush && wave > 0.36) { o.rgb = B; o.light = B; o.glow = 0.9; } else if (r.y > 0.95) { o.rgb = float3(80, 232, 226); o.light = o.rgb; o.glow = 0.7; } // rot
     if (fract(u.y / 18) < 0.12 && tear > 0.6) o.rgb = min(255.0, o.rgb * 1.5 + 14); o.material = 0; break; }
+  case 23: { // small scuffs in trodden earth
+    if (!near) break;
+    float4 seed = gFour(int2(floor(u / 17)), 307);
+    float2 d = fract(u / 17) * 17 - (4 + seed.yz * 9);
+    if (seed.x < 0.54 && dot(d, d) < 3.5) o.rgb = mix(base, seed.w < 0.5 ? A : B, 0.58);
+    break; }
   case 31: { // gravel between the tracks
     if (near && broad > 0.56 && gCells(u / 18, 0.85, 311).r < 0.18) o.rgb = mix(base, A, 0.34);
     break; }
@@ -153,6 +166,30 @@ static GroundFace groundFace(float3 p, uint face, uint paint, constant Frame& F,
   float2 u = p.xy; int2 w = gOwner(c, u, S); uint4 n = S.skin[w.y * size.x + w.x]; uint kind = n.x >> 24;
   if (kind) { uint body = S.paint[w.y * size.x + w.x] & 0x1FFFFFFF; o = gPattern(kind, p.xy, q, gRGB(body), gRGB(n.x), gRGB(n.y), float(n.y >> 24) / 255); float2 me = gAt(c, S);
     if (me.y >= me.x) { o.glow = 0; return o; }
+    // The grass grows back into the corners of a clearing. Use the actual
+    // neighbour's pigment; a path or a stone floor keeps its laid edge.
+    if (kind == 23) {
+      float2 f = (u - S.land.xy) * S.land.z - float2(w);
+      // Each tile has two height cells along each axis. Look out from its centre.
+      int2 step = (w & 1) * 2 - 1;
+      float2 reach = 0; float3 grass = 0;
+      for (int i = 0; i < 2; i++) {
+        int2 e = w + (i ? int2(0, step.y) : int2(step.x, 0));
+        if (!gHas(e, S)) continue;
+        int j = e.y * size.x + e.x;
+        if ((S.skin[j].x >> 24) != 1) continue;
+        reach[i] = step[i] > 0 ? f[i] : 1 - f[i];
+        grass = gRGB(S.paint[j]);
+      }
+      if (any(reach > 0)) {
+        // The door faces +x. Footfall wears a longer tongue out towards it.
+        float2 fromCentre = reach * float2(step);
+        float worn = length(reach * float2(1.08, 1.18)) - 0.22 * fromCentre.x
+                   + (gNoise(u / 15, 309) - 0.5) * 0.65 + (gNoise(u / 3, 313) - 0.5) * 0.29;
+        if (worn > 0.68) o.rgb = grass;
+        else if (worn > 0.53 && gNoise(u / 2.5, 317) > 0.68) o.rgb = grass * 0.94;
+      }
+    }
     // Every step in the land has a dark foot and a bright rim.
     float2 r = p.xy - (S.land.xy + float2(c) / S.land.z); float cell = 1 / S.land.z; const int2 way[4] = {int2(-1, 0), int2(0, -1), int2(1, 0), int2(0, 1)}; float off[4] = {r.x, r.y, cell - r.x, cell - r.y}; float dark = 0;
     for (int i = 0; i < 4; i++) { int2 e = c + way[i]; if (!gHas(e, S)) { if (off[i] < 2.4 && i > 1) o.rgb = min(255.0, o.rgb * 1.1 + 8); continue; } float2 h = gAt(e, S); float rise = max(h.x, h.y) - me.x; if (rise > 4) { float deep = min(9.0, 2 + rise * 0.22) * (i < 2 ? 1.0 : 0.55); if (off[i] < deep) dark = max(dark, off[i] < deep * 0.45 ? 0.36 : 0.2); }
