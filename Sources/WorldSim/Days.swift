@@ -151,7 +151,7 @@ extension CrowdWorld {
         count()
         let f = frame, v = footing.view
         var spare = staff[k].inside - staff[k].atWork
-        for i in 0..<store.rows where spare > 0 && c.home[i] == UInt16(k) && c.flags[i].contains(.alive) && c.posture[i] == .working {
+        for i in 0..<store.rows where spare > 0 && c.home[i] == UInt16(k) && c.flags[i].contains(.alive) && c.posture[i] == .working && !f.isOwn(i) {
             let r = keyed.bits(i, c.generation[i], stepCount, .place), lead = f.leader(i)
             // Companions stand with whoever leads them.
             if lead != i, c.posture[lead] != .working, Int(c.goal[lead]) < spotCount, c.seat[lead] < Seat.last {
@@ -231,7 +231,7 @@ extension CrowdWorld {
         roofs.clear()
         for k in staff.indices { staff[k].inside = 0; staff[k].coming = 0; staff[k].next = -1; staff[k].first = -1 }
         staff.withUnsafeMutableBufferPointer { staff in
-            for i in 0..<store.rows where (c.home[i] != Store.none || RoofView.isUp(c.goal[i])) && c.flags[i].contains(.alive) {
+            for i in 0..<store.rows where (c.home[i] != Store.none || RoofView.isUp(c.goal[i])) && c.flags[i].contains(.alive) && !folk.isOwn(i, c) {
                 if RoofView.isUp(c.goal[i]) { let r = RoofView.roof(c.goal[i])
                     if c.posture[i] != .dead, c.posture[i] != .climbing { if traits[Int(c.kind[i].rawValue)].infected { roofs.view.horde[r] += 1 } else { roofs.view.prey[r] += 1 } }
                     if roofs.view.place(UInt16(r), c.seat[i]) != nil { roofs.take(r, Int(c.seat[i])); continue }

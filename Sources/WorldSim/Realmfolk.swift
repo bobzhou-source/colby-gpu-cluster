@@ -1,0 +1,145 @@
+import simd
+import VoxelEngine
+
+// `CrowdWorld` as the God Box knows it.
+extension CrowdWorld: Populace {
+    /// A world without streets has no city and no crowd's ground: only the realm lives there.
+    var isWild: Bool { streetPoints.isEmpty }
+    private var c: Columns { store.columns }
+    private func on() { folk.begin(self) }
+    /// The city's own giants have a fight of their own and take no orders.
+    private func row(_ id: BodyID) -> Int? { let i = Int(id.index); return store.contains(id) && !c.kind[i].isThing && (traits[Int(c.kind[i].rawValue)].mass <= 100 || folk.isOwn(i, c)) ? i : nil }
+    /// In the building by the city's own doing.
+    private func isAtWork(_ i: Int) -> Bool { c.posture[i] == .working && !(folk.isOn && folk.isOwn(i, c) && folk.errants[i].isHidden) }
+
+    public var rows: Int { store.rows }
+    public func being(_ i: Int) -> Being? { guard i >= 0, i < store.rows, c.flags[i].contains(.alive), !c.kind[i].isThing else { return nil }
+        var b = Being(id: store.id(i), kind: c.kind[i], place: SIMD3(c.place[i].x, c.place[i].y, c.height[i]), velocity: SIMD3(c.velocity[i].x, c.velocity[i].y, c.lift[i]), health: Float(c.health[i]) / 255, posture: c.posture[i], look: c.look[i], home: c.home[i] == Store.none ? nil : Int(c.home[i]))
+        b.isIndoors = c.posture[i] == .working; if b.isIndoors, folk.isOn, folk.isOwn(i, c) { b.posture = c.health[i] == 0 ? .dead : .standing }; return b }
+    public func being(_ id: BodyID) -> Being? { store.contains(id) ? being(Int(id.index)) : nil }
+    public func striker(of id: BodyID) -> BodyID? { guard folk.isOn, let i = row(id), folk.isKnown(i, c), let s = folk.errants[i].striker, store.contains(s) else { return nil }; return s }
+
+    public func near(_ p: SIMD2<Float>, _ r: Float, _ visit: (Being) -> Bool) { var on = true
+        func see(_ i: Int) { guard c.flags[i].contains(.alive), c.posture[i] != .working, simd_distance_squared(c.place[i], p) <= r * r, let b = being(i) else { return }; on = visit(b) }
+        grid.view.near(p, r + 0.3) { i in if i < store.rows, !(folk.isOn && isNew(i)) { see(i) }; return on }
+        if folk.isOn { for i in folk.newcomers where on { see(Int(i)) } } }
+    private func isNew(_ i: Int) -> Bool { !folk.newcomers.isEmpty && folk.newcomers.contains(Int32(i)) }
+
+    public func footing(near p: SIMD2<Float>) -> SIMD3<Float>? { on(); return stand(near: p, .land) }
+    private func stand(near p: SIMD2<Float>, _ e: Nature.Element) -> SIMD3<Float>? { let t = folk.turf.view, high = t.low + SIMD2(Float(t.width), Float(t.depth)) * Turf.cell
+        guard all(p .> t.low - 6), all(p .< high + 6) else { return nil }
+        func fits(_ q: SIMD2<Float>) -> SIMD3<Float>? { guard all(q .> t.low + 0.7), all(q .< high - 0.7) else { return nil }; let k = t.cellOf(q); guard t.z[k] > -.infinity else { return nil }
+            if e == .water { return t.wet[k] > 0.12 ? SIMD3(q.x, q.y, t.z[k] + max(0, t.wet[k] - 0.2)) : nil }
+            guard t.isDry(k), !t.built[k] || k > t.width && k < t.width * (t.depth - 1) && min(t.z[k - 1], t.z[k + 1], t.z[k - t.width], t.z[k + t.width]) > t.z[k] - 0.66 else { return nil }
+            let z = solids.support([q.x, q.y, t.z[k] + 0.3]).z; return SIMD3(q.x, q.y, z > -.infinity ? z : t.z[k]) }
+        if let at = fits(p) { return at }
+        let most = e == .water ? 24 : 12; for ring in 1...most { let r = Float(ring) * 0.5, n = 6 + ring * 2; for k in 0..<n { let a = Float(k) / Float(n) * 2 * .pi; if let at = fits(p + SIMD2(cos(a), sin(a)) * r) { return at } } }
+        return nil }
+    public func isFree(_ low: SIMD2<Float>, _ high: SIMD2<Float>) -> Bool { on(); let t = folk.turf.view; guard all(low .> t.low + 0.7), all(high .< t.low + SIMD2(Float(t.width), Float(t.depth)) * Turf.cell - 0.7), all(low .<= high) else { return false }
+        let a = t.cellOf(low), b = t.cellOf(high); var least = Float.infinity, most = -Float.infinity
+        for y in a / t.width...b / t.width { for x in a % t.width...b % t.width { let k = y * t.width + x; guard t.isDry(k), !t.built[k] else { return false }; least = min(least, t.z[k]); most = max(most, t.z[k]) } }
+        return most - least < 0.9 }
+
+    /// Nobody tells them what to do any more: the God Box's own are gone, the city's people are themselves again.
+    func disband() { guard folk.isOn else { return }
+        for i in 0..<store.rows where c.flags[i].contains(.alive) && folk.isOwn(i, c) { folk.own[i] = 0; if life.minds[i].doll != Store.none { life.drop(Int(life.minds[i].doll)) }
+            if c.home[i] == Store.none || isWild { remove(store.id(i)); continue }
+            let g = c.generation[i]; life.minds[i] = Mind(); life.minds[i].generation = g; life.minds[i].post = c.place[i]; c.kind[i] = .civilian; c.health[i] = 255; c.flags[i] = .alive; c.posture[i] = .standing; c.velocity[i] = .zero; c.lift[i] = 0; c.timer[i] = 0
+            if hasDoor(i) { goIn(i) } else { frame.settle(i) } }
+        for m in folk.flying where m.row >= 0 { store.remove(BodyID(index: UInt32(m.row), generation: m.generation)) }
+        folk.end() }
+
+    // MARK: Coming, going, changing
+
+    public func spawn(_ kind: BodyKind, at p: SIMD3<Float>, look: UInt16) -> BodyID? { on(); var q = p; let n = Nature.of(kind); guard !kind.isThing else { return nil }
+        // What lives in water comes to life in the nearest there is.
+        if n.element == .water { q = stand(near: SIMD2(p.x, p.y), .water) ?? p }
+        guard let id = store.spawn(kind, at: SIMD2(q.x, q.y), height: q.z + n.hover) else { return nil }
+        let i = Int(id.index), r = keyed.bits(i, id.generation, 0, .look); c.look[i] = look; c.yaw[i] = UInt16(truncatingIfNeeded: r >> 16); c.stride[i] = UInt16(truncatingIfNeeded: r >> 32); c.flags[i] = [.alive, .ordered]
+        life.minds[i] = Mind(); life.minds[i].generation = id.generation; life.minds[i].post = c.place[i]
+        folk.own[i] = id.generation; let e = folk.fresh(i, c); e.pointee.level = q.z; folk.newcomers.append(Int32(i)); note(.born(id)); return id }
+    public func turn(_ id: BodyID, into kind: BodyKind, look: UInt16) { on(); guard let i = row(id), !kind.isThing, !isAtWork(i) else { return }; become(i); c.kind[i] = kind; c.look[i] = look; c.infection[i] = 0; c.fear[i] = 0; life.minds[i].turned = 0; folk.fresh(i, c).pointee.swing = 0 }
+
+    /// From now on it does as the companion says.
+    func become(_ i: Int) { guard !folk.isOwn(i, c) else { return }; let g = c.generation[i]; if life.minds[i].generation != g { life.greet(frame, i) }; life.letGo(frame, i)
+        if life.minds[i].act != .dead, life.minds[i].act != .limp { life.minds[i].act = .none }; life.minds[i].squad = Store.none; life.minds[i].target = -1
+        folk.own[i] = g; c.goal[i] = Store.none; c.seat[i] = Seat.none; c.wish[i] = .zero; c.push[i] = .zero; c.infection[i] = 0; c.fear[i] = 0; c.flags[i].insert(.ordered); c.flags[i].remove([.lingering, .holding, .stray, .fighting])
+        if c.gait[i].raise > 0 { c.gait[i].level() }; let e = folk.fresh(i, c); e.pointee.home = c.place[i]; e.pointee.level = c.height[i] }
+    /// Back to the city's own day.
+    private func release(_ i: Int) { guard folk.isOwn(i, c), c.home[i] != Store.none, c.posture[i] != .dead, !folk.errants[i].isHidden, c.flags[i].isDisjoint(with: [.limp, .airborne]), folk.errants[i].camp == 0 || folk.hosts.isEmpty, !isWild, !c.kind[i].isOfTheRealm else { return }
+        folk.own[i] = 0; life.minds[i].act = .none; c.flags[i] = .alive; c.posture[i] = .standing; c.goal[i] = Store.none; c.seat[i] = Seat.none; c.wish[i] = .zero; c.push[i] = .zero; c.timer[i] = 0; frame.settle(i) }
+
+    // MARK: Hurting and healing
+
+    public func hurt(_ id: BodyID, _ amount: Float, push: SIMD3<Float>, cause: Wound) { on(); guard let i = row(id), !isAtWork(i) else { return }; wound(i, amount, push, cause, by: nil) }
+    /// `dealt`: by the crowd's own blows and shots, which armour, shields and a longer life take from. Otherwise the share is as given.
+    func wound(_ i: Int, _ share: Float, _ push: SIMD3<Float>, _ cause: Wound, by: BodyID?, at: SIMD3<Float>? = nil, dealt: Bool = false) {
+        guard c.flags[i].contains(.alive), c.posture[i] != .dead, share > 0 || push != .zero else { return }
+        let e = folk.fresh(i, c), n = folk.nature(i, c).pointee, f = frame; if let by { e.pointee.striker = by }
+        let along = simd_length(push) > 1e-3 ? simd_normalize(push) : SIMD3(0, 0, cause == .crush ? -1 : 1), spot = at ?? SIMD3(c.place[i].x, c.place[i].y, c.height[i] + folk.tall(i, c) * 0.65)
+        if dealt, e.pointee.tuning.isShielded { note(.impact(at: spot, normal: -along, along: along, stuff: .metal)); return }
+        e.pointee.owed += share * 255 / (dealt ? max(0.05, e.pointee.tuning.armour * e.pointee.tuning.life) : 1); let damage = Int(min(1000, e.pointee.owed)); e.pointee.owed -= Float(damage); if damage >= 1000 { e.pointee.owed = 0 }
+        let isBlow: Bool = switch cause { case .sickness, .hunger, .age, .drowning, .drained, .curse: false; default: true }, isBloody: Bool = switch cause { case .bullet, .bite, .claw, .blast, .crush, .drained: true; default: false }
+        if damage > 0, !e.pointee.isHidden { if isBlow, damage > 2 || dealt { note(.wound(store.id(i), at: spot, along: along, force: Float(damage) / 100, cause: cause)) }
+            if isBloody, n.bleeds, damage > 1 { life.minds[i].bleed(damage < 40 ? 1 : 2 + damage / 80) } }
+        let left = Int(c.health[i]) - damage
+        guard left > 0 else { become(i); let force = Float(damage) / 100, shove = n.isUpright && folk.mass(i, c) < 8 ? SIMD2(push.x, push.y) : .zero, hidden = e.pointee.isHidden
+            if hidden { c.health[i] = 0; life.minds[i].act = .dead; life.minds[i].marks &= Mind.shown; note(.fell(store.id(i))); return }
+            life.fell(f, self, i, push: shove); if n.element == .air || e.pointee.hover > 0.3 { c.velocity[i] = .zero }
+            if folk.gore > 0, folk.gore > 1 || cause == .blast { life.tear(f, self, i, cause, nil, along, force) }
+            return }
+        c.health[i] = UInt8(left); if damage > 0 || push != .zero, folk.isOwn(i, c), !e.pointee.isHidden { if c.posture[i] == .sleeping { c.posture[i] = .standing }
+            if simd_length(push) > 2.2 || push.z > 1 { launch(store.id(i), push) } else { c.velocity[i] += SIMD2(push.x, push.y); if damage >= 45, folk.mass(i, c) < 10, isBlow, c.flags[i].isDisjoint(with: [.limp, .airborne]) { e.pointee.shut = max(e.pointee.shut, 7) } } } }
+
+    public func heal(_ id: BodyID, _ amount: Float) { on(); guard let i = row(id), amount > 0 else { return }
+        let was = c.health[i]; c.health[i] = UInt8(max(1, min(255, Float(was) + (amount * 255).rounded(.up)))); let e = folk.fresh(i, c); e.pointee.owed = 0
+        if c.health[i] == 255 { life.minds[i].marks &= ~0x7F00 } else if amount > 0.02 { life.minds[i].rinse() }
+        guard c.posture[i] == .dead || life.minds[i].act == .dead else { return }
+        if life.minds[i].doll != Store.none { life.drop(Int(life.minds[i].doll)) }
+        become(i); let lost = life.minds[i].marks & 0x3F; life.minds[i] = Mind(); life.minds[i].generation = id.generation; life.minds[i].marks = lost; life.minds[i].post = c.place[i]
+        guard !e.pointee.isHidden else { return }
+        c.flags[i] = [.alive, .ordered]; c.posture[i] = .rising; c.timer[i] = 18; c.velocity[i] = .zero; c.lift[i] = 0; c.gait[i].level(); e.pointee.errand = nil; e.pointee.foe = nil; e.pointee.home = c.place[i]; e.pointee.level = c.height[i] }
+
+    public func sever(_ id: BodyID, _ part: Part, velocity: SIMD3<Float>) { on(); guard let i = row(id), !isAtWork(i) else { return }; if life.minds[i].generation != id.generation { life.greet(frame, i) }
+        guard folk.gore > 0, !folk.fresh(i, c).pointee.isHidden, folk.gore > 1 || life.limbCount < 24 else { life.minds[i].marks |= part.mark; return }
+        life.sever(frame, self, i, part, velocity) }
+    public func restore(_ id: BodyID, _ part: Part) { guard let i = row(id), life.minds[i].generation == id.generation else { return }; life.minds[i].marks &= ~part.mark; if folk.isOn, folk.isOwn(i, c), c.posture[i] == .crawling { c.posture[i] = .standing } }
+    public func lost(_ id: BodyID) -> UInt16 { guard let i = row(id), life.minds[i].generation == id.generation else { return 0 }; return life.minds[i].marks & 0x3F }
+    public func setGore(_ level: UInt8) { on(); folk.gore = min(2, level) }
+
+    public func shoot(_ shot: Shot, from a: SIMD3<Float>, to b: SIMD3<Float>, by id: BodyID?, harm: Float) { on(); folk.fire(self, shot, from: a, to: b, by: id, harm: harm) }
+
+    // MARK: Moving about
+
+    public func hide(_ id: BodyID, _ isHidden: Bool) { on(); guard let i = row(id), !isAtWork(i) else { return }; become(i); let e = folk.fresh(i, c); guard e.pointee.isHidden != isHidden else { return }; e.pointee.isHidden = isHidden
+        if life.minds[i].doll != Store.none { life.drop(Int(life.minds[i].doll)) }
+        c.velocity[i] = .zero; c.lift[i] = 0; c.push[i] = .zero; e.pointee.turns = 0; e.pointee.swing = 0
+        if isHidden { c.posture[i] = .working; c.flags[i] = [.alive, .limp, .ordered]; return }
+        let isDead = life.minds[i].act == .dead; if !isDead { life.minds[i].act = .none }; c.posture[i] = isDead ? .dead : .standing; c.flags[i] = isDead ? [.alive, .limp, .ordered] : [.alive, .ordered]; folk.newcomers.append(Int32(i)); put(i, at: SIMD3(c.place[i].x, c.place[i].y, c.height[i])) }
+    public func place(_ id: BodyID, at p: SIMD3<Float>) { on(); guard let i = row(id), !isAtWork(i) else { return }; become(i); if life.minds[i].doll != Store.none { let isDead = life.minds[i].act == .dead; life.drop(Int(life.minds[i].doll)); if !isDead { life.minds[i].act = .none; c.flags[i] = [.alive, .ordered]; c.posture[i] = .standing } }
+        c.velocity[i] = .zero; c.lift[i] = 0; c.flags[i].remove(.airborne); put(i, at: p); if !folk.errants[i].isHidden, !isNew(i) { folk.newcomers.append(Int32(i)) } }
+    /// On the ground there, unless it is meant to be above it.
+    private func put(_ i: Int, at p: SIMD3<Float>) { let t = folk.turf.view, edge = t.low + 0.7, far = t.low + SIMD2(Float(t.width), Float(t.depth)) * Turf.cell - 0.7, q = simd_clamp(SIMD2(p.x, p.y), edge, far), k = t.cellOf(q), e = folk.fresh(i, c)
+        let under = solids.support([q.x, q.y, max(p.z, t.z[k]) + 0.3]).z, low = under > -.infinity ? under : t.z[k], sea = t.wet[k] > Turf.deep ? t.z[k] + t.wet[k] - 0.4 : -.infinity
+        c.place[i] = q; c.height[i] = max(p.z, low, sea); e.pointee.level = low; e.pointee.home = q; e.pointee.turns = 0; e.pointee.held = 0; e.pointee.patience = 0; if c.gait[i].raise > 0 { c.gait[i].level() } }
+
+    public func launch(_ id: BodyID, _ v: SIMD3<Float>) { on(); guard let i = row(id), !isAtWork(i), simd_length(v) > 0.01 else { return }; become(i); let e = folk.fresh(i, c); guard !e.pointee.isHidden else { return }
+        if life.minds[i].doll != Store.none { return }
+        c.velocity[i] = SIMD2(v.x, v.y); c.lift[i] = v.z; e.pointee.turns = 0; e.pointee.swing = 0
+        if c.posture[i] == .dead { if life.freshCount < life.capacity { life.fresh[life.freshCount] = Int32(i); life.freshCount += 1 }; return }
+        c.flags[i].insert(.airborne); c.flags[i].remove(.limp)
+        // A dash or a leap of its own stays on its feet; whoever is thrown does not.
+        let isOwnDoing: Bool = if case .steer? = e.pointee.errand { true } else { v.z < 1 || v.z > 2.5 * simd_length(SIMD2(v.x, v.y)) && v.z < 4.5 }
+        c.posture[i] = isOwnDoing ? .running : folk.nature(i, c).pointee.isUpright && folk.mass(i, c) < 8 ? .down : .staggered }
+
+    public func order(_ id: BodyID, _ errand: Errand?) { on(); guard let i = row(id), !isAtWork(i) else { return }
+        guard let errand else { let e = folk.fresh(i, c); if e.pointee.errand != nil { e.pointee.errand = nil; e.pointee.home = c.place[i]; e.pointee.turns = 0 }; release(i); return }
+        become(i); let e = folk.fresh(i, c); guard e.pointee.errand != errand else { return }
+        // Going on to much the same place keeps the way already found; `heading` lets go of it when the goal has moved.
+        e.pointee.errand = errand; if e.pointee.patience > 20 { e.pointee.patience = 20 } }
+    public func tune(_ id: BodyID, _ tuning: Tuning) { on(); guard let i = row(id) else { return }; folk.fresh(i, c).pointee.tuning = tuning }
+    public func enlist(_ id: BodyID, camp: UInt16) { on(); guard let i = row(id) else { return }; let e = folk.fresh(i, c); guard e.pointee.camp != camp else { return }; e.pointee.camp = camp; e.pointee.foe = nil; if folk.hosts.contains(camp), !isAtWork(i) { become(i) } }
+    public func setWar(_ a: UInt16, _ b: UInt16, _ on: Bool) { self.on(); guard a != b, a != 0, b != 0 else { return }; if on { folk.wars.insert(Folk.pair(a, b)) } else { folk.wars.remove(Folk.pair(a, b)) }
+        folk.hosts = Set(folk.wars.flatMap { [UInt16($0 >> 16), UInt16($0 & 0xFFFF)] })
+        for i in 0..<store.rows where c.flags[i].contains(.alive) && folk.isKnown(i, c) && folk.errants[i].camp != 0 && folk.hosts.contains(folk.errants[i].camp) && !isAtWork(i) { become(i) } }
+}
