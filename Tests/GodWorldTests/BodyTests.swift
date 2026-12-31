@@ -1,0 +1,46 @@
+import VoxelEngine
+import WorldSim
+import XCTest
+import simd
+@testable import GodWorld
+
+final class BodyTests: XCTestCase {
+    /// A meadow with bushes in fruit. TEST DATA.
+    private func garden(_ side: Int = 40, seed: UInt64 = 1) -> Trial { let t = Trial(side: side, seed: seed); fruit(t); return t }
+    private func fruit(_ t: Trial) { for i in stride(from: 0, to: t.r.land.tiles.count, by: 7) { t.r.land.edit(i) { $0.growth = .bush; $0.stage = 200 } } }
+    private func watch(_ t: Trial, _ seconds: Double) -> [Tiding] { var all: [Tiding] = []; for _ in 0..<Int(seconds * 30) { t.hamlet.walk(1 / 30); t.r.step(1.0 / 30); all += t.r.tidings }; return all }
+    private func living(_ t: Trial) -> [BodyID] { t.r.souls.keys.filter(t.r.isAlive) }
+
+    func testEveryTraitKnowsItsOpposite() { for k in [Entry.Kind.trait, .make] { for e in Lore.all(k) { for o in e.against { XCTAssertNotNil(Lore.find(k, o), "\(e.id) is against \(o)"); XCTAssertTrue(Lore.find(k, o)?.against.contains(e.id) ?? false, "\(o) does not know it is against \(e.id)") } } } }
+    func testGenesAreRealNumbers() { let t = garden(), a = t.r.create("human", at: [9, 9])!; t.run(2.2); let g = t.r.souls[a]![.make], c = t.r.groups[g]!.make!.genes; XCTAssertFalse(c.isEmpty)
+        // Some cell and gene must change what somebody is worth.
+        let was = Stat.allCases.map { t.r.stats(a)[$0] }; var changed = 0; for i in c.indices where !c[i].isEmpty && c[i] != BodyGenes.bead { for x in BodyGenes.choices.prefix(4) where x != c[i] { XCTAssertNil(t.r.setGene(g, i, x)); if Stat.allCases.map({ t.r.stats(a)[$0] }) != was { changed += 1 } }; t.r.setGene(g, i, c[i]) }
+        XCTAssertGreaterThan(changed, 5); for (x, k) in zip(was, Stat.allCases) { XCTAssertEqual(x, t.r.stats(a)[k], accuracy: 0.01) }
+        // Matching edges make a gene stronger: the same genes in another order are worth something else.
+        let sum = { (c: [String]) in BodyGenes.sum(c, 1).all }, some = Array(BodyGenes.choices.prefix(12)); XCTAssertNotEqual(Stat.allCases.map { sum(some)[$0] }, Stat.allCases.map { sum(some.reversed())[$0] }); XCTAssertNotNil(t.r.geneBoard(g)) }
+    func testChildrenResembleTheirParents() { let t = garden(), a = t.r.create("human", at: [9, 9]) { $0.sex = .female; $0.traits = ["strong"] }!, b = t.r.create("human", at: [10, 9]) { $0.sex = .male; $0.traits = ["strong"] }!; let body = t.r.part(BodyDomain.self); t.run(0.1); let e = Lore.find(.trait, "strong")!; XCTAssertGreaterThan(e.inherited, 0)
+        var n = 0, strays = 0; for _ in 0..<60 { let c = body.child(a, b, t.r)!; let s = t.r.souls[c]!; if s.traits.contains("strong") { n += 1 }; XCTAssertEqual(s.mother, a); XCTAssertEqual(s.father, b); XCTAssertEqual(s.generation, 1); XCTAssertFalse(s.isGrown); let look = t.r.people.being(c)!.look; if look != t.r.people.being(a)!.look, look != t.r.people.being(b)!.look { strays += 1 } }
+        XCTAssertGreaterThan(Float(n) / 60, min(0.9, e.inherited)); XCTAssertEqual(strays, 0) }
+    func testHungerDrivesEating() { let t = garden(), a = t.r.create("human", at: [9, 9]) { $0.needs[Need.food.rawValue] = 0.3 }!; let all = watch(t, 20); XCTAssertGreaterThan(t.r.souls[a]![.food], 0.4); XCTAssertTrue(all.contains { $0.event == .ate && $0.who == a })
+        // Without anything to eat, it ends.
+        let u = Trial(), b = u.r.create("human", at: [9, 9]) { $0.needs[Need.food.rawValue] = 0.05 }!; u.run(110); XCTAssertFalse(u.r.isAlive(b)); XCTAssertEqual(u.r.lastBlow[b]?.cause, .hunger)
+        let v = Trial(); v.r.laws["body.hunger"] = false; let c = v.r.create("human", at: [9, 9]) { $0.needs[Need.food.rawValue] = 0.05 }!; v.run(110); XCTAssertTrue(v.r.isAlive(c)) }
+    func testAGrudgeLeadsToAFight() { let t = garden(), a = t.r.create("human", at: [9, 9]) { $0.mood = -0.4 }!, b = t.r.create("human", at: [12, 9])!; t.r.feel(a, for: b, -0.9); let all = watch(t, 120)
+        XCTAssertTrue(all.contains { [.hurt, .died].contains($0.event) && $0.who == b && $0.other == a }); XCTAssertTrue(t.r.isAlive(b), "a quarrel is not a murder") }
+    func testACoupleHasAChild() { let t = garden(), a = t.r.create("human", at: [9, 9]) { $0.sex = .female }!, b = t.r.create("human", at: [10, 9]) { $0.sex = .male }!; for x in [a, b] { t.r.souls[x]!.traits = [] }; t.run(0.1); t.r.fallInLove(a, b); XCTAssertEqual(t.r.souls[a]!.lover, b)
+        var time = 0.0; while living(t).count < 3, time < 300 { t.run(10); time += 10 }; XCTAssertGreaterThanOrEqual(living(t).count, 3, "\(t.r.souls[a]!) \(t.r.souls[b]!)"); let c = t.r.souls.first { $0.value.mother == a }; XCTAssertEqual(c?.value.father, b); XCTAssertEqual(t.r.souls[a]!.children, 1)
+        t.run(120); XCTAssertTrue(t.r.souls.values.contains { $0.mother == a && ($0.isGrown || t.r.years - $0.born > 1) }) }
+    func testLayersLayAndEggsHatch() { let t = garden(), a = t.r.create("hen", at: [9, 9]) { $0.sex = .female }!, b = t.r.create("hen", at: [10, 9]) { $0.sex = .male }!; let body = t.r.part(BodyDomain.self); t.run(1.5); for x in [a, b] { t.r.souls[x]!.traits = [] }; t.r.souls[a]![.food] = 1; XCTAssertTrue(t.r.isMade(a, "lays")); let eggs = body.bear(a, b, t.r); XCTAssertFalse(eggs.isEmpty); XCTAssertTrue(eggs.allSatisfy { t.r.souls[$0]!.isEgg }); XCTAssertFalse(body.mayBear(a, t.r))
+        t.run(75); XCTAssertTrue(eggs.contains { t.r.souls[$0]?.isEgg == false }) }
+    func testTheAloneHaveTheirWays() { for way in ["spores", "budding", "division", "alone", "rooting"] { let t = garden(), a = t.r.create("human", at: [9, 9])!; let body = t.r.part(BodyDomain.self); t.run(1.5); t.r.souls[a]!.traits = []; let g = t.r.souls[a]![.make]; for x in ["pairs", "carries"] { t.r.setTrait(g, x, false) }; t.r.setTrait(g, way, true); t.run(1.2); t.r.souls[a]![.food] = 1; XCTAssertTrue(body.mayBear(a, t.r), way); body.bear(a, nil, t.r); t.run(45); XCTAssertGreaterThan(living(t).count, 1, way) } }
+    func testLifeEndsOfAge() { let t = garden(), a = t.r.create("human", at: [9, 9])!; t.run(1.5); t.r.souls[a]!.traits = []; t.r.renew(a); t.r.souls[a]!.born = t.r.years - Double(t.r.stats(a)[.lifespan]) * 1.6; t.run(150); XCTAssertFalse(t.r.isAlive(a)); XCTAssertEqual(t.r.lastBlow[a]?.cause, .age) }
+    func testTheMindPagesAnswer() { let t = garden(), a = t.r.create("human", at: [9, 9])!; t.run(3); XCTAssertEqual(t.r.mindBoard(a).count, 3); t.r.hush(a, "body.stroll", true); XCTAssertTrue(t.r.souls[a]!.hushed.contains("body.stroll")); XCTAssertNotNil(t.r.clone(a)); XCTAssertFalse(t.r.traitChoices.isEmpty); XCTAssertFalse(t.r.makeTraits(t.r.souls[a]![.make]).isEmpty) }
+
+    /// The long run: neither the end of everybody nor everybody everywhere, and never two opposites in one head.
+    func testAHundredYears() { let t = garden(48, seed: 3); for k in 0..<24 { t.r.create("human", at: [Float(16 + k % 6 * 2), Float(16 + k / 6 * 2)]) }; var line: [Int] = [], why: [String: Int] = [:]
+        for y in 0..<100 { for _ in 0..<600 { t.hamlet.walk(0.1); t.r.step(0.1); for e in t.r.tidings { why["\(e.event)" + (e.event == .died ? " \(e.cause)" : ""), default: 0] += 1 } }; fruit(t); line.append(living(t).count); if line.last! == 0 || line.last! > 1500 { break }
+            if y % 10 == 9 { for id in living(t) { let s = t.r.souls[id]!; for x in s.traits { let e = Lore.find(.trait, x); XCTAssertTrue(e.map { $0.against.allSatisfy { o in !s.traits.contains(o) } } ?? true, "\(x) in \(s.traits)") } }; for g in t.r.groups.values where g.kind == .make { for x in g.traits { XCTAssertTrue(Lore.find(.make, x).map { $0.against.allSatisfy { o in !g.traits.contains(o) } } ?? true, "\(x) in \(g.traits)") } } } }
+        print("YEARS", line, why.sorted { $0.key < $1.key }, "makes", t.r.groups.values.filter { $0.kind == .make && $0.ended == nil }.count); print("TALLY", t.r.tally.sorted { $0.key < $1.key }.map { "\($0.key) \($0.value)" }.joined(separator: ", ").prefix(3000))
+        XCTAssertEqual(line.count, 100); XCTAssertGreaterThan(line.last ?? 0, 8); XCTAssertLessThan(line.max() ?? 0, 400); XCTAssertTrue(t.r.souls.values.contains { $0.generation > 2 }) }
+    func testMyEntriesAreNotAlone() { let mine = Set(BodyDomain.entries.map(\.key)), l = Lore.loners(); for x in l where mine.contains(String(x.split(separator: ":")[0])) || mine.contains(x.components(separatedBy: ": ")[0]) { print("LONER-BODY", x) } }
+}

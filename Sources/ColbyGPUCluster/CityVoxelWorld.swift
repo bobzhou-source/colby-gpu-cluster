@@ -792,7 +792,8 @@ struct CityTerrainField {
   // Exposed south and east faces meet precisely at the plate corner. Keep a
   // continuous back wall behind the fractured courses. The protrusions have
   // real top and return faces, and do not expand the walkable boundary.
-  private static func cutFaces(_ land: CGRect) -> [Chunk] {
+  static let cut = "terrain.cut"
+  static func cutFaces(_ land: CGRect, named: String = cut) -> [Chunk] {
     let density = CityScale.density(CityScale.terrainScale), depth = Int((cutDepth * density).rounded())
     var result = [Chunk]()
     for east in [false, true] {
@@ -838,7 +839,7 @@ struct CityTerrainField {
         let width = CGFloat(run) / density, lip = 12 / density
         let box = CityWorldBox(x: origin.x - (east ? 1 / density : 0), y: origin.y - (east ? 0 : 1 / density),
           w: east ? lip : width, d: east ? width : lip, z0: -cutDepth, z1: 0)
-        result.append(.init(key: "terrain.cut.\(seed).\(offset).\(run)", origin: origin, box: box,
+        result.append(.init(key: "\(named).\(seed).\(offset).\(run)", origin: origin, box: box,
                             screenBounds: box.projectedBounds.cityInset(-2), stack: stack))
       }
     }

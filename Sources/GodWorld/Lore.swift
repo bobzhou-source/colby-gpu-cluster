@@ -32,7 +32,7 @@ public struct Stats: Sendable, Equatable { public var all: SIMD32<Float> = .zero
 
 /// All that can happen to somebody or somewhere. `Tiding` carries it.
 public enum Event: String, CaseIterable, Sendable, Codable { case born, hatched, grew, died, killed, hurt, bitten, drained, maimed, healed, ate, starved, slept, woke, talked, befriended, fellInLove, mated, betrayed, stole, gave, learned, levelled, converted, turned, evolved
-    case crowned, dethroned, founded, joined, left, ended, warBegan, warEnded, battle, captured, rebelled, plotted, foiled, rite, spell, built, ruined, burnt, flooded, frozen, thawed, sprouted, blast, struck, disaster, aged, ruled, dawn, dusk, fullMoon, bloodMoon, month, year, possessed, touched, buried, feasted, hunted, discovered }
+    case crowned, dethroned, founded, joined, left, ended, warBegan, warEnded, battle, captured, rebelled, plotted, foiled, rite, spell, built, ruined, burnt, flooded, frozen, thawed, sprouted, blast, struck, disaster, aged, ruled, dawn, dusk, fullMoon, bloodMoon, month, year, possessed, touched, buried, feasted, hunted, discovered, harvested, made, claimed }
 
 // MARK: Rules
 
@@ -45,7 +45,7 @@ public struct Rule: Sendable {
         case to(Event), by(Event), seen(Event)
         public var event: Event? { switch self { case .always: nil; case let .to(e), let .by(e), let .seen(e): e } } }
     /// "Other" is who did it to me, whom I did it to, or whom I saw it happen to.
-    public indirect enum If: Sendable { case me(Tag), other(Tag), trait(TraitID), status(StatusID), need(Need, below: Float), ground(Field, above: Float), biome(Biome), law(String), age(Age), night, indoors, stat(Stat, above: Float), healthBelow(Float), likesOther, hatesOther, sameGroup(GroupKind), chance(Float), not(If) }
+    public indirect enum If: Sendable { case me(Tag), other(Tag), trait(TraitID), status(StatusID), need(Need, below: Float), ground(Field, above: Float), biome(Biome), law(String), age(Age), night, indoors, stat(Stat, above: Float), healthBelow(Float), mood(below: Float), likesOther, hatesOther, sameGroup(GroupKind), belongs(GroupKind), chance(Float), not(If) }
     public indirect enum Then: Sendable {
         case need(Need, Float), health(Float, Wound), afflict(StatusID, Float), cure(StatusID), gain(TraitID), lose(TraitID)
         /// Adds to a field of the ground here, within a radius in tiles.
@@ -63,7 +63,9 @@ public struct Rule: Sendable {
 
 /// Anything that has an effect: a trait, a status, a quality of a sword, a biome, a faith's custom, a kind of creature.
 public struct Entry: Sendable, Identifiable {
-    public enum Kind: String, CaseIterable, Sendable, Codable { case species, trait, make, status, gene, urge, item, quality, material, biome, cover, growth, clan, culture, religion, language, kingdom, building, landmark, job, book, plot, spell, move, weather, age, disaster, power, food, illness, event }
+    public enum Kind: String, CaseIterable, Sendable, Codable { case species, trait, make, status, gene, urge, item, quality, material, biome, cover, growth, clan, culture, religion, language, kingdom, building, landmark, job, book, plot, spell, move, weather, age, disaster, power, food, illness, event
+        /// Elements and bare soils: fire, deep water, ice, sand. The land part applies them to whoever stands there.
+        case ground }
     public enum Rarity: Int, Sendable, Codable { case common, rare, epic, legendary }
     public let kind: Kind, id, name, line: String
     public var key: String { kind.rawValue + "." + id }

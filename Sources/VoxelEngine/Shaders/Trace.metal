@@ -60,8 +60,12 @@ static inline GroundHit groundAlong(float2 g, device const Scene& S) {
     if (all(c >= 0) && all(c < n)) { float2 h = S.ground[c.y * n.x + c.x]; float top = max(h.x, h.y), low = s - min(q.x - float(c.x), q.y - float(c.y)) * cell; // s where the ray leaves this cell
       if (low * RISE <= top + 0.04) {
         float entry = s * RISE; bool fromSide = !(above || i == 0);
-        if (fromSide) return {-1e9, 0}; // the land's outer edge: its own voxels draw that cliff
-        if (entry < h.x - 0.04 && entry < 0) { float2 rest = q - float2(c); return {s, rest.x >= rest.y ? 1u : 2u}; }
+        bool skinned = S.landSize.z && (S.skin[c.y * n.x + c.x].x >> 24);
+        if (fromSide) { // the land's outer edge: a city's own voxels draw that cliff, a land made by hand hangs in the air
+          if (!skinned) return {-1e9, 0}; float2 rest = q - float2(c); uint face = c.x == n.x - 1 && (c.y != n.y - 1 || rest.x >= rest.y) ? 1u : 2u; float along = face == 1 ? q.y : q.x; int k = int(floor(along / 3)); uint r = uint(k) * 0x9E3779B1u; r ^= r >> 15; r *= 0x85EBCA77u; r ^= r >> 13;
+          float edge = min(along, float(face == 1 ? n.y : n.x) - along) * cell, deep = TEXELS * (1.1 + 1.3 * float(r & 255) / 255 + min(2.2, edge / (5 * TEXELS)));
+          return entry < min(h.x, 0.0) - deep ? GroundHit{-1e9, 0} : entry < h.x - 0.04 ? GroundHit{s, face} : GroundHit{min(s, top / RISE), 0}; }
+        if (entry < h.x - 0.04 && (entry < 0 || skinned)) { float2 rest = q - float2(c); return {s, rest.x >= rest.y ? 1u : 2u}; }
         return {min(s, top / RISE), 0}; }
       above = true;
     } else above = false;

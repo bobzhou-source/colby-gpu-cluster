@@ -154,6 +154,7 @@ extension Life {
             }
             return
         }
+        if f.isOwn(i) { minds[i].act = .none; c.flags[i].remove(.limp); c.posture[i] = .down; c.timer[i] = UInt16(20 + draw(f, i, 9) % 40); return }
         minds[i].act = .none; c.flags[i].remove(.limp); if !Self.isArmed(c.kind[i]) { c.flags[i].remove(.ordered) }
         c.posture[i] = .down; c.timer[i] = UInt16(30 + draw(f, i, 9) % 60)
         f.settle(i)
@@ -208,7 +209,9 @@ extension Life {
         guard let id = w.store.spawn(.limb, at: SIMD2(at.x, at.y), height: at.z) else { return }
         let r = Int(id.index)
         c.flags[r].insert([.limp, .ordered]); c.posture[r] = .dead; c.look[r] = c.look[i]; c.yaw[r] = c.yaw[i]
-        c.health[r] = part.rawValue | c.kind[i].rawValue << 4; c.velocity[r] = SIMD2(velocity.x, velocity.y); c.lift[r] = velocity.z
+        // The God Box's kinds need a whole byte: theirs goes to where a limb has no use for a sickness.
+        if c.kind[i].isOfTheRealm { c.health[r] = part.rawValue; c.infection[r] = c.kind[i].rawValue } else { c.health[r] = part.rawValue | c.kind[i].rawValue << 4 }
+        c.velocity[r] = SIMD2(velocity.x, velocity.y); c.lift[r] = velocity.z
         // The upper half goes without what it had lost before.
         minds[r] = Mind(); minds[r].generation = id.generation; minds[r].marks = part == .waist ? had & above : 0; minds[r].bleed(12)
         limbs[limbCount] = Limb(row: Int32(r), generation: id.generation); limbCount += 1
