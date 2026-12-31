@@ -25,6 +25,7 @@ public final class Realm {
     public internal(set) var laws: [String: Bool] { didSet { refreshUrges() } }
     var eligible: [Choice] = [], expiring: [StatusID] = []
     var lawRevision: UInt64 = 0
+    var common: [UInt64] = [], candidates: [UInt64] = [], multipliers: [Float] = []
     var pursuing: [UrgeID: any Domain] = [:]
     private func refreshUrges() {
         pursuing.removeAll(keepingCapacity: true); lawRevision &+= 1
@@ -32,6 +33,7 @@ public final class Realm {
             if laws["hand.run." + kind.name] == false { continue }
             for u in kind.urges { pursuing[u.id] = p }
         }
+        indexWishes()
     }
     /// Only valid during `begin`, `step`, `wield` and `describe`.
     public internal(set) unowned var people: any Populace

@@ -11,7 +11,10 @@ extension Lore { public static let species: [String: Species] = Dictionary(Realm
 /// A page's stable effects. Never copy the entire Entry or re-parse its links on a rebuild.
 private final class Source: Sendable {
     let entry: Entry, key: String, arts: [String], pulse: [Rule], events: [(Event, Rule)]
+    let add, times: [(Stat, Float)], weights: [(UrgeID, Float)], likes: [(Tag, Float)]
     init(_ e: Entry) {
+        add = e.add.map { ($0.key, $0.value) }; times = e.times.map { ($0.key, $0.value) }
+        weights = e.urges.map { ($0.key, $0.value) }; likes = e.regard.map { ($0.key, $0.value) }
         entry = e; key = e.key
         var names: [String] = []
         if e.kind == .trait, Lore.find(.move, e.id) != nil { names.append(e.id) }
@@ -32,12 +35,16 @@ final class Build {
     fileprivate var always: [Source] = [], ladder: [Choice]?, revision: UInt64 = 0
     var arts: [String] = []
     var alerted = true
+    var previousNeeds = SIMD8<Float>(repeating: 1)
 }
 
 /// Fixed tests can discard an urge for the lifetime of a build. Check local needs before
 /// looking at the terrain or rolling dice. Keep the book's order within each cost class.
 final class Wish: Sendable {
     let urge: Urge, fixed, tests: [Rule.If], needsPlace: Bool
+    private static func needsTile(_ c: Rule.If) -> Bool {
+        switch c { case .ground, .biome: true; case let .not(inner): needsTile(inner); default: false }
+    }
     init(_ u: Urge) {
         urge = u
         func rank(_ c: Rule.If) -> Int {
@@ -50,7 +57,7 @@ final class Wish: Sendable {
             default: 3
             }
         }
-        needsPlace = u.ifs.contains { rank($0) == 3 }
+        needsPlace = u.ifs.contains { Self.needsTile($0) }
         fixed = u.ifs.filter { rank($0) == 0 }
         tests = u.ifs.filter { rank($0) != 0 }.sorted { rank($0) < rank($1) }
     }
@@ -103,15 +110,15 @@ extension Realm {
         if let m = groups[s[.make]]?.make { for (k, v) in m.add { add[k.rawValue] += v }; for (k, v) in m.times { times[k.rawValue] *= v }; for (k, v) in s.sex == .male ? m.his : s.sex == .female ? m.hers : [:] { add[k.rawValue] += v } }
         for (i, k) in BodyDomain.skills.enumerated() { add[k.rawValue] += s.skills[i] }
         visitSources(id, s) { source, much, slot in
-            let e = source.entry
-            if e.kind == .spell || e.kind == .move { b.arts.append(e.id) }
-            for (k, v) in e.add where slot?.takes(k) != false { add[k.rawValue] += v * much }
-            for (k, v) in e.times { times[k.rawValue] *= much == 1 ? v : 1 + (v - 1) * much }
-            b.tags.formUnion(e.tags)
+
+            if source.entry.kind == .spell || source.entry.kind == .move { b.arts.append(source.entry.id) }
+            for (k, v) in source.add where slot?.takes(k) != false { add[k.rawValue] += v * much }
+            for (k, v) in source.times { times[k.rawValue] *= much == 1 ? v : 1 + (v - 1) * much }
+            b.tags.formUnion(source.entry.tags)
             if !source.pulse.isEmpty { b.always.append(source) }
             for (event, rule) in source.events { b.on[event, default: []].append((source.key, rule)) }
-            for (u, v) in e.urges { b.urges[u, default: 1] *= v }
-            for (t, v) in e.regard { likes[t, default: 0] += v }
+            for (u, v) in source.weights { b.urges[u, default: 1] *= v }
+            for (t, v) in source.likes { likes[t, default: 0] += v }
         }
         b.regard = likes.sorted { $0.key.rawValue < $1.key.rawValue }.map { ($0.key, $0.value) }
         let grown: Float = s.isGrown ? 1 : 0.55, level = Float(s.level - 1); add[Stat.health.rawValue] += level * 6; add[Stat.damage.rawValue] += level * 0.8
@@ -257,22 +264,25 @@ extension Realm {
     // MARK: Minds
     /// Keep the cadence promised to pursuit handlers. Deliberation is separate:
     /// an interrupted mind responds now; a busy one only checks back on its turn.
+    private static let pressure = SIMD8<Float>(0.4, 0.4, 0.35, 0.2, 0.85, 0, 0, 0.4)
     private func think() {
         let phase = Int(steps % 30)
         for slot in stride(from: phase % 10, to: 30, by: 10) {
             let turn = slot == phase
             for id in rota[slot] {
-                guard !dead.contains(id), !driven.contains(id), !held.contains(id), let s = souls[id], !s.isEgg else { continue }
-                let urgent = s[.safety] < 0.85 || s[.food] < 0.4 || s[.sleep] < 0.2 || s[.blood] < 0.4 || s[.current] < 0.4 || s[.warmth] < 0.35
-                let alerted = builds[id]?.alerted ?? true
+                guard !dead.contains(id), (driven.isEmpty || !driven.contains(id)), (held.isEmpty || !held.contains(id)), let s = souls[id], !s.isEgg else { continue }
+                let mind = builds[id]
+                let low = s.needs .< Self.pressure
+                let alerted = mind.map { $0.alerted || any(low .& ($0.previousNeeds .>= Self.pressure)) } ?? true
+                mind?.previousNeeds = s.needs
                 if s.urge.isEmpty {
-                    if !turn && !urgent && !alerted { continue }
+                    if !turn && !alerted { continue }
                 } else {
                     let current = s.urge
                     switch pursue(current, id) {
                     case .going:
                         let reconsider = turn && (steps / 30 + UInt64(id.index / 30)) % 3 == 0
-                        if alerted || (turn && urgent) || reconsider {
+                        if alerted || (turn && any(low)) || reconsider {
                             let layer = Lore.urge[current]?.layer
                             if layer != .now, let u = choose(id, above: layer) { begin(u, id) }
                         }
@@ -294,14 +304,22 @@ extension Realm {
     }
     private func begin(_ u: Urge, _ id: BodyID) { souls[id]?.urge = u.id; souls[id]?.task = u.name; if pursue(u.id, id) != .going { if souls[id] != nil { souls[id]!.rests[u.id] = time + Double(u.rest) }; souls[id]?.urge = "" } else { note("urge." + u.id) } }
 
-    private static let wishes = Urge.Layer.allCases.reversed().flatMap { layer in
+    static let wishes = Urge.Layer.allCases.reversed().flatMap { layer in
         Lore.urges.filter { $0.layer == layer }.map(Wish.init)
+    }
+    static let wishIndex = Dictionary(wishes.enumerated().map { ($0.element.urge.id, $0.offset) }, uniquingKeysWith: { first, _ in first })
+    func indexWishes() {
+        common = Array(repeating: 0, count: (Self.wishes.count + 63) / 64)
+        candidates = Array(repeating: 0, count: common.count); multipliers = Array(repeating: 1, count: Self.wishes.count)
+        for (i, w) in Self.wishes.enumerated() where w.urge.isCommon && pursuing[w.urge.id] != nil {
+            common[i / 64] |= 1 << (i % 64)
+        }
     }
     /// The most pressing layer with something to do wins; within it chance decides by weight. `above`: only what is more pressing than that.
     private func choose(_ id: BodyID, above: Urge.Layer?) -> Urge? { let start = profileMind == nil ? 0 : DispatchTime.now().uptimeNanoseconds
         defer { profileMind?("choose", DispatchTime.now().uptimeNanoseconds - start) }
         guard let b = build(id), let s = souls[id] else { return nil }
-        b.alerted = false
+        b.alerted = false; b.previousNeeds = s.needs
         var location: SIMD2<Float>?
         func fitsWish(_ c: Rule.If) -> Bool {
             switch c {
@@ -321,12 +339,26 @@ extension Realm {
             }
         }
         if b.ladder == nil || b.revision != lawRevision {
+            // Start with the lawful common urges, then visit only this being's modifiers.
+            // Bit order is the original book order, not dictionary iteration order.
+            for i in common.indices { candidates[i] = common[i] }
+            for (key, weight) in b.urges {
+                guard let i = Self.wishIndex[key], pursuing[key] != nil else { continue }
+                candidates[i / 64] |= 1 << (i % 64); multipliers[i] = weight
+            }
             var options: [Choice] = []
             options.reserveCapacity(32)
-            for w in Self.wishes {
-                let multiplier = b.urges[w.urge.id] ?? (w.urge.isCommon ? 1 : 0)
-                guard multiplier > 0, pursuing[w.urge.id] != nil, w.fixed.allSatisfy(fitsWish) else { continue }
-                options.append(Choice(wish: w, weight: w.urge.weight * multiplier))
+            for (word, bits) in candidates.enumerated() {
+                var remaining = bits
+                while remaining != 0 {
+                    let i = word * 64 + remaining.trailingZeroBitCount
+                    remaining &= remaining - 1
+                    let w = Self.wishes[i], multiplier = multipliers[i]
+                    multipliers[i] = 1
+                    if multiplier > 0, w.fixed.allSatisfy(fitsWish) {
+                        options.append(Choice(wish: w, weight: w.urge.weight * multiplier))
+                    }
+                }
             }
             b.ladder = options; b.revision = lawRevision
         }
