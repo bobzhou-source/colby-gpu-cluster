@@ -34,12 +34,26 @@ public final class RuinDomain: Domain {
         case .born: if let w = t.who, let p = t.at { bornOnCreep(w, p, r) }
         default: break } } }
 
+    private var claimed: [Ref: Int] = [:]
     /// Every tile once a second, a thirtieth of them a step.
     private func scan(_ r: Realm) { let n = r.land.tiles.count; var i = Int(r.steps % 30); let isBaked = r.age == .longNoon && r.isLaw("ruin.other")
         while i < n { let t = r.land[i]
-            if t.cover.isCharge { watch(i, t, r) } else if t.cover.isCreep { tend(i, t, r) } else if t.cover == .bitrot { rot(i, t, r) }
+            if t.cover.isCreep {
+                tend(i, t, r)
+                if let ref = kept.creep[i] {
+                    if let nest = kept.nests[ref], NestKind.all[nest.kind]?.cover == t.cover { claimed[ref, default: 0] += 1 }
+                    else { kept.creep[i] = nil }
+                }
+            } else {
+                if !kept.creep.isEmpty, kept.creep[i] != nil { kept.creep[i] = nil }
+                if t.cover.isCharge { watch(i, t, r) } else if t.cover == .bitrot { rot(i, t, r) }
+            }
             if isBaked, t.char > 150, r.dice.roll() < 0.0004 { ember(i, r) }
-            i += 30 } }
+            i += 30 }
+        if r.steps % 30 == 0 {
+            for ref in kept.nests.keys { kept.nests[ref]!.held = claimed[ref] ?? 0 }
+            claimed.removeAll(keepingCapacity: true)
+        } }
 
     public func save(_ r: Realm) throws -> Data { try PropertyListEncoder.binary.encode(kept) }
     public func load(_ d: Data, _ r: Realm) throws { kept = try PropertyListDecoder().decode(Kept.self, from: d); func now(_ x: BodyID?) -> BodyID? { x.flatMap { r.reborn[$0] } }

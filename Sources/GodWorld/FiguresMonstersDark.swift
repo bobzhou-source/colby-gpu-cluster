@@ -50,7 +50,7 @@ extension FiguresMonsters {
             for q in [Float(-1), 1] { func a(_ p: [P]) { s.path(p.map { [$0.x, q < 0 ? -$0.y - 1 : $0.y, $0.z] }, [2, 1, 2], 0xB89A72, to: [1, 1, 1]) }; a([[x + 1, 2, z + 6], [x - 1, 6, z + 10], [x + 1, 10, z + 14], [x + 3, 11, z + 19]]); a([[x - 1, 6, z + 10], [x - 5, 8, z + 14]]); a([[x, 8, z + 12], [x + 5, 10, z + 13]]); a([[x + 1, 10, z + 14], [x - 2, 14, z + 17]]); a([[x, 4, z + 8], [x + 4, 4, z + 11]]) }
             if act == .feed { morsel(&s, j.hands[0] + [2, 2, 1], 1); bloodPool(&s, 14, 5); s.mid(x + 6, z, 4, 4, 1, gore) }; if act == .strike && beat == 2 { s.mid(x + 6, z, 4, 4, 1, gore) } },
         // Grey, bald, all jaw and arms; earth under its nails.
-        Monster(kind: .ghoul, cloth: [[0x8E9A7E, 0x5E4A3C], [0x9A8E96, 0x4A5260], [0x7E8E92, 0x6A5236]], falls: .side, blood: Burst.black.0, neck: 13) { s, act, beat, _ in
+        Monster(kind: .ghoul, cloth: [[0x8E9A7E, 0x5E4A3C], [0x9A8E96, 0x4A5260], [0x7E8E92, 0x6A5236]], falls: .face, blood: Burst.black.0, neck: 13) { s, act, beat, _ in
             var b = Biped(); b.leg = 7; b.digi = true; b.toe = 2; b.torso = [5, 6, 7]; b.hunch = 5; b.arm = 12; b.claw = 2; b.skin = coat; b.legs = coat; b.shoe = 0x4E4238; b.hasHead = false; b.nail = 0x3A2E28; let j = b.draw(&s, act, beat)
             s.mid(-3, j.hip - 2, 6, 7, 4, second); for k in 0..<3 { s.mid(j.lean * (0.35 + Float(k) * 0.22) - 3, j.hip + 3 + Float(k) * 2, 1, 5, 1, dim(bone, 0.9)) }
             let x = j.lean + 1, z = j.top - 2 + (beat == 1 && act == .stand ? 1 : 0), open: Float = act == .strike || act == .special || (act == .feed && beat == 1) ? 3 : 1
