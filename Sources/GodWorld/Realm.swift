@@ -101,7 +101,10 @@ public final class Realm {
     /// Brings a new being to life with its soul; the usual way to make anybody. Nil where nobody can stand or the world is full.
     @discardableResult public func create(_ species: String, at p: SIMD2<Float>, shape: ((inout Soul) -> Void)? = nil) -> BodyID? {
         // Whoever swims or flies may begin far from any shore.
-        guard let s = Lore.species[species], hasRoom(for: s), let at = people.footing(near: p) ?? (s.habitat == .land ? nil : land.index(p).map { SIMD3(p, Float(land[$0].rise) * 0.25) }), let id = people.spawn(s.kind, at: at, look: Figures.look(UInt16(truncatingIfNeeded: dice.next()), s.kind)) else { return nil }
+        guard let s = Lore.species[species], hasRoom(for: s) else { return nil }
+        let ground = land.index(p).map { SIMD3(p, Float(land[$0].rise) * 0.25) }
+        let start = people is CrowdWorld ? ground : people.footing(near: p) ?? (s.habitat == .land ? nil : ground)
+        guard let at = start, let id = people.spawn(s.kind, at: at, look: Figures.look(UInt16(truncatingIfNeeded: dice.next()), s.kind)) else { return nil }
         var soul = Soul(species: species); soul.born = years; soul.traits = Set(s.traits); soul.sex = s.birth == .live || s.birth == .eggs ? (dice.roll() < 0.5 ? .female : .male) : .none; shape?(&soul); enrol(id, soul); tell(Tiding(.born, id, at: p)); return id }
     func enrol(_ id: BodyID, _ soul: Soul) { before?.born.append(id); souls[id] = soul; part(LifeDomain.self).census[soul.species, default: 0] += 1
         // A founder’s constitution belongs to it, not the row assigned on reload or undo.

@@ -28,6 +28,85 @@ final class SpaceTests: XCTestCase {
         }
     }
 
+    func testClickAndWideBrushLandWherePreviewed() throws {
+        let w = Wood(), r = w.r, p: SIMD2<Float> = [-6.123, 0.678]
+        let click = Stroke("hand.spawn.human", at: p, brush: Brush(radius: 5))
+        let preview = try XCTUnwrap(SpawnPlan.make("human", stroke: click, on: SpawnGround(r), seed: r.plan.seed).first)
+        let before = Set(r.souls.keys)
+        _ = r.ask(click)
+        let arrivals = Set(r.souls.keys).subtracting(before)
+        XCTAssertEqual(arrivals.count, 1)
+        let one = try XCTUnwrap(arrivals.first.flatMap { r.people.being($0) })
+        XCTAssertLessThan(simd_distance(SIMD2(one.place.x, one.place.y), p), 0.1)
+        XCTAssertEqual(one.place.z, 0, accuracy: 0.001); XCTAssertEqual(one.place, preview.place)
+        XCTAssertEqual(one.look, preview.look); XCTAssertEqual(one.posture, .standing)
+        var brush = Stroke("hand.spawn.sheep", at: [5, 0], brush: Brush(radius: 4)); brush.amount = 20
+        let plan = SpawnPlan.make("sheep", stroke: brush, on: SpawnGround(r), seed: r.plan.seed)
+        let herd = Set(r.souls.keys); _ = r.ask(brush)
+        let born = Set(r.souls.keys).subtracting(herd).compactMap { r.people.being($0) }
+        XCTAssertEqual(born.count, 20)
+        for (i, b) in born.enumerated() {
+            XCTAssertTrue(plan.contains { $0.place == b.place && $0.look == b.look })
+            XCTAssertLessThan(simd_distance(SIMD2(b.place.x, b.place.y), brush.at), 4)
+            for c in born.prefix(i) { XCTAssertGreaterThanOrEqual(simd_distance(b.place, c.place), 0.55) }
+        }
+        let snapshot = SpawnGround(r), start = DispatchTime.now().uptimeNanoseconds
+        var total: Float = 0
+        for k in 0..<500 {
+            let s = Stroke("hand.spawn.human", at: p + SIMD2(Float(k) * 0.008, 0))
+            total += SpawnPlan.make("human", stroke: s, on: snapshot, seed: r.plan.seed)[0].place.x
+        }
+        print("SPACE pointer \((DispatchTime.now().uptimeNanoseconds - start) / 500) ns/plan, checksum \(total); Instance stride \(MemoryLayout<Instance>.stride), size \(MemoryLayout<Instance>.size)")
+    }
+
+    func testWalkAroundWoodAndFellFromBesideIt() throws {
+        let w = Wood(), r = w.r
+        for y in -2...2 { w.grow([0.5, Float(y) + 0.5], .tree, .toadstool) }
+        w.beat(); w.beat()
+        let id = try XCTUnwrap(r.create("human", at: [-4, 0.5]) { $0.born = -22; $0.isGrown = true })
+        r.held.insert(id)
+        let end: SIMD2<Float> = [5, 0.5]
+        r.people.order(id, .go(SIMD3(end, 0), run: false))
+        var excursion: Float = 0, closest = Float.infinity
+        for _ in 0..<900 {
+            w.beat()
+            let p = try XCTUnwrap(r.place(id))
+            excursion = max(excursion, abs(p.y - 0.5))
+            for y in -2...2 { closest = min(closest, simd_distance(p, w.root(r.land.index([0.5, Float(y) + 0.5])!))) }
+            if simd_distance(p, end) < 0.6 { break }
+        }
+        print("SPACE walk end \(try XCTUnwrap(r.place(id))) excursion \(excursion), closest trunk \(closest)")
+        XCTAssertLessThan(simd_distance(try XCTUnwrap(r.place(id)), end), 0.65)
+        XCTAssertGreaterThan(excursion, 0.25); XCTAssertGreaterThan(closest, 0.27)
+
+        let forest = Wood(), village = forest.r, towns = village.part(TownsDomain.self)
+        let tree: SIMD2<Float> = [4.5, 0.5], tile = village.land.index(tree)!
+        forest.grow(tree, .tree, .mosswood); forest.beat(); forest.beat()
+        let v = try XCTUnwrap(towns.settle(nil, at: .zero, village))
+        let cutter = try XCTUnwrap(village.create("human", at: [1.75, 0.5]) { $0.born = -22; $0.isGrown = true })
+        village.join(cutter, .village, v); village.held.insert(cutter)
+        let root = forest.root(tile)
+        for step in 0..<600 {
+            if step % 6 == 0 { _ = towns.pursue("towns.woodcutter", cutter, village) }
+            if village.land[tile].growth != .tree { break }
+            forest.beat()
+        }
+        let distance = simd_distance(try XCTUnwrap(village.place(cutter)), root)
+        print("SPACE felling distance \(distance)")
+        XCTAssertNotEqual(village.land[tile].growth, .tree); XCTAssertGreaterThan(distance, 0.25); XCTAssertLessThan(distance, 1.3)
+    }
+
+    func testTrunkNotCrownInVoxelPhysics() {
+        let solids = SolidWorld()
+        var tree = Instance(model: "boughs", position: .zero); tree.collision = "trunk"
+        let crown = Box(low: [-30, -30, 15], high: [30, 30, 32], color: 0x807050, material: .foliage)
+        let trunk = Box(low: [-3, -3, 0], high: [3, 3, 28], color: 0x403024, material: .wood)
+        solids.apply([.define("boughs", [trunk, crown]), .define("trunk", [trunk]), .put(17, tree)])
+        XCTAssertNil(solids.trace(from: [-1, 0.4, 0.6], to: [1, 0.4, 0.6]))
+        XCTAssertNotNil(solids.trace(from: [-1, 0, 0.6], to: [1, 0, 0.6]))
+        solids.apply([.remove(17)])
+        XCTAssertNil(solids.trace(from: [-1, 0, 0.6], to: [1, 0, 0.6]))
+    }
     func testForestVillage() throws {
         let w = Wood(), r = w.r
         for i in r.land.tiles.indices {
