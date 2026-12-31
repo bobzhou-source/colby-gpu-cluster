@@ -4,6 +4,51 @@ import XCTest
 import simd
 @testable import GodWorld
 
+/// Monthly exposure samples, but every birth, conception and death. Only humans:
+/// wildlife turning over in the same valley isn't evidence of a village surviving.
+struct HumanHazards {
+    private var months = 0, available = 0, partnered = 0, conceptions = 0, pairs = 0, births = 0, living = 0
+    private var deaths: [String: Int] = [:]
+
+    mutating func sample(_ r: Realm) {
+        let body = r.part(BodyDomain.self)
+        living = 0
+        for (id, s) in r.souls where s.species == "human" && r.isAlive(id) {
+            living += 1
+            if s.sex == .female, body.mayBear(id, r) {
+                available += 1
+                if let lover = s.lover, r.isAlive(lover) { partnered += 1 }
+            }
+        }
+        months += living
+    }
+
+    mutating func events(_ r: Realm) {
+        for t in r.tidings {
+            switch t.event {
+            case .born, .died, .mated, .fellInLove:
+                guard let id = t.who, let s = r.souls[id], s.species == "human" else { continue }
+                switch t.event {
+                case .died: deaths[t.cause.map { "\($0)" } ?? "unknown", default: 0] += 1
+                case .born: if s.mother != nil { births += 1 }
+                case .mated: if t.other != nil, s.sex == .female { conceptions += 1 }
+                case .fellInLove: pairs += 1
+                default: break
+                }
+            default: break
+            }
+        }
+    }
+
+    func report(_ name: String) {
+        let years = Double(months) / 12
+        func rate(_ n: Int) -> Double { years > 0 ? Double(n) / years : 0 }
+        let danger = deaths.reduce(0) { $0 + ($1.key == "age" ? 0 : $1.value) }
+        let wait = conceptions == 0 ? Double.infinity : Double(available) / 12 / Double(conceptions)
+        print("HAZARD \(name) humans=\(living) personYears=\(years) nonAge/year=\(rate(danger)) births=\(births) pairs=\(pairs) conceptions=\(conceptions) eligibleYears/conception=\(wait) eligibleMonths=\(available) partneredMonths=\(partnered) deaths/year", deaths.mapValues(rate).sorted { $0.key < $1.key })
+    }
+}
+
 final class BodyTests: XCTestCase {
     /// A meadow with bushes in fruit. TEST DATA.
     private func garden(_ side: Int = 40, seed: UInt64 = 1) -> Trial { let t = Trial(side: side, seed: seed); fruit(t); return t }
@@ -39,9 +84,11 @@ final class BodyTests: XCTestCase {
 
     /// The long run: neither the end of everybody nor everybody everywhere, and never two opposites in one head.
     func testAHundredYears() { let t = garden(48, seed: 3); for k in 0..<24 { t.r.create("human", at: [Float(16 + k % 6 * 2), Float(16 + k / 6 * 2)]) }; var line: [Int] = [], why: [String: Int] = [:]
-        for y in 0..<100 { for _ in 0..<600 { t.hamlet.walk(0.1); t.r.step(0.1); for e in t.r.tidings { why["\(e.event)" + (e.event == .died ? " \(e.cause)" : ""), default: 0] += 1 } }; fruit(t); line.append(living(t).count); if line.last! == 0 || line.last! > 1500 { break }
+        var hazards = HumanHazards()
+        for y in 0..<100 { for step in 1...600 { t.hamlet.walk(0.1); t.r.step(0.1); hazards.events(t.r); if step % 50 == 0 { hazards.sample(t.r) }; for e in t.r.tidings { why["\(e.event)" + (e.event == .died ? " \(e.cause)" : ""), default: 0] += 1 } }; fruit(t); line.append(living(t).count); if line.last! == 0 || line.last! > 1500 { break }
             if y % 10 == 9 { for id in living(t) { let s = t.r.souls[id]!; for x in s.traits { let e = Lore.find(.trait, x); XCTAssertTrue(e.map { $0.against.allSatisfy { o in !s.traits.contains(o) } } ?? true, "\(x) in \(s.traits)") } }; for g in t.r.groups.values where g.kind == .make { for x in g.traits { XCTAssertTrue(Lore.find(.make, x).map { $0.against.allSatisfy { o in !g.traits.contains(o) } } ?? true, "\(x) in \(g.traits)") } } } }
         print("YEARS", line, why.sorted { $0.key < $1.key }, "makes", t.r.groups.values.filter { $0.kind == .make && $0.ended == nil }.count); print("TALLY", t.r.tally.sorted { $0.key < $1.key }.map { "\($0.key) \($0.value)" }.joined(separator: ", ").prefix(3000))
+        hazards.report("garden")
         XCTAssertEqual(line.count, 100); XCTAssertGreaterThan(line.last ?? 0, 8); XCTAssertLessThan(line.max() ?? 0, 400); XCTAssertTrue(t.r.souls.values.contains { $0.generation > 2 }) }
     func testMyEntriesAreNotAlone() { let mine = Set(BodyDomain.entries.map(\.key)), l = Lore.loners(); for x in l where mine.contains(String(x.split(separator: ":")[0])) || mine.contains(x.components(separatedBy: ": ")[0]) { print("LONER-BODY", x) } }
 }
