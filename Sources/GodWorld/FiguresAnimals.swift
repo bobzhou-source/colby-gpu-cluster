@@ -32,7 +32,7 @@ enum FiguresAnimals {
                 return act == .stand ? [ids[0], ids[0], ids[0], ids[1], ids[0], ids[1], ids[0], ids[0]] : ids }
                 + .init(repeating: act == .dead ? [eggs[3]] : [eggs[0], eggs[0], eggs[1], eggs[0], eggs[2], eggs[0]], count: a.builds) }
             for act in Act.allCases where !a.lacks.contains(act) && (act != .sit || sitters.contains(a.kind)) { let f = frames(act)
-                for p in act.postures where p != .wading || act == .swim || a.lacks.contains(.swim) { var c = CrowdCostume(kind: a.kind.rawValue, posture: p.rawValue, frames: f, cloth: a.cloth); c.fallen = p == .dead; if let b = a.blood { c.blood = b }
+                for p in act.postures where p != .wading || act == .swim || a.lacks.contains(.swim) { var c = CrowdCostume(kind: a.kind.rawValue, posture: p.rawValue, frames: f, cloth: a.cloth); c.fallen = p == .dead; c.shines = true; c.ownLegs = true; if let b = a.blood { c.blood = b }
                     // A belt at 0 keeps the engine from giving it a person's two legs.
                     for id in Set(f.joined()) { c.joints[id] = SIMD3(0, 255, 0) }; costumes.append(c) } }
             if a.lacks.contains(.run) { let walk = costumes.last { $0.kind == a.kind.rawValue && $0.posture == Posture.walking.rawValue }!; for p in Act.run.postures { var c = walk; c.posture = p.rawValue; costumes.append(c) } } }
