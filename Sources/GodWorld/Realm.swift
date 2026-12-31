@@ -40,6 +40,12 @@ public final class Realm {
     let parts: [any Domain]
     static let kinds: [any Domain.Type] = [LandDomain.self, SkyDomain.self, BodyDomain.self, LifeDomain.self, HorrorDomain.self, GoreDomain.self, TownsDomain.self, StatesDomain.self, RuinDomain.self, GiftsDomain.self, HandDomain.self, TalesDomain.self]
     public static let powers: [Power] = kinds.flatMap { $0.powers }, lawBook: [Law] = kinds.flatMap { $0.laws }
+    /// What the parts offer to windows that stand before or beside the world.
+    public static func setUp(_ power: String, _ now: Value?) -> Page? { kinds.lazy.compactMap { $0.setUp(power, now) }.first }
+    public static var knobs: [(key: String, name: String)] { kinds.flatMap { $0.knobs } }
+    public static var switches: [(key: String, name: String)] { kinds.flatMap { $0.switches } }
+    public static func sketch(_ plan: WorldPlan, side: Int) -> [UInt32] { kinds.lazy.map { $0.sketch(plan, side: side) }.first { !$0.isEmpty } ?? [] }
+    public static let partNames = kinds.map { $0.name }
     private let byName: [String: any Domain]
     private var nextInstance = CompanionNews.numbers.lowerBound; var nextRef: Ref = 1
     var builds: [BodyID: Build] = [:], dead: Set<BodyID> = [], lastBlow: [BodyID: (by: BodyID?, cause: Wound)] = [:], rota: [[BodyID]] = .init(repeating: [], count: 30), wasNight = false, wasFull = false
@@ -130,15 +136,16 @@ public final class Realm {
 
     // MARK: Running
     func begin() { for p in parts { p.begin(self) } }
-    func step(_ dt: Double) { time += dt; steps += 1; tidings = told; told = []; live(dt); for p in parts { p.step(self) } }
+    var halted: Set<String> = []
+    func step(_ dt: Double) { time += dt; steps += 1; tidings = told; told = []; live(dt); for p in parts where halted.isEmpty || !halted.contains(type(of: p).name) { p.step(self) } }
     func wield(_ s: Stroke) -> String? { let k = String(s.power.prefix { $0 != "." }); guard let d = byName[k] else { return nil }; let b = beforehand(s); defer { afterwards(b, s) }; return d.wield(s, self) }
     func page(_ s: Subject) -> Page { let all = parts.flatMap { $0.describe(s, self) }; var p = Page(s, "", "", all)
-        switch s { case let .being(id): if let x = souls[id] { p.title = x.name; p.subtitle = Lore.find(.species, x.species)?.name ?? x.species; p.portrait = Lore.species[x.species]?.kind; p.isFavourite = x.isFavourite; p.isTouched = x.isTouched }
-            case let .group(g): if let x = groups[g] { p.title = x.name; p.subtitle = x.motto; p.banner = x.banner; p.isFavourite = x.isFavourite; p.isTouched = x.isTouched }
+        switch s { case let .being(id): if let x = souls[id] { p.title = x.name; p.subtitle = Lore.find(.species, x.species)?.name ?? x.species; p.portrait = Lore.species[x.species]?.kind; p.isFavourite = x.isFavourite; p.isTouched = x.isTouched; if let y = people.being(id) { p.place = SIMD2(y.place.x, y.place.y); p.portrait = y.kind; p.look = y.look } }
+            case let .group(g): if let x = groups[g] { p.place = x.middle == .zero ? x.leader.flatMap { people.being($0) }.map { SIMD2($0.place.x, $0.place.y) } : x.middle; p.title = x.name; p.subtitle = x.motto; p.banner = x.banner; p.isFavourite = x.isFavourite; p.isTouched = x.isTouched }
             case let .item(i): if let x = items[i] { p.title = x.name; p.subtitle = x.material; p.isFavourite = x.isFavourite; p.isTouched = x.isTouched }
-            case let .structure(b): if let x = structures[b] { let e = Lore.find(.building, x.kind) ?? Lore.find(.landmark, x.kind); p.title = x.name.isEmpty ? e?.name ?? x.kind : x.name; p.subtitle = e?.line ?? ""; p.isFavourite = x.isFavourite }
-            case let .cloud(c): p.title = clouds[c].flatMap { Lore.find(.weather, $0.kind)?.name } ?? ""
-            case let .tile(i): if i < land.tiles.count { p.title = Lore.find(.biome, "\(land[i].biome)")?.name ?? "\(land[i].soil)"; p.subtitle = Lore.find(.cover, "\(land[i].cover)")?.name ?? "" }
+            case let .structure(b): if let x = structures[b] { p.place = x.middle; let e = Lore.find(.building, x.kind) ?? Lore.find(.landmark, x.kind); p.title = x.name.isEmpty ? e?.name ?? x.kind : x.name; p.subtitle = e?.line ?? ""; p.isFavourite = x.isFavourite }
+            case let .cloud(c): p.place = clouds[c].map { SIMD2($0.at.x, $0.at.y) }; p.title = clouds[c].flatMap { Lore.find(.weather, $0.kind)?.name } ?? ""
+            case let .tile(i): if i < land.tiles.count { p.place = land.middle(i); p.title = Lore.find(.biome, "\(land[i].biome)")?.name ?? "\(land[i].soil)"; p.subtitle = Lore.find(.cover, "\(land[i].cover)")?.name ?? "" }
             case .world: p.title = plan.name; p.subtitle = "Year \(Int(years))" }
         return p }
 
