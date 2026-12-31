@@ -17,6 +17,7 @@ public final class Picture {
     private var shown: [Shown] = [], plants: [InstanceID] = [], looses: [InstanceID] = [], isNew = false
     private var defined: Set<ModelID> = [], users: [ModelID: Int] = [:], built: [Ref: Built] = [:], hot: Set<Int> = []
     private var boatsAfloat: [Ref] = []
+    private var feet: [ModelID: SIMD3<Float>] = [:], changedFeet = false
     /// A soft verge where the surveyed turf gives way to painted country. Never paint over city ink.
     private var verge: [Int: Float] = [:]
     private func findVerge(_ land: Land) {
@@ -41,7 +42,7 @@ public final class Picture {
 
     /// The colour of the blood on a tile, if somebody keeps count of it.
     public func draw(_ r: Realm, blood: ((Int) -> UInt32)? = nil) {
-        let n = r.land.tiles.count; var redo: [Int]
+        let n = r.land.tiles.count, reopening = shown.isEmpty && !r.reborn.isEmpty; var redo: [Int]
         if shown.count != n { shown = Array(repeating: Shown(), count: n); plants = Array(repeating: 0, count: n); looses = plants; isNew = r.plan.shape != .city; _ = r.land.drain()
             if !isNew { findVerge(r.land) }
             redo = isNew ? Array(0..<n) : (0..<n).filter { r.land.tiles[$0].isTouched || r.land.tiles[$0].isMarked || r.land.tiles[$0].rise != 0 || r.land.tiles[$0].water > 0 || r.land.tiles[$0].growth != .none } }
@@ -52,6 +53,8 @@ public final class Picture {
         } else { redo = r.land.drain().map(Int.init) }
         if !redo.isEmpty { ground(r, redo, blood) }
         if whole || !redo.isEmpty && r.steps == lastDraw || r.steps % 4 == 0 || r.structures.count != lastStructureCount { stand(r) } else { sail(r) }
+        if changedFeet && !reopening { (r.people as? CrowdWorld)?.clearObstacles() }
+        changedFeet = false
         lastDraw = r.steps; whole = false }
 
     // MARK: Ground
@@ -103,19 +106,88 @@ public final class Picture {
     static func vein(_ c: UInt32) -> Int { let of: [UInt32] = [0x8E1419, 0x3E8A2A, 0x1C1826, 0x2456B8, 0xD9A032, 0xE6E4DE, 0xE0609A, 0x7A36B0]; func far(_ a: UInt32) -> Int { [UInt32(0), 8, 16].reduce(0) { let q = Int(a >> $1 & 255) - Int(c >> $1 & 255); return $0 + q * q } }; return of.indices.min { far(of[$0]) < far(of[$1]) }! }
 
     // MARK: Plants and small things
+    static func plantOffset(_ g: Growth, _ i: Int) -> SIMD2<Float> {
+        let h = Dice.hash(UInt64(i), 91), loose: Float = g == .wheat ? 0 : g == .tree ? 0.12 : 0.18
+        return SIMD2(Float(h & 255) / 255 - 0.5, Float(h >> 8 & 255) / 255 - 0.5) * 2 * loose
+    }
+    static func plantScale(_ g: Growth, _ stage: Int) -> Float {
+        g == .wheat || g.isRocky || g == .bones ? 1 : stage == 0 ? 0.5 : stage == 1 ? 0.75 : 1
+    }
+    /// A trunk, not the crown. In the model's own texels, centred on its pivot.
+    static func trunk(_ g: Growth, _ b: Biome, _ v: Int) -> SIMD3<Float>? {
+        if g.isRocky { return [Float(12 + v), Float(12 + v), g == .stone ? 14 : 21] }
+        let t = Float(v * 5)
+        switch g {
+        case .tree:
+            switch Plants.crown(b).0 {
+            case .toadstool: return [6, 6, 26 + t]
+            case .cactus: return [7, 7, 39 + t]
+            case .rack: return [9, 8, 38 + 2 * t]
+            case .crystal: return [12, 12, 50 + t]
+            case .tall: return [4, 4, 34 + t]
+            case .cable: return [4, 4, 36 + t]
+            case .willow: return [4, 4, 28 + t]
+            case .ember: return [4, 4, 18 + t]
+            case .palm: return [3, 3, 36 + Float(v * 4)]
+            case .crooked, .coral: return [5, 5, 32 + t]
+            case .cone: return [3, 3, 12]
+            case .blossom: return [3, 3, 16 + t]
+            case .puff, .lucky: return [3, 3, 22 + t]
+            case .clove, .gear, .port: return [3, 3, 24 + t]
+            case .moon: return [3, 3, 26 + t]
+            case .scrap, .bright: return [3, 3, 30 + t]
+            case .lantern: return [3, 3, 32 + t]
+            case .sweet: return [3, 3, v == 0 ? 30 : 36]
+            case .round, .copper: return [3, 3, 20 + t]
+            case .reed: return nil
+            }
+        case .bones: return v == 1 ? [14, 9, 12] : nil
+        case .coral: return [9, 9, 19]
+        case .bush, .fruit: return [9, 9, 14]
+        default: return nil
+        }
+    }
+    static func furniture(_ c: Cover, _ links: Int) -> SIMD3<Float>? {
+        if c.isWall { return links == 0 ? [12, 12, 35] : [links & 3 == 0 ? 9 : 18, links & 12 == 0 ? 9 : 18, 35] }
+        switch c {
+        case .bath: return [13, 13, 13]
+        case .rockets: return [14, 9, 25]
+        case .parcel: return [9, 8, 16]
+        case .clock: return [10, 9, 24]
+        case .squeaker: return [8, 8, 18]
+        default: return nil
+        }
+    }
     private func need(_ r: Realm, _ id: ModelID, _ make: () -> Kit) { if defined.insert(id).inserted { r.news.scene.append(.define(id, make().boxes)) } }
+    /// Submit the same prism to voxel physics and the pathfinder. It shares its
+    /// instance ID (including edits and removals) with the full visible model.
+    private func put(_ r: Realm, _ id: InstanceID, _ x: inout Instance, _ size: SIMD3<Float>?) {
+        if let d = size {
+            let model = x.model + ".foot"
+            if defined.insert(model).inserted {
+                let box = Box(low: [-d.x, -d.y, 0], high: d, color: 0, material: .stone)
+                r.news.scene.append(.define(model, [box]))
+            }
+            x.collision = model; x.solid = true; changedFeet = true
+        }
+        (r.people as? CrowdWorld)?.obstacle(id, at: x.position, size: size.map { $0 * x.scale })
+        r.news.scene.append(.put(id, x))
+    }
+    private func remove(_ r: Realm, _ id: InstanceID) {
+        (r.people as? CrowdWorld)?.obstacle(id); r.news.scene.append(.remove(id))
+    }
     private func plant(_ r: Realm, _ i: Int, _ key: UInt32, _ z: Float) { let g = Growth(rawValue: UInt8(key >> 24 & 127)) ?? .none
         let room = g == .tree || g.isRocky ? Self.full : Self.crowded
-        guard key != 0, g != .none, plants[i] != 0 || plantCount < room else { if plants[i] != 0 { r.news.scene.append(.remove(plants[i])); plants[i] = 0; plantCount -= 1 }; return }
-        let b = Biome(rawValue: UInt8(key >> 16 & 255)) ?? .none, v = Int(key >> 8 & 3), stage = Int(key & 3), h = Dice.hash(UInt64(i), 91), grown = g == .wheat || g.isRocky || g == .bones, id = "god.plant.\(g).\(b).\(v)\(g == .wheat ? ".\(stage)" : "")"
+        guard key != 0, g != .none, plants[i] != 0 || plantCount < room else { if plants[i] != 0 { remove(r, plants[i]); plants[i] = 0; plantCount -= 1 }; return }
+        let b = Biome(rawValue: UInt8(key >> 16 & 255)) ?? .none, v = Int(key >> 8 & 3), stage = Int(key & 3), h = Dice.hash(UInt64(i), 91), id = "god.plant.\(g).\(b).\(v)\(g == .wheat ? ".\(stage)" : "")"
         need(r, id) { Plants.model(g, b, v, stage) }
-        let loose: Float = g == .wheat ? 0 : g == .tree ? 0.12 : 0.18, off = SIMD2(Float(h & 255) / 255 - 0.5, Float(h >> 8 & 255) / 255 - 0.5) * 2 * loose, scale: Float = grown ? 1 : [0.5, 0.75, 1][min(2, stage)]
+        let off = Self.plantOffset(g, i), scale = Self.plantScale(g, stage)
         var x = Instance(model: id, position: SIMD3(r.land.middle(i) + off, z), yaw: g == .wheat ? 0 : UInt8(h >> 16 & 3) * 64, scale: scale); x.solid = false; x.castsShadow = g != .grass && g != .wheat
-        if plants[i] == 0 { plants[i] = r.instance(); plantCount += 1 }; r.news.scene.append(.put(plants[i], x)) }
-    private func loose(_ r: Realm, _ i: Int, _ key: UInt32, _ z: Float) { guard key != 0, let c = Cover(rawValue: UInt8(key >> 8 & 255)) else { if looses[i] != 0 { r.news.scene.append(.remove(looses[i])); looses[i] = 0 }; return }
+        if plants[i] == 0 { plants[i] = r.instance(); plantCount += 1 }; put(r, plants[i], &x, Self.trunk(g, b, v)) }
+    private func loose(_ r: Realm, _ i: Int, _ key: UInt32, _ z: Float) { guard key != 0, let c = Cover(rawValue: UInt8(key >> 8 & 255)) else { if looses[i] != 0 { remove(r, looses[i]); looses[i] = 0 }; return }
         let l = Int(key & 255), id = "god.loose.\(c).\(l)"; need(r, id) { Plants.loose(c, l) ?? Kit() }
         var x = Instance(model: id, position: SIMD3(r.land.middle(i), z)); x.solid = c.isWall; if c == .vines || c == .tangle || c == .slumber { x.yaw = UInt8(Dice.hash(UInt64(i), 92) & 3) * 64 }
-        if looses[i] == 0 { looses[i] = r.instance() }; r.news.scene.append(.put(looses[i], x)) }
+        if looses[i] == 0 { looses[i] = r.instance() }; put(r, looses[i], &x, Self.furniture(c, l)) }
 
     // MARK: Structures
     private static let boats: Set<String> = ["fishingBoat", "tradeBoat", "ferryBoat"]
@@ -133,16 +205,40 @@ public final class Picture {
         lastStructureCount = r.structures.count
         boatsAfloat.removeAll(keepingCapacity: true)
         let gone = built.keys.filter { r.structures[$0]?.picture != 0 }
-        for ref in gone.sorted() { let b = built.removeValue(forKey: ref)!; r.news.scene.append(.remove(b.id)); release(r, b.model) }
+        for ref in gone.sorted() { let b = built.removeValue(forKey: ref)!; remove(r, b.id); release(r, b.model) }
         for ref in r.structures.keys.sorted() { let x = r.structures[ref]!; guard x.picture == 0 else { continue }; let l = Self.look(x), yaw = Self.yaw(x), at = SIMD3(x.middle, foot(r, x)), lit = x.isAwake && x.done >= 0.999 && x.health > 0, old = built[ref]
             if Self.boats.contains(x.kind) { boatsAfloat.append(ref) }
             if !whole, let o = old, o.look == l, o.lit == lit { if o.at != at || o.yaw != yaw { move(r, ref, at, yaw) }; continue }
-            let id = "god.house.\(l.kind).\(l.tier).\(l.people).\(l.w)x\(l.d).\(l.stage).\(l.wear).\(l.seed).\(l.extra)"; if whole || old?.model != id { need(r, id) { Houses.model(l) } }; if old?.model != id { users[id, default: 0] += 1 }
-            var i = Instance(model: id, position: at, yaw: yaw); i.solid = !Self.boats.contains(x.kind); i.lit = lit ? [2] : [0]; let b = Built(look: l, model: id, id: old?.id ?? r.instance(), at: at, yaw: yaw, lit: lit); built[ref] = b; r.news.scene.append(.put(b.id, i)); if let o = old, o.model != id { release(r, o.model) } } }
+            let id = "god.house.\(l.kind).\(l.tier).\(l.people).\(l.w)x\(l.d).\(l.stage).\(l.wear).\(l.seed).\(l.extra)"
+            if whole || old?.model != id {
+                need(r, id) {
+                    let kit = Houses.model(l)
+                    if !Self.boats.contains(x.kind), x.kind != "dock" {
+                        var d = SIMD3<Float>.zero
+                        for box in kit.boxes {
+                            d.z = max(d.z, box.high.z)
+                            if box.low.z < 8 && box.high.z > 2 {
+                                d.x = max(d.x, -box.low.x, box.high.x); d.y = max(d.y, -box.low.y, box.high.y)
+                            }
+                        }
+                        if d.x > 0, d.y > 0 { feet[id] = d }
+                    }
+                    return kit
+                }
+            }
+            if old?.model != id { users[id, default: 0] += 1 }
+            var i = Instance(model: id, position: at, yaw: yaw); i.solid = !Self.boats.contains(x.kind); i.lit = lit ? [2] : [0]; let b = Built(look: l, model: id, id: old?.id ?? r.instance(), at: at, yaw: yaw, lit: lit); built[ref] = b; put(r, b.id, &i, feet[id]); if let o = old, o.model != id { release(r, o.model) } } }
     private func sail(_ r: Realm) { for ref in boatsAfloat { guard let x = r.structures[ref] else { continue }; let at = SIMD3(x.middle, foot(r, x)), yaw = Self.yaw(x); if at != built[ref]!.at || yaw != built[ref]!.yaw { move(r, ref, at, yaw) } } }
-    private func move(_ r: Realm, _ ref: Ref, _ at: SIMD3<Float>, _ yaw: UInt8) { built[ref]!.at = at; built[ref]!.yaw = yaw; r.news.scene.append(.move(built[ref]!.id, to: at, yaw: yaw, duration: Self.boats.contains(built[ref]!.look.kind) ? 0.15 : 0.4)) }
+    private func move(_ r: Realm, _ ref: Ref, _ at: SIMD3<Float>, _ yaw: UInt8) {
+        built[ref]!.at = at; built[ref]!.yaw = yaw; let b = built[ref]!
+        if let d = feet[b.model] { (r.people as? CrowdWorld)?.obstacle(b.id, at: at, size: d); changedFeet = true }
+        r.news.scene.append(.move(b.id, to: at, yaw: yaw, duration: Self.boats.contains(b.look.kind) ? 0.15 : 0.4))
+    }
     /// A house that burnt down or was built higher leaves a model nobody needs.
-    private func release(_ r: Realm, _ id: ModelID) { users[id, default: 1] -= 1; if users[id]! <= 0 { users[id] = nil; defined.remove(id); r.news.scene.append(.define(id, [])) } }
+    private func release(_ r: Realm, _ id: ModelID) { users[id, default: 1] -= 1; if users[id]! <= 0 {
+        users[id] = nil; defined.remove(id); r.news.scene.append(.define(id, []))
+        if feet.removeValue(forKey: id) != nil { defined.remove(id + ".foot"); r.news.scene.append(.define(id + ".foot", [])) }
+    } }
 
     // MARK: Light
     private static let lamps: [String: (UInt32, Float, Float)] = ["fire": (0xFFA040, 4.5, 1), "lamp": (0xFFD890, 4, 1.4), "hummingLamp": (0xFFE070, 6, 1.2), "mutteringLamp": (0xB060FF, 5, 1), "kiln": (0xFF9038, 5, 0.8), "freezer": (0xA0E0FF, 5, 1.8), "gourd": (0xFFB040, 7, 1), "foundry": (0xFF8030, 7, 1), "fountain": (0xFF7020, 9, 1.4), "ventsolder": (0xFF7020, 4, 0.6), "portal": (0xC070FF, 5, 0.8), "crystal": (0xB0A0FF, 4, 0.6), "temple": (0xFFE8A8, 7, 1.5), "tower": (0xFFD080, 5, 2), "wonder": (0xFFF0B0, 8, 2), "tangle": (0xFFA050, 6, 1), "screen": (0x80FFD0, 4, 1), "cabinet": (0x80F0D0, 4, 0.8), "smithy": (0xFF9038, 4, 0.5), "sundial": (0xFFF0A0, 6, 1.6), "shrine": (0xFFE68A, 3, 0.6), "cauldron": (0x9AFF60, 3, 0.8), "monolith": (0x9A6AFF, 4, 1), "backup": (0x9AE0FF, 3, 0.6)]

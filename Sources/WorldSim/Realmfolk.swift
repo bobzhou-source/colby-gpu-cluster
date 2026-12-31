@@ -1,6 +1,78 @@
 import simd
 import VoxelEngine
 
+/// Width across the shoulders and extra length on either side along the spine.
+public struct BodyRoom: Sendable {
+    public let width, length, height, hover: Float
+    public var radius: Float { width + length }
+    public init(_ kind: BodyKind, size: Float = 1) {
+        let n = Nature.all[Int(kind.rawValue)]
+        height = n.tall * size; hover = n.hover * max(0.7, size)
+        let base: (Float, Float)
+        switch kind {
+        case .sheep, .goat, .alpaca: base = (0.205, 0.075)
+        case .deer, .wolf, .hyena, .boar, .dog: base = (0.20, 0.12)
+        case .buffalo, .cow, .unicorn, .rhino, .bear, .headlessRider: base = (n.radius, 0.16)
+        case .crocodile, .marshmaw: base = (n.radius, 0.22)
+        case .snake, .cableSnake: base = (n.radius, 0.15)
+        case .fox, .seal, .capybara: base = (n.radius + 0.025, 0.09)
+        default: base = (n.isUpright ? max(n.radius, 0.195) : n.radius, 0)
+        }
+        width = base.0 * size; length = base.1 * size
+    }
+    /// Fine steps around a shoulder or trunk, tile-scale steps in search of a bank.
+    public static func nearest(_ p: SIMD2<Float>, within limit: Float, fits: (SIMD2<Float>) -> Float?) -> SIMD3<Float>? {
+        if let z = fits(p) { return SIMD3(p, z) }
+        var r: Float = 0.05
+        while r <= limit {
+            let n = max(8, Int(6.284 * r / (r <= 1 ? 0.11 : 0.35)))
+            for k in 0..<n {
+                let angle = Float(k) * (2 * .pi / Float(n)), q = p + SIMD2(cos(angle), sin(angle)) * r
+                if let z = fits(q) { return SIMD3(q, z) }
+            }
+            r += r < 1 ? 0.05 : 0.25
+        }
+        return nil
+    }
+}
+
+extension CrowdWorld {
+    /// Local half-widths and height, in texels, exactly as submitted to the solid feed.
+    public func obstacle(_ id: InstanceID, at p: SIMD3<Float> = .zero, size: SIMD3<Float>? = nil) {
+        if let size {
+            on()
+            let d = SIMD2(size.x, size.y) / 36, q = SIMD2(p.x, p.y)
+            folk.turf.view.walls.put(id, .init(id: id, low: q - d, high: q + d, base: p.z, top: p.z + size.z / 36))
+        } else if folk.isOn { folk.turf.view.walls.put(id, nil) }
+    }
+    /// After construction, growth, or reopening a map. Never leave someone inside
+    /// a freshly placed solid, even on a frame in which time is stopped.
+    public func clearObstacles() {
+        guard folk.isOn else { return }
+        let t = folk.turf.view
+        for i in 0..<store.rows where c.flags[i].contains(.alive) && folk.isOwn(i, c) && !folk.errants[i].isHidden {
+            let n = Nature.all[Int(c.kind[i].rawValue)], s = folk.errants[i].tuning.size, room = BodyRoom(c.kind[i], size: s)
+            let z = n.element == .air || c.flags[i].contains(.airborne) ? c.height[i] : -Float.infinity
+            let p = c.place[i], q = t.escape(p, room.width, n.isGiant ? n.tall * s * 0.32 : 0, above: z, n.element)
+            if q != p { put(i, at: SIMD3(q, c.height[i])); folk.arrived(i) }
+        }
+    }
+    public func clearShot(from a: SIMD3<Float>, to b: SIMD3<Float>) -> Bool {
+        solids.trace(from: a, to: b) == nil
+    }
+    /// An already reserved spot from a single synchronous placement batch. The
+    /// terrain on the solid feed may still be one patch behind the brush.
+    public func arrive(_ kind: BodyKind, at p: SIMD3<Float>, look: UInt16, yaw: Float) -> BodyID? {
+        on()
+        guard !kind.isThing, let id = add(kind, p, look, level: p.z - Nature.of(kind).hover) else { return nil }
+        c.yaw[Int(id.index)] = UInt16(truncatingIfNeeded: Int((yaw * (32768 / .pi)).rounded()))
+        return id
+    }
+    public func bodyRoom(_ b: Being) -> BodyRoom {
+        let i = Int(b.id.index)
+        return BodyRoom(b.kind, size: folk.isOn && folk.isKnown(i, store.columns) ? folk.errants[i].tuning.size : 1)
+    }
+}
 // `CrowdWorld` as the God Box knows it.
 extension CrowdWorld: Populace {
     /// A world without streets has no city and no crowd's ground: only the realm lives there.
@@ -25,16 +97,35 @@ extension CrowdWorld: Populace {
         if folk.isOn && on { for i in folk.newcomers { see(Int(i)); if !on { break } } } }
 
     public func footing(near p: SIMD2<Float>) -> SIMD3<Float>? { on(); return stand(near: p, .land) }
-    private func stand(near p: SIMD2<Float>, _ e: Nature.Element) -> SIMD3<Float>? { let t = folk.turf.view, high = t.low + SIMD2(Float(t.width), Float(t.depth)) * Turf.cell
+    private func stand(near p: SIMD2<Float>, _ e: Nature.Element, room: BodyRoom? = nil, ignoring row: Int? = nil) -> SIMD3<Float>? {
+        let t = folk.turf.view, high = t.low + SIMD2(Float(t.width), Float(t.depth)) * Turf.cell
         guard all(p .> t.low - 6), all(p .< high + 6) else { return nil }
-        func fits(_ q: SIMD2<Float>) -> SIMD3<Float>? { guard all(q .> t.low + 0.7), all(q .< high - 0.7) else { return nil }; let k = t.cellOf(q); guard t.z[k] > -.infinity else { return nil }
-            if e == .water { return t.wet[k] > 0.12 ? SIMD3(q.x, q.y, t.z[k] + max(0, t.wet[k] - 0.2)) : nil }
-            guard t.isDry(k), !t.built[k] || k > t.width && k < t.width * (t.depth - 1) && min(t.z[k - 1], t.z[k + 1], t.z[k - t.width], t.z[k + t.width]) > t.z[k] - 0.66 else { return nil }
-            let z = solids.support([q.x, q.y, t.z[k] + 0.3]).z; return SIMD3(q.x, q.y, z > -.infinity ? z : t.z[k]) }
-        if let at = fits(p) { return at }
-        let most = e == .water ? 24 : 12; for ring in 1...most { let r = Float(ring) * 0.5, n = 6 + ring * 2; for k in 0..<n { let a = Float(k) / Float(n) * 2 * .pi; if let at = fits(p + SIMD2(cos(a), sin(a)) * r) { return at } } }
-        return nil }
-    public func isFree(_ low: SIMD2<Float>, _ high: SIMD2<Float>) -> Bool { on(); let t = folk.turf.view; guard all(low .> t.low + 0.7), all(high .< t.low + SIMD2(Float(t.width), Float(t.depth)) * Turf.cell - 0.7), all(low .<= high) else { return false }
+        let radius = room?.width ?? 0.195, edge = max(0.7, radius)
+        return BodyRoom.nearest(p, within: e == .water ? 12 : 6) { q in
+            guard all(q .>= t.low + edge), all(q .<= high - edge) else { return nil }
+            let k = t.cellOf(q), wet = t.wet[k]; guard t.z[k] > -.infinity else { return nil }
+            if e == .land && !t.isDry(k) || e == .water && wet <= 0.12 { return nil }
+            if e != .air, t.built[k], !(k > t.width && k < t.width * (t.depth - 1) && min(t.z[k - 1], t.z[k + 1], t.z[k - t.width], t.z[k + t.width]) > t.z[k] - 0.66) { return nil }
+            var floor = t.z[k]
+            if e == .water || e == .both { floor += max(0, wet - 0.2) }
+            if e == .air { floor += wet }
+            let z = floor + (room?.hover ?? 0)
+            guard !t.walls.blocked(q, q, radius, above: e == .air ? z : -.infinity) else { return nil }
+            if let room {
+                var free = true
+                near(q, room.radius + 3) { b in
+                    if Int(b.id.index) != row, !b.isDead, abs(b.place.z - z) < max(0.5, room.height) {
+                        let d = room.radius + bodyRoom(b).radius
+                        if simd_distance_squared(q, SIMD2(b.place.x, b.place.y)) < d * d { free = false }
+                    }
+                    return free
+                }
+                if !free { return nil }
+            }
+            return floor
+        }
+    }
+    public func isFree(_ low: SIMD2<Float>, _ high: SIMD2<Float>) -> Bool { on(); let t = folk.turf.view; guard all(low .> t.low + 0.7), all(high .< t.low + SIMD2(Float(t.width), Float(t.depth)) * Turf.cell - 0.7), all(low .<= high), !t.walls.touches(low, high) else { return false }
         let a = t.cellOf(low), b = t.cellOf(high); var least = Float.infinity, most = -Float.infinity
         for y in a / t.width...b / t.width { for x in a % t.width...b % t.width { let k = y * t.width + x; guard t.isDry(k), !t.built[k] else { return false }; least = min(least, t.z[k]); most = max(most, t.z[k]) } }
         return most - least < 0.9 }
@@ -58,10 +149,13 @@ extension CrowdWorld: Populace {
         if c.health[i] == 0 { life.minds[i].act = .dead; c.posture[i] = .dead; c.flags[i].insert(.limp) }
         return id
     }
-    public func spawn(_ kind: BodyKind, at p: SIMD3<Float>, look: UInt16) -> BodyID? { on(); var q = p; let n = Nature.of(kind); guard !kind.isThing else { return nil }
-        // What lives in water comes to life in the nearest there is.
-        if n.element == .water { q = stand(near: SIMD2(p.x, p.y), .water) ?? p }
-        let level = q.z; q.z += n.hover; return add(kind, q, look, level: level) }
+    public func spawn(_ kind: BodyKind, at p: SIMD3<Float>, look: UInt16) -> BodyID? {
+        on(); let n = Nature.of(kind), room = BodyRoom(kind), at = SIMD2(p.x, p.y)
+        guard !kind.isThing else { return nil }
+        // The first terrain patch may still be on its way from the companion.
+        guard var q = stand(near: at, n.element, room: room) ?? (n.element == .water ? stand(near: at, .both, room: room) : nil) else { return nil }
+        let level = q.z; q.z += room.hover; return add(kind, q, look, level: level)
+    }
     private func add(_ kind: BodyKind, _ q: SIMD3<Float>, _ look: UInt16, level: Float) -> BodyID? {
         guard let id = store.spawn(kind, at: SIMD2(q.x, q.y), height: q.z) else { return nil }
         let i = Int(id.index), r = keyed.bits(i, id.generation, 0, .look); c.look[i] = look; c.yaw[i] = UInt16(truncatingIfNeeded: r >> 16); c.stride[i] = UInt16(truncatingIfNeeded: r >> 32); c.flags[i] = [.alive, .ordered]
@@ -133,7 +227,11 @@ extension CrowdWorld: Populace {
     public func place(_ id: BodyID, at p: SIMD3<Float>) { on(); guard let i = row(id), !isAtWork(i) else { return }; become(i); if life.minds[i].doll != Store.none { let isDead = life.minds[i].act == .dead; life.drop(Int(life.minds[i].doll)); if !isDead { life.minds[i].act = .none; c.flags[i] = [.alive, .ordered]; c.posture[i] = .standing } }
         c.velocity[i] = .zero; c.lift[i] = 0; c.flags[i].remove(.airborne); put(i, at: p); if !folk.errants[i].isHidden { folk.arrived(i) } }
     /// On the ground there, unless it is meant to be above it.
-    private func put(_ i: Int, at p: SIMD3<Float>) { let t = folk.turf.view, edge = t.low + 0.7, far = t.low + SIMD2(Float(t.width), Float(t.depth)) * Turf.cell - 0.7, q = simd_clamp(SIMD2(p.x, p.y), edge, far), k = t.cellOf(q), e = folk.fresh(i, c)
+    private func put(_ i: Int, at p: SIMD3<Float>) {
+        let t = folk.turf.view, edge = t.low + 0.7, far = t.low + SIMD2(Float(t.width), Float(t.depth)) * Turf.cell - 0.7, e = folk.fresh(i, c)
+        let n = folk.nature(i, c).pointee, room = BodyRoom(c.kind[i], size: e.pointee.tuning.size)
+        let at = simd_clamp(SIMD2(p.x, p.y), edge, far)
+        let q = t.escape(at, room.width, n.isGiant ? room.height * 0.32 : 0, above: n.element == .air ? p.z : -.infinity, n.element), k = t.cellOf(q)
         let under = solids.support([q.x, q.y, max(p.z, t.z[k]) + 0.3]).z, low = under > -.infinity ? under : t.z[k], sea = t.wet[k] > Turf.deep ? t.z[k] + t.wet[k] - 0.4 : -.infinity
         c.place[i] = q; c.height[i] = max(p.z, low, sea); e.pointee.level = low; e.pointee.home = q; e.pointee.turns = 0; e.pointee.held = 0; e.pointee.patience = 0; if c.gait[i].raise > 0 { c.gait[i].level() } }
 

@@ -33,6 +33,9 @@ public struct Instance: Sendable, Equatable {
     /// Colour the lit glass of this instance takes; nil keeps each pane's own colour.
     public var glow: UInt32?
     public var castsShadow = true, solid = true
+    /// Optional physical model in the very same local frame, e.g. a trunk without its leaves.
+    /// Drawing, picking and shadows always use `model`.
+    public var collision: ModelID?
     /// Ink the model's silhouette with one dark texel. Off for slabs, decals and pads.
     public var outline = true
     /// A podium or deck: its top takes lamp pools and cast shadows as the ground does, even with `shadowsOnBuildings` off.
