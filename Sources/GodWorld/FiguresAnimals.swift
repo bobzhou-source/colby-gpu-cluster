@@ -386,9 +386,27 @@ enum FiguresAnimals {
             s.mid(-5, y, 5, 4, 3, second); s.mid(-4, y + 3, 3, 2, 1, second); s.mid(0, y, 3, 4, 4, coat); s.mid(3, y, 2, 4, 3, coat); s.pair(3, 1, y + 1, 2.5, 2, 3, 0xD0342F); let glass: UInt32 = 0xD5DEE6
             if a.flies { s.pair(-2, 2, y + 4 + (a.up ? 1 : 0), 3, 2, 1, glass); s.pair(-4, 4, y + 4 + (a.up ? 2 : -1), 4, 3, 1, glass) } else { s.pair(-6, 1, y + 3, 7, 2, 1, glass) }; if act != .rest { for i in 0..<3 { let x = Float(i) * 2 - 2; s.pair(x, 2, y - 1, 1, 2, 2, ink); s.pair(x, 4, y - 1, 1, 1, 1, ink) } }; if act == .stand && beat == 1 || act == .eat { s.mid(5, beat == 1 ? 1 : 0, 2, 2, 1, ink) } },
         // Hangs its coat about itself by day; at night the eyes are two lamps.
-        .init(kind: .bat, cloth: [[0x5A4A66, 0x8E5F7E], [0x4A3B36, 0x8A5F4C], [0x3B4660, 0x6A7FA8]], lacks: [.swim]) { s, act, beat, _ in let flies = act == .walk || act == .run || act == .strike, z: Float = flies ? 13 + [0, 1, 2, 1][beat] - (act == .strike ? Float(beat) * 4 : 0) : 0, lamp: UInt32 = 0xFFD95A
-            if flies { s.skull = [1, z + 1]; s.mid(-4, z, 6, 4, 4, coat); s.mid(1, z + 1, 4, 4, 4, coat); s.pair(1, 1, z + 5, 1, 1, 3, coat); s.pair(2, 1, z + 5, 1, 1, 2, pink); s.pair(4, 1, z + 3, 1.5, 1, 1, lamp, glow: 160); s.pair(4, 0, z + 1, 1.5, 1, 1, 0xFFFFFF); let k = act == .run ? beat : (beat + 1) & 3; wings(&s, x: -2, z: z + 3, half: 2, span: 9, chord: 6, k, second, coat); for i in 0..<2 { let r = Float([1, 0, -1, 0][k]); s.pair(3 - Float(i), 3 + Float(i) * 3, z + 3 + r * (Float(i) + 1) * 2, 1, 3, 1, coat) }
-            } else { let up: Float = act == .stand && beat == 1 ? 1 : 0; s.pair(-1, 1, 0, 2, 1, 1, ink); s.mid(-2, 1, 4, 4, 5, coat); s.pair(-3, 2 + up, 1, 5, 2, 6, second); s.pair(-3, 2 + up, 7, 2, 1, 2, coat); let h: Float = act == .eat ? 5 - Float(beat) : 6; s.skull = [-2, h]; s.mid(-2, h, 5, 6, 5, coat); s.pair(-1, 1, h + 5, 2, 2, 2, coat); s.pair(-1, 2, h + 7, 1, 1, 1, coat); s.pair(0, 1, h + 5, 1, 1, 2, pink); s.mid(3, h, 1, 4, 2, second); s.pair(3, 1, h - 1, 1, 1, 1, 0xFFFFFF); if act != .rest { s.pair(2, 1, h + 2, 1, 2, 1, act == .dead ? ink : lamp, glow: 160) } } }]
+        .init(kind: .bat, cloth: [[0x5A4A66, 0x8E5F7E], [0x4A3B36, 0x8A5F4C], [0x3B4660, 0x6A7FA8]], builds: 2, lacks: [.swim]) { s, act, beat, form in
+            let flies = act == .walk || act == .run || act == .strike
+            s.skull = [0, 2]
+            s.boxes = bat(beat, flying: flies, asleep: act == .rest || act == .dead, vampire: form == 1)
+        }]
+
+    /// A palm-sized hunter. The two fingers of each wing fold on the upstroke.
+    static func bat(_ beat: Int, flying: Bool, asleep: Bool = false, vampire: Bool = false) -> [Box] {
+        var s = Clay()
+        let fur: UInt32 = vampire ? 0x322A42 : coat, web: UInt32 = vampire ? 0xA3253B : second
+        let k = beat & 3, lift: Float = [2, 0, -2, 0][k], z: Float = flying ? [2, 3, 4, 3][k] : 0
+        s.mid(-3, z, 4, 4, 3, fur); s.mid(0, z + 1, 3, 4, 3, fur)
+        s.pair(0, 1, z + 4, 1, 1, 2, fur); s.pair(1, 1, z + 4, 1, 1, 1, web)
+        s.pair(3, 1, z + 2, 1, 1, 1, asleep ? ink : vampire ? 0xFF4038 : 0xFFD95A, glow: asleep ? 0 : 230)
+        if flying {
+            let elbow = z + 2 + lift / 2
+            s.pair(-2, 2, elbow, 4, 2, 1, web); s.pair(1, 2, elbow, 1, 2, 1, fur)
+            s.pair(-1, 4, z + 2 + lift, 2, 2, 1, web); s.pair(0, 4, z + 2 + lift, 1, 2, 1, fur)
+        } else { s.pair(-3, 2, 0, 4, 1, 3, web); s.pair(-2, 2, 3, 3, 1, 1, fur) }
+        return s.boxes
+    }
 
     // MARK: Water
     private static let swimmers: [Animal] = [

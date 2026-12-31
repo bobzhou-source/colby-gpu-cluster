@@ -27,6 +27,8 @@ public enum Errand: Sendable, Equatable {
 }
 /// How one body differs from its kind. 1 is as usual.
 public struct Tuning: Sendable, Equatable { public var pace: Float = 1, strength: Float = 1, armour: Float = 1, isShielded = false, size: Float = 1
+    /// Size within the current age's model. The child already has shorter limbs.
+    public var modelSize: Float = 1
     /// Texels covered by one drawn walk and run cycle. Zero for swimmers, flyers and the live city.
     public var travel = SIMD2<Float>.zero, hops = false
     /// Arm's length of its blows, and what flies when it strikes from afar.
@@ -39,7 +41,7 @@ public struct Tuning: Sendable, Equatable { public var pace: Float = 1, strength
     public var hover: Float = 0
     /// How much more it takes to kill it by the crowd's own blows and shots: its full health in hundreds.
     public var life: Float = 1
-    public init(pace: Float = 1, strength: Float = 1, armour: Float = 1, isShielded: Bool = false, size: Float = 1) { (self.pace, self.strength, self.armour, self.isShielded, self.size) = (pace, strength, armour, isShielded, size) } }
+    public init(pace: Float = 1, strength: Float = 1, armour: Float = 1, isShielded: Bool = false, size: Float = 1) { (self.pace, self.strength, self.armour, self.isShielded, self.size, self.modelSize) = (pace, strength, armour, isShielded, size, size) } }
 
 /// What can fly from somebody to somewhere.
 public enum Shot: UInt8, Sendable, Codable, CaseIterable { case arrow, stone, bolt, fireball, ice, orb, spark, acid, web, nut, bubble, cog, beam, snowball, bone, bottle }

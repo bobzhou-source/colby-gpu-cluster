@@ -26,7 +26,13 @@ extension Figures {
 
     /// Called whenever the numbers of somebody are worked out again. Figures nobody has worn before are made here.
     static func dress(_ id: BodyID, _ t: inout Tuning, _ r: Realm) { guard let s = r.souls[id], let b = r.people.being(id) else { return }
+        fit(&t, s, b.kind)
         let banner = [s[.kingdom], s[.village]].lazy.compactMap { $0 == 0 ? nil : r.groups[$0]?.banner }.first; if let banner, t.coat == 0 { t.coat = max(1, banner.colour) }
+        if b.kind == .bat {
+            let form: UInt16 = s.was == "vampire" ? 1 : 0
+            let look = (b.look & ~UInt16(256)) | form << 8
+            if look != b.look { r.people.turn(id, into: b.kind, look: look) }
+        }
         guard FiguresPeoples.dresses(b.kind) else {
             t.travel = travel(b.kind, b.look)
             t.hops = hops(b.kind, young: !s.isGrown) && !s.isEgg

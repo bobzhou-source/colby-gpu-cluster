@@ -47,7 +47,11 @@ extension Font { static let small = Font.system(size: 11), plain = Font.system(s
         return image(out, w)?.cropping(to: CGRect(x: x0, y: y0, width: x1 - x0 + 1, height: y1 - y0 + 1)) }
 }
 /// Pictures of the city's own beings, for the panel to show.
-@MainActor public func lendFigures(_ models: [SceneChange], _ costumes: [CrowdCostume]) { Pictures.models.merge(Pictures.boxes(models)) { a, _ in a }; Pictures.costumes.merge(Pictures.first(costumes)) { a, _ in a } }
+@MainActor public func lendFigures(_ models: [SceneChange], _ costumes: [CrowdCostume]) {
+    Pictures.models.merge(Pictures.boxes(models)) { a, _ in a }
+    Pictures.costumes.merge(Pictures.first(costumes)) { a, _ in a }
+    for c in costumes { Silhouette.poses[UInt16(c.kind) << 8 | UInt16(c.posture)] = c }
+}
 
 struct PixelIcon: View { var rows: [String], size: CGFloat = 24
     @Environment(\.displayScale) private var scale

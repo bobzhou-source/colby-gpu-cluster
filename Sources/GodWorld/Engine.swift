@@ -36,6 +36,7 @@ private final class Source: Sendable {
 
 /// A being worked out from all its sources, until one of them changes.
 final class Build {
+    var stature: Float = 1
     var stats = Stats.plain, tags = Tags(), on: [Event: [(String, Rule)]] = [:], urges: [UrgeID: Float] = [:], regard: [(Tag, Float)] = []
     fileprivate var always: [Source] = [], ladder: [Choice]?, revision: UInt64 = 0
     fileprivate var ordinaryCharm: Float = 0, charmScale: Float = 1, otherwiseLoud = false
@@ -163,7 +164,7 @@ extension Realm {
     /// Whoever is drawn at every stage of life gets the look of the one it is in.
     private func tune(_ id: BodyID, _ b: Build) { if let s = souls[id], let was = people.being(id) { let look = Figures.look(was.look, was.kind, s.isEgg ? .egg : s.isGrown ? .grown : .young); if look != was.look { people.turn(id, into: was.kind, look: look) } }
         var t = Tuning(pace: b.stats[.pace], strength: b.stats[.damage] / 10, armour: 1 + b.stats[.armour] / 50, isShielded: has(status: "shielded", id), size: b.stats[.size]); t.reach = b.stats[.reach]; t.life = max(0.01, b.stats[.health] / 100)
-        for p in parts { p.dress(id, &t, self) }; Figures.dress(id, &t, self); people.tune(id, t) }
+        for p in parts { p.dress(id, &t, self) }; Figures.dress(id, &t, self); b.stature = t.size; people.tune(id, t) }
 
     // MARK: A step
     func live(_ dt: Double) {

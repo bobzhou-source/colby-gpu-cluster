@@ -70,7 +70,7 @@ extension CrowdWorld {
     }
     public func bodyRoom(_ b: Being) -> BodyRoom {
         let i = Int(b.id.index)
-        return BodyRoom(b.kind, size: folk.isOn && folk.isKnown(i, store.columns) ? folk.errants[i].tuning.size : 1)
+        return folk.isOn ? folk.shape(i, store.columns) : BodyRoom(b.kind)
     }
 }
 // `CrowdWorld` as the God Box knows it.

@@ -12,7 +12,7 @@ extension FiguresMonsters {
         Monster(kind: .vampire, cloth: [[0x6E2338, 0x2C2A3A], [0x3F4468, 0x26242F], [0x5B3A6B, 0x2B2433], [0x2F5E58, 0x2A2A35], [0x8A6A3C, 0x35281F]], builds: 2, falls: .own, edged: true, neck: 17) { s, act, beat, build in
             let lining: UInt32 = 0xC21F32, cape: UInt32 = 0x322A42, pale: UInt32 = 0xEADFE6, hair: UInt32 = build == 0 ? 0x1D1822 : 0x4A1420
             if act == .dead { s.heap(3, 26, wide: 9, tall: 4, [0x8E8894, 0x6E6876, 0xA9A3AC]); s.mid(-8, 1, 7, 9, 1, cape); s.mid(-7, 2, 4, 6, 1, lining); s.pair(3, 1, 4, 1, 1, 2, 0xFFFFFF); s.ball([1, 0, 5], [2, 2, 2], 0xD8D0D4); return }
-            if act == .run { let up: Float = [0.75, 0.1, -0.55, 0.15][beat], z: Float = 17 - up * 4; s.ball([0, 0, z], [5, 3, 4], cape); s.mid(-6, z - 3, 3, 3, 3, cape); s.mid(3, z, 5, 6, 5, 0x43364F); s.mid(8, z, 2, 4, 2, 0x5A4866); s.pair(8, 1, z - 1, 1, 1, 1, 0xFFFFFF); s.pair(3, 2, z + 5, 2, 2, 4, cape); s.pair(5, 2, z + 5, 1, 1, 2, lining); s.eyes(8, z + 3, 1, 0xFF4038, size: [1, 1], glow: 255); s.wings(4, 3, z + 2, span: 18, chord: 11, up: up, 0x6B2540, spar: 0x2A2036); s.pair(-6, 1, z - 5, 1, 1, 2, ink); return }
+            if act == .run { s.boxes = FiguresAnimals.bat(beat, flying: true, vampire: true); return }
             var b = Biped(); b.top = coat; b.skin = pale; b.sleeve = coat; b.claw = act == .strike || act == .stalk ? 2 : 0; b.nail = pale; b.arm = 7
             let j = b.draw(&s, act, beat), h = j.head
             // The cape: shut at rest, thrown wide for show, drawn over the face to stalk.

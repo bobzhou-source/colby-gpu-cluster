@@ -34,12 +34,39 @@ final class FolkSheetTests: XCTestCase {
         }
         record("city", "butterfly", [CityCast.spark(CityCast.butterfly(0), glow: 0)])
         record("city", "firefly", [CityCast.spark(0xF6FFA2, glow: 255)])
-        for c in city.costumes {
-            for (id, r) in c.close where !r.lies {
-                let gun = r.coarse.filter { $0.material == .metal }
-                if gun.count >= 5 { XCTAssertTrue(gun.contains { $0.high - $0.low == SIMD3<Float>(5, 3, 4) }, id) }
+        for k in [BodyKind.hazmat, .rifle, .heavy] {
+            for p in [Posture.standing, .walking, .working] {
+                add(k, p, "city-\(p)", onlyCity: true); add(k, p, "game-\(p)")
             }
         }
+        for k in [BodyKind.civilian, .orc, .elf, .dwarf, .crystalfolk, .mossfolk, .skeleton, .vampire, .bat] {
+            for case let .define(id, b) in FiguresPeoples.define(k, look: 4 << 8) { models[id] = b }
+            for p in [Posture.standing, .dead, .running] {
+                guard let c = costumes.last(where: { $0.kind == k.rawValue && $0.posture == p.rawValue }) else { continue }
+                for build in [0, 4] where build < c.frames.count {
+                    guard let id = c.frames[build].first, let b = models[id] else { continue }
+                    for size in [21, 26, 32, 38, 44] {
+                        let body = FigureSize.cut(b, size: Float(size) / 32, joints: c.joints[id])
+                        record("size-\(p)-\(build)-\(size)", "\(k)", body.boxes, c.cloth.first ?? .zero)
+                    }
+                }
+            }
+        }
+        var table = [String]()
+        for (name, species) in Lore.species {
+            let entry = Lore.find(.species, name)
+            var add = entry?.add[.size] ?? 0, times = entry?.times[.size] ?? 1
+            for t in species.traits { let m = Lore.find(.trait, t); add += m?.add[.size] ?? 0; times *= m?.times[.size] ?? 1 }
+            let raw = (Stats.plain[.size] + add) * times, size = Figures.stature(raw, species: name)
+            func extent(_ p: Posture) -> String {
+                let available = costumes.filter { $0.kind == species.kind.rawValue }
+                guard let c = available.last(where: { $0.posture == p.rawValue }) ?? available.last(where: { $0.posture == 0 }), let id = c.frames.first?.first, let b = models[id] else { return "missing" }
+                let body = FigureSize.cut(b, size: size, joints: c.joints[id]).boxes
+                return String(Int(((body.map(\.high.z).max() ?? 0) - (body.map(\.low.z).min() ?? 0)).rounded()))
+            }
+            table.append("\(name)\t\(species.kind)\t\(raw)\t\(size)\t\(extent(.standing))\t\(extent(.dead))\t1/36\t1/36")
+        }
+        try table.joined(separator: "\n").write(to: URL(fileURLWithPath: out).appendingPathComponent("heights.tsv"), atomically: true, encoding: .utf8)
         record("city", "alien", CityVoxelFantasy.scout(beat: 0, walking: false, scanning: false).engineBoxes())
         record("city", "crow", CityBirdModels.woodBird(beat: 0).engineBoxes(), scale: Float(CityScale.woodBirdScale))
         record("city", "swift", CityVoxelFantasy.dragonSwift(beat: 0).engineBoxes(), scale: Float(CityVoxelFantasy.dragonSwiftScale))
