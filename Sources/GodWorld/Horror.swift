@@ -183,7 +183,7 @@ public final class HorrorDomain: Domain {
         // Several dangerous biomes share the same prey. Count all the night folk
         // before bringing in more, not a fresh allowance for each biome.
         var room = g.persons / 10 - Self.species.reduce(0) { $0 + (g.census[$1.id] ?? 0) }
-        if r.isNight, mayRise("ghoul", r), let x = g.remains.first(where: { a in a.rot > 0.3 && g.remains.filter { simd_distance($0.at, a.at) < 8 }.count >= 4 }) { for _ in 0..<2 { r.create("ghoul", at: x.at) }; r.record("Something is sorting the dead by size.", 0x9BD45A, at: x.at, in: .horrors) }
+        if room > 0, r.isNight, mayRise("ghoul", r), let x = g.remains.first(where: { a in a.rot > 0.3 && g.remains.filter { simd_distance($0.at, a.at) < 8 }.count >= 4 }) { for _ in 0..<min(2, room) { if r.create("ghoul", at: x.at) != nil { room -= 1 } }; r.record("Something is sorting the dead by size.", 0x9BD45A, at: x.at, in: .horrors) }
         // Some graves only hold until somebody stops looking.
         if r.isNight, let n = g.graves.keys.sorted().first(where: { g.graves[$0]!.sealed != nil }), r.dice.roll() < 0.2, let q = r.structures[n]?.middle, let x = g.graves[n], let k = x.sealed, k == "vampire" ? veins.count < courtSize(r) : mayRise(k, r), let id = r.create(k == "vampire" ? x.species : k, at: q, shape: { $0.name = x.name }) { g.rob(n, by: nil, r); r.record("The grave of \(x.name.isEmpty ? "somebody" : x.name) was opened from the inside.", 0xA3161C, at: q, in: .horrors, of: .being(id)); if k == "vampire" { makeVampire(id, by: nil, r) } }
         if r.isBloodMoon, mayRise("fleshGolem", r), let x = g.remains.first(where: { $0.meat > 0.5 }) { golem(at: x.at, r) }

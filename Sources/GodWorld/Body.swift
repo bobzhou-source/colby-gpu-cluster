@@ -45,7 +45,7 @@ public final class BodyDomain: Domain {
         for id in r.rota[n] where !r.held.contains(id) { pulse(id, r) }
         if n == 7 { for id in more.keys.filter({ r.souls[$0] == nil }) { more[id] = nil }; for id in acts.keys.filter({ r.souls[$0] == nil }) { acts[id] = nil } } }
     /// How many of each kind there are, once a second; and makes nobody belongs to any more close their book.
-    private func muster(_ r: Realm) { var all: [String: Int] = [:]; for (id, s) in r.souls where !r.dead.contains(id) { all[s.species, default: 0] += 1 }; crowd = all
+    private func muster(_ r: Realm) { var all: [String: Int] = [:]; for (id, s) in r.souls where !r.dead.contains(id) { all[s.species, default: 0] += 1; if let m = more[id], m.due != nil, m.kind == .belly || m.kind == .bud || m.kind == .root { all[s.species, default: 0] += 1 } }; crowd = all
         for g in r.groups.values.filter({ $0.kind == .make && $0.ended == nil }).map(\.id).sorted() {
             if r.years - r.groups[g]!.founded > 0.5, (r.members[g] ?? []).isEmpty { r.end(g); settled[g] = nil } else { settle(g, r) }
         } }
@@ -70,11 +70,15 @@ public final class BodyDomain: Domain {
         // Mood drifts to where the needs would have it.
         if isPerson { let worst = min(s[.food], s[.sleep], s[.company] + 0.2, s[.warmth]), base = worst < 0.25 ? -0.4 : (s[.food] + s[.sleep] + s[.company]) / 3 - 0.55; s.mood += (base - s.mood) * min(1, 0.012 * b) }
         if let t { m.dirt = min(1, m.dirt + b * (0.002 + (t.taint > 25 || tile.map { r.level(.blood, at: $0) > 40.0 / 255 } == true ? 0.05 : 0))) }
+        let nutrition = s.nutrition ?? s[.food]
+        r.souls[id]!.nutrition = nutrition + (s[.food] - nutrition) * min(1, b / Float(Realm.year))
         r.souls[id]!.needs = s.needs; r.souls[id]!.mood = s.mood
         if s[.food] <= 0 || s[.blood] <= 0 || s[.current] <= 0 { if was[Need.food.rawValue] > 0, s[.food] <= 0 { r.tell(Tiding(.starved, id, at: p)); muse(id, "starving", r) }; r.afflict(id, "starving", for: 3); r.harm(id, full / 60 * b, .hunger); guard r.isAlive(id) else { more[id] = m; return } }
         if s[.warmth] <= 0, !r.has(id, "frostproof") { r.harm(id, full / 80 * b, .frost); if r.dice.roll() < 0.05 { muse(id, "cold", r) }; guard r.isAlive(id) else { more[id] = m; return } }
         if s[.sleep] <= 0, !asleep { r.afflict(id, "asleep", for: 8); muse(id, "dropped", r) }
         // Asleep and awake again.
+
+
         if asleep { m.isAsleep = true } else if m.isAsleep { m.isAsleep = false; wake(id, r) }
         if m.isHidden, !asleep, !s.urge.hasSuffix("sleep"), !s.urge.hasSuffix("nap") { m.isHidden = false; r.people.hide(id, false) }
         if m.foe != nil, m.foeUntil < r.time { m.foe = nil }
