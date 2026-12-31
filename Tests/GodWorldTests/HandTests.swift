@@ -37,7 +37,7 @@ import WorldSim
     func step() { _ = session.usher.step(people, truth: Truth(), events: [], dt: 0); session.refresh() }
     func take(_ id: String) throws { session.drop(); session.take(try XCTUnwrap(session.power(named: id))) }
     func send(_ type: NSEvent.EventType, _ p: CGPoint, shift: Bool = false) {
-        let event = NSEvent.mouseEvent(with: type, location: pad.convert(p, to: nil), modifierFlags: shift ? .shift : [], timestamp: 1, windowNumber: window.windowNumber, context: nil, eventNumber: 1, clickCount: 1, pressure: 1)!
+        let event = NSEvent.mouseEvent(with: type, location: pad.convert(p, to: nil), modifierFlags: shift ? .shift : [], timestamp: 1, windowNumber: pad.window!.windowNumber, context: nil, eventNumber: 1, clickCount: 1, pressure: 1)!
         switch type {
         case .leftMouseDown: pad.mouseDown(with: event)
         case .leftMouseUp: pad.mouseUp(with: event)
@@ -98,6 +98,104 @@ final class HandTests: XCTestCase {
         for (k,g) in many.footprint.ghosts.enumerated() {
             let b = try XCTUnwrap(h.people.being(n+k)); XCTAssertLessThan(simd_distance(g.place, b.place), 0.05); XCTAssertEqual(g.look,b.look)
         }
+    }
+
+    @MainActor func testPointerInPopoverAndWindowOnThePresentedRetinaFrame() throws {
+        for pop in [false, true] {
+            let h = HandPicture(), s = h.session, desk = s.desk, r = try XCTUnwrap(desk.realm)
+            let popover = NSPopover()
+            if pop {
+                let anchor = NSView(frame: CGRect(origin: .zero, size: h.size))
+                h.window.contentView = anchor; h.window.center(); h.window.orderFront(nil)
+                let vc = NSViewController(); vc.view = h.pad
+                popover.animates = false; popover.contentViewController = vc; popover.contentSize = h.size
+                popover.show(relativeTo: CGRect(x: 240, y: 180, width: 1, height: 1), of: anchor, preferredEdge: .maxX)
+                XCTAssertTrue(popover.isShown)
+            } else {
+                h.window.styleMask = [.titled, .resizable]; h.window.setContentSize(CGSize(width: 920, height: 650))
+            }
+            defer { popover.close(); h.window.orderOut(nil) }
+            let size = h.pad.bounds.size, solids = SolidWorld(), side = 64
+            var heights = [Float](repeating: 0, count: side*side), water = [Float](repeating: -9999, count: side*side)
+            for i in heights.indices where i / side >= 32 {
+                if i % side >= 32 { water[i] = 0.75; r.land.edit(i) { $0.water = 255; $0.soil = .ocean } }
+                else { heights[i] = 1.25; r.land.edit(i) { $0.rise = 5 } }
+            }
+            solids.apply([.terrain(origin: .zero, cell: 1, columns: side, heights: heights,
+                                   paint: .init(repeating: 7 << 24, count: side*side), water: water)])
+            solids.tick()
+            let world = CrowdWorld(solids: solids, low: .zero, high: [64,64], streets: [], seed: 220, capacity: 256)
+            func step() { _ = s.usher.step(world, truth: Truth(), events: [], dt: 0); s.refresh() }
+            var picture = GodPicture()
+            s.host.spot = { picture.spot($0, query: solids, land: desk.aim.land) }
+            s.host.project = { picture.project($0) }
+            s.brush = Brush(radius: 6, shape: .spray); s.amount = 1
+            let cases: [(String, SIMD3<Float>, CGPoint, CGFloat)] = [
+                ("pan", [12.125,14.375,0], CGPoint(x: 2.25, y: 4.5), 4),
+                ("zoom", [40.5,15.375,0], CGPoint(x: size.width-2.75, y: 5.25), 8),
+                ("scroll", [22.25,19.125,0], CGPoint(x: size.width-7.5, y: size.height-5.5), 5.5),
+                ("rise5", [14.25,43.625,1.25], CGPoint(x: 4.25, y: size.height-3.75), 6),
+                ("water", [44.25,43.625,0.75], CGPoint(x: size.width/2, y: size.height/2), 7)]
+            var worst: CGFloat = 0, old: Float = 0, miss: Float = 0
+            for (j, item) in cases.enumerated() {
+                let (name, expected, tip, scale) = item
+                try h.take(name == "water" ? "hand.spawn.piranha" : "hand.spawn.sheep")
+                let px = 250 + CGFloat(expected.x - expected.y) * 5.5
+                let py = 30 + CGFloat(expected.x + expected.y) * 3.4 - CGFloat(expected.z) * 5.5
+                let c = Camera(scale: scale, translation: CGSize(width: tip.x - px*scale, height: tip.y - py*scale), viewport: size, displayScale: 2)
+                var destination = c
+                destination.translation.width += 55
+                if name == "zoom" { destination.scale *= 1.03 }
+                var future = GodPicture(); future.presented(destination, at: 1)
+                let t = Double(j * 10)
+                picture.presented(destination, at: t)
+                h.send(.mouseMoved, tip); step()
+                // Three pictures pass without the cursor moving. A late completion must not rewind picking.
+                for frame in 1...3 {
+                    var intermediate = c; intermediate.translation.width += CGFloat(3-frame)*5
+                    picture.presented(intermediate, at: t + Double(frame)); _ = s.aimFrame()
+                }
+                picture.presented(destination, at: t + 1)
+                if name == "scroll" {
+                    var scrolled = false
+                    h.pad.zoom = { factor, _ in scrolled = factor != 1 }
+                    let event = try XCTUnwrap(CGEvent(scrollWheelEvent2Source: nil, units: .line, wheelCount: 1, wheel1: 2, wheel2: 0, wheel3: 0))
+                    h.pad.scrollWheel(with: try XCTUnwrap(NSEvent(cgEvent: event)))
+                    XCTAssertTrue(scrolled)
+                    h.send(.mouseMoved, tip)
+                }
+                let frame = try XCTUnwrap(s.aimFrame()), ghost = try XCTUnwrap(frame.footprint.ghosts.first)
+                let aim = SIMD2(expected.x, expected.y)
+                let wrong = try XCTUnwrap(future.spot(tip, query: solids, land: desk.aim.land))
+                old = max(old, simd_distance(aim, wrong.ground))
+                XCTAssertLessThan(simd_distance(aim, frame.spot.ground), 0.01, name)
+                XCTAssertLessThan(simd_distance(aim, SIMD2(ghost.place.x, ghost.place.y)), 0.01, name)
+                let n = world.rows
+                h.send(.leftMouseDown, tip); h.send(.leftMouseUp, tip); step()
+                XCTAssertEqual(world.rows, n+1, name)
+                let b = try XCTUnwrap(world.being(n))
+                miss = max(miss, simd_distance(b.place, ghost.place))
+                let feet = try XCTUnwrap(picture.project(b.place))
+                let error = hypot(feet.x-tip.x, feet.y-tip.y) / (scale*5.5)
+                worst = max(worst, error); XCTAssertLessThan(error, 0.25, name)
+                XCTAssertEqual(b.look, ghost.look, name)
+            }
+            XCTAssertLessThan(miss, 0.05)
+            print("AIM \(pop ? "popover" : "window") 2x pan/zoom/scroll/edge/rise5/water destination miss \(old), max projected feet error \(worst), preview/landing error \(miss)")
+        }
+    }
+
+    func testSpawnHoverNeverPointsToAWanderingMember() throws {
+        let t = Trial(), r = t.r, hand = r.part(HandDomain.self)
+        let a = try XCTUnwrap(r.create("sheep", at: [12,12]))
+        let make = try XCTUnwrap(r.souls[a]?[.make])
+        let stroke = Stroke("hand.spawn.sheep", at: [13,12])
+        r.groups[make]?.middle = [45,45]
+        XCTAssertNil(hand.foretell(stroke, r))
+        XCTAssertTrue(hand.marks(r).isEmpty)
+        r.groups[make]?.middle = [14,12]
+        XCTAssertEqual(hand.foretell(stroke, r), "Joins \(try XCTUnwrap(r.groups[make]).name).")
+        XCTAssertTrue(hand.marks(r).isEmpty)
     }
 
     @MainActor func testPointerStocksTheHerdItShows() throws {

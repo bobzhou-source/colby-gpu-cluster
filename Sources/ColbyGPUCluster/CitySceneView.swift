@@ -1053,11 +1053,8 @@ private struct CitySceneWorld: View { let store: ClusterStore, palette: AppPalet
         var h = GodHost(); h.cityPowers = session.host.cityPowers
         // The camera of the last picture, not the destination of a pan or a zoom still in flight.
         let surface = { navigation.surface as? EngineCity.Surface }
-        h.spot = { p in
-            guard let g = surface()?.painted(at: p), land.bounds.contains(CGPoint(x: CGFloat(g.x), y: CGFloat(g.y))) else { return nil }
-            return Spot(ground: [g.x, g.y], reach: 0, height: g.z)
-        }
-        h.project = { p in surface()?.paintedCamera?.apply(IsoProjection.project(p)) }
+        h.spot = { [desk = session.desk] p in surface()?.painted(at: p, land: desk.aim.land) }
+        h.project = { p in surface()?.picture.project(p) }
         h.crowd = { visit in surface()?.visitPicture(visit) }
         h.pan = { by in cameraFlight = nil; if navigation.drag == nil { navigation.drag = .zero }; navigation.panQuiet = 0; pan(by: by) }
         h.zoom = { zoomFromControl(by: $0) }
@@ -1777,29 +1774,13 @@ private struct EngineCity: NSViewRepresentable {
                 feeder?.touch(hit.tag, at: hit.position)
                 return feeder?.target(hit.tag).map { ($0, String(hit.tag)) } }
         }
-        private(set) var paintedCamera: CityCamera?
-        private var paintedTime = 0.0
-        func painted(at location: CGPoint) -> SIMD3<Float>? {
-            guard var scene, let paintedCamera, let stage else { return nil }
-            scene.camera = paintedCamera
-            // Depth comes from the painted pixel; XY from the actual pointer, not the pixel centre.
-            let query = stage.world.query, screen = paintedCamera.invert(location)
-            var z: Float
-            if let hit = query.pick(location, camera: scene.lens) { z = hit.position.z }
-            else {
-                // The GPU can still be publishing the new depth buffer during a pan.
-                z = 0
-                for _ in 0..<3 {
-                    let p = IsoProjection.unproject(screen, z: CGFloat(z))
-                    let height = query.support([Float(p.x), Float(p.y), 4]).z
-                    guard height.isFinite, height != z else { break }; z = height
-                }
-            }
-            let p = IsoProjection.unproject(screen, z: CGFloat(z))
-            return [Float(p.x), Float(p.y), z]
+        private(set) var picture = GodPicture()
+        func painted(at location: CGPoint, land: Land) -> Spot? {
+            guard let stage else { return nil }
+            return picture.spot(location, query: stage.world.query, land: land)
         }
         func visitPicture(_ visit: (Int, CrowdBody, SIMD3<Float>) -> Void) {
-            (stage?.world as? EngineRenderer)?.crowd.visitPicture(at: paintedTime, visit)
+            (stage?.world as? EngineRenderer)?.crowd.visitPicture(at: picture.time, visit)
         }
         func ground(at location: CGPoint, in view: CityCamera) -> CGPoint? {
             guard var scene, let stage else { return nil }
@@ -1873,7 +1854,12 @@ private struct EngineCity: NSViewRepresentable {
             // Movers glide to their next place by themselves, so they need display rate until they are there.
             if report.refining || report.moving { moving = tick + 0.05 }
             if let drawable {
-                if feeder?.figures == true { (paintedCamera, paintedTime) = (scene.camera, tick) }
+                if feeder?.figures == true {
+                    let lens = scene.lens
+                    drawable.addPresentedHandler { [weak self] _ in
+                        Task { @MainActor in self?.picture.presented(lens, at: tick) }
+                    }
+                }
                 commands.present(drawable)
             }
             inFlight += 1

@@ -13,6 +13,48 @@ public struct Spot: Sendable, Equatable { public var ground: SIMD2<Float>, seat:
         (self.ground, self.seat, self.reach, self.height) = (ground, seat, reach, height)
     }
 }
+/// One camera for both directions. A submitted frame can be a whole pan ahead of the drawable on screen.
+public struct GodPicture: Sendable {
+    public private(set) var camera: Camera?
+    public private(set) var time: Double = 0
+    public init() {}
+    public mutating func presented(_ lens: Camera, at tick: Double) {
+        guard tick >= time else { return }
+        camera = lens; time = tick
+    }
+    public func project(_ p: SIMD3<Float>) -> CGPoint? {
+        guard let c = camera else { return nil }
+        return CGPoint(x: (250 + CGFloat(p.x - p.y) * 5.5) * c.scale + c.translation.width,
+                       y: (30 + CGFloat(p.x + p.y) * 3.4 - CGFloat(p.z) * 5.5) * c.scale + c.translation.height)
+    }
+    public func spot(_ location: CGPoint, query: any WorldQuery, land: Land) -> Spot? {
+        guard let c = camera else { return nil }
+        // AppKit and the lens speak points. Only the depth lookup converts them to device pixels.
+        let x = ((location.x - c.translation.width) / c.scale - 250) / 5.5
+        let y = (location.y - c.translation.height) / c.scale - 30
+        func ground(_ z: Float) -> SIMD2<Float> {
+            let sum = (y + CGFloat(z) * 5.5) / 3.4
+            return [Float((sum + x) / 2), Float((sum - x) / 2)]
+        }
+        let depth = query.pick(location, camera: c)?.position.z
+        var z = depth ?? 0
+        // During motion the published depth buffer may already belong to the next frame.
+        // Water isn't a solid: do not stop at the lake bed.
+        for _ in 0..<4 {
+            let p = ground(z)
+            var height = depth ?? query.support(SIMD3(p, 4)).z
+            if let i = land.index(p), land[i].water >= 8 {
+                let t = land[i]
+                height = max(height, Float(t.rise) * 0.25 + Float(t.water) * (0.75 / 255))
+            }
+            guard height.isFinite, height != z else { break }
+            z = height
+        }
+        let p = ground(z)
+        return land.index(p) == nil ? nil : Spot(ground: p, height: z)
+    }
+}
+
 /// How a God Box begins.
 public enum GodStart: Sendable { case city(WorldPlan), world(WorldPlan), kept(KeptWorld, city: Data?, world: Data) }
 
