@@ -18,7 +18,8 @@ extension Font { static let small = Font.system(size: 11), plain = Font.system(s
         let data = p.withUnsafeBytes { Data($0) } as CFData, info = CGBitmapInfo(rawValue: CGImageAlphaInfo.premultipliedFirst.rawValue | CGBitmapInfo.byteOrder32Little.rawValue)
         return CGDataProvider(data: data).flatMap { CGImage(width: w, height: p.count / w, bitsPerComponent: 8, bitsPerPixel: 32, bytesPerRow: w * 4, space: CGColorSpace(name: CGColorSpace.sRGB)!, bitmapInfo: info, provider: $0, decode: nil, shouldInterpolate: false, intent: .defaultIntent) } }
     static func icon(_ rows: [String]) -> CGImage? { if let i = icons[rows] { return i }; let w = rows.map(\.count).max() ?? 0; guard w > 0 else { return nil }
-        let p = rows.flatMap { r in let c = r.map { Icon.palette[$0].map { $0 == 0 ? 0 : $0 | 0xFF00_0000 } ?? 0 }; return c + .init(repeating: 0, count: w - c.count) }; let i = image(p, w); icons[rows] = i; return i }
+        let palette = w == 24 ? PowerArt.palette : Icon.palette
+        let p = rows.flatMap { r in let c = r.map { palette[$0].map { $0 == 0 ? 0 : $0 | 0xFF00_0000 } ?? 0 }; return c + .init(repeating: 0, count: w - c.count) }; let i = image(p, w); icons[rows] = i; return i }
     /// The city's own figures, which the app knows.
     static var models: [ModelID: [Box]] = boxes(Figures.models), costumes: [UInt8: CrowdCostume] = first(Figures.costumes)
     static func boxes(_ c: [SceneChange]) -> [ModelID: [Box]] { var all: [ModelID: [Box]] = [:]; for case let .define(id, b) in c { all[id] = b }; return all }
@@ -49,18 +50,39 @@ extension Font { static let small = Font.system(size: 11), plain = Font.system(s
 @MainActor public func lendFigures(_ models: [SceneChange], _ costumes: [CrowdCostume]) { Pictures.models.merge(Pictures.boxes(models)) { a, _ in a }; Pictures.costumes.merge(Pictures.first(costumes)) { a, _ in a } }
 
 struct PixelIcon: View { var rows: [String], size: CGFloat = 24
-    var body: some View { if let i = Pictures.icon(rows) { Image(decorative: i, scale: 1).interpolation(.none).resizable().aspectRatio(contentMode: .fit).frame(width: size, height: size) } } }
+    @Environment(\.displayScale) private var scale
+    var body: some View { if let i = Pictures.icon(rows) {
+        let dots = (size * scale / 24).rounded(.down)
+        let side = i.width == 24 && dots >= 1 ? 24 * dots / scale : size
+        Image(decorative: i, scale: 1).interpolation(.none).resizable().aspectRatio(contentMode: .fit)
+            .frame(width: side, height: side).frame(width: size, height: size)
+    } } }
 struct FigureView: View { var kind: BodyKind, look: UInt16 = 0, size: CGFloat = 32, isWalking = false
     var body: some View { let n = Pictures.frames(kind, look: look); if isWalking, n > 1 { TimelineView(.periodic(from: .now, by: 0.14)) { t in still(Int(t.date.timeIntervalSinceReferenceDate / 0.14) % n) } } else { still(0) } }
     @ViewBuilder private func still(_ f: Int) -> some View { if let i = Pictures.figure(kind, look: look, frame: f) { Image(decorative: i, scale: 1).interpolation(.high).resizable().aspectRatio(contentMode: .fit).frame(width: size, height: size) } } }
-/// A power's own picture, its creature, or the first letters of its name.
 extension Power {
     var takesAmount: Bool { id.hasPrefix("hand.spawn.") || ["hand.made", "hand.kept", "hand.unpack"].contains(id) }
 }
-struct PowerPicture: View { let power: Power, size: CGFloat, isWalking: Bool; @Environment(\.god) private var god
+struct PowerPicture: View { let power: Power, size: CGFloat, isWalking: Bool
     init(_ p: Power, size: CGFloat = 26, isWalking: Bool = false) { (power, self.size, self.isWalking) = (p, size, isWalking) }
-    var kind: BodyKind? { power.id.split(separator: ".").last.flatMap { Lore.species[String($0)]?.kind }.flatMap { Pictures.costumes[$0.rawValue] == nil ? nil : $0 } }
-    var body: some View { if power.icon.isEmpty || power.tab == .life || power.tab == .peoples, let kind { FigureView(kind: kind, size: size + 6, isWalking: isWalking) } else if !power.icon.isEmpty { PixelIcon(rows: power.icon, size: size) } else { PixelIcon(rows: Art.tab(power.tab), size: size) } } }
+    // A plot of a dog is not the dog one can bring to life. Some giants also
+    // share an ordinary creature's costume; give each its own still portrait.
+    var kind: BodyKind? {
+        let prefix = "hand.spawn."
+        guard power.id.hasPrefix(prefix), let kind = Lore.species[String(power.id.dropFirst(prefix.count))]?.kind,
+              Pictures.costumes[kind.rawValue] != nil else { return nil }
+        switch kind {
+        case .wyrm, .courtier, .tidespawn: return isWalking ? kind : nil
+        default: return kind
+        } }
+    private var look: UInt16 { switch power.id {
+        case "hand.spawn.greatWyrm": 2
+        case "hand.spawn.deepOne", "hand.spawn.yellowKing": 1
+        default: 0 } }
+    var rows: [String] { PowerArt.art[power.id] ?? (power.icon.isEmpty ? Art.tab(power.tab) : power.icon) }
+    var body: some View {
+        if let kind { FigureView(kind: kind, look: look, size: size + 6, isWalking: isWalking) }
+        else { PixelIcon(rows: rows, size: size) } } }
 struct Monogram: View { let name: String, size: CGFloat; @Environment(\.god) private var god
     var body: some View { let n = name.unicodeScalars.reduce(UInt32(7)) { $0 &* 31 &+ $1.value }, tones: [UInt32] = [0x9A6A43, 0x4E9A45, 0x3E7BD1, 0xA35BC9, 0xD1493F, 0x2C6140, 0xE88A3A]
         Text(name.split(separator: " ").prefix(2).compactMap { $0.first.map(String.init) }.joined()).font(.system(size: size * 0.42, weight: .bold, design: .rounded)).foregroundStyle(.white).frame(width: size, height: size).background(Color(rgb: tones[Int(n) % tones.count]), in: .rect(cornerRadius: 4)) } }
@@ -76,24 +98,11 @@ struct BannerView: View { let banner: Banner, size: CGFloat; init(_ b: Banner, s
 
 /// Pictures for the drawers and the rooms of the desk itself.
 enum Art {
-    static func tab(_ t: PowerTab) -> [String] { switch t {
-        case .land: ["........", "...w....", "..ggg...", ".ggGgg.g", "ggGGgggG", "eeeeeeee", "nnnnnnnn", "NNNNNNNN"]
-        case .nature: ["..eee...", ".elleee.", "elleeeE.", "eeeeeEE.", ".eeEEE..", "...nN...", "...nN...", "..nnNN.."]
-        case .life: ["......kk", ".....noo", "k....nnk", ".nnnnnn.", ".nnnnnN.", ".nNNNnN.", ".n.N.n.N", ".k.k.k.k"]
-        case .peoples: ["..NNN...", "..sss.r.", "..sks.rr", ".bbbb.rw", "sbbbbs.g", "..bBb..g", "..G.G..g", "..k.k..."]
-        case .ruin: [".....oy.", "....o...", "..kkk...", ".kGGkkk.", ".kGkkkk.", ".kkkkkk.", ".kkkkkk.", "..kkkk.."]
-        case .gifts: ["..r..r..", ".r.rr.r.", "rrryyrrr", "rrryyrrr", "........", "oooyyooo", "oooyyooo", "oooyyooo"]
-        case .world: ["..bbbb..", ".beebbb.", "beeebbbb", "beeebbeb", "bbebbeeb", "bbbbbeeb", ".bbbbeb.", "..bbbb.."]
-        case .chosen: ["yy....yy", "y......y", "...ss...", "...ss...", "..bbbb..", "..bbbb..", "y..GG..y", "yy....yy"] } }
-    static func room(_ r: GodSession.Room) -> [String] { switch r {
-        case .list: ["wwwwwwww", "wrwggggw", "wwwwwwww", "wbwggggw", "wwwwwwww", "wewggggw", "wwwwwwww", "........"]
-        case .chronicle: [".RRRRRR.", "RwwwwwwR", "RwggggwR", "RwwwwwwR", "RwgggwwR", "RwwwwwwR", "RRRRRRRR", ".RRRRRR."]
-        case .graphs: ["g......r", "g.....rr", "g..r.rr.", "g.rrrr.b", "grr..bbb", "gbbbbb..", "gggggggg", "........"]
-        case .laws: ["GGGGGGGG", "GyGgGyGG", "GyGgGyGG", "GGGGGGGG", "GgGyGgGG", "GgGyGgGG", "GGGGGGGG", ".k....k."]
-        case .ages: ["..nnnn..", ".nwwkwn.", "nwwwkwwn", "nwwwkwwn", "nwwwkkkn", "nwwwwwwn", ".nwwwwn.", "..nnnn.."]
-        case .shelf: ["..cccc..", ".cwccwc.", "cccwcccc", "cwceeccc", "cceeeewc", ".eeeeee.", ".nnnnnn.", "nnnnnnnn"]
-        case .maker: ["......yy", "..y..yny", ".yyy.nn.", "..y.nn..", "...nn...", "..nn....", ".nn...y.", "nn......"]
-        case .hatch: ["gggggggg", "gkggggkg", "ggGGGGgg", "ggGyyGgg", "ggGyyGgg", "ggGGGGgg", "gkggggkg", "gggggggg"]
-        case .keys: ["........", "gggggggg", "gwgwgwgg", "gggggggg", "ggwgwgwg", "gggggggg", "ggwwwwgg", "gggggggg"]
-        case .page, .basket, .start: [] } }
+    static let search = PowerArt.controls["tab.search"]!
+    static func tab(_ t: PowerTab) -> [String] {
+        PowerArt.controls["tab.\(String(describing: t))"]!
+    }
+    static func room(_ r: GodSession.Room) -> [String] {
+        PowerArt.controls["room.\(String(describing: r))"] ?? []
+    }
 }
