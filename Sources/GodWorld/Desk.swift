@@ -100,11 +100,13 @@ public final class Desk: Companion, @unchecked Sendable { // `realm` belongs to 
         r.part(LandDomain.self).draw(r, whole: whole)
         do { if m.wantsSave { saved = try r.saved(statistics: m.view.statistics) } } catch { failure = "This world could not be saved: \(error.localizedDescription)" }
         let edited = !m.strokes.isEmpty || m.undos > 0 || m.drive?.deeds.isEmpty == false || !m.laws.isEmpty || m.ages != nil || m.age != nil
-        if isNew || edited || m.hover != nil {
-            let next = AimWorld(r, names: isNew || edited || beats % 8 == 0 ? nil : picture.withLock { $0?.names })
+        let publishing = isNew || edited || (dt > 0 ? r.steps % 8 == 0 : beats % 8 == 0)
+        // The first mouse move can precede the first hover message. Keep names current even with the hand away.
+        if publishing || m.hover != nil {
+            let next = AimWorld(r, names: publishing ? nil : picture.withLock { $0?.names })
             picture.withLock { $0 = next }
         }
-        if isNew || edited || (dt > 0 ? r.steps % 8 == 0 : beats % 8 == 0) {
+        if publishing {
             let all = r.parts.map { $0.plumes(r) }; r.news.plumes = all.flatMap(\.plumes); r.news.lights = all.flatMap(\.lights)
             let page = r.watched.map(r.page), listing = m.list ?? .none
             let list = listing == .none ? [] : r.parts.lazy.map { $0.list(listing, r) }.first { !$0.isEmpty } ?? []

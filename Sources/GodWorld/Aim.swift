@@ -17,6 +17,7 @@ public extension Power {
         case "gore.limb", "gore.brass", "gore.mend", "states.crown", "states.scheme", "states.hush", "life.rise": return .person
         default: break
         }
+        if id == "life.stock" { return .ghost }
         if id.hasPrefix("hand.spawn.") || id.hasPrefix("towns.raise.") || id.hasPrefix("life.place.") || id.hasPrefix("land.plant.") || id.hasPrefix("land.vent") { return .ghost }
         if id.hasPrefix("hand.") || id.hasPrefix("gifts.") || id.hasPrefix("horror.") || id.hasPrefix("states.dust.") { return .person }
         if id.hasPrefix("ruin."), Bomb.all[String(id.dropFirst(5))] != nil { return .impact }
@@ -47,6 +48,19 @@ extension Stroke {
             let a = dice.roll() * 6.28
             visit(k == 0 ? at : at + SIMD2(cos(a), sin(a)) * Float(brush.radius) * dice.roll())
         }
+    }
+    /// What `life.stock` would bring, so that the pointer shows the kinds that actually arrive.
+    func stocking(on ground: SpawnGround) -> (Creature, [SpawnPlan])? {
+        let land = ground.land, seed = ground.seed
+        guard let i = land.index(at), let all = Creature.wild[land[i].biome] else { return nil }
+        let here = all.compactMap { Creature.of[$0] }.filter { LifeDomain.fits($0.s.habitat, land[i]) }
+        var dice = Dice(seed: Dice.hash(seed, salt))
+        guard let c = dice.pick(here) else { return nil }
+        let places = (0..<(c.s.isHerd ? 5 : 2)).map { _ -> SIMD2<Float> in
+            let a = dice.roll() * 6.28, q = at + SIMD2(cos(a), sin(a)) * 1.5 * dice.roll()
+            return land.index(q).map { LifeDomain.fits(c.s.habitat, land[$0]) } == true ? q : at
+        }
+        return (c, SpawnPlan.make(c.s.id, stroke: self, on: ground, seed: seed, starts: places))
     }
     func unpacking(_ land: Land, count: Int, seed: UInt64) -> [SIMD2<Float>] {
         let spots = land.under(at, brush); var dice = Dice(seed: seed ^ salt)
@@ -107,10 +121,10 @@ public struct AimWorld: Sendable {
     var next: Ref = 1, towns: [(Ref, SIMD2<Float>, Double)] = []
     var names: [Int: (UInt8, String)] = [:], kept: Value?, cut: [SIMD2<Int32>: Tile]?
     var stamp: (Int, Int, Data)?, basket: [(BodyKind, UInt16)] = []
-    init(_ land: Land, seed: UInt64) { ground = SpawnGround(land: land); self.seed = seed }
+    init(_ land: Land, seed: UInt64) { ground = SpawnGround(land: land, seed: seed); self.seed = seed }
     init(_ r: Realm, names previous: [Int: (UInt8, String)]?) {
         ground = SpawnGround(r); seed = r.plan.seed; next = r.nextRef
-        if let previous { names = previous } else {
+        if let previous, previous.count == r.souls.count { names = previous } else {
             names.reserveCapacity(r.souls.count)
             for (id, soul) in r.souls { names[Int(id.index)] = (UInt8(truncatingIfNeeded: id.generation), soul.name) }
         }
@@ -147,7 +161,7 @@ public struct AimWorld: Sendable {
                 if id == "hand.kept" { guard let kept else { out.why = "Keep a figure first"; return out }; s.value = kept }
                 let species = id.hasPrefix("hand.spawn.") ? kind : s.value?["species"]?.pick ?? "human"
                 guard let k = Lore.species[species]?.kind else { out.why = "Unknown creature"; return out }
-                for x in SpawnPlan.make(species, stroke: s, on: ground, seed: seed) {
+                for x in SpawnPlan.make(species, stroke: s, on: ground, seed: ground.seed) {
                     out.add(Ghost(place: x.place, yaw: x.yaw, size: x.size, failure: x.failure, kind: k, look: x.look))
                 }
             } else if id.hasPrefix("land.plant."), let g = Growth.allCases.first(where: { "\($0)" == kind }) {
@@ -155,6 +169,12 @@ public struct AimWorld: Sendable {
                 for j in indices.prefix(12) { out.add(plant(g, at: j, stage: stage, tile: land[j])) }
                 out.number = indices.count
                 if indices.isEmpty { var model = plant(g, at: i, stage: stage, tile: land[i]); model.failure = "Needs open, fertile ground"; out.add(model) }
+            } else if id == "life.stock" {
+                guard let (c, plans) = s.stocking(on: ground) else { out.why = "Nothing wild belongs to this ground"; return out }
+                for plan in plans {
+                    out.add(Ghost(place: plan.place, yaw: plan.yaw, size: plan.size, failure: plan.failure, kind: c.s.kind, look: plan.look))
+                }
+                if out.number == 0 { out.why = "No room to stand" }
             } else { out.add(building(kind, i, s)) }
         case .paint:
             var brush = s.brush

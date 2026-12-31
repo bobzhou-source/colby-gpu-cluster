@@ -30,7 +30,8 @@ public final class LifeDomain: Domain {
     func creature(_ id: BodyID, _ r: Realm) -> Creature? { r.souls[id].flatMap { Creature.of[$0.species] } }
     /// Its make may have got used to another food.
     func diet(_ id: BodyID, _ r: Realm) -> Diet { guard let s = r.souls[id] else { return [] }; return r.groups[s[.make]]?.make?.diet ?? Lore.species[s.species]?.diet ?? [] }
-    func isWet(_ t: Tile) -> Bool { t.soil.isSea || t.water > 90 }
+    func isWet(_ t: Tile) -> Bool { Self.isWet(t) }
+    static func isWet(_ t: Tile) -> Bool { t.soil.isSea || t.water > 90 }
     func isBeast(_ s: Soul) -> Bool { Lore.species[s.species]?.isSapient != true && !s.traits.contains("awake") }
     /// Where this kind can be near `p`, nil: it cannot.
     func spot(_ p: SIMD2<Float>, _ id: BodyID, _ r: Realm) -> SIMD3<Float>? { guard let i = r.land.index(p), let k = creature(id, r)?.s.habitat else { return nil }; let t = r.land[i], z = r.people.being(id)?.place.z ?? 0

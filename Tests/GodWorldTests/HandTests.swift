@@ -100,10 +100,32 @@ final class HandTests: XCTestCase {
         }
     }
 
+    @MainActor func testPointerStocksTheHerdItShows() throws {
+        let h = HandPicture(), s = h.session, r = try XCTUnwrap(s.desk.realm), p = CGPoint(x: 240, y: 202)
+        r.land.edit(try XCTUnwrap(r.land.index(h.centre))) { $0.biome = .meadow }
+        try h.take("life.stock"); h.send(.mouseMoved, p); h.step()
+        var prior: [SIMD3<Float>] = []
+        for _ in 0..<2 {
+            let shown = try XCTUnwrap(s.aimFrame()).footprint.ghosts
+            XCTAssertTrue([2, 5].contains(shown.count))
+            XCTAssertNotEqual(shown.map(\.place), prior)
+            prior = shown.map(\.place)
+            let n = h.people.rows
+            h.click(p)
+            XCTAssertEqual(h.people.rows, n + shown.count)
+            for (i, ghost) in shown.enumerated() {
+                let b = try XCTUnwrap(h.people.being(n + i))
+                XCTAssertEqual(b.kind, ghost.kind); XCTAssertEqual(b.look, ghost.look)
+                XCTAssertLessThan(simd_distance(ghost.place, b.place), 0.05)
+            }
+        }
+    }
+
     @MainActor func testPointerHitsTheHeadNotTheTileBehindIt() async throws {
         let h = HandPicture(), s = h.session, r = try XCTUnwrap(s.desk.realm)
         let a = try XCTUnwrap(r.create("human", at: h.centre) { $0.name = "Ada" })
-        let b = try XCTUnwrap(h.people.being(a)), row = CrowdBody(kind: b.kind.rawValue, look: b.look, generation: 1)
+        let b = try XCTUnwrap(h.people.being(a))
+        let row = CrowdBody(kind: b.kind.rawValue, look: b.look, generation: UInt8(truncatingIfNeeded: a.generation))
         let pose = try XCTUnwrap(Silhouette.pose(row))
         let head = try XCTUnwrap(pose.boxes.max { $0.high.z < $1.high.z })
         let tip = h.project(b.place + (head.low + head.high) / 72)
