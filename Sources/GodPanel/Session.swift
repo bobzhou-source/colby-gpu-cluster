@@ -180,7 +180,8 @@ public struct Key: Equatable, Sendable { public enum Code: Equatable, Sendable {
     public private(set) var said: String?
     public private(set) var saidAt = Date.distantPast
     private(set) var worlds: [KeptWorld] = []
-    private(set) var isSaving = false
+    public private(set) var isSaving = false
+    public var autosaveMinutes = 5 { didSet { store?.set(autosaveMinutes, forKey: "godBox.autosaveMinutes") } }
     var note: String?
     var life = Lifetime() { didSet { if life.used > oldValue.used { usedPower() } } }
 
@@ -214,6 +215,7 @@ public struct Key: Equatable, Sendable { public enum Code: Equatable, Sendable {
     public init(desk: Desk, host: GodHost = .init(), powers: [Power] = Realm.powers, shelf: Shelf = .usual, store: UserDefaults? = .standard, kept: UUID? = nil) {
         (self.desk, self.host, self.shelf, self.store, self.kept) = (desk, host, shelf, store, kept); usher = Usher(desk: desk); self.powers = powers + host.cityPowers
         recent = store?.stringArray(forKey: "godBox.recent") ?? []
+        autosaveMinutes = store?.object(forKey: "godBox.autosaveMinutes") as? Int ?? 5
         for (k, v) in store?.dictionary(forKey: "godBox.slots") as? [String: String] ?? [:] { if let n = Int(k) { slots[n] = v } }
         if let b = store?.array(forKey: "godBox.brush") as? [Int], b.count == 2, Brush.Shape.allCases.indices.contains(b[1]) { brush = Brush(radius: min(Self.widest, max(0, b[0])), shape: Brush.Shape.allCases[b[1]]) }
         if let m = store?.stringArray(forKey: "godBox.marks") { marksShown = Set(m.compactMap(Mark.Kind.init)) }
@@ -585,10 +587,10 @@ public struct Key: Equatable, Sendable { public enum Code: Equatable, Sendable {
     // MARK: Time and laws
 
     var haste: Double { desk.haste }
-    static let speeds = [0.5, 1, 2, 5, 10]
-    private(set) var speed = 1.0
+    public static let speeds = [0.5, 1, 2, 5, 10]
+    public private(set) var speed = 1.0
     public func pause() { setSpeed(speed > 0 ? 0 : before) }
-    func setSpeed(_ x: Double) { if speed > 0 { before = speed }; speed = x; if x > 0 { before = x }; desk.setHaste(x) }
+    public func setSpeed(_ x: Double) { if speed > 0 { before = speed }; speed = x; if x > 0 { before = x }; desk.setHaste(x) }
     private func hurry(_ by: Int) { let i = Self.speeds.firstIndex(of: speed > 0 ? speed : before) ?? 1; setSpeed(Self.speeds[min(Self.speeds.count - 1, max(0, i + by))]) }
     func setLaw(_ id: String, _ on: Bool) { changed = true; desk.setLaw(id, on); view.laws[id] = on }
     func setAges(_ c: AgeClock) { changed = true; desk.setAges(c); view.ages = c }
@@ -651,7 +653,7 @@ public struct Key: Equatable, Sendable { public enum Code: Equatable, Sendable {
             default: break } }
         if beat % 4 == 0 { refresh() }
         if isSaving, pending != nil, clock - waited > 6 { trouble("The world did not answer, so it was not saved.") }
-        if clock - lastAutosave > 300, !isSaving, speed > 0 { lastAutosave = clock; autosave(); keepLife() } }
+        if autosaveMinutes > 0, clock - lastAutosave >= Double(autosaveMinutes) * 60, !isSaving, speed > 0 { lastAutosave = clock; autosave(); keepLife() } }
     public func refresh() { let v = desk.view
         for (old, new) in desk.takeRestorations() {
             for i in trail.indices where trail[i] == .being(old) { trail[i] = .being(new) }
