@@ -6,6 +6,7 @@ struct Errant {
     var generation: UInt32 = 0, tuning = Tuning(), errand: Errand?, camp: UInt16 = 0
     /// Who struck it last, and whom it has taken on by itself.
     var striker: BodyID?, foe: BodyID?
+    var screened: BodyID?
     /// Steps until the next blow; until the arm of this one arrives; without a will of its own; until a new way may be asked for.
     var cooldown: UInt8 = 0, swing: UInt8 = 0, shut: UInt8 = 0, patience: UInt8 = 0
     /// What the next serial phase has to settle: see `Folk.Due`.
@@ -29,6 +30,7 @@ final class Folk {
     enum Due { static let blow: UInt8 = 1, shot: UInt8 = 2, way: UInt8 = 4, landed: UInt8 = 8, tread: UInt8 = 16, splash: UInt8 = 32, meal: UInt8 = 64, grip: UInt8 = 128 }
 
     weak var watch: (any ShotWatch)?
+    var cover = ShotCover()
     var embedded: [(id: BodyID, until: UInt64)] = []
     static let missiles = 512, cost = 9000
 
@@ -57,7 +59,7 @@ final class Folk {
         turf = Turf(low: w.footing.view.low, high: w.bounds, revision: w.solids.revision); turf.bake(w.solids, w.isWild ? nil : w.footing.view, w.workers); finder = Wayfinder(turf) }
 
     func end() { guard isOn else { return }; isOn = false; errants.deallocate(); trails.deallocate(); mine.deallocate(); big.deallocate(); (errants, trails, mine, big) = (nil, nil, nil, nil); turf = nil; finder = nil; count = 0; bigCount = 0
-        flying = []; wars = []; hosts = []; newcomers = []; arrivals = []; own.update(repeating: 0, count: capacity) }
+        flying = []; cover = ShotCover(); watch = nil; wars = []; hosts = []; newcomers = []; arrivals = []; own.update(repeating: 0, count: capacity) }
 
     @inline(__always) func isOwn(_ i: Int, _ c: Columns) -> Bool { own[i] == c.generation[i] }
     /// Its memory; a newcomer in the row starts with a clean one.
@@ -206,7 +208,9 @@ final class Folk {
     private func seek(_ f: Frame, _ i: Int, _ p: SIMD2<Float>, _ z: Float, _ camp: UInt16, _ had: BodyID?) -> BodyID? {
         let c = f.c; var best = -1, near: Float = 49, seen = 0; let old = row(had, f)
         f.grid.near(p, 7) { j in guard j != i, isKnown(j, c), areFoes(camp, errants[j].camp), isThere(j, c) else { return true }
-            var d = simd_distance_squared(p, c.place[j]); if j == old { d *= 0.6 }; if d < near { near = d; best = j }; seen += 1; return seen < 60 }
+            var d = simd_distance_squared(p, c.place[j]); if j == old { d *= 0.6 }
+            if d < 49, errants[i].screened == f.id(j) { d += 49 }
+            if d < near || best < 0 && d < 98 { near = d; best = j }; seen += 1; return seen < 60 }
         return best >= 0 ? f.id(best) : nil }
 
     @inline(__always) private func swing(_ e: UnsafeMutablePointer<Errant>, _ n: Nature) -> Posture {

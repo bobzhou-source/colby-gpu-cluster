@@ -18,6 +18,7 @@ public final class Picture {
     private var defined: Set<ModelID> = [], users: [ModelID: Int] = [:], built: [Ref: Built] = [:], hot: Set<Int> = []
     private var boatsAfloat: [Ref] = []
     private var feet: [ModelID: SIMD3<Float>] = [:], changedFeet = false
+    private var coverShapes: [ModelID: (half: SIMD3<Float>, centre: Float)] = [:]
     /// A soft verge where the surveyed turf gives way to painted country. Never paint over city ink.
     private var verge: [Int: Float] = [:]
     private func findVerge(_ land: Land) {
@@ -176,17 +177,35 @@ public final class Picture {
     static func orient(_ d: SIMD3<Float>, _ yaw: UInt8) -> SIMD3<Float> {
         yaw & 64 == 0 ? d : SIMD3(d.y, d.x, d.z)
     }
+    /// Only what a shot can meet above the walkable world. Derive each
+    /// shape once, from the very boxes the renderer gets.
+    private func shotShape(_ model: ModelID, _ kit: Kit, tree: Bool) {
+        var d = SIMD3<Float>.zero, base = Float.infinity
+        for b in kit.boxes where tree ? b.material == .foliage : b.low.z <= 0 {
+            d = simd_max(d, simd_max(b.high, -b.low)); base = min(base, b.low.z)
+        }
+        guard base < d.z else { return }
+        let centre = (base + d.z) / 2; d.z -= centre
+        coverShapes[model] = (d / 36, centre / 36)
+    }
+    private func shotCover(_ r: Realm, _ id: InstanceID, _ model: ModelID, _ at: SIMD3<Float>, _ yaw: UInt8, scale: Float = 1, tree: Int? = nil) {
+        guard let w = r.people as? CrowdWorld else { return }
+        guard let d = coverShapes[model] else { w.shotCover(id); return }
+        w.shotCover(id, centre: at + SIMD3(0, 0, d.centre * scale), half: d.half * scale, yaw: yaw, tree: tree)
+    }
     private func remove(_ r: Realm, _ id: InstanceID) {
+        (r.people as? CrowdWorld)?.shotCover(id)
         (r.people as? CrowdWorld)?.obstacle(id); r.news.scene.append(.remove(id))
     }
     private func plant(_ r: Realm, _ i: Int, _ key: UInt32, _ z: Float) { let g = Growth(rawValue: UInt8(key >> 24 & 127)) ?? .none
         let room = g == .tree || g.isRocky ? Self.full : Self.crowded
         guard key != 0, g != .none, plants[i] != 0 || plantCount < room else { if plants[i] != 0 { remove(r, plants[i]); plants[i] = 0; plantCount -= 1 }; return }
         let b = Biome(rawValue: UInt8(key >> 16 & 255)) ?? .none, v = Int(key >> 8 & 3), stage = Int(key & 3), h = Dice.hash(UInt64(i), 91), id = "god.plant.\(g).\(b).\(v)\(g == .wheat ? ".\(stage)" : "")"
-        need(r, id) { Plants.model(g, b, v, stage) }
+        need(r, id) { let kit = Plants.model(g, b, v, stage); if g == .tree { shotShape(id, kit, tree: true) }; return kit }
         let off = Self.plantOffset(g, i), scale = Self.plantScale(g, stage)
         var x = Instance(model: id, position: SIMD3(r.land.middle(i) + off, z), yaw: g == .wheat ? 0 : UInt8(h >> 16 & 3) * 64, scale: scale); x.solid = false; x.castsShadow = g != .grass && g != .wheat
-        if plants[i] == 0 { plants[i] = r.instance(); plantCount += 1 }; put(r, plants[i], &x, Self.trunk(g, b, v)) }
+        if plants[i] == 0 { plants[i] = r.instance(); plantCount += 1 }; put(r, plants[i], &x, Self.trunk(g, b, v))
+        shotCover(r, plants[i], id, x.position, x.yaw, scale: scale, tree: i) }
     private func loose(_ r: Realm, _ i: Int, _ key: UInt32, _ z: Float) { guard key != 0, let c = Cover(rawValue: UInt8(key >> 8 & 255)) else { if looses[i] != 0 { remove(r, looses[i]); looses[i] = 0 }; return }
         let l = Int(key & 255), id = "god.loose.\(c).\(l)"; need(r, id) { Plants.loose(c, l) ?? Kit() }
         var x = Instance(model: id, position: SIMD3(r.land.middle(i), z)); x.solid = c.isWall; if c == .vines || c == .tangle || c == .slumber { x.yaw = UInt8(Dice.hash(UInt64(i), 92) & 3) * 64 }
@@ -216,6 +235,7 @@ public final class Picture {
             if whole || old?.model != id {
                 need(r, id) {
                     let kit = Houses.model(l)
+                    if Self.boats.contains(x.kind) { shotShape(id, kit, tree: false) }
                     if !Self.boats.contains(x.kind), x.kind != "dock" {
                         var d = SIMD3<Float>.zero
                         for box in kit.boxes {
@@ -230,16 +250,18 @@ public final class Picture {
                 }
             }
             if old?.model != id { users[id, default: 0] += 1 }
-            var i = Instance(model: id, position: at, yaw: yaw); i.solid = !Self.boats.contains(x.kind); i.lit = lit ? [2] : [0]; let b = Built(look: l, model: id, id: old?.id ?? r.instance(), at: at, yaw: yaw, lit: lit); built[ref] = b; put(r, b.id, &i, feet[id]); if let o = old, o.model != id { release(r, o.model) } } }
+            var i = Instance(model: id, position: at, yaw: yaw); i.solid = !Self.boats.contains(x.kind); i.lit = lit ? [2] : [0]; let b = Built(look: l, model: id, id: old?.id ?? r.instance(), at: at, yaw: yaw, lit: lit); built[ref] = b; put(r, b.id, &i, feet[id]); if Self.boats.contains(x.kind) { shotCover(r, b.id, id, at, yaw) }; if let o = old, o.model != id { release(r, o.model) } } }
     private func sail(_ r: Realm) { for ref in boatsAfloat { guard let x = r.structures[ref] else { continue }; let at = SIMD3(x.middle, foot(r, x)), yaw = Self.yaw(x); if at != built[ref]!.at || yaw != built[ref]!.yaw { move(r, ref, at, yaw) } } }
     private func move(_ r: Realm, _ ref: Ref, _ at: SIMD3<Float>, _ yaw: UInt8) {
         built[ref]!.at = at; built[ref]!.yaw = yaw; let b = built[ref]!
+        if Self.boats.contains(b.look.kind) { shotCover(r, b.id, b.model, at, yaw) }
         if let d = feet[b.model] { (r.people as? CrowdWorld)?.obstacle(b.id, at: at, size: Self.orient(d, yaw)); changedFeet = true }
         r.news.scene.append(.move(b.id, to: at, yaw: yaw, duration: Self.boats.contains(b.look.kind) ? 0.15 : 0.4))
     }
     /// A house that burnt down or was built higher leaves a model nobody needs.
     private func release(_ r: Realm, _ id: ModelID) { users[id, default: 1] -= 1; if users[id]! <= 0 {
         users[id] = nil; defined.remove(id); r.news.scene.append(.define(id, []))
+        coverShapes[id] = nil
         if feet.removeValue(forKey: id) != nil { defined.remove(id + ".foot"); r.news.scene.append(.define(id + ".foot", [])) }
     } }
 

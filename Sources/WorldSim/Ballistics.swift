@@ -4,6 +4,7 @@ import VoxelEngine
 /// Only the realm knows whose house this is and who will take offence.
 public protocol ShotWatch: AnyObject {
     func protects(_ point: SIMD3<Float>, radius: Float, by: BodyID?, camp: UInt16) -> Bool
+    func kindle(_ tile: Int)
     func stray(_ victim: BodyID, by: BodyID?, camp: UInt16, at: SIMD3<Float>)
 }
 public typealias Landing = (BodyID?, SIMD3<Float>, InstanceID?) -> Void
@@ -12,6 +13,7 @@ extension Folk {
     struct Missile {
         var shot: Shot, row: Int32, generation: UInt32, at, velocity: SIMD3<Float>, harm: Float
         var by, intended: BodyID?, camp: UInt16, left: UInt16, land: Landing?
+        var leaves: Float = 0
     }
 
     func reach(_ i: Int, _ j: Int, _ f: Frame) -> Float {
@@ -42,7 +44,7 @@ extension Folk {
     func danger(_ f: Frame, _ i: Int, _ target: Int, _ camp: UInt16, _ a: SIMD3<Float>, _ b: SIMD3<Float>, _ time: Float, _ gravity: Float, _ spread: Float, _ blast: Float) -> Int? {
         let c = f.c, t = i >= 0 ? errants[i].tuning : Tuning(), aim = SIMD2(b.x, b.y), start = SIMD2(a.x, a.y), d = aim - start
         if blast > 0 {
-            if i >= 0, simd_distance(c.place[i], aim) <= blast + radius(i, c) { return i }
+            if i >= 0, time > 0, t.care > 0, simd_distance(c.place[i], aim) <= blast + radius(i, c) { return i }
             if watch?.protects(b, radius: blast + spread, by: i >= 0 ? f.id(i) : nil, camp: camp) == true { return -1 }
         }
         guard t.care > 0 else { return nil }
@@ -99,7 +101,15 @@ extension Folk {
                 var last = a, blocked = false
                 for n in 1...steps { let dt = time * Float(n) / Float(steps)
                     let next = a + velocity * dt - SIMD3<Float>(0, 0, 0.5 * kind.gravity * dt * dt)
-                    if f.solids.trace(from: last, to: next) != nil { blocked = true; break }; last = next }
+                    if f.solids.trace(from: last, to: next) != nil { blocked = true; break }
+                    if j >= 0 {
+                        cover.visit(last, next) { v, span in
+                            if v.tile == nil { blocked = true }
+                            else if arc == 0, kind.gravity > 0, (span.y - span.x) * simd_distance(last, next) > 0.16 { blocked = true }
+                        }
+                        if blocked { break }
+                    }
+                    last = next }
                 if blocked { continue }
             }
             var row: Int32 = -1, g: UInt32 = 0
@@ -128,8 +138,8 @@ extension Folk {
         guard let s = e.pointee.tuning.shot ?? n.shot else { return }
         let a = at(i, c) + SIMD3(0, 0, tall(i, c) * 0.78), b = at(j, c) + SIMD3(0, 0, tall(j, c) * 0.55)
         if fire(w, s, from: a, to: b, by: f.id(i), harm: 0.1 * e.pointee.tuning.strength, target: f.id(j), judge: true) {
-            e.pointee.cooldown = max(n.beat, 30); e.pointee.blocked = 0
-        } else if e.pointee.foe != nil { e.pointee.foe = nil }
+            e.pointee.cooldown = max(n.beat, 30); e.pointee.blocked = 0; e.pointee.screened = nil
+        } else if let foe = e.pointee.foe { e.pointee.screened = foe; e.pointee.foe = nil }
     }
 
     func fly(_ w: CrowdWorld, _ f: Frame) {
@@ -148,10 +158,31 @@ extension Folk {
             f.grid.near([mid.x, mid.y], simd_length(delta) * 0.5 + 0.95) { j in test(j); return true }
             for n in 0..<bigCount { test(Int(big[n])) }
             m.at = from + delta * min(1, end)
-            let done = met >= 0 || wall != nil || m.left == 0 || m.at.z < -40
+            // Branches brake light missiles by the length actually crossed. Keep
+            // the same resistance draw across steps, even on a grazing contact.
+            var caught: InstanceID?, brush: Float = 0, tinder: Int?
+            let length = simd_distance(from, m.at), segment = min(1, end)
+            cover.visit(from, m.at) { volume, span in
+                var contact = span.x
+                if let tree = volume.tile {
+                    if m.shot == .fireball { tinder = tree }
+                    let drag: Float = switch m.shot { case .arrow, .web, .snowball, .nut, .fireball: 1; case .bolt, .bullet: 0.3; default: 0 }
+                    if drag == 0 { return }
+                    let depth = (span.y - span.x) * length * drag
+                    let seed = UInt64(m.generation) &* 7919 &+ UInt64(bitPattern: Int64(m.row)) &* 104729
+                    let limit: Float = 0.09 + Float(seed % 1024) * 0.0007
+                    if m.leaves + brush + depth < limit { brush += depth; return }
+                    contact += max(0, limit - m.leaves - brush) / max(1e-5, length * drag)
+                }
+                if contact * segment < end { end = contact * segment; caught = volume.id; met = -1 }
+            }
+            if let tinder { watch?.kindle(tinder) }
+            if caught != nil { m.at = from + delta * end }
+            if brush > 0 { m.leaves += brush; m.velocity *= max(0.45, 1 - brush * 0.65) }
+            let done = caught != nil || met >= 0 || wall != nil || m.left == 0 || m.at.z < -40
             if m.row >= 0, c.generation[Int(m.row)] == m.generation, c.flags[Int(m.row)].contains(.alive) {
                 let i = Int(m.row), shaft = m.shot == .arrow || m.shot == .spear
-                let rests = shaft && wall != nil && met < 0
+                let rests = shaft && (wall != nil || caught != nil) && met < 0
                 let centre = rests ? m.at - way * (m.shot == .arrow ? 0.17 : 0.34) : m.at
                 c.place[i] = [centre.x, centre.y]; c.height[i] = centre.z; c.velocity[i] = rests ? .zero : [m.velocity.x, m.velocity.y]
                 if shaft {
@@ -164,13 +195,14 @@ extension Folk {
             }
             guard done else { flying[k] = m; k += 1; continue }
             flying.swapAt(k, flying.count - 1); flying.removeLast()
-            guard met >= 0 || wall != nil else { continue }
-            let stuff: Stuff = switch met >= 0 ? nil : wall?.material { case .wood?: .wood; case .metal?: .metal; case .glass?: .glass; default: met >= 0 || wall?.instance == nil ? .soil : .stone }
-            w.note(.impact(at: m.at, normal: met >= 0 ? -way : wall!.normal, along: way, stuff: stuff))
+            guard caught != nil || met >= 0 || wall != nil else { continue }
+            let material: VoxelEngine.Material? = caught != nil ? .wood : wall?.material
+            let stuff: Stuff = switch met >= 0 ? nil : material { case .wood?: .wood; case .metal?: .metal; case .glass?: .glass; default: met >= 0 || wall?.instance == nil ? .soil : .stone }
+            w.note(.impact(at: m.at, normal: caught != nil || met >= 0 ? -way : wall!.normal, along: way, stuff: stuff))
             let victim = met >= 0 ? f.id(met) : nil
-            m.land?(victim, m.at, met >= 0 ? nil : wall?.instance)
+            m.land?(victim, m.at, met >= 0 ? nil : (caught ?? wall?.instance))
             func hit(_ j: Int, _ share: Float) {
-                if f.id(j) != m.intended, !areFoes(m.camp, isKnown(j, c) ? errants[j].camp : 0) { watch?.stray(f.id(j), by: m.by, camp: m.camp, at: m.at) }
+                if (m.shot != .bomb || m.land == nil), f.id(j) != m.intended, !areFoes(m.camp, isKnown(j, c) ? errants[j].camp : 0) { watch?.stray(f.id(j), by: m.by, camp: m.camp, at: m.at) }
                 guard m.harm > 0 else { return }
                 w.wound(j, m.harm * share, way * 0.5, kind.cause, by: m.by, at: m.at, dealt: true); guard c.posture[j] != .dead else { return }
                 if kind.holds > 0, mass(j, c) < 20 { w.become(j); let e = fresh(j, c); e.pointee.shut = max(e.pointee.shut, kind.holds) }

@@ -3,6 +3,9 @@ import VoxelEngine
 import simd
 
 extension Realm: ShotWatch {
+    public func kindle(_ tile: Int) {
+        landings.append { r in if r.land[tile].growth == .tree { r.part(LandDomain.self).ignite(tile, r) } }
+    }
     func aim(_ tuning: inout Tuning, _ s: Soul, _ b: Build) {
         tuning.kin = s[.family]; tuning.friend = s.friend ?? s.lover
         tuning.importance = b.tags.contains(.child) ? 3 : b.tags.contains(.royal) ? 2.5 : b.tags.contains(.person) ? 1 : 0.8
@@ -29,6 +32,13 @@ extension Realm: ShotWatch {
         return false
     }
 
+    func sawThrow(_ victim: Being, by id: BodyID) {
+        guard let thrower = people.being(id), victim.id != id, isAlive(victim.id), !has(status: "blind", victim.id),
+              simd_distance(victim.place, thrower.place) <= 9,
+              people.clearShot(from: victim.place + SIMD3(0, 0, 0.5), to: thrower.place + SIMD3(0, 0, 0.5)) else { return }
+        stray(victim.id, by: id, camp: 0, at: victim.place)
+    }
+
     public func stray(_ victim: BodyID, by id: BodyID?, camp: UInt16, at p: SIMD3<Float>) {
         guard let hurt = souls[victim], victim != id else { return }
         let theirs = hurt[.kingdom], ours = id.flatMap { souls[$0]?[.kingdom] } ?? Ref(camp)
@@ -39,7 +49,7 @@ extension Realm: ShotWatch {
         if border { states.grudge(theirs, against: ours, "shot one of ours", self) }
         counts["stray shots", default: 0] += 1
         if let id, souls[id] != nil {
-            feel(victim, for: id, -0.55); cheer(victim, -0.17, "I was on their side of the line.")
+            feel(victim, for: id, border ? -0.4 : -0.18); cheer(victim, -0.17, "I was on their side of the line.")
             remember(victim, Memory(event: .hurt, other: id, name: name, year: years, weight: 0.8))
             tell(Tiding(.betrayed, victim, by: id, at: point, word: "stray shot"))
             let indifferent = has(id, tag: .cruel) || has(id, tag: .mad) || !has(id, tag: .person)

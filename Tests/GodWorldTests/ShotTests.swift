@@ -125,6 +125,57 @@ final class ShotTests: XCTestCase {
         } }
     }
 
+    func testCanopyDeckAndUnchangedWalk() {
+        func walk(_ cover: Bool) -> [SIMD3<Float>] {
+            let f = Field(), w = f.w, id = f.person(-2); f.wall(); f.beat()
+            if cover { w.shotCover(10, centre: [0, 0, 1], half: [1, 1, 0.65], tree: 4); w.shotCover(12, centre: [1, 0, 0.1], half: [1, 0.5, 0.2]) }
+            w.order(id, .go([5, 0, 0], run: true))
+            return (0..<150).map { _ in f.beat(); return w.being(id)!.place }
+        }
+        let path = walk(true); XCTAssertEqual(path, walk(false)); XCTAssertGreaterThan(path.last!.x, 2.6)
+        let f = Field(), w = f.w
+        w.shotCover(44, centre: [1, 0, 0.9], half: [0.8, 0.8, 0.8], tree: 4)
+        w.shoot(.arrow, from: [0, 0, 0.7], to: [4, 0, 0.5], by: nil, harm: 0.1)
+        w.shoot(.shell, from: [0, 0, 0.7], to: [4, 0, 0.5], by: nil, harm: 0.1)
+        f.beat(6); XCTAssertEqual(w.folk.flying.map(\.shot), [.shell]); XCTAssertEqual(w.folk.embedded.count, 1)
+        w.shotCover(44); w.shotCover(45, centre: [1, 0, 0.1], half: [1, 0.3, 0.25])
+        func crosses(_ y: Float, _ z: Float) -> Bool { var found = false; w.folk.cover.visit([-1, y, z], [3, y, z]) { _, _ in found = true }; return found }
+        XCTAssertTrue(crosses(0, 0.2)); XCTAssertFalse(crosses(0.6, 0.2)); XCTAssertFalse(crosses(0, 0.5))
+        w.shotCover(45, centre: [1, 2, 0.1], half: [1, 0.3, 0.25], yaw: 64)
+        XCTAssertFalse(crosses(0, 0.2)); XCTAssertTrue(crosses(2.6, 0.2))
+    }
+
+    func testWoodStep() {
+        let f = Field(), w = f.w; _ = f.person(-9); f.beat(3)
+        for x in -8...8 { for y in -8...8 {
+            let i = (x + 8) * 17 + y + 8
+            w.shotCover(InstanceID(i), centre: [Float(x), Float(y), 1], half: [0.47, 0.47, 0.55], tree: i)
+        } }
+        var elapsed: UInt64 = 0
+        for _ in 0..<20 {
+            for n in 0..<200 { let y = Float(n % 16) - 8; w.shoot(.shell, from: [-8, y, 1], to: [8, y, 1], by: nil, harm: 0.1) }
+            XCTAssertEqual(w.folk.flying.count, 200)
+            let start = DispatchTime.now().uptimeNanoseconds; f.beat(16); elapsed += DispatchTime.now().uptimeNanoseconds - start
+            f.beat(45)
+        }
+        print("200 missiles in wood, mean ms/step:", Double(elapsed) / 320e6)
+    }
+
+    func testThrownParcelAndUnattributedBlast() throws {
+        func burst(_ blame: Bool) throws -> Float {
+            let f = Field(), w = f.w
+            let r = Realm(land: Land(origin: [-12, -12], width: 24, depth: 24), people: w, plan: WorldPlan())
+            let a = try XCTUnwrap(r.create("human", at: [0, 0])), b = try XCTUnwrap(r.create("human", at: [4, 0])), c = try XCTUnwrap(r.create("human", at: [4, 1]))
+            r.join(a, .kingdom, r.found(.kingdom, "Home")); r.join(b, .kingdom, r.found(.kingdom, "Away"))
+            f.beat()
+            let t = Tiding(.blast, by: blame ? a : nil, at: r.place(c), amount: 25, radius: 1.5, word: "parcel", subject: blame ? .being(c) : nil)
+            let ruin = r.part(RuinDomain.self); ruin.explode(t, r)
+            XCTAssertEqual(r.counts["stray shots", default: 0], blame ? 1 : 0)
+            return try XCTUnwrap(w.being(b)).health
+        }
+        let player = try burst(false); XCTAssertLessThan(player, 1); XCTAssertEqual(try burst(true), player)
+    }
+
     func testChildAndGrievance() throws {
         let f = Field(), w = f.w
         var plan = WorldPlan(); plan.shape = .blank
