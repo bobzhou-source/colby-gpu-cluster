@@ -77,6 +77,25 @@ static inline Ray seenNear(uint2 corner, int2 d, constant Frame& F, device const
   uint k = tiles[t.y * uint(F.origin.w) + t.x]; return k ? layer[(k - 1) * 256 + (q.y & 15) * 16 + (q.x & 15)] : kept[q.y * F.size.x + q.x]; }
 static inline uint2 nextCell(uint2 P, int2 d, constant Frame& F) { if (F.cam.w <= 0) return uint2(int2(P) + d); int2 c = cellOf(P, F); uint2 q = P; for (int i = 0; i < 8; i++) { q = uint2(int2(q) + d); if (any(cellOf(q, F) != c)) break; } return q; }
 
+// Keep the receiver's colour. Less red sky reaches a sheltered surface than blue, especially by moonlight.
+static inline float3 inShade(float3 c, float amount, constant Frame& F, constant SkyTable& sky) {
+  if (F.sunRay.w <= 1) return mix(c, F.ink.xyz, amount);
+  return c * (1 - amount * float3(1, 0.89, 0.59 - 0.29 * sky.air.x)); }
+
+// A seam only beside low voxels. Ignore roofs and branches crossing the view ray. The samples
+// span a few texels, not a device pixel, so tufts of grass and sheaves read as clumps.
+static inline float footing(float3 p, uint2 q, uint2 T, uint2 corner, constant Frame& F, device const Ray* rays, device const Ray* layer, device const ushort* table) {
+  float pitch = max(F.cam.z, F.cam.w), reach = max(1.0, round(0.44 / pitch)) * pitch;
+  float2 base = projectedOf(q, F); float shade = 0;
+  for (int i = 0; i < 4; i++) {
+    float2 d = float2(i == 0 ? -1 : i == 1 ? 1 : 0, i == 2 ? -1 : i == 3 ? 1 : 0);
+    int2 at = int2(floor((base + d * reach - F.cam.xy) / F.cam.z));
+    Ray e = seenNear(corner, at - int2(T), F, rays, layer, table);
+    if (!isVoxel(e)) continue;
+    float z = e.s * RISE - p.z;
+    if (z >= -1 && z < 9) shade = max(shade, 0.32 - 0.022 * abs(z)); }
+  return shade; }
+
 // One 16x16 tile of samples: light each, then average. Averaging comes last, in encoded space, so towers do not sparkle.
 kernel void lightTiles(constant Frame& F [[buffer(0)]], device const Scene& S [[buffer(1)]], device const Ray* rays [[buffer(2)]], device const uint2* tiles [[buffer(3)]], device const Ray* layer [[buffer(5)]], device const ushort* table [[buffer(6)]],
                        constant SkyTable& sky [[buffer(7)]], constant GroundPaint& G [[buffer(8)]], constant uint& thin [[buffer(9)]], texture2d<float, access::write> picture [[texture(0)]], texture2d<float> ink [[texture(1)]], texture2d<float, access::write> bolt [[texture(2)]],
@@ -97,22 +116,25 @@ kernel void lightTiles(constant Frame& F [[buffer(0)]], device const Scene& S [[
       Surface m = {rgbOf(paint), min(paint >> 24, 8u), float3(0, 0, 1), 0, 0, 0, false, face != 0 || G.map.w > 0};
       float3 own = 0; float kept = 0;
       GroundFace skin = {0, 0, 0, 0, false}; if (S.landSize.z) { skin = groundFace(p, face, paint, F, S); if (skin.own) { m.albedo = skin.rgb; m.material = skin.material; }
-        if (sunny && F.sunRay.w > 0) sunny = face == 1 ? F.sunRay.x > 0 : face == 2 ? F.sunRay.y > 0 : (h.info & WATER) || !groundShades(p, F, S); }
+        if (sunny && F.sunRay.w > 0) sunny = face == 1 ? F.sunRay.x > 0 : face == 2 ? F.sunRay.y > 0 : ((h.info & WATER) && F.sunRay.w == 1) || !groundShades(p, F, S); }
       if (G.map.w > 0 && face == 0 && !(h.info & WATER) && !skin.own) { float4 over = fits ? ink.sample(crisp, (middle - G.map.xy) * G.map.z) : ink.sample(soft, (pp - G.map.xy) * G.map.z); own = over.rgb * 255 / max(over.a, 0.01);
         m.albedo = m.albedo * (1 - over.a) + over.rgb * 255; if (over.a > 0.5) m.material = STONE;
         // Pale paint, the lip along the cliffs and the road marks, keeps some of its own colour after dark, so the coast stays legible. Snow is paint too, but much bluer; the cream flowers of the meadow are yellower and paler than any of it.
         float pale = dot(own, float3(0.3, 0.59, 0.11)); kept = 0.32 * sky.air.x * over.a * ramp(194, 206, pale) * (1 - ramp(14, 28, own.z - own.x)) * (1 - ramp(214, 222, pale) * ramp(26, 36, own.x - own.z));
         if (all(abs(own - float3(149, 157, 160)) < 11)) kept = 0.6 * sky.air.x * over.a; } // the airfield's concrete stands in its own floodlight
       if (S.landSize.z && !skin.own && face == 0) { GroundFace over = {m.albedo, m.material, 0, 0, false}; uint2 n = S.landSize.xy; uint2 z = S.skin[uint(t.y) * n.x + uint(t.x)].zw; if (z.x) { gLayers(over, z.x, z.y, p.xy, gGrain(F), 1); m.albedo = over.rgb; m.material = over.material; skin.light = over.light; skin.glow = over.glow; kept = 0; } }
-      bool deep = p.z < -16 * TEXELS; c = mix(shade(m, sky, 0, 1, cell, p, S.lamps, 0, 1, false), own, kept); c = lampPool(c, p, S.lamps, run, sky.weather.w); if (!sunny) c = mix(c, F.ink.xyz, shadowed * (deep && (h.info & WATER) ? 0.5 : 1));
+      bool deep = p.z < -16 * TEXELS; c = mix(shade(m, sky, 0, 1, cell, p, S.lamps, 0, 1, false), own, kept); c = lampPool(c, p, S.lamps, run, sky.weather.w); if (!sunny) c = inShade(c, shadowed * (deep && (h.info & WATER) ? 0.5 : 1), F, sky);
       if (skin.glow > 0) c = max(c, mix(c, skin.light, skin.glow));
       ssum += (sunny || (h.info & WATER)) ? 0 : shadowed;
       if (face == 0 && !(h.info & WATER) && p.z < -8 * TEXELS) c += max(0.0, float3(126, 158, 208) - c) * (0.26 * sky.air.x);
       if (h.info & WATER) { float3 back = sky.mist.xyz; if (h.b) { Ray r = h; r.info &= ~WATER; Surface seen = {rgbOf(r.a), min((r.a >> 24) & 15, 8u), float3(0, 0, 1), 0, 0, 0, false, true}; if (slotOf(r)) { seen = surfaceOf(r, S, sky); seen.ao = 0; } // slot 0 is the canyon wall
         if (slotOf(r) && (r.info & 7) == 3) seen.n = 0; // a mirrored ray climbs, so it meets undersides, never tops: no sun, half the sky
         back = shade(seen, sky, 0, 1, cell, p, S.lamps, 0, 1, true); }
-        Surface white = {float3(255), 0, float3(0, 0, 1), 0, 0, 0, false}; float3 light = lampPool(shade(white, sky, 0, 1, cell, p, S.lamps, 0, 1, false), p, S.lamps, run, sky.weather.w); if (!sunny) light = mix(light, F.ink.xyz, shadowed * (deep ? 0.5 : 1));
+        Surface white = {float3(255), 0, float3(0, 0, 1), 0, 0, 0, false}; float3 light = lampPool(shade(white, sky, 0, 1, cell, p, S.lamps, 0, 1, false), p, S.lamps, run, sky.weather.w); if (!sunny) light = inShade(light, shadowed * (deep ? 0.5 : 1), F, sky);
         c = waterColour(h, c, back, light / 255, q, F, S, float4(sky.air.x, sky.weather.y, sky.energy.w, sky.air.y)); }
+      if (F.sunRay.w > 1 && face == 0 && F.cam.z < 1.1) {
+        float contact = footing(p, q, T, corner, F, rays, layer, table);
+        c = inShade(c, contact * (sunny ? 1 : 0.62), F, sky); }
       ksum += flashFactor(float3(0, 0, 1), 0); }
     else { uint id = slotOf(h); device const Slot& I = S.slots[id]; Surface m = surfaceOf(h, S, sky); uint flags = I.wear.x >> 8; float scale = max(1.0, I.pivot.w);
       // The outline and the folds of a model, read from the neighbouring art pixels.
@@ -122,7 +144,8 @@ kernel void lightTiles(constant Frame& F [[buffer(0)]], device const Scene& S [[
       float fold = 0; if (same[0] && same[1]) fold = max(fold, e[0].s + e[1].s - 2 * h.s); if (same[2] && same[3]) fold = max(fold, e[2].s + e[3].s - 2 * h.s); fold *= RISE / F.look.z;
       if (fold > 0.6) m.ao = max(m.ao, (fold > 5 ? 88 : fold > 2.5 ? 65 : fold > 1.2 ? 42 : 24) / scale);
       c = shade(m, sky, float(I.wear.x & 15), scale, cell, p, S.lamps, run, onBuildings && !sunny ? 0 : 1, S.models[uint(I.high.w)].origin.w > 1);
-      if ((flags & 8) && m.n.z > 0.9) { c = lampPool(c, p, S.lamps, run, sky.weather.w); if (!sunny && !onBuildings) { c = mix(c, F.ink.xyz, shadowed); ssum += shadowed; } }
+      if ((flags & 8) && m.n.z > 0.9) { c = lampPool(c, p, S.lamps, run, sky.weather.w); if (!sunny && !onBuildings) { c = inShade(c, shadowed, F, sky); ssum += shadowed; }
+        if (F.sunRay.w > 1) { for (int k = 0; k < 4; k++) if (!same[k] && isVoxel(e[k]) && abs(e[k].s - h.s) < 7) { c = inShade(c, sunny ? 0.28 : 0.16, F, sky); break; } } }
       // After dark the bay keeps its shapes. Foam at the water's level stays pale, as white water does; and moonlight runs along the upper edge of what stands there, so dark wrecks part from dark water. It is cold, and lit rooms and plants are left alone.
       if (sky.air.x > 0 && m.glow == 0) { int2 t = clamp(int2((p.xy - S.land.xy) * S.land.z), 0, int2(S.landSize.xy) - 1); float2 land = S.ground[t.y * int(S.landSize.x) + t.x];
         if (m.material == 0 && land.y >= land.x && land.y < 0 && abs(p.z - land.y) < 2.5 * TEXELS && dot(m.albedo, float3(0.3, 0.59, 0.11)) > 210) c = mix(c, m.albedo, 0.42 * sky.air.x);

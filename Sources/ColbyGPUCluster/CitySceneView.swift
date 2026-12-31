@@ -1470,6 +1470,7 @@ final class EngineFeeder: @unchecked Sendable { // `feed` belongs to the lane th
         let restart = box.withLockUnchecked { b in defer { b.restart = false }; return b.restart }
         if restart { feed.reset(); if figures { dressed = false; box.withLockUnchecked { $0.desk }?.redraw() } }
         feed.road = life.road
+        var input = input; if input.god != nil { input.fullMoon = box.withLockUnchecked { $0.desk }?.view.isFullMoon == true }
         let changes = feed.update(input), targets = feed.targets, cars = feed.drawnCars
         life.drive(feed.movers, over: input.reduceMotion ? 0 : input.interval); life.warn(CityEngineFeed.perils(input))
         // New models are unpacked here, before the main thread meets them.

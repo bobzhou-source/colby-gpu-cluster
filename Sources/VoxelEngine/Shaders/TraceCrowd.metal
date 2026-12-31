@@ -90,6 +90,12 @@ static inline float4 crowdClip(float2 q, float2 size) { return float4(q.x / size
 static inline float4 crowdClip(float2 q, constant CrowdView& C) { return crowdClip(q, C.target.xy); }
 static inline float crowdDepth(float s) { return clamp(0.4 - s * 2e-5, 0.0, 0.85); }
 
+// Sole positions interpolate in world space: a planted foot and its contact stay together.
+static inline Legs planted(uint i, CrowdBody row, CrowdSpot b, constant CrowdView& C, device const CrowdBody* before, float2 heading) {
+  float3 p1 = float3(row.x, row.y, row.z), L = p1 + float3(row.leftX, row.leftY, row.leftLift), R = p1 + float3(row.rightX, row.rightY, row.rightLift);
+  if (C.step.x < 1 && i < C.counts.x) { CrowdBody a = before[i]; if (a.generation == row.generation && a.stands) { float3 p0 = float3(a.x, a.y, a.z); L = mix(p0 + float3(a.leftX, a.leftY, a.leftLift), L, C.step.x); R = mix(p0 + float3(a.rightX, a.rightY, a.rightLift), R, C.step.x); } }
+  return legsOf(turnBack(L * (TEXELS / 64) - b.foot, heading) / b.big, turnBack(R * (TEXELS / 64) - b.foot, heading) / b.big, row.stands, float(row.sag) * (TEXELS / 64)); }
+
 // `piece`: which part of a corpse, -1 for a whole body. Whoever is not drawn that way gets no corner.
 static inline CrowdV crowdSet(uint v, uint i, int piece, constant Frame& F, device const Scene& S, device const CrowdBody* before, device const CrowdBody* now, constant CrowdView& C, device const Ray* rays, device const Ray* layer, device const ushort* tiles, device const ushort* outfit,
                               device const uint4* entries, device const uint2* builds, device const CrowdSheet* poses, device const uint2* cloth, constant SkyTable& sky, device const uint* ways, device const float4* T) {
@@ -118,10 +124,8 @@ static inline CrowdV crowdSet(uint v, uint i, int piece, constant Frame& F, devi
   else { uint w = fsz & 0xFFFF, h = fsz >> 16; float t = float(way) * M_PI_F / 8; o.turn = float2(cos(t), sin(t)); o.first = fine ? foff : foff + way * w * h; o.size = fsz;
     o.cell0 = int2(floor(c / step)) - int2(fft & 0xFFFF, fft >> 16); q0 = floor(crowdPixel(float2(o.cell0) * step, F)); q1 = ceil(crowdPixel(float2(o.cell0 + int2(w, h)) * step, F));
     if (row.stands && sheet.body.y > 0 && !(row.flags & 63) && tall >= 12 && !(b.cloth.x & OWN_LEGS)) {
-      // The soles keep their own place between two steps, whatever the body does above them.
-      float yaw = float(row.yaw) * M_PI_F / 128; o.heading = float2(cos(yaw), sin(yaw)); o.walks = 1; float3 p1 = float3(row.x, row.y, row.z), L = p1 + float3(row.leftX, row.leftY, row.leftLift), R = p1 + float3(row.rightX, row.rightY, row.rightLift);
-      if (C.step.x < 1 && i < C.counts.x) { CrowdBody a = before[i]; if (a.generation == row.generation && a.stands) { float3 p0 = float3(a.x, a.y, a.z); L = mix(p0 + float3(a.leftX, a.leftY, a.leftLift), L, C.step.x); R = mix(p0 + float3(a.rightX, a.rightY, a.rightLift), R, C.step.x); } }
-      Legs g = legsOf(turnBack(L * (TEXELS / 64) - b.foot, o.heading) / b.big, turnBack(R * (TEXELS / 64) - b.foot, o.heading) / b.big, row.stands, float(row.sag) * (TEXELS / 64)); o.left = g.left; o.right = g.right; o.kneeL = g.kneeL; o.kneeR = g.kneeR; o.hip = g.hip;
+      float yaw = float(row.yaw) * M_PI_F / 128; o.heading = float2(cos(yaw), sin(yaw)); o.walks = 1;
+      Legs g = planted(i, row, b, C, before, o.heading); o.left = g.left; o.right = g.right; o.kneeL = g.kneeL; o.kneeR = g.kneeR; o.hip = g.hip;
       int up = int(round((g.hip - sheet.body.y) * b.big * 5.5 / TEXELS / step)); o.raised = float(up) * step * TEXELS / 5.5; o.cell0.y -= up;
       float3 ends[5] = {g.left, g.right, g.kneeL, g.kneeR, float3(0, 0, g.hip)}; float2 lo = 1e9, hi = -1e9; for (uint k = 0; k < 5; k++) { float2 at = projectWorld(b.foot + float3(o.heading.x * ends[k].x - o.heading.y * ends[k].y, o.heading.y * ends[k].x + o.heading.x * ends[k].y, ends[k].z) * b.big); lo = min(lo, at); hi = max(hi, at); }
       o.legs = float4(lo - 4.5 * b.big * 5.5 / TEXELS, hi + 4.5 * b.big * 5.5 / TEXELS); q0 = floor(min(crowdPixel(float2(o.cell0) * step, F), crowdPixel(o.legs.xy, F))); q1 = ceil(max(crowdPixel(float2(o.cell0 + int2(w, h)) * step, F), crowdPixel(o.legs.zw, F))); } }
@@ -224,14 +228,78 @@ fragment CrowdP crowdBody(CrowdV in [[stage_in]], constant Frame& F [[buffer(0)]
     if (y < 0 || !(sheets[in.first + uint(y * w + l.x)].y >> 31) || x < 0 || x >= w || !(sheets[in.first + uint(l.y * w + x)].y >> 31)) seen += max(0.0, float3(126, 158, 208) - seen) * (0.5 * sky.air.x * (1 - 0.5 * sky.air.y)); }
   o.colour = float4(haze(seen, p.z, c, sky) / 255, 1); o.depth = crowdDepth(s); return o; }
 
-struct CrowdF { float4 at [[position]]; float3 foot [[flat]]; float2 lean [[flat]]; float r [[flat]]; };
-vertex CrowdF crowdShade(uint v [[vertex_id]], uint i [[instance_id]], constant Frame& F [[buffer(0)]], device const CrowdBody* before [[buffer(2)]], device const CrowdBody* now [[buffer(3)]], constant CrowdView& C [[buffer(4)]], device const ushort* outfit [[buffer(8)]],
+struct CrowdF { float4 at [[position]]; float3 foot [[flat]]; float2 lean [[flat]]; float r [[flat]];
+  float2 turn [[flat]], span [[flat]], heading [[flat]]; float3 left [[flat]], right [[flat]], kneeL [[flat]], kneeR [[flat]];
+  float hip [[flat]], belt [[flat]], big [[flat]], cell [[flat]]; uint record [[flat]]; };
+vertex CrowdF crowdShade(uint v [[vertex_id]], uint i [[instance_id]], constant Frame& F [[buffer(0)]], device const Scene& S [[buffer(1)]], device const CrowdBody* before [[buffer(2)]], device const CrowdBody* now [[buffer(3)]], constant CrowdView& C [[buffer(4)]], device const ushort* outfit [[buffer(8)]],
                          device const uint4* entries [[buffer(9)]], device const uint2* builds [[buffer(10)]], device const CrowdSheet* poses [[buffer(11)]], device const uint2* cloth [[buffer(12)]]) {
   CrowdF o = {}; o.at = float4(-2, -2, 0, 1); CrowdSpot b = crowdSpot(i, C, before, now, outfit, entries, builds, poses, cloth); if (!b.here) return o;
+  if (F.sunRay.w > 1) {
+    CrowdSheet sheet = poses[b.pose]; CrowdBody row = now[i]; bool laid = sheet.body.y < -1.5, piece = b.part >= 0;
+    float yaw = float(row.yaw) * M_PI_F / 128, t = laid || piece ? yaw : float((uint(row.yaw) + 8) >> 4) * M_PI_F / 8;
+    o.turn = float2(cos(t), sin(t)); o.big = b.big; o.foot = b.foot; o.belt = sheet.body.y;
+    o.cell = max(C.step.y * b.big, C.step.z);
+    o.record = laid || piece ? 0 : sheet.record;
+    o.span = float2(sheet.close.x & 65535, sheet.close.x >> 16) / 8;
+    if (laid) o.span = float2(17, 7); else if (piece) o.span = float2(5, 4);
+    else if (!sheet.close.x) o.span = float2(5);
+    if (row.stands && o.belt > 0 && !piece && !(row.flags & 63) && b.height * 5.5 / TEXELS >= 12 * C.step.z && !(b.cloth.x & OWN_LEGS)) {
+      o.heading = float2(cos(yaw), sin(yaw)); Legs g = planted(i, row, b, C, before, o.heading);
+      o.left = g.left; o.right = g.right; o.kneeL = g.kneeL; o.kneeR = g.kneeR; o.hip = g.hip; }
+    // Bound the receiver, not the foot plane. Airborne bodies can be many storeys above it.
+    int2 tile = clamp(int2(floor((b.foot.xy - S.land.xy) * S.land.z)), 0, int2(S.landSize.xy) - 1);
+    float2 land = S.ground[tile.y * int(S.landSize.x) + tile.x];
+    float floorZ = min(b.foot.z, max(land.x, land.y)), drop = b.foot.z - floorZ;
+    float3 base = float3(b.foot.xy, floorZ);
+    float2 a = projectWorld(base), end = projectWorld(base - float3(F.sunRay.xy * (b.height + min(drop, 18.0)), 0));
+    float radius = (length(o.span) + 4) * b.big;
+    float2 pad = float2(radius * 7.8 + 90, radius * 4.9 + 108) / TEXELS;
+    float2 q0 = crowdPixel(min(a, end) - pad, F), q1 = crowdPixel(max(a, end) + pad, F);
+    q0.y = min(q0.y, crowdPixel(projectWorld(b.foot) - pad, F).y);
+    if (any(q1 < 0) || any(q0 > C.target.xy)) return o;
+    o.at = crowdClip(mix(floor(q0), ceil(q1), float2(v & 1, v >> 1)), C); o.at.z = 0.9; return o; }
   if (poses[b.pose].body.y < 0 && b.part < 0) b.height = 14; o.foot = b.foot; o.r = b.height * 0.17; o.lean = -F.sunRay.xy * b.height; float2 c0 = projectWorld(b.foot), c1 = projectWorld(b.foot + float3(o.lean, 0)), pad = float2(o.r * 7.8, o.r * 4.9) / TEXELS, q0 = crowdPixel(min(c0, c1) - pad, F), q1 = crowdPixel(max(c0, c1) + pad, F);
   if (any(q1 < 0) || any(q0 > C.target.xy)) return o; o.at = crowdClip(mix(q0, q1, float2(v & 1, v >> 1)), C); o.at.z = 0.9; return o; }
-// Only on sunny ground at the height the body stands on. The depth test lets one shadow through per pixel.
-fragment float4 crowdFoot(CrowdF in [[stage_in]], constant Frame& F [[buffer(0)]], device const Ray* rays [[buffer(5)]], device const Ray* layer [[buffer(6)]], device const ushort* tiles [[buffer(7)]]) {
-  uint2 P = uint2(int2(in.at.xy) * F.origin.z + F.origin.xy); Ray under = seenAt(P, F, rays, layer, tiles); if (!(under.info & LIT)) discard_fragment();
+static inline float soleShade(float3 q, float3 sole) {
+  float2 d = (q.xy - sole.xy - float2(0.5, 0)) / float2(5.2, 3.8);
+  return (1 - ramp(0.23, 1, dot(d, d))) * (1 - ramp(1, 7, abs(q.z - sole.z))); }
+
+// Cast from the actual receiver back into this pose. One depth for both contact and cast,
+// so a herd never gets darker with each animal that walks over a pixel.
+fragment float4 crowdFoot(CrowdF in [[stage_in]], constant Frame& F [[buffer(0)]], device const Scene& S [[buffer(1)]], device const Ray* rays [[buffer(5)]], device const Ray* layer [[buffer(6)]], device const ushort* tiles [[buffer(7)]], constant SkyTable& sky [[buffer(13)]]) {
+  uint2 P = uint2(int2(in.at.xy) * F.origin.z + F.origin.xy); Ray under = seenAt(P, F, rays, layer, tiles);
+  if (F.sunRay.w > 1) {
+    if (under.s < -1e8) discard_fragment();
+    float2 pp = projectedOf(P, F), mid = (floor(pp / in.cell) + 0.5) * in.cell;
+    float3 p = float3(groundOf(mid), 0) + under.s * float3(1, 1, RISE);
+    float3 rel = (p - in.foot) / in.big, q = turnBack(rel, in.turn);
+    float gap = max(0.0, -rel.z), air = ramp(4, 30, gap);
+    float2 axes = max(float2(3.5), in.span * float2(0.91, 0.84) + 1.6);
+    float2 uv = q.xy / axes; float contact = (1 - ramp(0.32, 1.32, dot(uv, uv))) * (1 - ramp(1, 10, abs(q.z)));
+    float3 walk = turnBack(rel, in.heading);
+    if (in.hip > 0) contact = max(0.55 * contact, max(soleShade(walk, in.left), soleShade(walk, in.right)));
+    bool sunny = under.info & LIT;
+    float amount = contact * (sunny ? 0.48 : 0.30);
+    // Keep a bird's landing point readable rather than sending it a whole hill away at dusk.
+    float3 ray = turnBack(F.sunRay.xyz, in.turn);
+    float3 o = q + ray * gap; o.xy = mix(o.xy, q.xy, air) * (1 + 0.42 * air);
+    bool hit = false;
+    if (sunny || air > 0) {
+      if (in.record) {
+        device const Model& m = S.models[in.record]; Found f;
+        float low = 0;
+        if (in.hip > 0) {
+          Legs legs = {in.left, in.right, in.kneeL, in.kneeR, in.hip}; float u; float3 n; uint colour;
+          hit = onLegs(walk, turnBack(F.sunRay.xyz, in.heading), legs, 1, u, n, colour) && u >= -0.5;
+          o.z += in.belt - in.hip; low = max(0.0, in.belt - 1 - o.z); }
+        if (!hit) hit = walkModel(m, S, o / m.origin.w - m.origin.xyz, ray / m.origin.w, low, 1e9, f);
+      } else if (q.z < 4) { float2 d = (o.xy + ray.xy * 3) / axes; hit = dot(d, d) <= 1; }
+      if (hit) {
+        float cast = mix(F.ink.w, max(0.18, F.ink.w * 0.8), air) / (1 + gap / 220);
+        amount = max(amount, sunny ? cast : cast * 0.65); }
+    }
+    if (amount < 0.01) discard_fragment();
+    return float4(mix(float3(0.025, 0.054, 0.14), float3(0.008, 0.024, 0.088), sky.air.x), amount); }
+  if (!(under.info & LIT)) discard_fragment();
   float3 p = float3(groundOf(projectedOf(P, F)), 0) + under.s * float3(1, 1, RISE); if (abs(p.z - in.foot.z) > 8) discard_fragment();
   float2 d = p.xy - in.foot.xy, l = in.lean; float t = saturate(dot(d, l) / max(1.0, dot(l, l))); if (length(d - l * t) > in.r * (1 - 0.4 * t)) discard_fragment(); return float4(F.ink.xyz / 255, F.ink.w); }
