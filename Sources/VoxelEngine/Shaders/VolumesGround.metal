@@ -38,7 +38,7 @@ vertex FxFlat fxEmberVertex(uint v [[vertex_id]], uint i [[instance_id]], consta
 // Each thing stands or floats at its own place in the tile; the pixel's height above that place is its height in the world.
 fragment float4 fxEmberFragment(FxFlat in [[stage_in]], constant Frame& F [[buffer(0)]], device const Ray* kept [[buffer(2)]], device const Ray* layer [[buffer(3)]], device const ushort* tiles [[buffer(4)]], constant FxAir& A [[buffer(5)]], device const FxEmber* list [[buffer(6)]]) {
   device const FxEmber& E = list[in.one]; float grain = max(fxPitch(F), 5.5 / 36 * 2); float2 p = (floor(fxPoint(float2(fxCell(in.at.xy, F)) + 0.5, F) / grain) + 0.5) * grain; uint kind = E.what.x, seed = E.what.z; float force = E.at.w, clock = A.clock.x, behind = seenAt(uint2(int2(in.at.xy) * F.origin.z + F.origin.xy), F, kept, layer, tiles).s; float3 tint = fxRGB(E.what.y); float4 out = 0; float best = -1e9;
-  int count = kind == 1 ? 3 + int(force * 4) : kind == 2 ? 3 + int(force * 3) : kind == 3 ? 3 : kind == 9 ? 1 : 1 + int(force * 3);
+  int count = kind == 1 ? 1 + int(force * 2) : kind == 2 ? 3 + int(force * 3) : kind == 3 ? 3 : kind == 9 ? 1 : 1 + int(force * 3);
   for (int i = 0; i < count; i++) { float4 h = fxUnit(fxHash(int2(int(seed >> 8), i), 501)), g = fxUnit(fxHash(int2(int(seed >> 8), i), 503)); float3 at = E.at.xyz + float3((h.xy - 0.5) * 32, 0); float2 d = (p - projectWorld(at)) * float2(1, -1); float up = d.y; // projected units
     if (kind == 1) {
       float tall = (1.1 + 4.3 * force) * (0.45 + h.w * 0.82), u = up / tall;

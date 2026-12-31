@@ -73,17 +73,19 @@ static inline float2 fxBank(float2 q, float clock, uint seed, uint style, bool s
                 style == fxEmberBank ? 1.1 : style == fxRainBank ? 0.69 : style == fxSolder ? 0.63 : 0.85;
   float width = style == fxStray ? 0.68 : style == fxSeedBank ? 0.82 : style == fxSoot ? 1.07 : 0.95;
   float rough = style == fxSnowBank ? 0.52 : style == fxEtch || style == fxSoot ? 1.25 : 0.9;
-  float2 cap = fxEddy(float2(q.x * 3.4 - t * 0.24, t), seed);
   float x = q.x / width, y = q.y;
+  if (style == fxStray && !shadow) x -= 0.19 * sin(y * 6 + t * 2);
+  float2 cap = fxEddy(float2(x * 3.4 - t * 0.24, t * 1.7), seed);
   float2 fold = fxCurrent(float2(x * 4.4, y * 5.2), t, seed ^ 19u);
   float extent = 1 - x*x + rough * (0.24 * cap.x + 0.13 * fold.x);
   if (shadow) return float2(extent - y*y, 0);
   float peak = crown * (0.84 + rough * (0.31 * cap.y + 0.17 * fold.y));
   float bottom = -0.18 + 0.072 * x*x + 0.044 * fold.y;
   if (style == fxEtch || style == fxSolder) bottom -= 0.22 * smoothstep(0.45, 0.92, cap.x);
-  if (style == fxStray) x -= 0.19 * sin(y * 6 + t * 2);
-  float lid = peak * sqrt(saturate(extent)) + 0.06 * fold.x;
+  float lid = min(1.46, peak) * sqrt(saturate(extent)) + 0.06 * fold.x;
   float d = min(min((y - bottom) * 3, (lid - y) * 1.8), min(extent, 1.38 - x*x));
+  // Slivers pulled off the lee edges, kept above the dark waterline.
+  if (d <= 0 && y > bottom && abs(x) < 1.28) d = max(d, min(0.18, fold.y * 0.23 + 0.44 * d - 0.145));
   float light = 1.6 + 3.6 * (y / crown) - 0.65 * x + 1.45 * fold.y + 0.55 * cap.x;
   if (y < 0.04 + 0.055 * fold.x) light = 0.6 + fold.y;
   if (style == fxEmberBank || style == fxSolder) light = 5.6 - 4 * length(float2(x, y / crown - 0.25)) + 1.55 * fold.y;
@@ -92,11 +94,11 @@ static inline float2 fxBank(float2 q, float clock, uint seed, uint style, bool s
 
 // Density and heat in the flame's own rising frame. Both the tile pass and the tall fires use this field.
 static inline float2 fxLick(float x, float y, float t, uint seed, float lean, bool trail) {
-  float2 curl = fxCurrent(float2(x * 2.5, y * 2.9), t * 3.1, seed);
-  float u = x - y * (lean * y + curl.x * (trail ? 0.15 : 0.45));
-  float tongues = fxEddy(float2(u * 5.2, y * 2.2 - t * 2.7), seed + 7u).x;
+  float2 curl = fxCurrent(float2(x * 2.5, y * (trail ? 6.4 : 3.9)), t * 3.1, seed);
+  float u = x - y * (lean * y + curl.x * (trail ? 0.24 : 0.56));
+  float tongues = fxEddy(float2(u * 5.2, y * (trail ? 8.6 : 3.1) - t * 2.7), seed + 7u).x;
   float d = 0.91 - abs(u) - y * 1.02 + 0.33 * curl.y + 0.31 * tongues;
-  d = min(d, (y + 0.14 - 0.085 * u*u + 0.08 * curl.x) * 4);
+  d = min(d, (y + (trail ? 0.01 : 0.14) - 0.085 * u*u + 0.06 * curl.x) * 4);
   float heat = d * 4.5 + 1.5 - 2.15 * y + 0.65 * curl.x;
   return float2(d, heat);
 }
@@ -113,7 +115,6 @@ static float4 fxField(device const FxPlume& U, FxPuff f, float2 p, float4 depths
   float wind = clamp((A.weather.x - A.weather.y) * 0.48, -0.72, 0.72);
   float tone = 0, a = 1, front = r, u = saturate(y);
   float3 light = mix(float3(1), float3(0.48, 0.57, 0.79), A.sun.w);
-  float3 tint = 1;
   if (kind == 7) {
     float2 bank = fxBank(delta * float2(1, -1) / r, A.clock.x, seed, style, false);
     if (bank.x <= 0) discard_fragment();
@@ -132,19 +133,21 @@ static float4 fxField(device const FxPlume& U, FxPuff f, float2 p, float4 depths
     } else {
       float2 lick = fxLick(x/r, y, t, seed, style == fxTrail ? 0 : wind, style == fxTrail);
       if (lick.x < 0) {
-        float2 q = float2(x/r * 4 - wind*y, y * 5 - t * 4);
+        float2 q = float2(x/r * 4 - wind*y, y * (style == fxTrail ? 18 : 9) - t * 5);
         float4 coal = fxUnit(fxHash(int2(floor(q)), seed));
         if (y < 0.18 || coal.z < 0.84 || abs(x/r) > 1.18 || any(abs(fract(q) - (0.2 + 0.6 * coal.xy)) > float2(0.105, 0.19))) discard_fragment();
         tone = 4 - 2 * y; a = saturate(2.84 - 2 * y);
       } else { tone = lick.y; front *= 0.5 + saturate(lick.x); }
     }
+    if (style == fxTrail) front *= smoothstep(0.08, 0.23, y);
     if (age >= 0) a *= 1 - age*age;
   } else if (kind == 3 && style >= fxWhirl && style <= fxMolten) {
     if (y < -0.19 || y > 1.16) discard_fragment();
     float v = x / end, spin = t * (1.4 + h.z);
     float sway = fxEddy(float2(y * 2.1, t * 0.34), seed).x;
     float waist = v - 0.26 * sway * (0.28 + u) - (h.y - 0.5) * u * 0.41;
-    float radius = mix(r / end, 0.87, u * (0.2 + 0.8 * u));
+    float flare = 0.05 + 0.58 * h.w;
+    float radius = mix(r / end, 0.71 + 0.26 * h.x, u * (flare + (1 - flare) * u));
     float az = waist / radius, band = y * (5.3 + h.w * 2.3) - 0.31 * az + 0.145 * az * az - spin * 0.38;
     float2 roll = fxCurrent(float2(az * 1.8 + spin, band * 1.8), t * 0.29, seed);
     float turn = fract(band + roll.x * 0.16), lip = 0.13 * (1 - abs(2 * turn - 1));
@@ -164,13 +167,13 @@ static float4 fxField(device const FxPlume& U, FxPuff f, float2 p, float4 depths
     if (style == fxMolten) light = 1;
   } else if (kind == 0 || kind == 1) {
     if (y < -0.04 || y > 1.18) discard_fragment();
-    float width = mix(r, end, u); float2 curl = fxCurrent(float2(x / end * 2.1, y * 3.3), t * 2.5, seed);
-    float v = (x - end * u * (wind * u + curl.x * 0.46)) / width;
-    float d = 0.91 - abs(v) + curl.y * 0.46 - u*u * 0.92;
+    float width = mix(r, end, u); float2 curl = fxCurrent(float2(x / end * 2.6, y * 4.3), t * 2.9, seed);
+    float v = (x - end * u * (wind * u + curl.x * 0.64)) / width;
+    float d = 0.89 - abs(v) + curl.y * 0.57 - u*u * 0.91;
     if (d < 0) discard_fragment();
     tone = (kind == 0 ? 0.6 : 3.3) + u * 2.2 + curl.x * 1.25 - v;
-    a = (d < 0.14 ? 0.33 : d < 0.43 ? 0.65 : 0.95) * saturate(1.18 - y) * saturate(1 + 25*y);
-    if (kind == 1) light = mix(light, float3(1), 0.4);
+    a = (d < 0.14 ? 0.33 : d < 0.43 ? 0.65 : 0.95) * saturate(1.27 - y) * saturate(0.3 + y*7);
+    if (kind == 1) { light = mix(light, float3(1), 0.61); a = min(1.0, a * 1.68); }
     if (age >= 0) a *= 1 - age;
     front = width;
   } else if (kind == 3 || (kind == 5 && age >= 0)) {
@@ -178,32 +181,49 @@ static float4 fxField(device const FxPlume& U, FxPuff f, float2 p, float4 depths
     float2 q = (delta - axis * (age < 0 ? 0.36 : life)) / radius;
     q.y *= kind == 3 ? 1.45 : 1.05;
     float2 eddy = fxCurrent(q * 2.6, t * 1.45, seed);
-    float d = 0.89 - length(q + 0.24 * eddy) + eddy.y * 0.23 - life * 0.47;
-    if (d < 0) discard_fragment();
-    tone = 2.6 - 1.6*q.y + 1.4*eddy.x; a = (d < 0.12 ? 0.3 : d < 0.34 ? 0.58 : 0.86) * (1 - life);
-    if (kind == 5) { light = 1; tone += 1.3; }
-    front = radius;
-  } else {
-    if (y < -0.06 || y > 1.24) discard_fragment();
-    bool jet = kind == 2 && f.heat.z >= f.at.z;
-    float width = mix(r, end, jet ? u*u : u);
-    float2 bend = fxCurrent(float2(x / width * 1.9, y * 3.5), t * 4.3, seed);
-    float v = abs(x / width - bend.x * u * 0.36);
-    float d = 0.84 - v + bend.y * 0.4 - max(0.0, y - 0.72) * 2.0;
-    if (jet) d -= u * 0.43;
-    if (d <= 0) {
-      if (!jet || y < 0.14 || v > 1.9 || bend.y < 0.82) discard_fragment();
-      d = 0.28;
+    float d = 0.89 - length(q + 0.28 * eddy) + eddy.y * 0.32 - life * 0.33;
+    tone = 2.3 - 1.6*q.y + 1.7*eddy.x; a = (d < 0.12 ? 0.36 : d < 0.34 ? 0.76 : 1) * (1 - life*life);
+    if (d < 0) {
+      // Sparks or clods carried out ahead of the swelling front.
+      float2 grid = q * 4 - eddy * 0.33;
+      float4 fleck = fxUnit(fxHash(int2(floor(grid)), seed));
+      if (d < -0.48 || fleck.z < 0.62 || any(abs(fract(grid) - (0.25 + 0.5 * fleck.xy)) > 0.16)) discard_fragment();
+      tone = kind == 5 ? 5 : fleck.w * 2; a = 1 - life*life;
     }
-    tone = 2 + d * 3.7 + bend.x * 1.3; a = d < 0.16 ? 0.42 : 0.91;
-    if (kind == 5) light = 1;
+    if (kind == 5) { light = 1; tone += 0.3; }
+    else light = mix(light, float3(1), 0.25);
+    front = radius;
+  } else if (kind == 2) {
+    // A jet opens into a crown. Water swept over its lip hangs for an instant, then falls away.
+    if (y < -0.06 || y > 1.27) discard_fragment();
+    float width = mix(r, end, u*u*u);
+    float2 bend = fxCurrent(float2(x / width * 2.4, y * 5.5), t * 5.4, seed);
+    float v = abs(x / width - bend.x * u * 0.4);
+    float d = 0.82 - v + bend.y * 0.63 - smoothstep(0.65, 1.19, y) * 0.8;
+    if (d <= 0) {
+      float span = abs(x / end), fall = 0.44 - y + 0.48 * (1 - span*span);
+      float2 q = float2(x / end * 6.2, y * 10 + t * 4.8);
+      float4 bead = fxUnit(fxHash(int2(floor(q)), seed));
+      if (abs(fall) > 0.26 || span > 1.22 || bead.z < 0.43 || any(abs(fract(q) - (0.2 + 0.6 * bead.xy)) > float2(0.13, 0.21))) discard_fragment();
+      tone = 3 + 2 * bead.w; a = 0.93;
+    } else { tone = 1.2 + d * 4.1 + bend.x * 1.8; a = d < 0.16 ? 0.42 : 0.93; }
     if (age >= 0) a *= 1 - age;
-    front = width;
+    light = mix(light, float3(1), 0.38); front = width;
+  } else {
+    if (y < -0.12 || y > 1.35) discard_fragment();
+    float width = mix(r, end, u), v = x / width;
+    float2 bend = fxCurrent(float2(v * 1.55, y * 2.9), t * 3.9, seed);
+    float arc = abs(v - 0.67 * sin(y * 5 + t * 4 + 0.42 * bend.x));
+    float d = 0.91 - abs(v) + bend.y * 0.49 - max(0.0, y - 0.72) * 1.8;
+    if (d < 0 && (arc > 0.18 || y > 1.1)) discard_fragment();
+    tone = arc < 0.2 ? 5 : 1.6 + 1.1 * d + bend.x;
+    a = arc < 0.2 ? 1 : d < 0.23 ? 0.46 : 0.8;
+    light = 1; front = width;
   }
   float open = fxOpen(depths, mix(f.at.z, f.heat.z, u) + front * 3.3);
-  a *= U.body.x * open;
+  a *= (kind == 5 ? min(1.0, U.body.x * 1.65) : U.body.x) * open;
   if (a <= 0) discard_fragment();
-  tint = U.ramp[uint(clamp(floor(tone + 0.5), 0.0, 5.0))].rgb;
+  float3 tint = U.ramp[uint(clamp(floor(tone + 0.5), 0.0, 5.0))].rgb;
   return float4(tint * light * a, a);
 }
 
@@ -212,7 +232,10 @@ fragment float4 fxPlumeFragment(FxPlumeV in [[stage_in]], constant Frame& F [[bu
                                 constant FxAir& A [[buffer(5)]], device const FxPlume* plumes [[buffer(6)]], device const FxPuff* puffs [[buffer(7)]]) {
   device const FxPlume& U = plumes[in.plume]; int2 cell = fxCell(in.at.xy, F); float2 p = fxPoint(float2(cell) + 0.5, F); float4 depths = fxDepths(in.at.xy, F, kept, layer, tiles);
   if (U.run.z == 2) return fxCone(U, puffs[U.run.x], p, cell, depths);
-  if (U.run.z >= 3) return fxField(U, puffs[U.run.x], p, depths, A);
+  if (U.run.z >= 3) {
+    float block = max(1.0, round((11.0 / 36.0) / fxPitch(F)));
+    float2 site = (floor((float2(cell) + 0.5) / block) + 0.5) * block;
+    return fxField(U, puffs[U.run.x], fxPoint(site, F), depths, A); }
   float grit = fxUnit(fxHash(cell, 7)).x * U.body.z, density = 0, bright = 0, seen = 0, nearest = -1e9; float3 lean = 0;
   for (uint i = U.run.x; i < U.run.x + U.run.y; i++) { FxPuff f = puffs[i]; float2 d = (p - f.at.xy) / f.at.w; float rr = dot(d, d) + grit; if (rr >= 1) continue;
     float bulge = sqrt(1 - rr), s = f.at.z + bulge * f.at.w * 3.3, w = (1 - rr) * f.heat.x, open = fxOpen(depths, s); if (open == 0) continue; // 3.3 texels of ray per projected unit of radius
