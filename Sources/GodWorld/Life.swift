@@ -3,27 +3,72 @@ import simd
 import VoxelEngine
 import WorldSim
 
+/// Animals, monsters, giants and oddities: what they eat, whom they fear, how they keep together, and what becomes of them.
+/// Tables: `LifeAnimals`, `LifePeoples`, `LifeMonsters`, `LifeOddities`, `LifeGiantsBook`. Hunger, sleep, birth and age are `BodyDomain`'s; the turned dead are `HorrorDomain`'s.
 public final class LifeDomain: Domain {
-    public static let name = "life", powers: [Power] = []
-    public static let species: [Species] = [
-        Species("human", .civilian, [.fruit, .grain, .meat, .fish, .mushrooms]) { $0.isSapient = true; $0.isHerd = true; $0.rank = 4; $0.undead = "zombie"; $0.drops = [.bones: 1] },
-        Species("wolf", .wolf, [.meat, .carrion]) { $0.isHerd = true; $0.rank = 5; $0.biomes = [.mosswood, .frostrack]; $0.uplifted = "wolffolk"; $0.drops = [.hide: 1, .bones: 1] }]
-    public static let entries: [Entry] = [
-        Entry(.species, "human", "Townsfolk", "Lives in the machines and complains about the fans.") { $0.tags = [.living, .person]; $0.regard = [.monster: -0.6, .undead: -0.6, .wolfish: -0.3] },
-        Entry(.species, "wolf", "Wolf", "Knows every short cut behind the racks.") { $0.tags = [.living, .beast, .wolfish]; $0.add = [.damage: 8, .health: -20]; $0.times = [.pace: 1.3]; $0.regard = [.person: -0.2, .wolfish: 0.4]; $0.urges = ["life.hunt": 1]
-            // Blood on the ground makes it hungry.
-            $0.rules = [Rule(.always, if: [.ground(.blood, above: 0.1)], .need(.food, -0.05))] }]
-    public static let urges: [Urge] = [
-        Urge("life.wander", "Strolling", "Nothing in particular, over there.", .idle),
-        Urge("life.hunt", "Hunting", "Something smaller smells good.", .daily, weight: 3, common: false, if: [.need(.food, below: 0.5)])]
+    public static let name = "life"
+    public static let species: [Species] = Creature.all.map(\.s)
+    public static let entries: [Entry] = Creature.all.map(\.e) + oddLore
+    /// What somebody is about, for as long as one urge lasts.
+    struct Aim { var urge: UrgeID, until: Double, who: BodyID? = nil, at = SIMD2<Float>.zero, tile = -1, phase = 0, next = 0.0 }
+    var aims: [BodyID: Aim] = [:], grudges: [BodyID: (who: BodyID, until: Double)] = [:], frights: [BodyID: SIMD2<Float>] = [:], lures: [BodyID: SIMD2<Float>] = [:], ready: [BodyID: Double] = [:]
+    var census: [String: Int] = [:], grounds: [Biome: [Int]] = [:], buried: Set<BodyID> = [], eaten: [BodyID: Int] = [:], nectar: [Int: Int] = [:]
+    var beasts: [BodyID: Beast] = [:], walks: [BodyID: Walk] = [:], glows: [(Plume, Double)] = [], arrived: [String: Int] = [:], month = 0
     public init() {}
-    public func step(_ r: Realm) {}
-    public func wield(_ s: Stroke, _ r: Realm) -> String? { nil }
-    public func pursue(_ urge: UrgeID, _ id: BodyID, _ r: Realm) -> Pursuit { switch urge {
-        case "life.wander": if r.dice.roll() < 0.1 { return .done }; if r.souls[id]?.urge == urge, r.dice.roll() < 0.8 { return .going }
-            guard let p = r.place(id), let q = r.people.footing(near: p + SIMD2(r.dice.roll() - 0.5, r.dice.roll() - 0.5) * 8) else { return .failed }; r.people.order(id, .go(q, run: false)); return .going
-        case "life.hunt": guard let p = r.place(id), let me = r.souls[id], let rank = Lore.species[me.species]?.rank else { return .failed }; var prey: BodyID?, best = Float.infinity
-            r.people.near(p, r.stats(id)[.sight]) { b in if let s = r.souls[b.id], s.species != me.species, (Lore.species[s.species]?.rank ?? 99) < rank, r.isAlive(b.id) { let d = simd_distance(SIMD2(b.place.x, b.place.y), p); if d < best { best = d; prey = b.id } }; return true }
-            guard let prey else { return .failed }; r.people.order(id, .attack(prey)); if best < 0.8 { r.harm(prey, r.stats(id)[.damage], .bite, by: id) }; if !r.isAlive(prey) { r.souls[id]?[.food] = 1; r.tell(Tiding(.ate, id, by: prey, at: p)); return .done }; return .going
-        default: return .failed } }
+
+    public func begin(_ r: Realm) { month = Int(r.time / Realm.month); survey(r); count(r); if r.plan.shape != .blank, r.souls.values.allSatisfy({ Lore.species[$0.species]?.isSapient == true }) { populate(r, r.plan.amounts["wildlife"] ?? 0.5) } }
+    public func step(_ r: Realm) {
+        for t in r.tidings { hear(t, r) }
+        if r.steps % 30 == 0 { count(r) }; if r.steps % 900 == 7 { survey(r); tidy(r) }
+        let slot = Int(r.steps % 30), half = r.steps / 30 % 2; for id in r.rota[slot] where UInt64(id.index / 30) % 2 == half { feel(id, r) }
+        if r.steps % 6 == 0 { walk(r) }; if r.steps % 5 == 0 { stir(r) }; landmarks(r); reefs(r)
+        let m = Int(r.time / Realm.month); if m != month { month = m; arrivals(r); omens(r) }
+        if !glows.isEmpty { glows.removeAll { $0.1 < r.time } } }
+
+    // MARK: Small questions
+
+    func creature(_ id: BodyID, _ r: Realm) -> Creature? { r.souls[id].flatMap { Creature.of[$0.species] } }
+    /// Its make may have got used to another food.
+    func diet(_ id: BodyID, _ r: Realm) -> Diet { guard let s = r.souls[id] else { return [] }; return r.groups[s[.make]]?.make?.diet ?? Lore.species[s.species]?.diet ?? [] }
+    func isWet(_ t: Tile) -> Bool { t.soil.isSea || t.water > 90 }
+    func isBeast(_ s: Soul) -> Bool { Lore.species[s.species]?.isSapient != true && !s.traits.contains("awake") }
+    /// Where this kind can be near `p`, nil: it cannot.
+    func spot(_ p: SIMD2<Float>, _ id: BodyID, _ r: Realm) -> SIMD3<Float>? { guard let i = r.land.index(p), let k = creature(id, r)?.s.habitat else { return nil }; let t = r.land[i], z = r.people.being(id)?.place.z ?? 0
+        switch k { case .water: return isWet(t) ? SIMD3(p, z) : nil; case .land: return isWet(t) || t.isBarred ? nil : r.people.footing(near: p); case .both: return isWet(t) ? SIMD3(p, z) : t.isBarred ? nil : r.people.footing(near: p); case .air: return r.people.footing(near: p) ?? SIMD3(p, z) } }
+    @discardableResult func go(_ id: BodyID, _ p: SIMD2<Float>, run: Bool = false, _ r: Realm) -> Bool { guard let q = spot(p, id, r) else { return false }; r.people.order(id, .go(q, run: run)); return true }
+    func far(_ id: BodyID, _ p: SIMD2<Float>, _ r: Realm) -> Float { r.place(id).map { simd_distance($0, p) } ?? .infinity }
+    func about(_ p: SIMD2<Float>, _ d: Float, _ r: Realm) -> SIMD2<Float> { p + SIMD2(r.dice.roll() - 0.5, r.dice.roll() - 0.5) * 2 * d }
+    /// The best of the tiles nearby by `worth`, its own first. Looks at a few, not at all.
+    func tile(near p: SIMD2<Float>, _ reach: Float, _ r: Realm, tries: Int = 14, worth: (Tile) -> Float) -> Int? { var best: Int?, most: Float = 0
+        for n in 0...tries { let q = n == 0 ? p : about(p, n < tries / 2 ? reach / 3 : reach, r); guard let i = r.land.index(q) else { continue }; let w = worth(r.land[i]) * (1.4 - simd_distance(q, p) / (reach * 2)); if w > most { most = w; best = i } }; return best }
+    /// Nearest somebody who pleases, asleep or not.
+    func nearest(_ id: BodyID, _ reach: Float, dead: Bool = false, _ r: Realm, _ fits: (BodyID, Soul) -> Bool) -> BodyID? { guard let p = r.place(id) else { return nil }; var out: BodyID?, best = reach
+        r.people.near(p, reach) { b in let d = simd_distance(SIMD2(b.place.x, b.place.y), p); if d < best, b.id != id, b.isDead == dead, let s = r.souls[b.id], fits(b.id, s) { best = d; out = b.id }; return true }; return out }
+    func aim(_ id: BodyID, _ urge: UrgeID, _ r: Realm, _ make: () -> Aim?) -> Aim? { if let a = aims[id], a.urge == urge, r.time < a.until { return a }; aims[id] = make(); return aims[id] }
+    func finish(_ id: BodyID, _ how: Pursuit = .done) -> Pursuit { aims[id] = nil; return how }
+    /// Old quarrels and friendships by name, on top of what the shared words say.
+    func liking(_ a: BodyID, _ b: BodyID, _ r: Realm) -> Float { guard let x = r.souls[a], let y = r.souls[b], let c = Creature.of[x.species] else { return 0 }; var n = r.regard(a, b); if x.species == y.species { n = max(n, 0.2) }; if c.friends.contains(y.species) { n += 0.6 }; if c.foes.contains(y.species) { n -= 0.7 }; return n }
+    private func count(_ r: Realm) { census.removeAll(keepingCapacity: true); for (id, s) in r.souls where !r.dead.contains(id) { census[s.species, default: 0] += 1 } }
+    /// Where each biome lies: a few hundred tiles of each are enough.
+    private func survey(_ r: Realm) { grounds.removeAll(keepingCapacity: true); let n = r.land.tiles.count, by = max(1, n / 8000); for i in stride(from: Int(r.steps % UInt64(by)), to: n, by: by) { let t = r.land[i]; if t.biome != .none, !t.isBuilt { grounds[t.biome, default: []].append(i) } } }
+    private func tidy(_ r: Realm) { func here(_ id: BodyID) -> Bool { r.souls[id] != nil }; aims = aims.filter { here($0.key) }; grudges = grudges.filter { here($0.key) && $0.value.until > r.time }; frights = frights.filter { here($0.key) }; lures = lures.filter { here($0.key) }; ready = ready.filter { $0.value > r.time }; eaten = eaten.filter { here($0.key) }; buried = buried.filter(here); beasts = beasts.filter { here($0.key) }; walks = walks.filter { here($0.key) }; if nectar.count > 2000 { nectar = [:] }
+        for g in r.groups.keys.sorted() where r.groups[g]!.kind == .family && r.groups[g]!.ended != nil && !r.groups[g]!.isFavourite && herds.contains(g) { r.groups[g] = nil; herds.remove(g) } }
+    var herds: Set<Ref> = []
+
+    // MARK: Looks
+
+    public func dress(_ id: BodyID, _ t: inout Tuning, _ r: Realm) { guard let s = r.souls[id], let c = Creature.of[s.species] else { return }
+        if c.tinted > 0 { t.tint = c.tint; t.tinted = max(t.tinted, c.tinted) }; t.glow = max(t.glow, c.glow); if c.e.tags.contains(.flying) || c.s.habitat == .air { t.hover = max(t.hover, c.e.tags.contains(.giant) ? 4 : 0.8) }
+        if let b = beasts[id] { if b.isAsleep { t.hover = 0; t.glow *= 0.3 }; if b.mode == .strafe { t.isShielded = true } }
+        if let l = Self.strange.first(where: { s.traits.contains($0.0) }) { t.tint = l.1; t.tinted = max(t.tinted, 0.6); t.glow = max(t.glow, l.2) } }
+    public func plumes(_ r: Realm) -> (plumes: [Plume], lights: [Light]) { (glows.map(\.0), []) }
+    func show(_ kind: Plume.Kind, _ from: SIMD3<Float>, _ to: SIMD3<Float>, _ radius: Float, _ colour: UInt32, _ seconds: Double, _ r: Realm) { guard glows.count < 60 else { return }; glows.append((Plume(id: 0xC0DE_0000 + UInt64(r.steps % 100_000) * 64 + UInt64(glows.count), kind: kind, base: from, reach: to - from, radius: SIMD2(radius, radius), strength: 1, rate: 1, color: colour), r.time + seconds)) }
+
+    // MARK: Keeping
+
+    struct Kept: Codable { var beasts: [Pair<Beast>] = [], walks: [Pair<Walk>] = [], herds: [Ref] = [], arrived: [String: Int] = [:], nectar: [Int: Int] = [:] }
+    struct Pair<T: Codable>: Codable { var id: BodyID, it: T }
+    public func save(_ r: Realm) throws -> Data { try PropertyListEncoder.binary.encode(Kept(beasts: beasts.keys.sorted().map { Pair(id: $0, it: beasts[$0]!) }, walks: walks.keys.sorted().map { Pair(id: $0, it: walks[$0]!) }, herds: herds.sorted(), arrived: arrived, nectar: nectar)) }
+    public func load(_ d: Data, _ r: Realm) throws { guard !d.isEmpty else { return }; let k = try PropertyListDecoder().decode(Kept.self, from: d); (beasts, walks, aims, grudges, frights, lures, ready, buried, eaten) = ([:], [:], [:], [:], [:], [:], [:], [], [:])
+        for p in k.beasts { if let id = r.reborn[p.id] { var b = p.it; b.prey = b.prey.flatMap { r.reborn[$0] }; b.away = b.away.compactMap { r.reborn[$0] }; for x in b.away { r.people.hide(x, true) }; beasts[id] = b } }; for p in k.walks { if let id = r.reborn[p.id] { walks[id] = p.it } }; herds = Set(k.herds); arrived = k.arrived; nectar = k.nectar; month = Int(r.time / Realm.month); survey(r) }
 }

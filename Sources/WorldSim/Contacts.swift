@@ -28,6 +28,9 @@ struct Frame {
     var grip: Float { 1 - 0.12 * wet }
     /// Read only here: who is at a meal, so the horde's push leaves them to finish it. Nobody writes a mind in this phase.
     let minds: UnsafePointer<Mind>
+    /// By row: the generation that lives by the God Box's law instead of the crowd's. See `Folk`.
+    let own: UnsafePointer<UInt32>
+    @inline(__always) func isOwn(_ i: Int) -> Bool { own[i] == c.generation[i] }
 }
 
 /// How a kind of body moves. Units and seconds.
@@ -41,6 +44,7 @@ struct Trait {
         case .heavy: Trait(pace: 0.7, run: 1.3, mass: 2)
         case .dog: Trait(pace: 1.2, run: 3, mass: 0.4)
         case .golem, .kaiju: Trait(pace: 2.4, run: 3, radius: 1.5, mass: 400)
+        case _ where k.isOfTheRealm: { let n = Nature.of(k); return Trait(pace: n.pace, run: n.run, radius: n.radius, mass: min(99, n.mass)) }()
         default: Trait()
         }
     }
@@ -53,7 +57,7 @@ extension Frame {
     @inline(__always) func touch(_ i: Int) {
         feel(i)
         let flags = c.flags[i]
-        guard flags.contains(.alive), flags.isDisjoint(with: [.airborne, .stray, .limp]) else { return }
+        guard flags.contains(.alive), flags.isDisjoint(with: [.airborne, .stray, .limp]), !isOwn(i) else { return }
         let p = c.place[i], mine = traits[Int(c.kind[i].rawValue)]
         guard mine.mass < 100 else { return }
         let here = density.cells[density.locate(p).0]

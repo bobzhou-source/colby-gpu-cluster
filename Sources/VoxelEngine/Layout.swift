@@ -16,7 +16,7 @@ struct Lamp: Hashable { var point, colour, beam: SIMD4<Float> }
 
 /// Pointers to the whole world, in the order of Scene in Layout.h.
 struct SceneTable {
-    var slots, models, grid, bricks, attrs, indices, viewStart, viewList, viewNear, sunStart, sunList, mirrorStart, mirrorList, lampStart, lamps, lit, ground, paint: UInt64
+    var slots, models, grid, bricks, attrs, indices, viewStart, viewList, viewNear, sunStart, sunList, mirrorStart, mirrorList, lampStart, lamps, lit, ground, paint, skin: UInt64
     var land = SIMD4<Float>.zero, landSize = SIMD4<UInt32>.zero
 }
 
