@@ -248,11 +248,11 @@ public struct Key: Equatable, Sendable { public enum Code: Equatable, Sendable {
     func pointed(_ at: CGPoint) -> Spot? {
         guard var spot = host.spot(at) else { return nil }
         if let crowd = host.crowd, grip == nil, power == nil || power?.aim == .person || power?.use == .pair || power?.id == "hand.flick" || power?.id == "hand.magnet" || power?.id == "hand.pack" {
-            if let hit = Silhouette.pick(spot, crowd) {
+            if let hit = Silhouette.pick(spot, crowd), hit.body.kind != BodyKind.limb.rawValue || power == nil || power?.id == "hand.magnet" || power?.id == "hand.pack" {
                 spot.seat = hit.seat; spot.feet = hit.feet; spot.body = hit.body
             }
         }
-        if power == nil, spot.seat == nil, grip == nil { spot.loose = desk.aim.loose(at: spot.ground) }
+        if power == nil, spot.seat == nil, grip == nil { spot.loose = desk.aim.loose(at: spot.ground, height: spot.height, slope: Silhouette.Ray.slope) }
         return spot
     }
     public func down(_ at: CGPoint, shift: Bool = false) { let spot = pointed(at); pointerAt = at; pointer = spot?.ground; lastSeat = spot?.seat

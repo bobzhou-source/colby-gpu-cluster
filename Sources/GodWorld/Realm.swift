@@ -266,6 +266,9 @@ public final class Realm {
             s.hit = .structure(house.id)
         }
         if s.isLast, !s.isFirst, Self.paint.contains(s.power) { return nil }
+        // Only the lift and its eventual landing change the world. Intermediate samples
+        // must not attach the current selection to an unrelated edit made in flight.
+        if !s.isFirst, s.power == "hand.lift" || s.power == "hand.magnet" { return part(HandDomain.self).magnet(s, self) }
         let k = String(s.power.prefix { $0 != "." }); guard let d = byName[k] else { return nil }; beforehand(s); defer { afterwards(s) }; return d.wield(s, self) }
     func page(_ s: Subject) -> Page { let all = parts.flatMap { $0.describe(s, self) }; var p = Page(s, "", "", all)
         switch s { case let .being(id): if let x = souls[id] { p.title = x.name; p.subtitle = Lore.find(.species, x.species)?.name ?? x.species; p.portrait = Lore.species[x.species]?.kind; p.isFavourite = x.isFavourite; p.isTouched = x.isTouched; if let y = people.being(id) { p.place = SIMD2(y.place.x, y.place.y); p.portrait = y.kind; p.look = y.look } }

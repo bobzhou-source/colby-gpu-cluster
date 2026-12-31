@@ -81,6 +81,7 @@ import WorldSim
         let unit = abs(a.x-b.x) / 36
         var seats: [Usher.Seat] = []
         crowd { row, body, feet in
+            guard body.kind != BodyKind.limb.rawValue else { return }
             let scale = unit * CGFloat(Self.scale(body))
             guard let p = host.project(feet), bounds.insetBy(dx: -180*scale, dy: -288*scale).contains(p), let model = pose(body) else { return }
             let ray = Ray(model.way)
@@ -91,6 +92,10 @@ import WorldSim
             }
         }
         return seats
+    }
+    static func sprite(_ parcel: AimWorld.Parcel) -> Sprite? {
+        let key = parcel.key
+        return cache[key] ?? sprite(Pose(key: key, boxes: parcel.boxes(), way: 0))
     }
     static func sprite(_ g: Ghost) -> Sprite? {
         let way = Int((g.yaw * 8 / .pi).rounded()) & 15
@@ -150,9 +155,7 @@ extension GodSession {
         let world = desk.aim, style = power?.aim ?? .none
         var frame = AimFrame(at: at, spot: spot, world: world, style: style)
         if let grip { frame.landing = grip; return frame }
-        if let loose = spot.loose, let i = world.land.index(spot.ground) {
-            frame.label = world.gear[i]?.subject == loose ? world.gear[i]?.name : "Bones"
-        }
+        if case .tile? = spot.loose { frame.label = "Bones" }
         if power == nil || (power?.requiresPerson(second: first != nil) == true && pull == nil) {
             if let seat = spot.seat, let b = spot.body, let pose = Silhouette.pose(b) {
                 frame.target = Silhouette.sprite(pose)
@@ -178,7 +181,7 @@ extension GodSession {
 public struct GodOverlay: View { let session: GodSession, theme: GodTheme
     public init(_ s: GodSession, theme: GodTheme) { (session, self.theme) = (s, theme) }
 
-    private var isNeeded: Bool { !session.view.marks.isEmpty || session.pointerAt != nil || !session.trace.isEmpty || !session.view.chosen.isEmpty }
+    private var isNeeded: Bool { !session.view.marks.isEmpty || session.pointerAt != nil || !session.trace.isEmpty || !session.view.chosen.isEmpty || !session.desk.aim.flying.isEmpty }
     public var body: some View {
         TimelineView(.animation(paused: !isNeeded)) { _ in
             let frame = session.aimFrame()
@@ -194,6 +197,9 @@ public struct GodOverlay: View { let session: GodSession, theme: GodTheme
             c.stroke(ring, with: .color(brass), lineWidth: 1.5)
         }
         if let frame { Self.drawAim(frame, &c, size, host) }
+        else if !session.desk.aim.flying.isEmpty {
+            Self.drawAim(AimFrame(at: .zero, spot: Spot(ground: .zero), world: session.desk.aim, style: .none), &c, size, host)
+        }
         if session.trace.count > 1 { var path = Path(); path.addLines(session.trace); path.closeSubpath(); c.stroke(path, with: .color(brass), style: .init(lineWidth: 1.5, dash: [6,5])) }
         if session.held > 0, let p = session.pointerAt { let r = CGRect(x: p.x - 16, y: p.y - 16, width: 32, height: 32); c.stroke(Path(ellipseIn: r), with: .color(.black.opacity(0.4)), lineWidth: 5); c.stroke(Path { $0.addArc(center: p, radius: 16, startAngle: .degrees(-90), endAngle: .degrees(-90 + Double(min(1, session.held / 4)) * 360), clockwise: false) }, with: .color(brass), lineWidth: 3) }
         let around = CGRect(origin: .zero, size: size).insetBy(dx: -40, dy: -40)
@@ -245,7 +251,7 @@ public struct GodOverlay: View { let session: GodSession, theme: GodTheme
             spot(p, coral)
         }
         var top = f.at
-        func drawSprite(_ image: Silhouette.Sprite, at feet: SIMD3<Float>, scale: Float, target: Bool, blocked: Bool) {
+        func drawSprite(_ image: Silhouette.Sprite, at feet: SIMD3<Float>, scale: Float, target: Bool, blocked: Bool, alpha: CGFloat = 0.66) {
             let p = project(feet), s = unit * CGFloat(scale) / 36
             let rect = CGRect(x: p.x + s*image.offset.x, y: p.y + s*image.offset.y, width: s*CGFloat(image.image.width), height: s*CGFloat(image.image.height))
             if rect.minY < top.y { top = CGPoint(x: rect.midX, y: rect.minY) }
@@ -260,10 +266,18 @@ public struct GodOverlay: View { let session: GodSession, theme: GodTheme
                     for i in 0..<8 { let a = CGFloat(i) * .pi / 4; tint(bounds.offsetBy(dx: 2*cos(a), dy: 2*sin(a))) }
                     g.setBlendMode(.clear); tint(bounds); g.endTransparencyLayer()
                 } else {
-                    g.setAlpha(0.66); g.draw(image.image, in: bounds)
+                    g.setAlpha(alpha); g.draw(image.image, in: bounds)
                     if blocked { g.setFillColor(red: 1, green: 0.09, blue: 0.05, alpha: 1); tint(bounds) }
                 }
             }
+        }
+        for parcel in f.world.flying {
+            guard let image = Silhouette.sprite(parcel) else { continue }
+            let p = project(parcel.at)
+            let shade = CGRect(x: p.x-unit*0.32, y: p.y-unit*0.14, width: unit*0.64, height: unit*0.28)
+            c.fill(Path(ellipseIn: shade), with: .color(.black.opacity(0.3)))
+            if f.landing != nil { drawSprite(image, at: parcel.at, scale: 1.4, target: false, blocked: false) }
+            drawSprite(image, at: parcel.at + [0,0,parcel.above], scale: 1.4, target: false, blocked: false, alpha: 1)
         }
         if let grip = f.landing {
             let feet = SIMD3(f.spot.ground, f.spot.height), p = project(feet)

@@ -136,13 +136,27 @@ public struct AimWorld: Sendable {
     var names: [Int: (UInt8, String)] = [:], kept: Value?, cut: [SIMD2<Int32>: Tile]?
     var stamp: (Int, Int, Data)?, basket: [(BodyKind, UInt16)?] = []
     public struct Parcel: Sendable {
-        public let subject: Subject, name: String, at: SIMD3<Float>, above: Float, weapon: Bool
+        public let subject: Subject, at: SIMD3<Float>, above: Float, item: Item?
+        public var key: String { item.map { "gear.\($0.kind).\($0.material).\($0.rarity)" } ?? "bones" }
+        public func boxes() -> [Box] {
+            if let item { return LooseGear.boxes(item) }
+            return [Box(low: [-7,-2,0], high: [7,2,3], color: 0xe6dbba, material: .matte),
+                    Box(low: [-3,-6,3], high: [1,7,6], color: 0xf1e7c8, material: .matte)]
+        }
     }
-    public private(set) var gear: [Int: Parcel] = [:], flying: [Parcel] = []
-    public func loose(at p: SIMD2<Float>) -> Subject? {
-        guard let i = land.index(p) else { return nil }
-        if let item = gear[i], simd_distance(p, land.middle(i)) < 0.4 { return item.subject }
-        return land[i].growth == .bones ? .tile(i) : nil
+    public private(set) var gear: [Ref: (low: SIMD3<Float>, high: SIMD3<Float>)] = [:], flying: [Parcel] = []
+    public func loose(at p: SIMD2<Float>, height: Float, slope: Float) -> Subject? {
+        let origin = SIMD3(p,height), inverse = SIMD3(2*slope,2*slope,1)
+        var best = height - 0.02, hit: Subject?
+        for (id, bounds) in gear {
+            let near = ((bounds.high - origin) * inverse).min()
+            if near + height > best && ((bounds.low - origin) * inverse).max() <= near {
+                best = near + height; hit = .item(id)
+            }
+        }
+        if let hit { return hit }
+        guard let i = land.index(p), land[i].growth == .bones else { return nil }
+        return .tile(i)
     }
     public func fixed(at p: SIMD2<Float>) -> Bool {
         guard let i = land.index(p) else { return false }
@@ -160,17 +174,13 @@ public struct AimWorld: Sendable {
         for x in hand.basket {
             if case let .body(id) = x, let b = r.people.being(id) { basket.append((b.kind, b.look)) } else { basket.append(nil) }
         }
-        for (id,item) in r.items {
-            guard case let .ground(i) = item.holder else { continue }
-            if case let .item(other)? = gear[i]?.subject, other < id { continue }
-            gear[i] = Parcel(subject: .item(id), name: item.name, at: point(land.middle(i)), above: 0, weapon: item.slot == .weapon)
-        }
+        gear = r.part(GiftsDomain.self).loose.bounds
         func show(_ load: [HandDomain.Load], _ p: SIMD2<Float>, _ h: Float) -> [Parcel] {
             load.compactMap { x in
                 let at = point(p + x.offset)
                 switch x.cargo {
-                case let .gear(item): return Parcel(subject: .item(item.id), name: item.name, at: at, above: h, weapon: item.slot == .weapon)
-                case let .bones(i): return Parcel(subject: .tile(i), name: "Bones", at: at, above: h, weapon: false)
+                case let .gear(item): return Parcel(subject: .item(item.id), at: at, above: h, item: item)
+                case let .bones(i): return Parcel(subject: .tile(i), at: at, above: h, item: nil)
                 default: return nil
                 }
             }
