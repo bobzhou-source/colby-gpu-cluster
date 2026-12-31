@@ -150,7 +150,8 @@ final class SidesTests: XCTestCase {
     func testAWarmStepWithBothSidesAllocatesNothing() throws {
         // Several doors: what grows does so only in some fights.
         for (one, other) in [(0, 5), (2, 7), (6, 1), (11, 3)] {
-            let box = BoxWorld(), w = world(box); var t = town(box); let doors = open(w, box, t)
+            // The fixture reindexes the whole town after every hit. Use fewer buckets, not fewer hits.
+            let box = BoxWorld(bucket: 2), w = world(box); var t = town(box); let doors = open(w, box, t)
             t.held = [.init(job: 1, machine: doors[one % doors.count], gigabytes: 300, mine: false), .init(job: 2, machine: doors[other % doors.count], gigabytes: 60, mine: true)]; t.waiting = [.init(job: 3, gigabytes: 200, mine: true)]
             let input = SimInput(truth: t); run(w, box, input, 1500)
             // Takes in the last hole, over some steps; the test's own town allocates when asked what changed.
