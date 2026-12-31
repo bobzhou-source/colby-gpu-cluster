@@ -47,6 +47,7 @@ struct Puff { var at, heat: SIMD4<Float> }
 /// Light is no puffs at all: its one entry holds the cone itself.
 final class VolumesPass: EnginePass {
     var plumes: [Plume] = []
+    var hasClouds = false
     var isMoving: Bool { !plumes.isEmpty }
     private let device: MTLDevice, pipe: MTLRenderPipelineState
     private var rings: [(plumes: MTLBuffer, puffs: MTLBuffer)] = [], turn = 0
@@ -63,7 +64,8 @@ final class VolumesPass: EnginePass {
         guard !plumes.isEmpty else { return }
         let pixel = c.frame.cam.z * Float(max(1, c.frame.origin.z)), low = SIMD2(c.frame.cam.x, c.frame.cam.y) + SIMD2(Float(c.frame.origin.x), Float(c.frame.origin.y)) * c.frame.cam.z, high = low + SIMD2(Float(c.viewport.x), Float(c.viewport.y)) * pixel
         // Up close a cloud must not hide what lies under it.
-        let (quads, puffs) = Self.build(plumes.map { p in guard p.kind == .cloud, pixel < 0.3 else { return p }; var q = p; q.strength *= max(0.35, pixel / 0.3); return q }, time: c.time, wind: c.sky.wind, low: low, high: high)
+        let visible = hasClouds && pixel < 0.3 ? plumes.map { p in guard p.kind == .cloud else { return p }; var q = p; q.strength *= max(0.35, pixel / 0.3); return q } : plumes
+        let (quads, puffs) = Self.build(visible, time: c.time, wind: c.sky.wind, low: low, high: high)
         guard !quads.isEmpty else { return }
         turn = (turn + 1) % 3; let q = quads.count * MemoryLayout<Quad>.stride, p = puffs.count * MemoryLayout<Puff>.stride
         if rings[turn].plumes.length < q { guard let b = try? EffectPipes.buffer(device, q * 2) else { return }; rings[turn].plumes = b }

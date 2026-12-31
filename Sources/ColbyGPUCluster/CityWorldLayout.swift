@@ -5634,9 +5634,9 @@ struct FightMarks {
       if gone < 1.5 { out.append(crawls ? .init(.smear, at: last.at, along: at - last.at, dark: Self.isSick(b.kind)) : .init(.drip, at: at + up * 0.2, dark: Self.isSick(b.kind))) } }
     return out }
   /// Tells the engine which figure a body wears: how far it is eaten, how it is mangled, and whether it crawls because it has no legs. For the row's picture only, after `bursts`.
-  static func dress(_ rows: UnsafeMutableBufferPointer<CrowdBody>, _ count: Int) { let legs: UInt16 = Part.leftLeg.mark | Part.rightLeg.mark
+  static func dress(_ rows: UnsafeMutableBufferPointer<CrowdBody>, _ count: Int, figures: Bool = false) { let legs: UInt16 = Part.leftLeg.mark | Part.rightLeg.mark
     for i in 0..<count where rows[i].generation != 0 { let b = rows[i]
-      if b.posture == Posture.dead.rawValue, b.kind <= BodyKind.medic.rawValue, b.kind != BodyKind.dog.rawValue { let cuts = CityWardrobe.deadCuts(b.kind)
+      if b.posture == Posture.dead.rawValue, b.kind <= BodyKind.medic.rawValue, b.kind != BodyKind.dog.rawValue, !(figures && b.kind == BodyKind.civilian.rawValue) { let cuts = CityWardrobe.deadCuts(b.kind)
         // The simulation says in `phase` how it came to lie; the engine wants that in `health`, and in `phase` how much of the body is left.
         (rows[i].health, rows[i].phase) = (b.phase, UInt8((Int(b.flags >> 12 & 7) + 1) / 2 * 51 + 25)); rows[i].look = UInt16(Int(b.look >> 8) % cuts + (CorpsePose.lies(Int(b.phase)) == 1 ? cuts : 0)) << 8 | b.look & 255; continue }
       if b.kind == BodyKind.zombie.rawValue || b.kind == BodyKind.runner.rawValue { let bare = b.posture == Posture.crawling.rawValue && b.flags & legs == legs, look = Int(b.look >> 8) % Mangle.sickLooks

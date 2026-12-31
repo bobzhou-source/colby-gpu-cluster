@@ -44,7 +44,7 @@ struct Terrain {
     /// A rectangle of cells anew, in place. A height that is not a number means the shape the cell had at first, and without a pattern also its first paint.
     mutating func patch(_ low: SIMD2<Int32>, _ size: SIMD2<Int32>, _ heights: [Float], _ p: [UInt32], _ water: [Float], _ skin: [GroundSkin]) -> Patched? {
         let w = Int(size.x), h = Int(size.y), x0 = Int(low.x), y0 = Int(low.y)
-        precondition(x0 >= 0 && y0 >= 0 && x0 + w <= columns && y0 + h <= rows && heights.count == w * h && p.count == w * h && water.count == w * h && skin.count == w * h, "a patch must lie inside the terrain")
+        guard w > 0, h > 0, x0 >= 0, y0 >= 0, x0 + w <= columns, y0 + h <= rows, heights.count == w * h, p.count == w * h, water.count == w * h, skin.count == w * h else { return nil }
         if skins.isEmpty, skin.contains(where: { !$0.isPlain }) { skins = .init(repeating: .zero, count: columns * rows) }
         var shape = Extent(), looks = Extent(), shores = false, a = Int.max, b = -1
         for y in 0..<h { for x in 0..<w { let k = (y0 + y) * columns + x0 + x, j = y * w + x, old = surface[k], keeps = heights[j].isNaN
@@ -66,7 +66,7 @@ struct Terrain {
     private static let rings: [Float] = [0.4, 1.2, 2.2, 3.4, 5, 7]
     /// The paint, and in its top three bits the first of those rings that could meet a shoal or a bank from anywhere in the cell. 7: not even the 6.5 units of its first looks can.
     /// Most of the bay is open water, and without this every sample of it searches the map each time it is lit.
-    func paintAndShoals() -> [UInt32] { paintAndShoals(0, 0, columns - 1, rows - 1) }
+    func paintAndShoals() -> [UInt32] { columns > 0 && rows > 0 ? paintAndShoals(0, 0, columns - 1, rows - 1) : [] }
     private func paintAndShoals(_ x0: Int, _ y0: Int, _ x1: Int, _ y1: Int) -> [UInt32] {
         let reach = reach, none = reach + 1, wide = x1 - x0 + 1, high = y1 - y0 + 1, w = wide + 2 * reach, h = high + 2 * reach
         // How many whole cells lie between a cell and the nearest shoal of its row. Beyond the map everything counts as one, as it does in the shader.
@@ -121,7 +121,7 @@ final class World {
     private(set) var bodies: [Body] = [], index: [InstanceID: Int] = [:]
     var slots: [Slot] = [Slot()], lit: [UInt32] = [0], lamps: [Lamp] = [], sky = Sky(), plumes: [Plume] = [], terrain = Terrain()
     /// When the plumes were told, and the cells of ground that burn, glow or sparkle.
-    var plumesAt = 0.0; let embers = Embers()
+    var plumesAt = 0.0, hasClouds = false; let embers = Embers()
     let store: BrickStore
     /// The sky the picture is lit with, and its table. It follows `sky` in steps just too small to see, because each step lights the whole view again.
     private(set) var drawn = Sky(), table = SkyTable(Sky())
@@ -191,7 +191,7 @@ final class World {
                 // A sun ray's far end moves by less than two texels on the tallest tower.
                 if simd_reduce_max(simd_abs(s.shadow - was.shadow)) > 0.004 { drawn.shadow = s.shadow }
                 if (drawn.shadowOpacity > 0) != (was.shadowOpacity > 0) { changes.sun = true }
-            case let .plumes(p): plumes = p; plumesAt = time
+            case let .plumes(p): plumes = p; plumesAt = time; hasClouds = p.contains { $0.kind == .cloud }
             case let .terrain(origin, cell, columns, heights, paint, water): terrain = Terrain(origin: origin, cell: cell, columns: columns, heights: heights, paint: paint, water: water); changes.ground = true; changes.everything = true; changes.rows = nil; embers.clear()
             case let .patch(low, size, heights, paint, water, skin): patch(low, size, heights, paint, water, skin) } } }
     /// Only what shows these cells is drawn again. A raised cell shades its neighbours, and a new bank is felt across the water beside it.

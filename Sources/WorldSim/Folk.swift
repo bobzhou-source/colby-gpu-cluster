@@ -10,6 +10,7 @@ struct Errant {
     var cooldown: UInt8 = 0, swing: UInt8 = 0, shut: UInt8 = 0, patience: UInt8 = 0
     /// What the next serial phase has to settle: see `Folk.Due`.
     var due: UInt8 = 0
+    var nextPosture = Posture.standing
     var isHidden = false, isSwimming = false
     /// Its way: how many turns, the next one, and where it leads. `held`: steps without getting on.
     var turns: UInt8 = 0, turn: UInt8 = 0, held: UInt8 = 0
@@ -78,10 +79,14 @@ final class Folk {
         let f = w.frame, c = f.c, life = w.life; count = 0; bigCount = 0
         if !newcomers.isEmpty { newcomers.removeAll(keepingCapacity: true); arrivals.removeAll(keepingCapacity: true) }
         for i in 0..<f.rows where own[i] == c.generation[i] && c.flags[i].contains(.alive) { mine[count] = Int32(i); count += 1
+            if !errants[i].isHidden { c.flags[i].insert(.ordered); c.flags[i].remove([.lingering, .holding, .stray, .fighting]) }
+            errants[i].nextPosture = c.posture[i]
             if bigCount < Self.giants, !errants[i].isHidden, c.posture[i] != .dead, radius(i, c) > 0.4 { big[bigCount] = Int32(i); bigCount += 1 } }
         guard count > 0 || !flying.isEmpty else { return }
         let v = turf.view, parts = (count + 127) / 128
         w.workers.run(parts) { [self] k in for n in k * 128..<min(count, k * 128 + 128) { decide(f, v, life, Int(mine[n])) } }
+        // Everyone chose against the same flags and postures, even across worker boundaries.
+        for k in 0..<count { let i = Int(mine[k]); c.posture[i] = errants[i].nextPosture }
         settle(w, f)
         w.workers.run(parts) { [self] k in for n in k * 128..<min(count, k * 128 + 128) { stir(f, v, life, Int(mine[n])) } }
         fly(w, f)
@@ -104,7 +109,6 @@ final class Folk {
     private func decide(_ f: Frame, _ t: Turf.View, _ life: Life, _ i: Int) {
         let c = f.c, e = errants + i, n = nature(i, c).pointee; e.pointee.due &= Due.landed | Due.tread | Due.splash; e.pointee.want = .zero; e.pointee.face = .zero; c.push[i] = .zero
         guard !e.pointee.isHidden else { return }
-        c.flags[i].insert(.ordered); c.flags[i].remove([.lingering, .holding, .stray, .fighting])
         c.infection[i] = 0
         // Down from the clouds in a heap: what the fall costs is settled where it ends.
         if life.minds[i].act == .limp { e.pointee.top = max(e.pointee.top, c.height[i]); return }
@@ -115,9 +119,8 @@ final class Folk {
         let p = c.place[i], z = c.height[i], g = c.generation[i]
         if e.pointee.cooldown > 0 { e.pointee.cooldown -= 1 }; if e.pointee.patience > 0 { e.pointee.patience -= 1 }
         room(f, i, p, z)
-        if c.posture[i] == .grabbed, e.pointee.shut == 0 { c.posture[i] = .standing }
-        if c.posture[i] == .down || c.posture[i] == .rising { e.pointee.swing = 0; if c.timer[i] > 0 { c.timer[i] -= 1 } else if c.posture[i] == .down { c.posture[i] = .rising; c.timer[i] = 18 } else { c.posture[i] = .standing }; return }
-        if e.pointee.shut > 0 { e.pointee.shut -= 1; e.pointee.swing = 0; if c.posture[i] != .grabbed { c.posture[i] = .staggered }; return }
+        if c.posture[i] == .down || c.posture[i] == .rising { e.pointee.swing = 0; if c.timer[i] > 0 { c.timer[i] -= 1 } else if c.posture[i] == .down { e.pointee.nextPosture = .rising; c.timer[i] = 18 } else { e.pointee.nextPosture = .standing }; return }
+        if e.pointee.shut > 0 { e.pointee.shut -= 1; e.pointee.swing = 0; if c.posture[i] != .grabbed { e.pointee.nextPosture = .staggered }; return }
         // Foes on sight, a few times a second.
         var errand = e.pointee.errand; let camp = e.pointee.camp
         if camp != 0, hosts.contains(camp) { let isFree: Bool = switch errand { case .steer?, .flee?, .sleep?, .feed?, .drink?, .attack?: false; default: true }
@@ -151,7 +154,7 @@ final class Folk {
         if speed > 0, way != .zero { e.pointee.want = way * speed; posture = posture == .standing || posture == .sleeping ? (speed > (walk + run) * 0.5 ? .running : .walking) : posture }
         if e.pointee.isSwimming, n.element == .land, posture == .walking || posture == .running || posture == .standing { posture = .wading; e.pointee.want *= 0.55 }
         let m = life.minds[i]; if m.generation == g, m.marks & Mind.legs == Mind.legs, n.element != .air, n.isUpright, posture == .walking || posture == .running || posture == .standing { posture = .crawling }
-        c.posture[i] = posture
+        e.pointee.nextPosture = posture
     }
 
     /// Room between bodies: everyone steps out of the others, the light more than the heavy.
@@ -305,7 +308,8 @@ final class Folk {
         if gore == 0 { body.flags = 0 }
         guard isKnown(i, c) else { return }; let t = errants[i].tuning
         if t.tinted > 0 { body.tint = UInt32(min(1, t.tinted) * 255) << 24 | t.tint & 0xFFFFFF }; body.coat = t.coat; body.metal = t.metal
-        if t.size != 1 { body.size = UInt8(max(1, min(255, (t.size * 32).rounded()))) }; if t.glow > 0 { body.glow = UInt8(min(1, t.glow) * 255) }
+        let scale: Float = c.kind[i] == .golem || c.kind[i] == .kaiju ? 4 : 1
+        if t.size != 1 || scale != 1 { body.size = UInt8(max(1, min(255, (t.size * scale * 32).rounded()))) }; if t.glow > 0 { body.glow = UInt8(min(1, t.glow) * 255) }
         guard let m = t.manner else { return }
         switch (c.posture[i], m) { case (.standing, .carrying), (.walking, .carrying), (.running, .carrying), (.standing, .working), (.standing, .seated), (.standing, .sleeping), (.standing, .feeding): body.posture = m.rawValue; default: break } }
 
@@ -323,7 +327,7 @@ final class Folk {
     private func fly(_ w: CrowdWorld, _ f: Frame) {
         guard !flying.isEmpty else { return }; let c = f.c, dt = Frame.dt; var k = 0
         while k < flying.count { var m = flying[k]; let kind = Flight.of(m.shot), shooter = row(m.by, f) ?? -1
-            m.velocity.z -= kind.gravity * dt; m.left -= 1; let from = m.at, to = from + m.velocity * dt, way = simd_normalize(m.velocity); var end: Float = 1, met = -1
+            m.velocity.z -= kind.gravity * dt; m.left -= 1; let from = m.at, to = from + m.velocity * dt, way = m.velocity / max(1e-6, simd_length(m.velocity)); var end: Float = 1, met = -1
             let wall = f.solids.trace(from: from, to: to); if let wall { end = simd_distance(from, wall.point) / max(1e-4, simd_distance(from, to)) }
             let mid = (from + to) / 2, reach = simd_distance(from, to) / 2 + 0.45
             func test(_ j: Int) { guard j != shooter, isThere(j, c), !(m.camp != 0 && isKnown(j, c) && errants[j].camp == m.camp) else { return }

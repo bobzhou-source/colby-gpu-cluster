@@ -55,7 +55,14 @@ extension Life {
     func gather(_ f: Frame) {
         let c = f.c; flyerCount = 0
         for i in 0..<f.rows where c.flags[i].contains(.airborne) && minds[i].doll == Store.none && minds[i].generation == c.generation[i] && c.posture[i] == .down { flyers[flyerCount] = Int32(i); flyerCount += 1 }
-        for k in 0..<freshCount { let i = Int(fresh[k]); if minds[i].act == .dead, c.flags[i].contains(.alive), minds[i].doll == Store.none { flyers[flyerCount] = Int32(i); flyerCount += 1 } }
+        // A corpse can be launched repeatedly between steps. Its row only needs
+        // one slot, and the living flyers have already taken some of the buffer.
+        if freshCount <= capacity - flyerCount {
+            for k in 0..<freshCount { let i = Int(fresh[k]); if minds[i].act == .dead, c.flags[i].contains(.alive), minds[i].doll == Store.none { flyers[flyerCount] = Int32(i); flyerCount += 1 } }
+        } else {
+            var queued = Set(UnsafeBufferPointer(start: flyers, count: flyerCount))
+            for k in 0..<freshCount { let i = Int(fresh[k]); if minds[i].act == .dead, c.flags[i].contains(.alive), minds[i].doll == Store.none, queued.insert(fresh[k]).inserted { flyers[flyerCount] = fresh[k]; flyerCount += 1 } }
+        }
         freshCount = 0
     }
 
@@ -172,7 +179,8 @@ extension Life {
         dollCount -= 1; guard d != dollCount else { return }
         dolls[d] = dolls[dollCount]
         for k in 0..<Doll.points { joints[d * Doll.points + k] = joints[dollCount * Doll.points + k]; joints[(Self.maxDolls + d) * Doll.points + k] = joints[(Self.maxDolls + dollCount) * Doll.points + k] }
-        minds[Int(dolls[d].row)].doll = UInt16(d)
+        let moved = Int(dolls[d].row)
+        if minds[moved].generation == dolls[d].generation { minds[moved].doll = UInt16(d) }
     }
 
     /// Limbs of the dolls in the camera's window, for the picture only.
@@ -210,7 +218,7 @@ extension Life {
         let r = Int(id.index)
         c.flags[r].insert([.limp, .ordered]); c.posture[r] = .dead; c.look[r] = c.look[i]; c.yaw[r] = c.yaw[i]
         // The God Box's kinds need a whole byte: theirs goes to where a limb has no use for a sickness.
-        if c.kind[i].isOfTheRealm { c.health[r] = part.rawValue; c.infection[r] = c.kind[i].rawValue } else { c.health[r] = part.rawValue | c.kind[i].rawValue << 4 }
+        if c.kind[i].rawValue >= 16 { c.health[r] = part.rawValue; c.infection[r] = c.kind[i].rawValue } else { c.health[r] = part.rawValue | c.kind[i].rawValue << 4 }
         c.velocity[r] = SIMD2(velocity.x, velocity.y); c.lift[r] = velocity.z
         // The upper half goes without what it had lost before.
         minds[r] = Mind(); minds[r].generation = id.generation; minds[r].marks = part == .waist ? had & above : 0; minds[r].bleed(12)

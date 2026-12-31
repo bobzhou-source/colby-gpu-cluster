@@ -201,6 +201,41 @@ extension FiguresMonsters {
 
     // MARK: The great ones
     static let giants: [Monster] = [
+        // In the city these are buildings or vehicles. Here they need crowd poses.
+        // The two walkers use four world texels per model texel (see Folk.present).
+        Monster(kind: .golem, cloth: [[0x697D72, 0x78AC45]], lacks: [.run, .stalk, .feed, .special], blood: sap) { s, act, beat, _ in
+            let stride: Float = act == .walk ? 4 * wave(beat) : 0, reach: Float = act == .strike ? Float(beat) * 5 : 0
+            for sign: Float in [-1, 1] {
+                let y: Float = sign < 0 ? -9 : 2, x = stride * sign
+                s.put(x - 5, y, 0, 12, 7, 6, 0x425752); s.put(x - 5, y, 6, 9, 7, 11, coat)
+                s.put(-6, sign < 0 ? -17 : 10, 16 + reach, 12 + reach, 7, 15, coat)
+                s.put(-7, sign < 0 ? -18 : 10, 30, 14, 8, 4, second)
+            }
+            s.mid(-8, 14, 16, 22, 20, coat); s.mid(-7, 33, 15, 15, 10, 0x485E54)
+            s.mid(-8, 42, 18, 18, 3, second); s.eyes(8, 37, 2, 0x72FFAC, size: [3, 2], glow: 180)
+            s.mid(8, 19, 1, 4, 10, 0x72FFAC, glow: beat == 0 ? 80 : 210)
+        },
+        Monster(kind: .kaiju, cloth: [[0x364454, 0x46D3D6]], lacks: [.run, .stalk, .feed, .special]) { s, act, beat, _ in
+            let stride: Float = act == .walk ? 5 * wave(beat) : 0, gape: Float = act == .strike ? Float(beat) * 2 : 0
+            for sign: Float in [-1, 1] {
+                let y: Float = sign < 0 ? -10 : 2, x = stride * sign
+                s.put(x - 6, y, 0, 15, 8, 5, coat); s.put(x - 7, y, 5, 11, 8, 17, coat)
+                s.put(x + 8, y, 0, 3, 7, 3, bone)
+            }
+            s.path([[-9, -5, 15], [-21, -4, 6], [-34, -1, 2]], [10, 10, 10], coat, to: [3, 3, 3])
+            s.mid(-10, 16, 20, 19, 23, coat); s.mid(-5, 38, 15, 14, 17, coat)
+            s.mid(9, 20, 2, 13, 18, 0x82928B); s.pair(0, 8, 32, 17, 5, 6, coat)
+            for k in 0..<6 { let x: Float = k < 4 ? -15 : -10; s.mid(x, 16 + Float(k * 6), 7, 4, 4, second, glow: act == .strike ? 220 : 45) }
+            s.mid(-4, 51, 21, 15, 12, coat); s.mid(12, 51, 10, 13, 6, coat)
+            s.mid(9, 47 - gape, 13, 13, 4, coat); s.eyes(17, 58, 3, 0xFFE26B, size: [3, 2], glow: 190)
+            if gape > 0 { s.mid(10, 51 - gape, 11, 11, gape, second, glow: 245) }
+        },
+        Monster(kind: .saucer, cloth: [[0x79889F, 0x6CF4D1]], lacks: [.run, .stalk, .feed, .special], falls: .own, blood: oil) { s, act, beat, _ in
+            if act == .dead { s.mid(-34, 0, 68, 42, 7, coat); s.heap(1, 16, wide: 23, tall: 8, [steel, ink, coat], size: 6); return }
+            s.ball([0, 0, 15], [42, 42, 10], coat); s.ball([0, 0, 23], [22, 22, 13], second, .glass, glow: 65)
+            s.mid(-10, 0, 20, 20, 7, second, glow: act == .strike ? 250 : 90)
+            for k in 0..<12 { let a = Float(k) * .pi / 6; s.put(41 * cos(a) - 2, 41 * sin(a) - 2, 13, 5, 5, 4, (k + beat) % 3 == 0 ? 0xFFFFCA : second, glow: 175) }
+        },
         // Down through the clouds, cuff first forgotten.
         Monster(kind: .handOfGod, cloth: [[0xF2C49A, 0xF7F2E8], [0xA8704A, 0xF7F2E8], [0xE8EEF7, 0xF0B93A]], lacks: [.run, .stalk], falls: .own, neck: 255) { s, act, beat, _ in let nail: UInt32 = 0xFBE6DA, shade = dim(0xF2C49A, 0.88), w = act == .walk ? wave(beat) : 0, halo: UInt32 = 0xFFE9A0; if act == .dead { s.mid(-12, 0, 18, 18, 7, coat); for k in 0..<4 { s.path([[5, Float(k) * 5 - 10, 2], [13, Float(k) * 5.6 - 11, 4], [19 - abs(Float(k) - 1.5) * 2, Float(k) * 6 - 11, 0]], [4, 4, 4], coat) }; s.path([[-6, 9, 1], [2, 14, 0], [7, 13, 0]], [5, 4, 4], coat); s.mid(-20, 0, 8, 16, 9, second); return }
             let press: Float = act == .strike ? [16, 5, 0][beat] : act == .special ? 9 : act == .walk ? Float(beat & 1) * 3 : 3 + Float(beat), z = press

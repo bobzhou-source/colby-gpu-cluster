@@ -67,7 +67,9 @@ extension CrowdWorld: Populace {
         let i = Int(id.index), r = keyed.bits(i, id.generation, 0, .look); c.look[i] = look; c.yaw[i] = UInt16(truncatingIfNeeded: r >> 16); c.stride[i] = UInt16(truncatingIfNeeded: r >> 32); c.flags[i] = [.alive, .ordered]
         life.minds[i] = Mind(); life.minds[i].generation = id.generation; life.minds[i].post = c.place[i]
         folk.own[i] = id.generation; let e = folk.fresh(i, c); e.pointee.level = level; folk.arrived(i); note(.born(id)); return id }
-    public func turn(_ id: BodyID, into kind: BodyKind, look: UInt16) { on(); guard let i = row(id), !kind.isThing, !isAtWork(i) else { return }; become(i); c.kind[i] = kind; c.look[i] = look; c.infection[i] = 0; c.fear[i] = 0; life.minds[i].turned = 0; folk.fresh(i, c).pointee.swing = 0 }
+    public func turn(_ id: BodyID, into kind: BodyKind, look: UInt16) { on(); guard let i = row(id), !kind.isThing, !isAtWork(i) else { return }; c.look[i] = look
+        guard c.kind[i] != kind else { return } // Changing clothes is not a transformation.
+        become(i); c.kind[i] = kind; c.infection[i] = 0; c.fear[i] = 0; life.minds[i].turned = 0; folk.fresh(i, c).pointee.swing = 0 }
 
     /// From now on it does as the companion says.
     func become(_ i: Int) { guard !folk.isOwn(i, c) else { return }; let g = c.generation[i]; if life.minds[i].generation != g { life.greet(frame, i) }; life.letGo(frame, i)
@@ -80,16 +82,16 @@ extension CrowdWorld: Populace {
 
     // MARK: Hurting and healing
 
-    public func hurt(_ id: BodyID, _ amount: Float, push: SIMD3<Float>, cause: Wound) { on(); guard let i = row(id), !isAtWork(i) else { return }; wound(i, amount, push, cause, by: nil) }
+    public func hurt(_ id: BodyID, _ amount: Float, push: SIMD3<Float>, cause: Wound) { on(); guard let i = row(id), !isAtWork(i) else { return }; wound(i, amount, push, cause, by: nil, report: false) }
     /// `dealt`: by the crowd's own blows and shots, which armour, shields and a longer life take from. Otherwise the share is as given.
-    func wound(_ i: Int, _ share: Float, _ push: SIMD3<Float>, _ cause: Wound, by: BodyID?, at: SIMD3<Float>? = nil, dealt: Bool = false) {
+    func wound(_ i: Int, _ share: Float, _ push: SIMD3<Float>, _ cause: Wound, by: BodyID?, at: SIMD3<Float>? = nil, dealt: Bool = false, report: Bool = true) {
         guard c.flags[i].contains(.alive), c.posture[i] != .dead, share > 0 || push != .zero else { return }
         let e = folk.fresh(i, c), n = folk.nature(i, c).pointee, f = frame; if let by { e.pointee.striker = by }
         let along = simd_length(push) > 1e-3 ? simd_normalize(push) : SIMD3(0, 0, cause == .crush ? -1 : 1), spot = at ?? SIMD3(c.place[i].x, c.place[i].y, c.height[i] + folk.tall(i, c) * 0.65)
         if dealt, e.pointee.tuning.isShielded { note(.impact(at: spot, normal: -along, along: along, stuff: .metal)); return }
         e.pointee.owed += share * 255 / (dealt ? max(0.05, e.pointee.tuning.armour * e.pointee.tuning.life) : 1); let damage = Int(min(1000, e.pointee.owed)); e.pointee.owed -= Float(damage); if damage >= 1000 { e.pointee.owed = 0 }
         let isBlow: Bool = switch cause { case .sickness, .hunger, .age, .drowning, .drained, .curse: false; default: true }, isBloody: Bool = switch cause { case .bullet, .bite, .claw, .blast, .crush, .drained: true; default: false }
-        if damage > 0, !e.pointee.isHidden { if isBlow, damage > 2 || dealt { note(.wound(store.id(i), at: spot, along: along, force: Float(damage) / 100, cause: cause)) }
+        if damage > 0, !e.pointee.isHidden { if report { note(.wound(store.id(i), at: spot, along: along, force: Float(damage) / 255, cause: cause)) }
             if isBloody, n.bleeds, damage > 1 { life.minds[i].bleed(damage < 40 ? 1 : 2 + damage / 80) } }
         let left = Int(c.health[i]) - damage
         guard left > 0 else { become(i); let force = Float(damage) / 100, shove = n.isUpright && folk.mass(i, c) < 8 ? SIMD2(push.x, push.y) : .zero, hidden = e.pointee.isHidden

@@ -348,8 +348,10 @@ final class Life {
         roundCount = 0; squadCount = 0; cutCount = 0; collapse.clear(); dollCount = 0; chunkCount = 0; limbCount = 0; freshCount = 0
         for g in giants { w.remove(g.id) }; giants.removeAll(keepingCapacity: true)
         strain.withMemoryRebound(to: UInt8.self, capacity: Self.strains * MemoryLayout<Strain>.stride) { $0.update(repeating: 0, count: Self.strains * MemoryLayout<Strain>.stride) }
-        for i in 0..<f.rows where f.isOwn(i) && f.c.flags[i].contains(.alive) && minds[i].doll != Store.none { minds[i].doll = Store.none
-            if minds[i].act != .dead { minds[i].act = .none; f.c.flags[i] = [.alive, .ordered]; f.c.posture[i] = .down; f.c.timer[i] = 20 } }
+        if w.folk.isOn {
+            for i in 0..<f.rows where f.isOwn(i) && f.c.flags[i].contains(.alive) && minds[i].doll != Store.none { minds[i].doll = Store.none
+                if minds[i].act != .dead { minds[i].act = .none; f.c.flags[i] = [.alive, .ordered]; f.c.posture[i] = .down; f.c.timer[i] = 20 } }
+        }
         for i in 0..<f.rows where f.c.flags[i].contains(.alive) && f.c.posture[i] != .working && !f.isOwn(i) {
             if f.c.flags[i].contains(.limp) || f.c.posture[i] == .grabbed || f.c.posture[i] == .feeding || f.c.posture[i] == .dead { f.c.posture[i] = .rising; f.c.timer[i] = 18; f.c.health[i] = 255; f.c.flags[i].remove(.limp); f.settle(i) }
             f.c.flags[i].remove([.ordered, .limp]); f.c.health[i] = 255
