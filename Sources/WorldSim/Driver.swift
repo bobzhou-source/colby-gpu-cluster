@@ -311,7 +311,7 @@ public final class SimDriver: @unchecked Sendable { // `inbox` is behind its loc
 
 /// Everything a companion has in the scene now, for a reader that begins again and for the day it leaves.
 struct Guest {
-    private var models: [ModelID: [Box]] = [:], things: [InstanceID: Instance] = [:], edits: [InstanceID: [Edit]] = [:], land: SceneChange?, patches: [SIMD4<Int32>: (turn: Int, list: [SceneChange])] = [:], turn = 0
+    private var models: [ModelID: [Box]] = [:], things: [InstanceID: Instance] = [:], edits: [InstanceID: [Edit]] = [:], land: SceneChange?, patches: [SIMD4<Int32>: (turn: Int, change: SceneChange)] = [:], turn = 0
     var lights: [Light] = [], plumes: [Plume] = []
     var isBare: Bool { lights.isEmpty && plumes.isEmpty }
 
@@ -322,10 +322,11 @@ struct Guest {
         case let .remove(id): things[id] = nil; edits[id] = nil
         case let .edit(id, e): guard things[id] != nil else { return }; if case .restore(let f) = e, f >= 1 { edits[id] = nil } else { edits[id, default: []].append(e) }
         case .terrain: land = c; patches = [:]
-        // The same piece again takes the place of what was known of it, unless it leaves some cells alone.
-        case let .patch(low, size, heights, _, _, _): let k = SIMD4(low.x, low.y, size.x, size.y), whole = !heights.contains { $0.isNaN }; turn += 1; patches[k] = (turn, whole ? [c] : (patches[k]?.list ?? []) + [c])
+        // Even NaN replaces the previous shape with the native terrain. Replay only the
+        // last write per rectangle, in issue order because neighbouring runs can overlap.
+        case let .patch(low, size, _, _, _, _): turn += 1; patches[SIMD4(low.x, low.y, size.x, size.y)] = (turn, c)
         case .lights, .sky, .plumes: break } }
-    var scene: [SceneChange] { (land.map { [$0] } ?? []) + patches.values.sorted { $0.turn < $1.turn }.flatMap(\.list) + models.keys.sorted().map { .define($0, models[$0]!) }
+    var scene: [SceneChange] { (land.map { [$0] } ?? []) + patches.values.sorted { $0.turn < $1.turn }.map(\.change) + models.keys.sorted().map { .define($0, models[$0]!) }
         + things.keys.sorted().flatMap { id in [SceneChange.put(id, things[id]!)] + (edits[id] ?? []).map { .edit(id, $0) } } }
     func leave() -> [SceneChange] { things.keys.sorted().map { .remove($0) } + models.keys.sorted().map { .define($0, []) } }
 }

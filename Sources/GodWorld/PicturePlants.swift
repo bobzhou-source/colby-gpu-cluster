@@ -103,7 +103,6 @@ enum Plants {
         case .flower: flower(b, v)
         case .mushroom: mushroom(b, v)
         case .tree: tree(b, v)
-        case .coral: tree(.abyssShore, v)
         case .wheat: wheat(stage, v)
         case .stone, .copper, .silicon, .gold, .cobalt, .moonstone: ore(g, b, v)
         case .bones: bones(v % 2)

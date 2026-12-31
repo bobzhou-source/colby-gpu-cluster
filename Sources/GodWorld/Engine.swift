@@ -9,7 +9,7 @@ extension Lore { public static let species: [String: Species] = Dictionary(Realm
     static let speciesOfKind: [BodyKind: String] = Dictionary(Realm.kinds.flatMap { $0.species }.map { ($0.kind, $0.id) }) { a, _ in a } }
 
 /// A being worked out from all its sources, until one of them changes.
-final class Build { var stats = Stats.plain, tags = Tags(), always: [(String, Rule)] = [], on: [Event: [(String, Rule)]] = [:], urges: [UrgeID: Float] = [:], ladder: [[Wish]]?, regard: [(Tag, Float)] = []
+final class Build { var stats = Stats.plain, tags = Tags(), always: [(String, StatusID?, Rule)] = [], on: [Event: [(String, Rule)]] = [:], urges: [UrgeID: Float] = [:], ladder: [[Wish]]?, regard: [(Tag, Float)] = []
     /// Spells and moves it can use, sorted.
     var arts: [String] = [] }
 /// An urge somebody can have at all, and its weight for them. Shared by reference: copying urges was most of the cost of a mind.
@@ -36,7 +36,7 @@ extension Realm {
         if let m = groups[s[.make]]?.make { for (k, v) in m.add { add[k.rawValue] += v }; for (k, v) in m.times { times[k.rawValue] *= v }; for (k, v) in s.sex == .male ? m.his : s.sex == .female ? m.hers : [:] { add[k.rawValue] += v } }
         for (i, k) in BodyDomain.skills.enumerated() { add[k.rawValue] += s.skills[i] }
         for (e, much) in from { for (k, v) in e.add { add[k.rawValue] += v * much }; for (k, v) in e.times { times[k.rawValue] *= much == 1 ? v : 1 + (v - 1) * much }; b.tags.formUnion(e.tags)
-            for r in e.rules { if let v = r.when.event { b.on[v, default: []].append((e.key, r)) } else { b.always.append((e.key, r)) } }
+            for r in e.rules { if let v = r.when.event { b.on[v, default: []].append((e.key, r)) } else { b.always.append((e.key, e.kind == .status ? e.id : nil, r)) } }
             for (u, v) in e.urges { b.urges[u] = (b.urges[u] ?? 1) * v }; for (t, v) in e.regard { likes[t, default: 0] += v } }
         b.regard = likes.sorted { $0.key.rawValue < $1.key.rawValue }.map { ($0.key, $0.value) }
         let grown: Float = s.isGrown ? 1 : 0.55, level = Float(s.level - 1); add[Stat.health.rawValue] += level * 6; add[Stat.damage.rawValue] += level * 0.8
@@ -93,7 +93,11 @@ extension Realm {
         guard let b = build(id), let p = place(id) else { continue }; let m = Moment(me: id, other: nil, at: p, key: "")
         // Five successive visits to a rota row cover one month. Only listeners pay for delivery.
         if b.on[.month] != nil, UInt64(id.index / 30) % 5 == steps / 30 % 5 { run(.month, .to(.month), id, nil, Tiding(.month, id, at: p)) }
-        for (key, r) in b.always { follow(r, Moment(me: id, other: nil, at: p, key: key)) }
+        for (key, status, r) in b.always {
+            // An earlier rule can cure the condition; its remaining effects must not fire.
+            if let status, builds[id] !== b, !has(status: status, id) { continue }
+            follow(r, Moment(me: id, other: nil, at: p, key: key))
+        }
         if let i = land.index(p), people.being(id)?.isIndoors == false, !b.tags.contains(.flying) { souls[id]?.lastTile = i; let t = land[i]
             if t.biome != .none { ground(.biome, "\(t.biome)", m) }; if t.cover != .none { ground(.cover, "\(t.cover)", m) } } } }
     private func ground(_ k: Entry.Kind, _ id: String, _ m: Moment) { guard let e = Lore.find(k, id) else { return }; for r in e.rules where r.when == .always { follow(r, Moment(me: m.me, other: nil, at: m.at, key: e.key)) } }
