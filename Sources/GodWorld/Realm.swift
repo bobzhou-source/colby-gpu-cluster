@@ -100,11 +100,21 @@ public final class Realm {
     func hasRoom(for species: Species) -> Bool { !simulating || part(LifeDomain.self).census[species.id, default: 0] < species.limit }
     /// Brings a new being to life with its soul; the usual way to make anybody. Nil where nobody can stand or the world is full.
     @discardableResult public func create(_ species: String, at p: SIMD2<Float>, shape: ((inout Soul) -> Void)? = nil) -> BodyID? {
-        // Whoever swims or flies may begin far from any shore.
+        create(species, at: p, arrival: nil, shape: shape)
+    }
+    func create(_ species: String, at p: SIMD2<Float>, arrival: SpawnPlan?, shape: ((inout Soul) -> Void)?) -> BodyID? {
         guard let s = Lore.species[species], hasRoom(for: s) else { return nil }
-        let ground = land.index(p).map { SIMD3(p, Float(land[$0].rise) * 0.25) }
-        let start = people is CrowdWorld ? ground : people.footing(near: p) ?? (s.habitat == .land ? nil : ground)
-        guard let at = start, let id = people.spawn(s.kind, at: at, look: Figures.look(UInt16(truncatingIfNeeded: dice.next()), s.kind)) else { return nil }
+        let id: BodyID
+        if let a = arrival, let world = people as? CrowdWorld {
+            guard a.failure == nil, let born = world.arrive(s.kind, at: a.place, look: a.look, yaw: a.yaw) else { return nil }
+            id = born
+        } else {
+            // The real crowd chooses a footing for this kind, not always a dry bank.
+            let ground = land.index(p).map { SIMD3(p, Float(land[$0].rise) * 0.25) }
+            let start = people is CrowdWorld ? ground : people.footing(near: p) ?? (s.habitat == .land ? nil : ground)
+            guard let at = start, let born = people.spawn(s.kind, at: at, look: arrival?.look ?? Figures.look(UInt16(truncatingIfNeeded: dice.next()), s.kind)) else { return nil }
+            id = born
+        }
         var soul = Soul(species: species); soul.born = years; soul.traits = Set(s.traits); soul.sex = s.birth == .live || s.birth == .eggs ? (dice.roll() < 0.5 ? .female : .male) : .none; shape?(&soul); enrol(id, soul); tell(Tiding(.born, id, at: p)); return id }
     func enrol(_ id: BodyID, _ soul: Soul) { before?.born.append(id); souls[id] = soul; part(LifeDomain.self).census[soul.species, default: 0] += 1
         // A founder’s constitution belongs to it, not the row assigned on reload or undo.

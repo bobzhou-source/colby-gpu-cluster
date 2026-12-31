@@ -5,11 +5,18 @@ import WorldSim
 
 /// Value snapshot: the pointer never calls back into the running crowd.
 public struct SpawnGround: Sendable {
-    public let land: Land
+    public let land: Land, seed: UInt64
     private var bodies: [SIMD4<Float>] = []
-    public init(land: Land) { self.land = land }
+    public init(land: Land, seed: UInt64 = 0) { self.land = land; self.seed = seed }
+    public func places(_ species: String, at p: SIMD2<Float>, amount: Int, brush: Brush, seed: UInt64) -> [SIMD3<Float>] {
+        var stroke = Stroke("hand.spawn." + species, at: p, brush: brush); stroke.amount = amount
+        return SpawnPlan.make(species, stroke: stroke, on: self, seed: seed).compactMap { $0.failure == nil ? $0.place : nil }
+    }
     public init(_ r: Realm) {
         land = r.land
+        // Unchanged while time passes; a fresh coat for the next click.
+        let made = (r.counts["spawned"] ?? 0) + (r.counts["stocked"] ?? 0)
+        seed = made == 0 ? r.plan.seed : Dice.hash(r.plan.seed, UInt64(made))
         let world = r.people as? CrowdWorld
         bodies.reserveCapacity(r.souls.count)
         for row in 0..<r.people.rows {
@@ -31,7 +38,7 @@ public struct SpawnGround: Sendable {
         let top = Float(t.rise) * 0.25 + foot.z
         for b in bodies where b.z < top {
             let q = SIMD2(b.x, b.y)
-            if simd_distance_squared(q, simd_clamp(q, p - half, p + half)) < b.w * b.w { return false }
+            if all(simd_abs(q - p) .< half + b.w) { return false }
         }
         return true
     }
@@ -53,7 +60,7 @@ public struct SpawnGround: Sendable {
         let x0 = max(0, Int(a.x - reach)), x1 = min(l.width - 1, Int(a.x + reach))
         let y0 = max(0, Int(a.y - reach)), y1 = min(l.depth - 1, Int(a.y + reach))
         func touches(_ p: SIMD2<Float>, _ half: SIMD2<Float>) -> Bool {
-            simd_distance_squared(q, simd_clamp(q, p - half, p + half)) < radius * radius
+            all(simd_abs(q - p) .< half + radius)
         }
         for y in y0...y1 { for x in x0...x1 {
             let i = y * l.width + x, t = l[i], m = l.middle(i)
@@ -98,6 +105,10 @@ public struct SpawnGround: Sendable {
 /// The preview and the actual stroke use the same distribution, colours and facing.
 public struct SpawnPlan: Sendable, Equatable {
     public let place: SIMD3<Float>, look: UInt16, yaw, size: Float, failure: String?
+    static func lifespan(_ species: String) -> Double {
+        let e = Lore.find(.species, species)
+        return max(1, Double((Stats.plain[.lifespan] + (e?.add[.lifespan] ?? 0)) * (e?.times[.lifespan] ?? 1)))
+    }
     public static func make(_ species: String, stroke s: Stroke, on ground: SpawnGround, seed: UInt64) -> [Self] {
         guard let k = Lore.species[species] else { return [] }
         let count = s.value?["count"]?.number.map { Int($0.rounded()) }
@@ -113,13 +124,21 @@ public struct SpawnPlan: Sendable, Equatable {
         for trait in Set(k.traits + (s.value?["traits"]?.picks ?? [])).sorted() {
             let e = Lore.find(.trait, trait); add += e?.add[.size] ?? 0; times *= e?.times[.size] ?? 1
         }
-        let size = (1 + add) * times, room = BodyRoom(k.kind, size: size)
+        let size = max(0, (Stats.plain[.size] + add) * times), adult = BodyRoom(k.kind, size: size)
+        let age = s.value?["age"]?.number ?? -1
+        let young = age >= 0 && age < lifespan(species) * 0.18 && k.birth != .made && k.birth != .none
+        let egg = s.value?["egg"]?.isOn == true
         let centre = s.at, key = Dice.hash(seed, UInt64(centre.x.bitPattern) << 32 | UInt64(centre.y.bitPattern))
-        let start = Float(key & 65535) * (.pi / 32768), radius = Float(s.brush.radius)
+        let start = Float(key & 65535) * (.pi / 32768)
+        let radius = max(Float(s.brush.radius), adult.radius * Float(n).squareRoot() * 1.12)
         var out: [Self] = []; out.reserveCapacity(n)
         for j in 0..<n {
             let bits = Dice.hash(key, UInt64(j)), yaw = Float(bits & 65535) * (.pi / 32768)
-            var look = Figures.look(UInt16(truncatingIfNeeded: bits >> 16), k.kind)
+            let child = young || s.power == "hand.family" && j >= 2 && k.birth != .made && k.birth != .none
+            let stage: Figures.Stage = egg ? .egg : child ? .young : .grown
+            let scale: Float = stage == .grown || Figures.hasYoung(k.kind) ? size : size * 0.55
+            let room = scale == size ? adult : BodyRoom(k.kind, size: scale)
+            var look = Figures.look(UInt16(truncatingIfNeeded: bits >> 16), k.kind, stage)
             if let x = s.value?["look"]?.number, x >= 0 { look = look & 0xff00 | UInt16(x.rounded().truncatingRemainder(dividingBy: 256)) }
             var p = centre
             if n > 1 {
@@ -133,8 +152,8 @@ public struct SpawnPlan: Sendable, Equatable {
                 }
                 p += u * r
             }
-            let place = ground.spot(p, k, room, avoiding: out), scale: Float = k.kind == .kaiju || k.kind == .golem ? 4 : 1
-            out.append(Self(place: place ?? SIMD3(p, 0), look: look, yaw: yaw, size: size * scale,
+            let place = ground.spot(p, k, room, avoiding: out), modelScale: Float = k.kind == .kaiju || k.kind == .golem ? 4 : 1
+            out.append(Self(place: place ?? SIMD3(p, 0), look: look, yaw: yaw, size: modelScale * scale,
                             failure: place != nil ? nil : k.habitat == .water ? "No water nearby." : "No room nearby."))
         }
         return out
@@ -192,9 +211,9 @@ extension HandDomain {
 
     // MARK: Putting down
     /// With its line of descent: near its like it joins theirs, elsewhere it begins a new one.
-    @discardableResult func bring(_ species: String, at p: SIMD2<Float>, _ v: Value? = nil, _ r: Realm, parents: (BodyID, BodyID)? = nil) -> BodyID? { guard let k = Lore.species[species] else { return nil }; let life = r.lifespan(species), age = v?["age"]?.number.flatMap { $0 < 0 ? nil : $0 }
+    @discardableResult func bring(_ species: String, at p: SIMD2<Float>, _ v: Value? = nil, _ r: Realm, parents: (BodyID, BodyID)? = nil, arrival: SpawnPlan? = nil) -> BodyID? { guard let k = Lore.species[species] else { return nil }; let life = r.lifespan(species), age = v?["age"]?.number.flatMap { $0 < 0 ? nil : $0 }
         let old = age ?? (parents != nil ? Double(r.dice.roll()) * life * 0.15 : life * (0.22 + 0.2 * Double(r.dice.roll()))), kin = r.makeNear(species, p)
-        guard let id = r.create(species, at: p, shape: { s in s.born = r.years - old; s.isGrown = old >= life * 0.18 || k.birth == .none || k.birth == .made; if let x = v?["sex"]?.pick, s.sex != .none { if x == "female" { s.sex = .female } else if x == "male" { s.sex = .male } }
+        guard let id = r.create(species, at: p, arrival: arrival, shape: { s in s.born = r.years - old; s.isGrown = old >= life * 0.18 || k.birth == .none || k.birth == .made; if let x = v?["sex"]?.pick, s.sex != .none { if x == "female" { s.sex = .female } else if x == "male" { s.sex = .male } }
             if let n = v?["name"]?.text, !n.isEmpty { s.name = String(n.prefix(30)); s.isTouched = true }; if let t = v?["traits"]?.picks { s.traits.formUnion(t.filter { Lore.find(.trait, $0) != nil }) }; if let t = v?["spells"]?.picks { s.spells.formUnion(t) }
             if let x = v?["level"]?.number { s.level = max(1, Int(x.rounded())) }; if let x = v?["money"]?.number { s.money = max(0, Int(x.rounded())) }; if let x = v?["mood"]?.number { s.mood = max(-1, min(1, Float(x))) }; s.isFavourite = v?["favourite"]?.isOn ?? false; if v?["egg"]?.isOn == true { s.isEgg = true; s.isGrown = false; s.born = r.years }
             if let (a, b) = parents { (s.mother, s.father) = (a, b); s.generation = (r.souls[a]?.generation ?? 0) + 1 } }) else { return nil }
@@ -210,17 +229,14 @@ extension HandDomain {
     /// Copper unless the god or the thing itself says otherwise.
     @discardableResult func make(_ item: String, _ stuff: String, _ to: Item.Holder, _ r: Realm) -> Ref? { guard let e = Lore.find(.item, item) else { return nil }; guard let m = [stuff, "copper"].first(where: { !$0.isEmpty && Things.isMade(e, of: $0) }) ?? Lore.all(.material).map(\.id).sorted().first(where: { Things.isMade(e, of: $0) }) else { return nil }; return r.part(GiftsDomain.self).forge(item, of: m, for: to, r) }
     private func arrive(_ species: String, _ plan: SpawnPlan, _ v: Value?, _ r: Realm, parents: (BodyID, BodyID)? = nil) -> BodyID? {
-        guard plan.failure == nil, let id = bring(species, at: SIMD2(plan.place.x, plan.place.y), v, r, parents: parents),
-              let b = r.people.being(id) else { return nil }
-        r.people.turn(id, into: b.kind, look: plan.look)
-        (r.people as? CrowdWorld)?.face(id, yaw: plan.yaw)
+        guard plan.failure == nil, let id = bring(species, at: SIMD2(plan.place.x, plan.place.y), v, r, parents: parents, arrival: plan) else { return nil }
         _ = r.build(id)
         return id
     }
     func spawn(_ species: String, _ s: Stroke, _ r: Realm, _ v: Value? = nil) -> String? { guard Lore.species[species] != nil else { return "Nobody knows this kind." }
         // A trail is thinner than the first handful.
         var stroke = s; if let v { stroke.value = v }
-        let plan = SpawnPlan.make(species, stroke: stroke, on: SpawnGround(r), seed: r.plan.seed)
+        let ground = SpawnGround(r), plan = SpawnPlan.make(species, stroke: stroke, on: ground, seed: ground.seed)
         let made = plan.compactMap { arrive(species, $0, v, r) }; r.counts["spawned", default: 0] += made.count
         if made.isEmpty { return "\(Words.species(species)) cannot stand here." }; return s.isFirst ? made.count == 1 ? "\(Words.species(species)): \(r.groups[r.souls[made[0]]![.make]]?.name ?? "one of a kind")." : "\(made.count) arrive." : nil }
     /// Before the click: joins whom, or begins what. The thread shows to whom.
@@ -238,7 +254,9 @@ extension HandDomain {
     // MARK: Whole groups
     func raise(_ what: String, _ s: Stroke, _ r: Realm) -> String? { let v = s.value, species = v?["species"]?.pick ?? "human", called = v?["name"]?.text ?? ""; guard Lore.species[species] != nil else { return "Nobody knows this kind." }
         guard r.people.footing(near: s.at) != nil else { return "Nobody can stand here." }
-        let plan = SpawnPlan.make(species, stroke: s, on: SpawnGround(r), seed: r.plan.seed)
+        let ground = SpawnGround(r), plan = SpawnPlan.make(species, stroke: s, on: ground, seed: ground.seed)
+        let before = r.souls.count
+        defer { r.counts["spawned", default: 0] += max(0, r.souls.count - before) }
         func crowd() -> [BodyID] { plan.compactMap { arrive(species, $0, nil, r) } }
         switch what {
         case "family": guard plan.count >= 2, plan[1].failure == nil, let a = arrive(species, plan[0], .fields(["sex": .text("female")]), r), let b = arrive(species, plan[1], .fields(["sex": .text("male")]), r) else { return "There is no room here." }
@@ -271,4 +289,4 @@ extension HandDomain {
 extension GroupKind { /// Those that people are in, as opposed to wars, plots and books.
     static let belonging: [GroupKind] = [.village, .kingdom, .clan, .family, .culture, .religion, .language, .army, .make] }
 extension Realm { /// Years a kind usually lives, before traits and genes.
-    func lifespan(_ species: String) -> Double { let e = Lore.find(.species, species); return max(1, Double((Stats.plain[.lifespan] + (e?.add[.lifespan] ?? 0)) * (e?.times[.lifespan] ?? 1))) } }
+    func lifespan(_ species: String) -> Double { SpawnPlan.lifespan(species) } }

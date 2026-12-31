@@ -41,7 +41,7 @@ final class SpaceTests: XCTestCase {
         XCTAssertEqual(one.place.z, 0, accuracy: 0.001); XCTAssertEqual(one.place, preview.place)
         XCTAssertEqual(one.look, preview.look); XCTAssertEqual(one.posture, .standing)
         var brush = Stroke("hand.spawn.sheep", at: [5, 0], brush: Brush(radius: 4)); brush.amount = 20
-        let plan = SpawnPlan.make("sheep", stroke: brush, on: SpawnGround(r), seed: r.plan.seed)
+        let ground = SpawnGround(r), plan = SpawnPlan.make("sheep", stroke: brush, on: ground, seed: ground.seed)
         let herd = Set(r.souls.keys); _ = r.ask(brush)
         let born = Set(r.souls.keys).subtracting(herd).compactMap { r.people.being($0) }
         XCTAssertEqual(born.count, 20)

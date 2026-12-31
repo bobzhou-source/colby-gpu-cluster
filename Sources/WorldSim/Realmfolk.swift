@@ -60,9 +60,13 @@ extension CrowdWorld {
     public func clearShot(from a: SIMD3<Float>, to b: SIMD3<Float>) -> Bool {
         solids.trace(from: a, to: b) == nil
     }
-    public func face(_ id: BodyID, yaw: Float) {
-        guard store.contains(id) else { return }
-        store.columns.yaw[Int(id.index)] = UInt16(truncatingIfNeeded: Int((yaw * (32768 / .pi)).rounded()))
+    /// An already reserved spot from a single synchronous placement batch. The
+    /// terrain on the solid feed may still be one patch behind the brush.
+    public func arrive(_ kind: BodyKind, at p: SIMD3<Float>, look: UInt16, yaw: Float) -> BodyID? {
+        on()
+        guard !kind.isThing, let id = add(kind, p, look, level: p.z - Nature.of(kind).hover) else { return nil }
+        c.yaw[Int(id.index)] = UInt16(truncatingIfNeeded: Int((yaw * (32768 / .pi)).rounded()))
+        return id
     }
     public func bodyRoom(_ b: Being) -> BodyRoom {
         let i = Int(b.id.index)

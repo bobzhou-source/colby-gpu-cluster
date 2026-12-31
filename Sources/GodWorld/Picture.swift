@@ -42,7 +42,7 @@ public final class Picture {
 
     /// The colour of the blood on a tile, if somebody keeps count of it.
     public func draw(_ r: Realm, blood: ((Int) -> UInt32)? = nil) {
-        let n = r.land.tiles.count; var redo: [Int]
+        let n = r.land.tiles.count, reopening = shown.isEmpty && !r.reborn.isEmpty; var redo: [Int]
         if shown.count != n { shown = Array(repeating: Shown(), count: n); plants = Array(repeating: 0, count: n); looses = plants; isNew = r.plan.shape != .city; _ = r.land.drain()
             if !isNew { findVerge(r.land) }
             redo = isNew ? Array(0..<n) : (0..<n).filter { r.land.tiles[$0].isTouched || r.land.tiles[$0].isMarked || r.land.tiles[$0].rise != 0 || r.land.tiles[$0].water > 0 || r.land.tiles[$0].growth != .none } }
@@ -53,7 +53,8 @@ public final class Picture {
         } else { redo = r.land.drain().map(Int.init) }
         if !redo.isEmpty { ground(r, redo, blood) }
         if whole || !redo.isEmpty && r.steps == lastDraw || r.steps % 4 == 0 || r.structures.count != lastStructureCount { stand(r) } else { sail(r) }
-        if changedFeet { (r.people as? CrowdWorld)?.clearObstacles(); changedFeet = false }
+        if changedFeet && !reopening { (r.people as? CrowdWorld)?.clearObstacles() }
+        changedFeet = false
         lastDraw = r.steps; whole = false }
 
     // MARK: Ground
@@ -123,14 +124,24 @@ public final class Picture {
             case .cactus: return [7, 7, 39 + t]
             case .rack: return [9, 8, 38 + 2 * t]
             case .crystal: return [12, 12, 50 + t]
-            case .tall, .cable: return [4, 4, 34 + t]
-            case .willow, .ember: return [4, 4, 24 + t]
-            case .palm: return [3, 3, 36 + t]
+            case .tall: return [4, 4, 34 + t]
+            case .cable: return [4, 4, 36 + t]
+            case .willow: return [4, 4, 28 + t]
+            case .ember: return [4, 4, 18 + t]
+            case .palm: return [3, 3, 36 + Float(v * 4)]
             case .crooked, .coral: return [5, 5, 32 + t]
             case .cone: return [3, 3, 12]
-            default: return [3, 3, 20 + t]
+            case .blossom: return [3, 3, 16 + t]
+            case .puff, .lucky: return [3, 3, 22 + t]
+            case .clove, .gear, .port: return [3, 3, 24 + t]
+            case .moon: return [3, 3, 26 + t]
+            case .scrap, .bright: return [3, 3, 30 + t]
+            case .lantern: return [3, 3, 32 + t]
+            case .sweet: return [3, 3, v == 0 ? 30 : 36]
+            case .round, .copper: return [3, 3, 20 + t]
+            case .reed: return nil
             }
-        case .bones: return v == 1 ? [14, 9, 12] : [13, 8, 9]
+        case .bones: return v == 1 ? [14, 9, 12] : nil
         case .coral: return [9, 9, 19]
         case .bush, .fruit: return [9, 9, 14]
         default: return nil
