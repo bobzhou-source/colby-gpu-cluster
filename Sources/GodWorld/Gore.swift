@@ -145,7 +145,7 @@ public final class GoreDomain: Domain {
     /// No more risen than the living can stand.
     private func room(_ r: Realm) -> Bool { ["zombie", "skeleton", "ghost", "mycel", "ghoul"].reduce(0) { $0 + (census[$1] ?? 0) } < 4 + persons / 5 }
     /// The dead gets up as something else, with its name and without its village.
-    @discardableResult func raise(_ id: BodyID, into species: String, by other: BodyID? = nil, _ r: Realm) -> Bool { guard Lore.species[species] != nil, let s = r.souls[id], !r.isAlive(id), let at = r.place(id) else { return false }
+    @discardableResult func raise(_ id: BodyID, into species: String, by other: BodyID? = nil, _ r: Realm) -> Bool { guard let kind = Lore.species[species], r.hasRoom(for: kind), let s = r.souls[id], !r.isAlive(id), let at = r.place(id) else { return false }
         r.souls[id]!.statuses = [:]; r.lastBlow[id] = nil; r.renew(id); r.mend(id, max(1, r.stats(id)[.health])); guard r.isAlive(id) else { return false }
         if s.species != species { r.turn(id, into: species, by: other); r.souls[id]!.was = nil }; r.souls[id]!.turnsBack = nil; r.souls[id]!.urge = ""; for k in [GroupKind.village, .kingdom, .army, .clan, .alliance] where s[k] != 0 { r.join(id, k, 0) }
         r.souls[id]!.office = ""

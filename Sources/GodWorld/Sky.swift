@@ -52,7 +52,9 @@ public final class SkyDomain: Domain {
             r.clouds[n] = c; let beat = Int((r.steps &+ UInt64(n)) % 30); if beat % 6 == 0 { drop(c, q, r) }; if beat == 3 { reach(c, q, r) } } }
     /// Whoever is under it.
     private func reach(_ c: Cloud, _ p: SIMD2<Float>, _ r: Realm) { guard let e = Lore.find(.weather, c.kind) else { return }; var under: [BodyID] = []; r.people.near(p, c.size) { b in if !b.isIndoors, r.isAlive(b.id) { under.append(b.id) }; return under.count < 80 }
-        for id in under { for x in e.rules { r.follow(x, Moment(me: id, other: nil, at: r.place(id), key: e.key)) } } }
+        for id in under {
+            if c.kind == "raincloud", let s = r.souls[id], Lore.find(.species, s.species)?.tags.contains(.hot) == true, !r.has(id, tag: .wet) { r.harm(id, 4, .drowning) }
+            for x in e.rules { r.follow(x, Moment(me: id, other: nil, at: r.place(id), key: e.key)) } } }
     /// Where its drops land, five times a second.
     private func drop(_ c: Cloud, _ p: SIMD2<Float>, _ r: Realm) { let land = r.part(LandDomain.self), many = max(1, Int(c.size * c.size * ["raincloud": 1, "thundercloud": 0.6, "snowcloud": 0.7][c.kind, default: 0.12]))
         for _ in 0..<many { let a = r.dice.roll() * .pi * 2, l = c.size * r.dice.roll().squareRoot(); guard let i = r.land.index(p + SIMD2(cos(a), sin(a)) * l) else { continue }
@@ -72,7 +74,7 @@ public final class SkyDomain: Domain {
     private func seed(_ i: Int, _ r: Realm, _ land: LandDomain) { if r.land[i].isOpen { if r.land[i].growth == .none { land.sprout(i, r) } else if r.land[i].growth.isPlant { r.land.edit(i) { $0.stage = max($0.stage, UInt8(min(200, Int($0.stage) + 60))) } } }
         guard r.dice.roll() < 0.012, r.souls.count < r.land.tiles.count / 20 else { return }; let b = r.land[i].biome, life = r.part(LifeDomain.self), isWet = life.isWet(r.land[i])
         let can = Lore.species.values.filter { s in (s.biomes.contains(b) || isWet && s.habitat == .water) && life.fits(s.habitat, r.land[i]) && s.rank < 7 && (!s.isSapient || r.isLaw("sky.thoughts")) && !(Lore.find(.species, s.id)?.tags.contains(.monster) ?? true) }.sorted { $0.id < $1.id }
-        if let s = r.dice.pick(can), life.census[s.id, default: 0] < s.limit, r.create(s.id, at: r.land.middle(i)) != nil { life.census[s.id, default: 0] += 1 } }
+        if let s = r.dice.pick(can) { r.create(s.id, at: r.land.middle(i)) } }
 
     // MARK: Lightning
     /// `strength` 1: a storm's; 2: the god's; 3: a great one. Wakes and stills vents, lights what is dry, runs along water and brass.
