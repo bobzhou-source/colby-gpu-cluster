@@ -30,6 +30,128 @@ import XCTest
 }
 
 @MainActor final class PanelTests: XCTestCase {
+    /// Read the controls SwiftUI actually placed in a window, not the data source feeding them.
+    private final class PanelWindow: NSWindow {
+        override var canBecomeKey: Bool { true }
+        func settle() {
+            contentView?.layoutSubtreeIfNeeded()
+            RunLoop.main.run(until: .now + 0.12)
+            contentView?.layoutSubtreeIfNeeded()
+        }
+        var controls: [String: NSAccessibilityProtocol] {
+            var found: [String: NSAccessibilityProtocol] = [:]
+            func visit(_ item: Any) {
+                guard let ax = item as? NSAccessibilityProtocol else { return }
+                if let key = ax.accessibilityIdentifier() ?? ax.accessibilityLabel() { found[key] = ax }
+                for child in ax.accessibilityChildren() ?? [] { visit(child) }
+            }
+            if let contentView { visit(contentView) }
+            return found
+        }
+        func press(_ key: String, file: StaticString = #filePath, line: UInt = #line) throws {
+            let tree = controls
+            let button = try XCTUnwrap(tree[key], "Missing \(key) among \(tree.keys.sorted())", file: file, line: line)
+            XCTAssertTrue(button.accessibilityPerformPress(), key, file: file, line: line)
+            settle()
+        }
+        func type(_ text: String) throws {
+            func field(_ view: NSView) -> NSTextField? {
+                if let t = view as? NSTextField, t.isEditable { return t }
+                for v in view.subviews { if let t = field(v) { return t } }
+                return nil
+            }
+            let input = try XCTUnwrap(field(try XCTUnwrap(contentView)))
+            XCTAssertTrue(makeFirstResponder(input))
+            let editor = try XCTUnwrap(input.currentEditor() as? NSTextView)
+            editor.selectAll(nil)
+            editor.insertText(text, replacementRange: editor.selectedRange())
+            settle()
+        }
+        func ids(_ prefix: String) -> Set<String> { Set(controls.keys.filter { $0.hasPrefix(prefix) }) }
+    }
+    private func host(_ s: GodSession, large: Bool = false) -> PanelWindow {
+        _ = NSApplication.shared
+        let rect = CGRect(x: 0, y: 0, width: large ? 760 : 460, height: large ? 560 : 390)
+        let w = PanelWindow(contentRect: rect, styleMask: .borderless, backing: .buffered, defer: false)
+        w.isReleasedWhenClosed = false
+        w.contentView = NSHostingView(rootView: GodPanel(s, theme: PanelPictures.light).frame(width: rect.width, height: rect.height))
+        w.makeKeyAndOrderFront(nil); w.settle()
+        return w
+    }
+    func testDrawerControlsFilterScrollAndChange() throws {
+        let s = Sitting()
+        let long = (1...8).map { Power("t.row\($0)", .land, "Other group \($0)", "Other \($0)", "Another colour", .click) }
+        let g = GodSession(desk: s.desk, host: s.session.host, powers: Sitting.powers + long, shelf: s.shelf, store: nil)
+        let w = host(g); defer { w.close() }
+        try w.press("tab.Land")
+        XCTAssertTrue(w.ids("power.").contains("power.t.row8"))
+        try w.press("filter.Paint")
+        XCTAssertEqual(w.ids("power."), ["power.t.paint"])
+        try w.press("filter.Paint")
+        XCTAssertTrue(w.ids("power.").contains("power.t.row8"))
+        let last = "filter.Other group 8"
+        XCTAssertGreaterThan(try XCTUnwrap(w.controls[last]).accessibilityFrame().midX, w.frame.maxX)
+        try w.press("More filters")
+        if w.controls["More filters"] != nil { try w.press("More filters") }
+        XCTAssertTrue(w.frame.contains(try XCTUnwrap(w.controls[last]).accessibilityFrame()))
+        try w.press(last)
+        XCTAssertEqual(w.ids("power."), ["power.t.row8"])
+        _ = g.key(Key(.left, control: true))
+        XCTAssertEqual(g.candidate?.id, "t.row8")
+        try w.press("power.t.row8")
+        try w.press("Change")
+        XCTAssertEqual(w.ids("power."), ["power.t.row8"])
+        try w.press("tab.Ruin"); try w.press("tab.Land")
+        XCTAssertEqual(w.ids("power."), ["power.t.row8"])
+        try w.press("Live city")
+        XCTAssertEqual(s.left, 1)
+    }
+    func testSearchFieldAndTabChip() throws {
+        let s = Sitting(), w = host(s.session); defer { w.close() }
+        try w.press("tab.Search"); try w.type("s")
+        XCTAssertTrue(w.ids("power.").isSuperset(of: ["power.t.click", "power.t.pair"]))
+        try w.press("filter.Life")
+        XCTAssertEqual(w.ids("power."), ["power.t.click"])
+        try w.type("she")
+        XCTAssertEqual(w.ids("power."), ["power.t.click"])
+        let editor = try XCTUnwrap(w.firstResponder as? NSTextView)
+        editor.insertNewline(nil); w.settle()
+        XCTAssertEqual(s.session.power?.id, "t.click")
+        try w.press("Change")
+        XCTAssertEqual(w.ids("power."), ["power.t.click"])
+        XCTAssertEqual(s.session.query, "she")
+    }
+    func testLawTextAndGroupAndChronicleControl() throws {
+        let s = Sitting(); _ = PanelPictures.fill(s)
+        let w = host(s.session, large: true); defer { w.close() }
+        try w.press("tab.World"); try w.press("filter.Menus")
+        XCTAssertTrue(w.ids("power.").isEmpty)
+        try w.press("menu.Laws")
+        try w.type("green")
+        XCTAssertTrue(w.ids("law.").isSuperset(of: ["law.land.grass", "law.land.erosion"]))
+        try w.press("filter.Nature")
+        XCTAssertEqual(w.ids("law."), ["law.land.erosion"])
+        try w.press("filter.Countries")
+        XCTAssertEqual(w.ids("law."), ["law.land.grass"])
+        try w.press("Close"); try w.press("tab.World"); try w.press("menu.Chronicle")
+        XCTAssertTrue(w.ids("event.").isSuperset(of: ["event.Places", "event.Wars"]))
+        try w.press("filter.Wars")
+        XCTAssertEqual(w.ids("event."), ["event.Wars"])
+    }
+    func testSetupAndChosenGroups() throws {
+        let s = Sitting(), id = s.add(10, 10)
+        s.desk.mail.withLockUnchecked { $0.view.chosen = [id]; $0.view.setups = ["Night guard"] }
+        let g = GodSession(desk: s.desk, host: s.session.host, powers: Realm.powers, shelf: s.shelf, store: nil)
+        g.refresh()
+        let w = host(g); defer { w.close() }
+        try w.press("tab.Life"); try w.press("filter.Saved setups")
+        XCTAssertEqual(w.ids("setup."), ["setup.0"]); XCTAssertTrue(w.ids("power.").isEmpty)
+        try w.press("tab.Chosen"); try w.press("filter.Actions")
+        XCTAssertTrue(w.ids("page.").isEmpty); XCTAssertTrue(w.ids("action.").contains("action.Follow"))
+        try w.press("filter.Pages")
+        XCTAssertTrue(w.ids("action.").isEmpty); XCTAssertTrue(w.ids("page.").contains("page.Who"))
+    }
+
     // MARK: From the hand to the stroke
 
     func testABrushComesDownOnceInEveryTileItCrosses() { let s = Sitting(); s.take("t.paint"); s.session.brush.radius = 0
@@ -146,6 +268,10 @@ import XCTest
         for t in PowerTab.allCases where t != .chosen { try room("drawer-\(t.rawValue)") { _ in Self.now.tab = t } }
         try room("brush") { _ in Self.now.take(Sitting.powers[0]); Self.now.brush.radius = 3; Self.now.tab = .land; Self.now.moved(CGPoint(x: size.width * 0.45, y: size.height * 0.3)) }
         try room("search") { _ in Self.now.isSearching = true; Self.now.query = "s" }
+        try room("hand") { _ in Self.now.take(Sitting.powers[0]) }
+        try room("setup-hand") { _ in if let p = Self.now.power(named: "hand.made") { Self.now.take(p); Self.now.shut() } }
+        try room("drawer-chosen") { s in s.desk.mail.withLockUnchecked { $0.view.chosen = [BodyID(index: 1, generation: 1)] }; Self.now.refresh(); Self.now.tab = .chosen }
+        try room("drawer-filtered") { _ in Self.now.tab = .land; Self.now.filters[.land] = "Ground" }
         for (n, t) in [("page", ""), ("page-change", "Change"), ("page-genes", "Genes"), ("page-numbers", "Numbers")] { try room(n) { s in Self.now.open(s.desk.view.page!.subject!, tab: t) } }
         for (n, r) in [("list", GodSession.Room.list), ("chronicle", .chronicle), ("graphs", .graphs), ("laws", .laws), ("hatch", .hatch), ("ages", .ages), ("start", .start), ("maker", .maker), ("keys", .keys)] { try room(n) { _ in Self.now.visit(r) } }
         try room("shelf") { s in for (i, n) in ["Maple Hollow", "The Wet One", "Goats Only"].enumerated() { var w = KeptWorld(name: n, date: .now - Double(i) * 90_000, year: Double(42 - i * 9), souls: 164 + i * 31, age: [.greatRain, .smog, .morning][i], shape: i == 0 ? .city : .islands); (w.map, w.mapWidth) = Shrink.map(Self.now.view.ground, 64, to: 64); if i == 2 { w.autosaveOf = UUID() }; try? s.shelf.save(w, city: nil, world: Data([1])) }; Self.now.visit(.shelf) }
@@ -153,8 +279,9 @@ import XCTest
         try room("driving") { s in s.desk.mail.withLockUnchecked { $0.view.driven = [BodyID(index: 1, generation: 1)] }; Self.now.refresh() }
         try room("chosen") { s in s.desk.mail.withLockUnchecked { $0.view.chosen = (0..<5).map { BodyID(index: $0, generation: 1) } }; Self.now.refresh() } }
     private static var now: GodSession!
-    func testSmallLight() throws { try all(CGSize(width: 460, height: 500), "small-light", Self.light, dark: false) }
-    func testSmallDark() throws { try all(CGSize(width: 460, height: 500), "small-dark", Self.dark, dark: true) }
+    func testSmallLight() throws { try all(CGSize(width: 460, height: 390), "small-light", Self.light, dark: false) }
+    func testSmallDark() throws { try all(CGSize(width: 460, height: 390), "small-dark", Self.dark, dark: true) }
+    func testMinimumWindow() throws { try all(CGSize(width: 760, height: 560), "minimum", Self.light, dark: false, ["laws", "drawer-Life", "basket", "search", "page", "chronicle"]) }
     func testLargeLight() throws { try all(CGSize(width: 1200, height: 800), "large-light", Self.light, dark: false) }
     func testLargeDark() throws { try all(CGSize(width: 1200, height: 800), "large-dark", Self.dark, dark: true) }
 }
