@@ -45,13 +45,43 @@ final class TownsTests: XCTestCase {
     func testTheHandBuildsImprovesAndTakesBack() { let (t, v, _) = shores(), d = towns(t); func raise(_ k: String, _ x: Float, _ y: Float) -> Set<Ref> { let was = Set(t.r.structures.keys); var s = Stroke("towns.raise", at: [x, y], brush: .init(radius: 0), from: .group(v)); s.value = .text(k); _ = t.r.wield(s); return Set(t.r.structures.keys).subtracting(was) }
         XCTAssertTrue(raise("house", 31.5, 30.5).isEmpty, "a house in the channel"); var made = Set<Ref>(); for k in 0..<12 where made.isEmpty { made = raise("house", 8.5 + Float(k), 20.5) }; guard let h = made.first else { return XCTFail("no house") }; XCTAssertEqual(t.r.structures[h]?.group, v); XCTAssertEqual(t.r.structures[h]?.done, 1); live(t, 5)
         XCTAssertTrue(d.towns[v]!.builds.contains(h)); let tier = t.r.structures[h]!.tier; t.wield("towns.improve", 0, 0, hit: .structure(h)); XCTAssertEqual(t.r.structures[h]!.tier, tier + 1); t.r.undo(); XCTAssertEqual(t.r.structures[h]!.tier, tier); t.wield("towns.raze", 0, 0, hit: .structure(h)); XCTAssertNil(t.r.structures[h]); live(t, 2); t.r.undo(); live(t, 4); XCTAssertEqual(t.r.structures[h]?.kind, "house"); XCTAssertTrue(d.towns[v]!.builds.contains(h), "the village forgot it") }
+    func testSurvivorCanReturnToAVillageDesertedDuringFamine() throws {
+        let t = country(), r = t.r, d = towns(t)
+        let id = try XCTUnwrap(band(t, 1, 31, 31).first)
+        let village = try XCTUnwrap(d.settle(nil, at: [32, 32], r))
+        r.groups[village]!.numbers["famine"] = r.years
+        XCTAssertEqual(d.pursue("towns.found", id, r), .done)
+        XCTAssertEqual(r.souls[id]?[.village], village)
+    }
+
     func testPeopleKeepHomesAndAKingdomWithRealHungerAndBirths() {
         let t = country(80, integrated: true), r = t.r, d = towns(t)
         for part in Realm.kinds where !["towns", "body", "states"].contains(part.name) { r.laws["hand.run." + part.name] = false }
         r.ages.isHeld = true
-        band(t, 24, 38, 38)
+        band(t, 10, 38, 38)
+        let body = r.part(BodyDomain.self)
+        var deaths: [String: Int] = [:], matings = 0, personSeconds = 0, eligibleSeconds = 0
+        r.measure = { [unowned r] part, _ in
+            guard part == "engine" else { return }
+            for event in r.tidings where event.event == .mated || event.event == .died {
+                guard let id = event.who, r.souls[id]?.species == "human" else { continue }
+                if event.event == .mated { matings += 1 }
+                else { deaths[event.cause.map { String(describing: $0) } ?? "age", default: 0] += 1 }
+            }
+        }
+        defer { r.measure = nil }
         for year in [5, 10, 15, 20] {
-            live(t, 300); tell(t, "integrated")
+            live(t, 300) { _ in
+                for (id, soul) in r.souls where soul.species == "human" && r.isAlive(id) {
+                    personSeconds += 1
+                    if soul.sex == .female && body.mayBear(id, r) { eligibleSeconds += 1 }
+                }
+            }
+            let years = Double(personSeconds) / Realm.year
+            let rates = deaths.keys.sorted().map { "\($0)=\(Double(deaths[$0]!) / years)" }
+            let wait = matings > 0 ? Double(eligibleSeconds) / Realm.year / Double(matings) : Double.infinity
+            print("HAZARD year \(year) personYears \(years) deaths per person-year \(rates) chances \(matings) eligible woman-years/chance \(wait)")
+            tell(t, "integrated")
             let ids = d.order.flatMap { d.people($0, r) }
             let housed = ids.filter { id in r.souls[id].map { d.works($0.home, r) } ?? false }.count
             XCTAssertFalse(r.part(StatesDomain.self).all(.kingdom).isEmpty, "year \(year)")
