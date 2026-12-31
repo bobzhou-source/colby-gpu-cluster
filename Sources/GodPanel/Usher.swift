@@ -10,20 +10,26 @@ public final class Usher: Companion, @unchecked Sendable { // everything that ch
     /// A place in the crowd as the picture knows it: the low byte of the generation is all the renderer keeps.
     public struct Seat: Sendable, Equatable { public var row: Int, generation: UInt8; public init(row: Int, generation: UInt8) { (self.row, self.generation) = (row, generation) } }
     enum Part { case only, first, second }
-    struct Touch { var stroke: Stroke, seat: Seat?, reach: Float, part: Part }
+    struct Touch { var stroke: Stroke, seat: Seat?, reach: Float, part: Part, singular: Bool }
     struct Look { var at: SIMD2<Float>, seat: Seat?, reach: Float, answer: @Sendable (Subject?) -> Void }
-    struct Loop { var corners: [SIMD2<Float>], answer: @Sendable ([BodyID]) -> Void }
-    private struct Box { var touches: [Touch] = [], looks: [Look] = [], loops: [Loop] = [], first: Subject?, watched: BodyID?, place: SIMD3<Float>?, dots: [SIMD2<Float>] = [], wantsDots = false }
+    struct Loop { var corners: [SIMD2<Float>], seats: [Seat]?, answer: @Sendable ([BodyID]) -> Void }
+    private struct Box { var touches: [Touch] = [], looks: [Look] = [], loops: [Loop] = [], first: Subject?, watched: BodyID?, place: SIMD3<Float>?, dots: [SIMD2<Float>] = [], wantsDots = false
+        var hover: (Stroke, Seat?)?
+    }
     private let box = OSAllocatedUnfairLock(uncheckedState: Box())
     public let desk: Desk, land: Land
     public init(desk: Desk) { (self.desk, land) = (desk, desk.land) }
 
     /// `seat`: who the picture shows under the pointer; without one, whoever stands within `reach` of the spot.
-    func hand(_ s: Stroke, seat: Seat? = nil, reach: Float = 0, part: Part = .only) { box.withLockUnchecked { $0.touches.append(.init(stroke: s, seat: seat, reach: reach, part: part)) } }
+    func hand(_ s: Stroke, seat: Seat? = nil, reach: Float = 0, part: Part = .only, singular: Bool = false) { box.withLockUnchecked { $0.touches.append(.init(stroke: s, seat: seat, reach: reach, part: part, singular: singular)) } }
     /// Who is there? The answer comes on the simulation's queue.
     func ask(at p: SIMD2<Float>, seat: Seat?, reach: Float, _ answer: @escaping @Sendable (Subject?) -> Void) { box.withLockUnchecked { $0.looks.append(.init(at: p, seat: seat, reach: reach, answer: answer)) } }
     /// Everybody inside a drawn line, the nearest to its first corner first.
-    func gather(_ corners: [SIMD2<Float>], _ answer: @escaping @Sendable ([BodyID]) -> Void) { box.withLockUnchecked { $0.loops.append(.init(corners: corners, answer: answer)) } }
+    func gather(_ corners: [SIMD2<Float>], seats: [Seat]?, _ answer: @escaping @Sendable ([BodyID]) -> Void) { box.withLockUnchecked { $0.loops.append(.init(corners: corners, seats: seats, answer: answer)) } }
+    /// Coalesce motion, never presses. Leaving the pad must cancel a still pending hover too.
+    func hover(_ s: Stroke?, seat: Seat? = nil) {
+        box.withLockUnchecked { $0.hover = s.map { ($0, seat) }; if s == nil { desk.hover(nil) } }
+    }
     func forget() { box.withLockUnchecked { $0.first = nil } }
     /// Whose place to tell, thirty times a second.
     func watch(_ id: BodyID?) { box.withLockUnchecked { if $0.watched != id { ($0.watched, $0.place) = (id, nil) } } }
@@ -36,16 +42,26 @@ public final class Usher: Companion, @unchecked Sendable { // everything that ch
     private var beats = 0
     /// Finds out who was meant and hands every stroke on.
     func sort(_ people: any Populace) {
-        var (touches, looks, loops, first) = box.withLockUnchecked { b in defer { (b.touches, b.looks, b.loops) = ([], [], []) }; return (b.touches, b.looks, b.loops, b.first) }
+        var (touches, looks, loops, first) = box.withLockUnchecked { b in
+            defer { (b.touches, b.looks, b.loops) = ([], [], []) }
+            if var (s, seat) = b.hover {
+                s.hit = meet(people, s.at, seat, 0).map(Subject.being)
+                desk.hover(s); b.hover = nil
+            }
+            return (b.touches, b.looks, b.loops, b.first)
+        }
         let before = first
         for k in touches.indices { var s = touches[k].stroke; let t = touches[k]
             if s.hit == nil, t.seat != nil || t.reach > 0 { s.hit = meet(people, s.at, t.seat, t.reach).map(Subject.being) }
             switch t.part {
-            case .only: desk.wield(s)
+            case .only: desk.wield(s, singular: t.singular)
             case .first: first = s.hit ?? land.index(s.at).map(Subject.tile)
             case .second: s.from = first; first = nil; desk.wield(s) } }
         for l in looks { l.answer(meet(people, l.at, l.seat, l.reach).map(Subject.being)) }
-        for l in loops { l.answer(Self.inside(l.corners, people)) }
+        for l in loops {
+            if let seats = l.seats { l.answer(seats.compactMap { meet(people, .zero, $0, 0) }) }
+            else { l.answer(Self.inside(l.corners, people)) }
+        }
         box.withLockUnchecked { b in if first != before { b.first = first } }
         (touches, looks, loops) = ([], [], []) }
     public func step(_ people: any Populace, truth: Truth, events: [SimEvent], dt: Double) -> CompanionNews { sort(people); beats += 1
@@ -55,7 +71,10 @@ public final class Usher: Companion, @unchecked Sendable { // everything that ch
         box.withLockUnchecked { b in if b.watched == watched { b.place = place }; if let dots { b.dots = dots } }
         return news }
     private func meet(_ people: any Populace, _ p: SIMD2<Float>, _ seat: Seat?, _ reach: Float) -> BodyID? {
-        if let seat, seat.row >= 0, seat.row < people.rows, let b = people.being(seat.row), UInt8(truncatingIfNeeded: b.id.generation) == seat.generation { return b.id }
+        if let seat {
+            guard seat.row >= 0, seat.row < people.rows, let b = people.being(seat.row), UInt8(truncatingIfNeeded: b.id.generation) == seat.generation else { return nil }
+            return b.id
+        }
         var best: (d: Float, id: BodyID)?
         if reach > 0 { people.near(p, reach) { b in let d = simd_distance(SIMD2(b.place.x, b.place.y), p); if best == nil || d < best!.d { best = (d, b.id) }; return true } }
         return best?.id }

@@ -27,6 +27,8 @@ public enum Errand: Sendable, Equatable {
 }
 /// How one body differs from its kind. 1 is as usual.
 public struct Tuning: Sendable, Equatable { public var pace: Float = 1, strength: Float = 1, armour: Float = 1, isShielded = false, size: Float = 1
+    /// Texels covered by one drawn walk and run cycle. Zero for swimmers, flyers and the live city.
+    public var travel = SIMD2<Float>.zero, hops = false
     /// Arm's length of its blows, and what flies when it strikes from afar.
     public var reach: Float = 1, shot: Shot?
     public var accuracy: Float = 1, care: Float = 1, importance: Float = 1, distance: Float = 0

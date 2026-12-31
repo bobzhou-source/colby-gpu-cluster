@@ -28,12 +28,17 @@ extension LandDomain {
         for k in ["ventsteam", "ventetch", "ventsolder"] { let e = Lore.find(.landmark, k)!; add(k, .nature, "Vents", e.name, e.line, .click) }
         return p }()
 
-    public func wield(_ s: Stroke, _ r: Realm) -> String? { let id = String(s.power.dropFirst(5)), all = r.land.under(s.at, s.brush, salt: r.steps), free = all.filter { !r.land[$0].isBuilt }
+    public func wield(_ s: Stroke, _ r: Realm) -> String? { let id = String(s.power.dropFirst(5))
+        if id.hasPrefix("plant."), let g = Self.plants.first(where: { "\($0.0)" == id.dropFirst(6) })?.0 {
+            let (stage, places) = s.planting(g, on: SpawnGround(r), seed: r.plan.seed)
+            for i in places { r.land.plant(i, g, stage: stage); if g == .wheat { r.land.edit(i) { $0.cover = .field } } }
+            return nil
+        }
+        let all = r.land.under(s.at, s.brush, salt: s.salt), free = all.filter { !r.land[$0].isBuilt }
         if id.hasPrefix("set.") { return set(String(id.dropFirst(4)), s, r) }
         if let x = Self.soils.first(where: { "\($0.0)" == id }) { for i in free { r.land.shape(i, x.0); r.land.edit(i) { t in if t.soil.isSea { t.water = UInt8(-t.floor); t.cover = .none; t.depth = 0 } else { t.water = 0 }; if t.soil == .summit { t.frost = 200 } }; wake(i, r) }; return nil }
         if let x = Self.walls.first(where: { "\($0.0)" == id }) { for i in free where !r.land[i].soil.isSea || x.0 == .wallIce || x.0 == .wallLight { r.land.wall(i, x.0) }; return nil }
         if id.hasPrefix("seed."), let b = Biome.real.first(where: { "\($0)" == id.dropFirst(5) }) { var n = 0; for i in free where r.land[i].soil.isFertile || r.land[i].soil == .sand { r.land.edit(i) { t in if t.soil == .sand { t.soil = .soil }; t.biome = b; t.isTouched = true; t.char = min(t.char, 60); if t.cover == .etched || t.cover == .slag { t.cover = .none } }; n += 1; if r.land[i].growth == .none, r.dice.roll() < 0.25 { sprout(i, r) } }; return n == 0 ? "\(b.info.title) wants soil to hold on to." : nil }
-        if id.hasPrefix("plant."), let g = Self.plants.first(where: { "\($0.0)" == id.dropFirst(6) })?.0 { for i in free where r.land[i].isOpen && r.land[i].soil.isFertile && (s.brush.radius == 0 || r.dice.roll() < (g.isOre || g == .bones ? 0.15 : g == .tree ? 0.3 : 0.5)) { r.land.plant(i, g, stage: g == .tree ? 100 : g.isPlant ? 200 : Tile.fullOre); if g == .wheat { r.land.edit(i) { $0.cover = .field; $0.stage = 100 } } }; return nil }
         if id.hasPrefix("plot.") { return plot(String(id.dropFirst(5)), s, r) }
         switch id {
         case "raise", "lower": for i in free { r.land.lift(i, id == "raise" ? 1 : -1); wake(i, r) }
@@ -51,7 +56,8 @@ extension LandDomain {
         case "bucket": for i in all { r.land.edit(i) { t in t.water = 0; if t.cover == .solder || t.cover == .etchant { t.cover = .none; t.depth = 0; t.heat = min(t.heat, 20) } }; wake(i, r) }
         case "wreck": for i in free { let c = r.land[i].cover; if c.isWall || c == .road || c == .field { r.land.edit(i) { $0.cover = .none; $0.depth = 0 } } }; for n in r.structures.keys.sorted() { if let b = r.structures[n], b.kind.hasPrefix("vent"), simd_distance(b.middle, s.at) <= Float(s.brush.radius) + 1 { r.heed(.structure(n)); r.structures[n] = nil; if let i = r.land.index(b.middle) { r.land.edit(i) { $0.isBuilt = false; $0.isTouched = true } } } }
         case "road": for i in free where !r.land[i].soil.isSea { r.land.edit(i) { $0.cover = .road; $0.depth = 0; $0.isTouched = true; if $0.growth.isPlant { $0.growth = .none } } }
-        case "gliderUp", "gliderDown": let c: Cover = id == "gliderUp" ? .gliderUp : .gliderDown, turn = r.dice.below(4); for (x, y) in [(1, 0), (0, -1), (-1, 1), (0, 1), (1, 1)] { let q = [SIMD2(x, y), SIMD2(-y, x), SIMD2(-x, -y), SIMD2(y, -x)][turn]; if let i = r.land.index(s.at + SIMD2(Float(q.x), Float(q.y))), !r.land[i].isBuilt { r.land.edit(i) { $0.cover = c; $0.depth = 0; $0.isTouched = true }; cells.add(i) } }
+        case "gliderUp", "gliderDown": let c: Cover = id == "gliderUp" ? .gliderUp : .gliderDown
+            for i in s.glider(r.land, seed: r.plan.seed) { r.land.edit(i) { $0.cover = c; $0.depth = 0; $0.isTouched = true }; cells.add(i) }
         case "compost": for i in free where r.land[i].isOpen { if r.land[i].growth == .none { if r.dice.roll() < 0.4 { sprout(i, r) } } else if r.land[i].growth.isPlant { r.land.edit(i) { $0.stage = max($0.stage, 200) } }; r.land.edit(i) { $0.char -= min($0.char, 60) } }
         case "treefeed": for i in free where r.land[i].isOpen && r.land[i].soil.isFertile { if r.land[i].growth == .tree { r.land.edit(i) { $0.stage = max($0.stage, 200) } } else if r.land[i].growth == .none, r.land[i].biome != .none, r.dice.roll() < 0.12 { r.land.plant(i, .tree) } }
         case "water": for i in free where r.land[i].frost <= 128 { if r.land[i].cover == .solder { cool(i, r); continue }; r.land.edit(i) { t in t.water = UInt8(min(255, Int(t.water) + 60)); t.fire = 0; if t.cover == .etchant { t.cover = .etched; t.depth = 0 } }; wake(i, r) }
@@ -64,7 +70,7 @@ extension LandDomain {
         case "ventsteam", "ventetch", "ventsolder": guard let n = found(id, at: s.at, r) else { return "A vent needs free dry ground." }; r.structures[n]!.isGodmade = true
         default: return nil }
         return nil }
-    private func under(_ s: Stroke, _ r: Realm) -> [BodyID] { if !s.chosen.isEmpty { return s.chosen.filter(r.isAlive) }; let tiles = Set(r.land.under(s.at, s.brush, salt: r.steps)); var a: [BodyID] = []; r.people.near(s.at, Float(s.brush.radius) * 1.5 + 1) { b in if !b.isIndoors, r.isAlive(b.id), let i = r.land.index(SIMD2(b.place.x, b.place.y)), tiles.contains(i) { a.append(b.id) }; return true }; return a.isEmpty ? s.beings.filter(r.isAlive) : a }
+    private func under(_ s: Stroke, _ r: Realm) -> [BodyID] { if !s.chosen.isEmpty { return s.chosen.filter(r.isAlive) }; let tiles = Set(r.land.under(s.at, s.brush, salt: s.salt)); var a: [BodyID] = []; r.people.near(s.at, Float(s.brush.radius) * 1.5 + 1) { b in if !b.isIndoors, r.isAlive(b.id), let i = r.land.index(SIMD2(b.place.x, b.place.y)), tiles.contains(i) { a.append(b.id) }; return true }; return a.isEmpty ? s.beings.filter(r.isAlive) : a }
     private func wake(_ i: Int, _ r: Realm) { water.add(i); r.land.around(i) { water.add($0) } }
 
     /// The brush carries what lay under it one place further, and picks up what is there now.
@@ -126,7 +132,7 @@ extension LandDomain {
     public func plumes(_ r: Realm) -> (plumes: [Plume], lights: [Light]) { var (out, lights) = glow(r); func high(_ p: SIMD2<Float>) -> Float { r.land.index(p).map { Float(r.land[$0].rise) * 0.25 } ?? 0 }
         var spots: [SIMD2<Int32>: (n: Int, sum: SIMD2<Float>, heat: Int)] = [:]; for i in fires.list where r.land[Int(i)].fire > 0 { let p = r.land.middle(Int(i)), k = SIMD2<Int32>(Int32(p.x / 4), Int32(p.y / 4)); let o = spots[k] ?? (0, .zero, 0); spots[k] = (o.n + 1, o.sum + p, o.heat + Int(r.land[Int(i)].fire)) }
         for (k, v) in spots.sorted(by: { ($1.value.heat, $0.key.x, $0.key.y) < ($0.value.heat, $1.key.x, $1.key.y) }).prefix(40) { let p = v.sum / Float(v.n), s = min(1, Float(v.heat) / 900), z = high(p), id = 0x4C41_0000_0000 | UInt64(UInt16(truncatingIfNeeded: k.x)) << 16 | UInt64(UInt16(truncatingIfNeeded: k.y)); out.append(Plume(id: id, kind: .fire, base: SIMD3(p, z), reach: [0.1, 0, 0.6 + s], radius: [0.5 + s, 0.2], strength: 0.4 + s * 0.6, rate: 1)); out.append(Plume(id: id | 1 << 41, kind: .smoke, base: SIMD3(p, z + 0.6), reach: [1, 0.4, 3 + s * 3], radius: [0.6, 1.5 + s], strength: 0.3 + s * 0.4, rate: 0.6)) }
-        for (n, f) in puffs.enumerated() { out.append(Plume(id: 0x4C42_0000_0000 | UInt64(n), kind: .steam, base: SIMD3(f.at, high(f.at)), reach: [0.2, 0, 1.6], radius: [0.3, 0.8], strength: Float(max(0, 1 - (r.time - f.since) / 1.2)), rate: 1)) }
+        for (n, f) in puffs.enumerated() { out.append(Plume(id: 0x4C42_0000_0000 | UInt64(n), kind: .steam, base: SIMD3(f.at, high(f.at)), reach: [0.2, 0, 1.6], radius: [0.3, 0.8], strength: Float(max(0, 1 - (r.seconds - f.since) / 1.2)), rate: 1)) }
         for n in r.structures.keys.sorted() { guard let v = r.structures[n], v.kind.hasPrefix("vent"), v.isAwake else { continue }; let isUp = (v.numbers["burst"] ?? 0) > 0, z = high(v.middle), base = SIMD3(v.middle, z + 0.3), id = 0x4C43_0000_0000 | UInt64(n); switch v.kind { case "ventsteam": out.append(Plume(id: id, kind: isUp ? .spray : .steam, base: base, reach: [0, 0, isUp ? 4 : 1.2], radius: [0.25, isUp ? 1.4 : 0.5], strength: isUp ? 0.9 : 0.4, rate: 1)); case "ventetch": out.append(Plume(id: id, kind: .spray, base: base, reach: [0, 0, isUp ? 1.6 : 0.5], radius: [0.2, 0.7], strength: isUp ? 0.8 : 0.3, rate: 0.8, color: 0xA9D13F)); default: out.append(Plume(id: id, kind: isUp ? .fire : .smoke, base: base, reach: [0.4, 0, isUp ? 2.4 : 3], radius: [0.35, isUp ? 0.9 : 1.3], strength: isUp ? 1 : 0.4, rate: 0.7)); if isUp { lights.append(Light(position: base + [0, 0, 1], color: 0xFF8026, radius: 7, intensity: 2)) } } }
         return (out, lights) }
 }

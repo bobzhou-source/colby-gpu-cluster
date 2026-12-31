@@ -5,7 +5,7 @@ import WorldSim
 /// Everybody of the God Box who is neither animal nor people: `BodyKind` 124 and up. Texels, 36 to a world unit, where a townsperson stands 24 tall;
 /// all face +x with the feet at 0 and their left at -y. This file holds the clay they are made of; the figures follow in one list per family.
 enum FiguresMonsters {
-    static let models = made.models, costumes = made.costumes
+    static let models = made.models, costumes = made.costumes, steps = made.steps
 
     /// What a figure is doing. Every act has its own frames; several postures share one.
     enum Act: String, CaseIterable { case stand, walk, run, stalk, strike, feed, special, reel, dead
@@ -26,12 +26,17 @@ enum FiguresMonsters {
     static let oil: UInt32 = 0x2A2622, sap: UInt32 = 0x7FA83A, ichor: UInt32 = 0x2B1D38, wax: UInt32 = 0xF3D27A, slime: UInt32 = 0x86D44A, dust: UInt32 = 0xCBB68A, frost: UInt32 = 0xBFE9F5
 
     static let all: [Monster] = nightWalkers + undead + brood + gifted + spirits + diggers + cityfolk + giants + boats
-    private static let made: (models: [SceneChange], costumes: [CrowdCostume]) = { var models: [SceneChange] = [], costumes: [CrowdCostume] = []
-        for a in all { var known: [Act: [[ModelID]]] = [:]
+    private static let made: (models: [SceneChange], costumes: [CrowdCostume], steps: [BodyKind: [SIMD2<Float>]]) = {
+        var models: [SceneChange] = [], costumes: [CrowdCostume] = [], steps: [BodyKind: [SIMD2<Float>]] = [:]
+        for a in all { var known: [Act: [[ModelID]]] = [:], lengths = [SIMD2<Float>](repeating: .zero, count: a.builds)
             for act in Act.allCases where !a.lacks.contains(act) { known[act] = (0..<a.builds).map { build in
-                let ids = (0..<act.frames).map { beat -> ModelID in let id = "realm.monsters.\(a.kind).\(build).\(act.rawValue)\(beat)"; models.append(.define(id, figure(a, act, beat, build))); return id }
+                let poses = (0..<act.frames).map { figure(a, act, $0, build) }, cycle = FootCycle(poses, running: act == .run)
+                if act == .walk { lengths[build].x = cycle.measured() }; if act == .run { lengths[build].y = cycle.measured() }
+                let ids = (0..<cycle.count).map { frame -> ModelID in let id = "realm.monsters.\(a.kind).\(build).\(act.rawValue)\(frame)"; models.append(.define(id, cycle.pose(frame).boxes)); return id }
                 // Mostly still, now and then a breath or a glance.
                 return act == .stand ? [ids[0], ids[0], ids[0], ids[1], ids[0], ids[1], ids[1], ids[0]] : act == .strike ? [ids[0], ids[1], ids[2], ids[2]] : ids } }
+            if a.lacks.contains(.run) { for i in lengths.indices { lengths[i].y = lengths[i].x } }
+            steps[a.kind] = lengths
             for act in Act.allCases { let frames = known[act] ?? known[act.instead] ?? known[.stand]!
                 for p in act.postures { var c = CrowdCostume(kind: a.kind.rawValue, posture: p.rawValue, frames: frames, cloth: a.cloth); c.fallen = p == .dead; c.edged = a.edged && act != .dead; c.blood = a.blood; c.ownLegs = true; c.shines = act != .dead
                     // Whoever can lose the head can lose the legs too; of the others, and of those lying or bent down, nothing comes off.
@@ -40,11 +45,21 @@ enum FiguresMonsters {
         // Things in flight: the build is the shot, the phase turns it. No legs, no feet: the body's place is their middle.
         let flights = Shot.allCases.map { shot in (0..<(shot == .arrow || shot == .spear ? 9 : 4)).map { turn -> ModelID in let id = "realm.monsters.round.\(shot).\(turn)"; var c = Clay(); flight(&c, shot, turn); models.append(.define(id, c.boxes)); return id } }
         for p in Act.allCases.flatMap(\.postures) { var c = CrowdCostume(kind: BodyKind.round.rawValue, posture: p.rawValue, frames: flights, cloth: [[0xF7F2E4, 0xD8604A]]); c.ownLegs = true; c.shines = true; for id in Set(flights.joined()) { c.joints[id] = SIMD3(0, 255, 0) }; costumes.append(c) }
-        return (models, costumes) }()
-    static func figure(_ a: Monster, _ act: Act, _ beat: Int, _ build: Int) -> [Box] { var c = Clay(); a.shape(&c, act, beat, build)
+        return (models, costumes, steps) }()
+    static func figure(_ a: Monster, _ act: Act, _ beat: Int, _ build: Int) -> FootPose { var c = Clay(); a.shape(&c, act, beat, build)
         if act == .dead { switch a.falls { case .back: c.lieBack(); case .face: c.lieFace(); case .side: c.lay(); case .over: c.flip(); case .own: if c.boxes.contains(where: { $0.low.z < 0 }) { c.settle() } } }
         // Claws and hems that hang lower than the ground end at it.
-        else { c.boxes.removeAll { $0.high.z <= 0 }; for i in c.boxes.indices where c.boxes[i].low.z < 0 { c.boxes[i].low.z = 0 } }; return c.boxes }
+        else {
+            if act == .walk || act == .run {
+                if Figures.hops(a.kind, young: false) { Figures.leap(&c.boxes, beat) }
+                if !c.legs.isEmpty, !(a.kind == .mothman && act == .run) {
+                    for i in c.boxes.indices where c.boxes[i].low.z < 0 { c.boxes[i].low.z = 0; c.boxes[i].high.z = max(c.boxes[i].high.z, 1) }
+                    return FootPose(boxes: c.boxes, legs: c.legs)
+                }
+            }
+            c.boxes.removeAll { $0.high.z <= 0 }; for i in c.boxes.indices where c.boxes[i].low.z < 0 { c.boxes[i].low.z = 0 }
+        }
+        return FootPose(boxes: c.boxes, legs: []) }
 
     // MARK: Clay
     static let coat = CrowdCostume.coat, second = CrowdCostume.trousers, ink: UInt32 = 0x1F1A28, bone: UInt32 = 0xEBDFC0, gore: UInt32 = 0xB3202A, meat: UInt32 = 0xD8545A, cream: UInt32 = 0xF7ECD2, gold: UInt32 = 0xF0B93A, steel: UInt32 = 0xAEB8C6
@@ -53,7 +68,8 @@ enum FiguresMonsters {
     static func chance(_ a: Int, _ b: Int) -> Float { Float(Dice.hash(UInt64(bitPattern: Int64(a)), UInt64(bitPattern: Int64(b))) >> 40) / Float(1 << 24) }
     /// 1, 0, -1, 0: the swing of a leg over the four beats of a walk.
     static func wave(_ beat: Int) -> Float { [1, 0, -1, 0][beat & 3] }
-    struct Clay { var boxes: [Box] = []
+    struct Clay { var legs: [Range<Int>] = []
+        var boxes: [Box] = []
         mutating func put(_ x: Float, _ y: Float, _ z: Float, _ w: Float, _ d: Float, _ h: Float, _ c: UInt32, _ m: VoxelEngine.Material = .matte, glow: UInt8 = 0) { let low = P(x.rounded(), y.rounded(), z.rounded()); boxes.append(Box(low: low, high: low + P(max(1, w.rounded()), max(1, d.rounded()), max(1, h.rounded())), color: c, material: m, emission: glow)) }
         /// Across the middle.
         mutating func mid(_ x: Float, _ z: Float, _ w: Float, _ d: Float, _ h: Float, _ c: UInt32, _ m: VoxelEngine.Material = .matte, glow: UInt8 = 0) { put(x, -(d / 2).rounded(.down), z, w, d, h, c, m, glow: glow) }
@@ -124,7 +140,7 @@ enum FiguresMonsters {
             hip += rise
             let t = thick, hx = -(t / 2).rounded()
             if hasLegs { if act == .feed { s.pair(-4, gap, 0, 6, t, 2, legs); s.pair(-6, gap, 0, 3, t, 1, shoe); s.pair(0, gap, 1, 3, t, 3, legs)
-            } else { for (i, side) in [-gap - t, gap].enumerated() { let f = swing[i], l = lift[i] + rise, bend = act == .stalk ? 3 : l > rise ? 2 : f > 0 ? 1 : Float(0), h = hip - rise
+            } else { for (i, side) in [-gap - t, gap].enumerated() { let start = s.boxes.count; defer { s.legs.append(start..<s.boxes.count) }; let f = swing[i], l = lift[i] + rise, bend = act == .stalk ? 3 : l > rise ? 2 : f > 0 ? 1 : Float(0), h = hip - rise
                 if digi { s.path([[hx, side, hip - 1], [hx + 3 + f * 0.6, side, rise + h * 0.6], [hx - 2 + f, side, l + h * 0.28], [hx + f, side, l]], [t, t, 2], legs) } else { s.path([[hx, side, hip - 1], [hx + bend + f * 0.5, side, rise + h * 0.5 + (l - rise) * 0.5], [hx + f, side, l + 1]], [t, t, 2], legs) }
                 s.put(hx + f, side, l, t + toe, t, leg > 11 ? 2 : 1, shoe) } } }
             // The trunk bends forward from the hips.
@@ -150,7 +166,7 @@ enum FiguresMonsters {
             case .strike: lean = beat == 0 ? -2 : 2; nod = beat == 0 ? [-1, 2] : beat == 1 ? [3, 0] : [3, -2]; swing = beat == 0 ? .zero : [2, 3, -3, -2]; case .feed: nod = [1, -z - neck.y - body.z * 0.5 + 2 + Float(beat)]
             case .special: lift = [5 + Float(beat), 4 - Float(beat), 0, 0]; swing = [4, 3, 0, 0]; nod = [-1, 2]; case .reel: lean = -2; nod = [-2, 2]; swing = [3, 1, 0, -1]; case .dead: swing = [2, 3, -2, 0]; nod = [1, -3] }
             let half = body.y / 2, x0 = -(body.x / 2).rounded() + lean, x1 = x0 + body.x
-            for (i, a) in [(x1 - t - 1, -half), (x1 - t - 1, half - t), (x0 + 1, -half), (x0 + 1, half - t)].enumerated() { let f = swing[i], l = lift[i], rear = i > 1, k = z * 0.5 + l * 0.5
+            for (i, a) in [(x1 - t - 1, -half), (x1 - t - 1, half - t), (x0 + 1, -half), (x0 + 1, half - t)].enumerated() { let start = s.boxes.count; defer { s.legs.append(start..<s.boxes.count) }; let f = swing[i], l = lift[i], rear = i > 1, k = z * 0.5 + l * 0.5
                 if digi && rear { s.path([[a.0, a.1, z], [a.0 + 2 + f * 0.5, a.1, z * 0.62 + l * 0.4], [a.0 - 2 + f, a.1, z * 0.32 + l], [a.0 + f, a.1, l]], [t, t, 2], fur) } else { s.path([[a.0, a.1, z], [a.0 + f * 0.5 + (l > 0 ? 2 : 0), a.1, k], [a.0 + f, a.1, l]], [t, t, 2], fur) }; s.put(a.0 + f, a.1, l, t + (digi ? 1 : 0), t, leg.x > 8 ? 2 : 1, foot) }
             s.mid(x0, z + arch, body.x * 0.45, body.y, body.z, fur); s.mid(x0 + body.x * 0.4, z + arch * 1.5, body.x * 0.3, body.y, body.z, fur); s.mid(x1 - body.x * 0.45, z, body.x * 0.45, body.y, body.z + (arch > 0 ? 0 : 1), fur); s.mid(x0 + 1, z + body.z + arch, body.x - 4, body.y - 2, 1, fur); if let belly { s.mid(x0 + 2, z, body.x - 4, body.y, 1, belly) }
             let H = P(x1 + neck.x + nod.x, 0, max(0, z + body.z - 2 + neck.y + nod.y)), nw = max(2, min(head.y, body.y) - 1); s.rope([x1 - throat - 1, -(nw / 2).rounded(.down), z + body.z - 3], [H.x, -(nw / 2).rounded(.down), H.z], [throat, nw, 3], fur)
