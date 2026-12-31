@@ -41,7 +41,7 @@ final class ShotTests: XCTestCase {
         }
         func beat(_ n: Int = 1) { for _ in 0..<n { ground.tick(); w.step(.init(truth: Truth())) } }
         func wall(_ roof: Bool = false) {
-            let block = Box(low: .zero, high: roof ? [64, 96, 4] : [5, 96, 25], color: 0xA87858, material: .wood)
+            let block = Box(low: .zero, high: roof ? [29, 96, 4] : [5, 96, 25], color: 0xA87858, material: .wood)
             ground.apply([.define("shelter", [block]), .put(23, Instance(model: "shelter", position: roof ? [3.8, -1.5, 0.85] : [2.4, -1.5, 0]))])
         }
     }
@@ -62,7 +62,7 @@ final class ShotTests: XCTestCase {
 
     func testRifleMovesButMadShootsThroughTheLine() {
         for mad in [false, true] {
-            let f = Field(), w = f.w, gun = f.person(0, shot: .bullet, care: mad ? 0 : 1), front = f.person(1), target = f.person(5, camp: 2)
+            let f = Field(), w = f.w, gun = f.person(0, shot: .bullet, care: mad ? 0 : 1), front = f.person(1.5), target = f.person(5, camp: 2)
             w.order(gun, .attack(target)); f.beat()
             XCTAssertEqual(w.folk.flying.isEmpty, !mad); f.beat(27)
             if mad { XCTAssertLessThan(w.being(front)!.health, 1); XCTAssertEqual(w.being(target)!.health, 1) }
@@ -120,7 +120,8 @@ final class ShotTests: XCTestCase {
     func testCover() {
         for roof in [false, true] { for shot in [Shot.arrow, .bullet] {
             let f = Field(), w = f.w, foe = f.person(5, camp: 2); f.wall(roof); f.beat()
-            w.shoot(shot, from: [0, 0, roof && shot == .arrow ? 2.4 : 0.5], to: [5, 0, 0.35], by: nil, harm: 0.2); f.beat(65)
+            w.shoot(shot, from: [0, 0, roof && shot == .arrow ? 2.4 : 0.5], to: [5, 0, 0.35], by: nil, harm: 0.2); f.beat(36)
+            if shot == .arrow { XCTAssertEqual(w.folk.embedded.isEmpty, !roof) }
             XCTAssertEqual(w.being(foe)!.health < 1, roof == (shot == .bullet), "\(shot), roof: \(roof)")
         } }
     }

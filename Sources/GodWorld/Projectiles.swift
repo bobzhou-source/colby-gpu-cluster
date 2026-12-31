@@ -35,7 +35,7 @@ extension Realm: ShotWatch {
     func sawThrow(_ victim: Being, by id: BodyID) {
         guard let thrower = people.being(id), victim.id != id, isAlive(victim.id), !has(status: "blind", victim.id),
               simd_distance(victim.place, thrower.place) <= 9,
-              people.clearShot(from: victim.place + SIMD3(0, 0, 0.5), to: thrower.place + SIMD3(0, 0, 0.5)) else { return }
+              (people as? CrowdWorld)?.clearShot(from: victim.place + SIMD3(0, 0, 0.5), to: thrower.place + SIMD3(0, 0, 0.5)) != false else { return }
         stray(victim.id, by: id, camp: 0, at: victim.place)
     }
 
