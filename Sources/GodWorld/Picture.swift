@@ -103,13 +103,55 @@ public final class Picture {
     static func vein(_ c: UInt32) -> Int { let of: [UInt32] = [0x8E1419, 0x3E8A2A, 0x1C1826, 0x2456B8, 0xD9A032, 0xE6E4DE, 0xE0609A, 0x7A36B0]; func far(_ a: UInt32) -> Int { [UInt32(0), 8, 16].reduce(0) { let q = Int(a >> $1 & 255) - Int(c >> $1 & 255); return $0 + q * q } }; return of.indices.min { far(of[$0]) < far(of[$1]) }! }
 
     // MARK: Plants and small things
+    static func plantOffset(_ g: Growth, _ i: Int) -> SIMD2<Float> {
+        let h = Dice.hash(UInt64(i), 91), loose: Float = g == .wheat ? 0 : g == .tree ? 0.12 : 0.18
+        return SIMD2(Float(h & 255) / 255 - 0.5, Float(h >> 8 & 255) / 255 - 0.5) * 2 * loose
+    }
+    static func plantScale(_ g: Growth, _ stage: Int) -> Float {
+        g == .wheat || g.isRocky || g == .bones ? 1 : stage == 0 ? 0.5 : stage == 1 ? 0.75 : 1
+    }
+    /// A trunk, not the crown. In the model's own texels, centred on its pivot.
+    static func trunk(_ g: Growth, _ b: Biome, _ v: Int) -> SIMD3<Float>? {
+        if g.isRocky { return [Float(12 + v), Float(12 + v), g == .stone ? 14 : 21] }
+        let t = Float(v * 5)
+        switch g {
+        case .tree:
+            switch Plants.crown(b).0 {
+            case .toadstool: return [6, 6, 26 + t]
+            case .cactus: return [7, 7, 39 + t]
+            case .rack: return [9, 8, 38 + 2 * t]
+            case .crystal: return [12, 12, 50 + t]
+            case .tall, .cable: return [4, 4, 34 + t]
+            case .willow, .ember: return [4, 4, 24 + t]
+            case .palm: return [3, 3, 36 + t]
+            case .crooked, .coral: return [5, 5, 32 + t]
+            case .cone: return [3, 3, 12]
+            default: return [3, 3, 20 + t]
+            }
+        case .bones: return v == 1 ? [14, 9, 12] : [13, 8, 9]
+        case .coral: return [9, 9, 19]
+        case .bush, .fruit: return [9, 9, 14]
+        default: return nil
+        }
+    }
+    static func furniture(_ c: Cover, _ links: Int) -> SIMD3<Float>? {
+        if c.isWall { return links == 0 ? [12, 12, 35] : [links & 3 == 0 ? 9 : 18, links & 12 == 0 ? 9 : 18, 35] }
+        switch c {
+        case .bath: return [13, 13, 13]
+        case .rockets: return [14, 9, 25]
+        case .parcel: return [9, 8, 16]
+        case .clock: return [10, 9, 24]
+        case .squeaker: return [8, 8, 18]
+        default: return nil
+        }
+    }
     private func need(_ r: Realm, _ id: ModelID, _ make: () -> Kit) { if defined.insert(id).inserted { r.news.scene.append(.define(id, make().boxes)) } }
     private func plant(_ r: Realm, _ i: Int, _ key: UInt32, _ z: Float) { let g = Growth(rawValue: UInt8(key >> 24 & 127)) ?? .none
         let room = g == .tree || g.isRocky ? Self.full : Self.crowded
         guard key != 0, g != .none, plants[i] != 0 || plantCount < room else { if plants[i] != 0 { r.news.scene.append(.remove(plants[i])); plants[i] = 0; plantCount -= 1 }; return }
-        let b = Biome(rawValue: UInt8(key >> 16 & 255)) ?? .none, v = Int(key >> 8 & 3), stage = Int(key & 3), h = Dice.hash(UInt64(i), 91), grown = g == .wheat || g.isRocky || g == .bones, id = "god.plant.\(g).\(b).\(v)\(g == .wheat ? ".\(stage)" : "")"
+        let b = Biome(rawValue: UInt8(key >> 16 & 255)) ?? .none, v = Int(key >> 8 & 3), stage = Int(key & 3), h = Dice.hash(UInt64(i), 91), id = "god.plant.\(g).\(b).\(v)\(g == .wheat ? ".\(stage)" : "")"
         need(r, id) { Plants.model(g, b, v, stage) }
-        let loose: Float = g == .wheat ? 0 : g == .tree ? 0.12 : 0.18, off = SIMD2(Float(h & 255) / 255 - 0.5, Float(h >> 8 & 255) / 255 - 0.5) * 2 * loose, scale: Float = grown ? 1 : [0.5, 0.75, 1][min(2, stage)]
+        let off = Self.plantOffset(g, i), scale = Self.plantScale(g, stage)
         var x = Instance(model: id, position: SIMD3(r.land.middle(i) + off, z), yaw: g == .wheat ? 0 : UInt8(h >> 16 & 3) * 64, scale: scale); x.solid = false; x.castsShadow = g != .grass && g != .wheat
         if plants[i] == 0 { plants[i] = r.instance(); plantCount += 1 }; r.news.scene.append(.put(plants[i], x)) }
     private func loose(_ r: Realm, _ i: Int, _ key: UInt32, _ z: Float) { guard key != 0, let c = Cover(rawValue: UInt8(key >> 8 & 255)) else { if looses[i] != 0 { r.news.scene.append(.remove(looses[i])); looses[i] = 0 }; return }

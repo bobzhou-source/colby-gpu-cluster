@@ -1,6 +1,51 @@
 import simd
 import VoxelEngine
 
+/// Width across the shoulders and extra length on either side along the spine.
+public struct BodyRoom: Sendable {
+    public let width, length, height, hover: Float
+    public var radius: Float { width + length }
+    public init(_ kind: BodyKind, size: Float = 1) {
+        let n = Nature.all[Int(kind.rawValue)]
+        height = n.tall * size; hover = n.hover * max(0.7, size)
+        let base: (Float, Float)
+        switch kind {
+        case .sheep, .goat, .alpaca: base = (0.205, 0.075)
+        case .deer, .wolf, .hyena, .boar, .dog: base = (0.20, 0.12)
+        case .buffalo, .cow, .unicorn, .rhino, .bear, .headlessRider: base = (n.radius, 0.16)
+        case .crocodile, .marshmaw: base = (n.radius, 0.22)
+        case .snake, .cableSnake: base = (n.radius, 0.15)
+        case .fox, .seal, .capybara: base = (n.radius + 0.025, 0.09)
+        default: base = (n.isUpright ? max(n.radius, 0.195) : n.radius, 0)
+        }
+        width = base.0 * size; length = base.1 * size
+    }
+    /// Fine steps around a shoulder or trunk, tile-scale steps in search of a bank.
+    public static func nearest(_ p: SIMD2<Float>, within limit: Float, fits: (SIMD2<Float>) -> Float?) -> SIMD3<Float>? {
+        if let z = fits(p) { return SIMD3(p, z) }
+        var r: Float = 0.05
+        while r <= limit {
+            let n = max(8, Int(6.284 * r / (r <= 1 ? 0.11 : 0.35)))
+            for k in 0..<n {
+                let angle = Float(k) * (2 * .pi / Float(n)), q = p + SIMD2(cos(angle), sin(angle)) * r
+                if let z = fits(q) { return SIMD3(q, z) }
+            }
+            r += r < 1 ? 0.05 : 0.25
+        }
+        return nil
+    }
+}
+
+extension CrowdWorld {
+    public func face(_ id: BodyID, yaw: Float) {
+        guard store.contains(id) else { return }
+        store.columns.yaw[Int(id.index)] = UInt16(truncatingIfNeeded: Int((yaw * (32768 / .pi)).rounded()))
+    }
+    public func bodyRoom(_ b: Being) -> BodyRoom {
+        let i = Int(b.id.index)
+        return BodyRoom(b.kind, size: folk.isOn && folk.isKnown(i, store.columns) ? folk.errants[i].tuning.size : 1)
+    }
+}
 // `CrowdWorld` as the God Box knows it.
 extension CrowdWorld: Populace {
     /// A world without streets has no city and no crowd's ground: only the realm lives there.
