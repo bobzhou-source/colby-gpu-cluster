@@ -3,6 +3,28 @@ import VoxelEngine
 /// Authored once in city texels; the city stamps the blocks into a stack and the crowd into a pose.
 public enum CityCast {
     public static let ink: UInt32 = 0x211E30, leather: UInt32 = 0x79432E, gold: UInt32 = 0xFFBA35, cream: UInt32 = 0xFFF0D1
+    /// Three overlapping blocks from hip to shoe. Keep the order for ties at the knee.
+    public static func leg(y: Int, waist: Int, sole: Int, shin: Int, knee: Int, kneeX: Int, seated: Bool, pants: UInt32, shoe: UInt32, material: VoxelEngine.Material = .matte) -> (Box, Box, Box) {
+        let hipX = -1
+        return (Box(seated ? -2 : min(hipX, kneeX), y, knee, seated ? shin + 4 : 2 + abs(hipX - kneeX), 2, waist - knee + (seated ? 1 : 0), pants, material),
+                Box(seated ? shin : min(shin, kneeX), y, sole + 1, seated ? 2 : 2 + abs(kneeX - shin), 2, knee - sole - 1, pants, material),
+                Box(shin, y, sole, 3, 2, 1, shoe))
+    }
+
+    static func step(_ boxes: inout [Box], y: Float, waist: Float, swing: Float, lift: Float, pants: UInt32, shoe: UInt32, material: VoxelEngine.Material = .matte) {
+        let z = Int(waist), sole = Int(lift), x = Int(swing)
+        let (thigh, calf, boot) = leg(y: Int(y), waist: z, sole: sole, shin: x - 1, knee: (z + sole + 1) / 2,
+            kneeX: x / 2 + sole / 2 - 1, seated: false, pants: pants, shoe: shoe, material: material)
+        boxes.append(thigh); boxes.append(calf); boxes.append(boot)
+    }
+
+    public static func face(x: Int, y: Int = 0, z: Int, skin: UInt32, material: VoxelEngine.Material = .matte, glow: UInt8 = 0) -> Box {
+        Box(x - 2, y - 3, z, 5, 6, 6, skin, material, glow: glow)
+    }
+    public static func eyes(x: Int, y: Int = 0, z: Int, height: Int = 1, color: UInt32 = ink, glow: UInt8 = 0) -> (Box, Box) {
+        (Box(x + 2, y - 2, z + 2, 1, 1, height, color, glow: glow), Box(x + 2, y + 1, z + 2, 1, 1, height, color, glow: glow))
+    }
+
     public static let woodBirdScale = 0.8
     public static func woodBird(beat: Int) -> [Box] {
         let rise = beat == 0 ? 3 : beat == 2 ? -2 : 0

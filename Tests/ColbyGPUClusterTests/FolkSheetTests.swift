@@ -26,6 +26,9 @@ final class FolkSheetTests: XCTestCase {
             add(k, .standing, "game"); add(k, .walking, "walk"); add(k, .sleeping, "sleep"); add(k, .dead, "dead")
         }
         for w in clothes { add(.civilian, w.tool == nil ? .standing : .working, "wear\(w.byte)", build: Int(w.byte)) }
+        for k in [BodyKind.crystalfolk, .elf] {
+            for case let .define(id, b) in FiguresPeoples.define(k, look: 4 << 8) { models[id] = b }
+        }
         for k in [BodyKind.civilian, .crystalfolk, .elf] {
             for (p, group) in [(Posture.dead, "childDead"), (.sleeping, "childSleep"), (.walking, "childWalk"), (.standing, "child")] { add(k, p, group, build: 4) }
         }

@@ -520,9 +520,9 @@ struct CityVoxelActors { let role: AgentArchetype, state: AgentState, angle, var
       let lift = leg?.lift ?? (walking && beat == (side == 1 ? 3 : 1) ? 2 : 0)
       let sole = jump + lift, knee = seated ? (seatTop ?? (z - 3)) : (z + sole + 1) / 2
       let swing = leg?.x ?? (walking ? stride * side * step - (infected && side < 0 ? 1 : 0) : braced ? side * 2 : 0), shin = seated ? (seatTop == nil ? 3 : 2) : swing - 1
-      let hipX = -1, kneeX = (leg?.knee ?? (swing / 2 + lift / 2)) - 1
-      s.joint(.init(seated ? -2 : min(hipX, kneeX), y, knee, seated ? shin + 4 : 2 + abs(hipX - kneeX), 2, z - knee + (seated ? 1 : 0), pants),
-        .init(seated ? shin : min(shin, kneeX), y, sole + 1, seated ? 2 : 2 + abs(kneeX - shin), 2, knee - sole - 1, pants), .init(shin, y, sole, 3, 2, 1, shoe))
+      let kneeX = (leg?.knee ?? (swing / 2 + lift / 2)) - 1
+      let (thigh, calf, boot) = CityCast.leg(y: y, waist: z, sole: sole, shin: shin, knee: knee, kneeX: kneeX, seated: seated, pants: pants, shoe: shoe)
+      s.stampActor(thigh); s.stampActor(calf); s.stampActor(boot)
       if duty == .fire { s.box(shin, y, sole + 2, 2, 2, 1, Self.tape, emission: 48) } }
     let original = role == .worker && !trance && !infected && duty == nil ? Self.hiVis : coat
     let teamInk = laborTeam > 0 ? Self.laborColors[Int(laborTeam) - 1] : original
@@ -599,7 +599,7 @@ struct CityVoxelActors { let role: AgentArchetype, state: AgentState, angle, var
       for side in [-2, 1] { s.box(x + 4, y + side, z + 3, 1, 1, 2, Self.ink) }
       s.box(x + 4, y, z, 1, 1, 2, 0x553D40)
       return }
-    s.box(x - 2, y - 3, z, 5, 6, 6, skin, emission: abyssal ? 110 : outbreak ? 64 : 0)
+    s.stampActor(CityCast.face(x: x, y: y, z: z, skin: skin, glow: abyssal ? 110 : outbreak ? 64 : 0))
     if abyssal { for side in [-1, 1] { let gill = side == -1 ? y - 4 : y + 2
         s.box(x - 1, gill, z + 1, 4, 2, 2, 0x438F7B)
         s.box(x + 1, gill, z - 1 + (beat & 1), 3, 1, 2, 0x67C3A0, emission: 95) } }
@@ -607,7 +607,8 @@ struct CityVoxelActors { let role: AgentArchetype, state: AgentState, angle, var
     if outbreak { s.joint(.init(x - 3, y - 3, z + 3, 2, 6, 4, hair), .init(x - 1, y - 3, z + 6, 3, 6, 1, 0xCADF90), .init(x - 1, y + 3, z, 3, 1, 2, 0x952D39)) }
     else { s.joint(.init(x - 3, y - 3, z + 5, 6, 6, 2, hair), .init(x - 3, y - 3, z + back, 2, 6, 6 - back, hair)) }
     if !helmet && !cap && !beanie { s.box(x + 2, y + (variant & 1 == 0 ? -3 : 0), z + 4, 1, 3, outbreak ? 2 : 1, hair) }
-    for eye in [-2, 1] { s.box(x + 2, y + eye, z + 2, 1, 1, outbreak ? 2 : 1, abyssal ? 0xB5FFD5 : outbreak ? 0xFF5C38 : Self.ink, emission: abyssal ? 218 : outbreak ? 210 : 0) }
+    let (left, right) = CityCast.eyes(x: x, y: y, z: z, height: outbreak ? 2 : 1, color: abyssal ? 0xB5FFD5 : outbreak ? 0xFF5C38 : Self.ink, glow: abyssal ? 218 : outbreak ? 210 : 0)
+    s.stampActor(left); s.stampActor(right)
     if infected { s.box(x + 2, y - 1, z, 1, 3, outbreak ? 2 : 1, outbreak ? Self.ink : 0x50644A) }
     if duty == .military { s.stamp(Self.fieldHelmet, x: x, z: z)
     } else if duty == .fire { s.stamp(Self.fireHelmet, x: x, z: z)

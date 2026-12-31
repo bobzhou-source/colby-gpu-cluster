@@ -213,6 +213,10 @@ enum FiguresPeoples {
         case .stalks: for (i, f) in [r.feet.0, r.feet.1].enumerated() { for x in [-3, 2] as [Float] { let start = s.boxes.count; defer { s.legs.append(start..<s.boxes.count) }; let y: Float = i == 0 ? -h - 2 : h, k = (i == 0) == (x < 0) ? f.x : -f.x; s.limb([x, i == 0 ? -h : h - 2, b], [x, y, (b / 2).rounded()], [2, 2, 2], c, p.stuff); s.limb([x, y, (b / 2).rounded()], [x + k / 2, i == 0 ? y - 1 : y + 1, 0], [1, 2, 1], c, p.stuff) } }
         case .legs: let y = h >= 4 || t > 2 ? h - t : 1
             for (i, f) in [r.feet.0, r.feet.1].enumerated() { let start = s.boxes.count; defer { s.legs.append(start..<s.boxes.count) }; let q = i == 0 ? -y - t : y, end = f.y
+                if t == 2, !r.sits, b - end >= 3, p.foot == .boot || p.foot == .bare {
+                    CityCast.step(&s.boxes, y: q, waist: b, swing: f.x, lift: end, pants: c, shoe: p.foot == .boot ? dark : flesh, material: p.stuff)
+                    continue
+                }
                 if r.sits { s.put(back, q, 0, f.x - back, t, t, c, p.stuff) } else { let bird = p.foot == .bird; if bird { s.limb([-1, q, b - 2], [-1, q, b], [t, t, 1], c); s.limb([0, q + (t / 2).rounded(.down), b - 3], [f.x, q + (t / 2).rounded(.down), end], [1, 1, 1], 0xE9A13B) } else { s.limb([-(t / 2).rounded(), q, b], [f.x - (t / 2).rounded(), q, end], [t, t, 1], c, p.stuff) } }
                 let x = r.sits ? f.x : f.x - (t / 2).rounded(), up: Float = r.sits ? 1 : 0
                 switch p.foot {
