@@ -59,7 +59,7 @@ extension RuinDomain {
         let tint: UInt32 = b.id == "bath" ? 0x5FC9D6 : e0 ? 0xF4F1E6 : 0; flash(SIMD3(p, z + 0.3), b.radius, tint, b.id == "bath" ? .spray : e0 ? .glow : .fire); flash(SIMD3(p, z), b.radius * 1.3, 0, .dust, lasts: 1.8); if b.force.contains(.waste) { flash(SIMD3(p, z + b.radius * 0.6), b.radius, 0xE88A3A, .smoke, lasts: 5) }
         // The city's own houses stand on ground of theirs: they catch fire.
         if b.strength >= 2, b.harm > 0 || b.force.contains(.fire), let i = tiles.first(where: { r.land[$0].isBuilt }) { r.news.cues.append(.fire(at: SIMD3(r.land.middle(i), z))) }
-        if b.id == "hermit" { scuttle(p, z, r) } }
+    }
 
     private func ground(_ b: Bomb, _ e: Entry?, _ p: SIMD2<Float>, _ tiles: [Int], _ share: (SIMD2<Float>) -> Float, _ r: Realm) {
         for i in tiles { let f = share(r.land.middle(i)), t = r.land[i]; guard f > 0 else { continue }; if t.cover == .wallLight { continue }; if t.cover.isWall, Float(t.depth) > Float(b.strength) * 60 * f { if !b.force.isDisjoint(with: [.harm, .ground]) { r.land.edit(i) { $0.depth -= UInt8(Float(b.strength) * 60 * f) } }; continue }
@@ -67,7 +67,7 @@ extension RuinDomain {
             r.land.edit(i) { if t.cover.isWall { $0.cover = .none; $0.depth = 0 }; if isGone { $0.cover = .none; $0.depth = 0; $0.biome = .none; $0.growth = .none; $0.water = 0; $0.blood = 0; $0.fire = 0 }
                 if dug > 0, !$0.cover.isWall, !$0.cover.isCharge { $0.cover = .none; $0.depth = 0 }; if f > 0.25, b.harm > 0 { $0.growth = .none; $0.stage = 0 }
                 if b.force.contains(.fire), !$0.soil.isSea, $0.water < 40, !$0.cover.isWall { $0.fire = UInt8(min(255, Float($0.fire) + 60 + 150 * f)) }
-                if b.force.contains(.waste), f > 0.2, !$0.isBuilt, !$0.soil.isSea { $0.cover = .etched; $0.depth = 1; $0.biome = .none; if Dice.hash(UInt64(i), 77) % 19 == 0 { $0.growth = .flower; $0.stage = 1; $0.strain = .nightGarden } }
+                if b.force.contains(.waste), f > 0.2, !$0.isBuilt, !$0.soil.isSea { if !$0.cover.isCharge { $0.cover = .etched; $0.depth = 1 }; $0.biome = .rustland; if Dice.hash(UInt64(i), 77) % 19 == 0 { $0.growth = .flower; $0.stage = 1; $0.strain = .nightGarden } }
                 // How deep it may go below the plain; the land part makes soil and water of the new height.
                 if dug > 0, !$0.isBuilt { $0.rise = min($0.rise, max(Self.deepest[b.strength], $0.rise - Int8(dug))) }; $0.isTouched = true } }
         guard let e else { for i in tiles { let f = share(r.land.middle(i)); r.land.edit(i) { $0[.char] += 0.5 * f; $0[.heat] += 0.3 * f } }; return }
@@ -76,7 +76,7 @@ extension RuinDomain {
     /// Does a wall that stands lie between the two?
     func isBehind(_ walls: Set<Int>, from a: SIMD2<Float>, to b: SIMD2<Float>, _ r: Realm) -> Bool { let n = max(1, Int(simd_distance(a, b) * 2)); for k in 1...n { if let i = r.land.index(a + (b - a) * Float(k) / Float(n)), walls.contains(i) { return true } }; return false }
     /// The pieces run off on little legs; now and then one is a whole one again.
-    private func scuttle(_ p: SIMD2<Float>, _ z: Float, _ r: Realm) { let old = lastHermit; guard old < 4 else { return }
+    private func scuttle(_ p: SIMD2<Float>, _ z: Float, generation old: Int, _ r: Realm) { guard old < 4 else { return }
         for k in 0..<5 { let a = Float(k) * 1.2566 + r.dice.roll(), again = r.dice.roll() < 0.08; drop(again ? "hermit" : "shell", at: SIMD3(p, z + 0.5), velocity: SIMD3(cos(a), sin(a), 0) * (2 + 2 * r.dice.roll()) + SIMD3(0, 0, 4), generation: old + 1, r) }
         if r.dice.roll() < 0.2 { r.create("crab", at: p) } }
 
@@ -90,19 +90,17 @@ extension RuinDomain {
             else if f.at.z <= floor(q, r), f.velocity.z < 0 { f.at.z = floor(q, r)
                 if f.what == "marble", f.bounces < 3 { detonate("marble", at: q, by: f.by, r); f.bounces += 1; f.velocity.z = 5 - Float(f.bounces); f.velocity *= SIMD3(0.8, 0.8, 1) } else { end(); land(f, q, r); continue } }
             show(&f.picture, "ruin." + f.what, f.at, r); left.append(f) }
-        kept.falling = left + kept.falling }
+        left.append(contentsOf: kept.falling.prefix(max(0, 200 - left.count))); kept.falling = left }
     private func land(_ f: Faller, _ p: SIMD2<Float>, _ r: Realm) { switch f.what {
         case "marble": detonate("thumper", at: p, by: f.by, r)
         case "present": if r.dice.roll() < 0.33 { detonate("popper", at: p, r) } else { unwrap(p, r) }
         case "meteor", "pebble": detonate(f.what, at: p, r); crater(p, isGreat: f.what == "meteor", r)
-        case "hermit": lastHermit = f.generation; detonate("hermit", at: p, by: f.by, r)
+        case "hermit": detonate("hermit", at: p, by: f.by, r); scuttle(p, f.at.z, generation: f.generation, r)
         default: detonate(f.what, at: p, by: f.by, r) } }
-    /// The generation of the last hermit that landed: `Tiding` has no room for it, and they land one at a time.
-    var lastHermit: Int { get { kept.drawn["hermit.generation"] ?? 0 } set { kept.drawn["hermit.generation"] = newValue } }
     /// What the smiths have been waiting for.
     private func crater(_ p: SIMD2<Float>, isGreat: Bool, _ r: Realm) { guard let i = r.land.index(p), !r.land[i].soil.isSea, !r.land[i].isBuilt else { return }; let low = SIMD2(p.x.rounded(.down), p.y.rounded(.down))
         var s = Structure(id: r.ref(), kind: "meteorstone", low: low, high: low + 1); s.goods = [.starmetal: isGreat ? 4 : 2]; r.structures[s.id] = s; ours.append(s.id)
-        if !bare(r) { r.land.edit(i) { $0[.magic] += 0.6 }; r.land.around(i) { n in if r.dice.roll() < 0.4, isPlaceable(n, r) { r.land.edit(n) { $0.growth = .moonstone; $0.stage = 2 } } } } }
+        if !bare(r) { r.land.edit(i) { $0[.magic] += 0.6 }; r.editNeighbours(i) { n in if r.dice.roll() < 0.4, isPlaceable(n, r) { r.land.edit(n) { $0.growth = .moonstone; $0.stage = 2 } } } } }
     private func unwrap(_ p: SIMD2<Float>, _ r: Realm) { let who = everybody(p, 5, r).filter { r.has($0.id, tag: .person) }; guard let x = who.min(by: { simd_distance(SIMD2($0.place.x, $0.place.y), p) < simd_distance(SIMD2($1.place.x, $1.place.y), p) }) else { return }
         r.souls[x.id]?.money += 15; r.cheer(x.id, 0.4, "A present. For me. From above."); r.act(.drop(.sweets, 3), Moment(me: x.id, other: nil, at: p, key: "power.sleigh")); r.act(.drop(.cloth, 1), Moment(me: x.id, other: nil, at: p, key: "power.sleigh")); r.tell(Tiding(.gave, x.id, at: p)) }
 
@@ -120,7 +118,7 @@ extension RuinDomain {
     private func goOff(_ i: Int, _ r: Realm) { let c = r.land[i].cover; guard c.isCharge else { return }; let p = r.land.middle(i); r.land.edit(i) { $0.cover = .none; $0.depth = 0 }
         switch c {
         case .wick: r.note("cover.wick"); if !bare(r) { r.land.edit(i) { $0[.char] += 0.3 } }; flash(SIMD3(p, floor(p, r) + 0.1), 0.3, 0xF3CF55, .glow, lasts: 0.4)
-            r.land.around(i) { n in let t = r.land[n]; if t.cover.isCharge { light(n, after: 0.12, r) } else if !bare(r), t.growth != .none, !t.soil.isSea, t.water < 40 { r.land.edit(n) { $0.fire = max($0.fire, 90) } } }
+            r.editNeighbours(i) { n in let t = r.land[n]; if t.cover.isCharge { light(n, after: 0.12, r) } else if !bare(r), t.growth != .none, !t.soil.isSea, t.water < 40 { r.land.edit(n) { $0.fire = max($0.fire, 90) } } }
         case .rockets: r.note("cover.rockets"); for k in 0..<3 { let a = r.dice.roll() * 6.28; drop("rocket", at: SIMD3(p, floor(p, r) + 0.2), velocity: SIMD3(cos(a) * 0.6, sin(a) * 0.6, 3 + Float(k)), r) }; r.land.around(i) { n in if r.land[n].cover.isCharge { light(n, after: 0.3, r) } }
         default: detonate(Self.charge(c), at: p, r) } }
     /// Fireworks harm nobody.
@@ -129,6 +127,15 @@ extension RuinDomain {
 
     /// Lightning, whoever sent it.
     func struck(_ p: SIMD2<Float>, _ r: Realm) { for i in r.land.under(p, Brush(radius: 1)) { let t = r.land[i]; if t.cover.isCharge { light(i, after: 0, r) } else if t.cover.isCreep, t.cover != .tracks, !bare(r) { r.land.edit(i) { $0.fire = max($0.fire, 160) } } }
+        if !bare(r), let i = r.land.index(p), r.land[i].cover == .solder, r.land[i].depth > 1 {
+            let land = r.part(LandDomain.self)
+            var open: [Int] = []
+            r.land.around(i) { j in let t = r.land[j]; if !t.isBuilt, !t.cover.isWall, !t.cover.isCharge, t.cover != .solder { open.append(j) } }
+            if let j = r.dice.pick(open) {
+                r.land.edit(i) { $0.depth -= 1 }; land.pour(.solder, j, 1, r)
+                flash(SIMD3(p, floor(p, r)), 1.5, 0xFF9438, .spray)
+            }
+        }
         for w in kept.whirls where simd_distance(w.at, p) < w.size + 2 { split(w.id, r) }
         for k in kept.sleighs.indices.reversed() where simd_distance(kept.sleighs[k].at, p) < 3 { crash(k, r) }
         for (ref, n) in kept.nests.sorted(by: { $0.key < $1.key }) { guard let s = r.structures[ref], inside(s, p) < 1.5 else { continue }

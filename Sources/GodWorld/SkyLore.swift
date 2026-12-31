@@ -39,7 +39,14 @@ extension SkyDomain {
         case "lightning": strike(s.at, 2, r)
         case "great": strike(s.at, 3, r); send("thundercloud", at: s.at, r, seconds: 20)
         case "clear": let n = r.clouds.count; for k in r.clouds.keys.sorted() { r.heed(.cloud(k)); r.clouds[k]!.left = min(1, r.clouds[k]!.left) }; return n == 0 ? "Not a cloud up there." : nil
-        case "next": guard !r.ages.slots.isEmpty else { return nil }; r.heed(.world); r.ages.now = (r.ages.now + 1) % r.ages.slots.count; let a = r.ages.slots[r.ages.now]; if a == r.age { r.ages.left = a.climate.years } else { r.setAge(a) }
+        case "length":
+            guard let years = s.value?.number else { return nil }
+            let old = kept.lengths
+            r.heed(.world); r.onUndo { [weak self] _ in self?.kept.lengths = old }
+            if kept.lengths == nil { kept.lengths = [:] }
+            kept.lengths?[r.age.rawValue] = min(100, max(1, years))
+            r.ages.left = duration(r.age)
+        case "next": guard !r.ages.slots.isEmpty else { return nil }; r.heed(.world); r.ages.now = (r.ages.now + 1) % r.ages.slots.count; let a = r.ages.slots[r.ages.now]; if a == r.age { r.ages.left = duration(a) } else { r.setAge(a) }
         case "hold": r.heed(.world); r.ages.isHeld.toggle(); return r.ages.isHeld ? "\(r.age.title) stays." : "Time goes on."
         case "shuffle": r.heed(.world); r.ages.slots = (0..<8).map { _ in r.dice.pick(Age.allCases)! }; r.ages.now = 0
         default: return nil }
@@ -47,13 +54,12 @@ extension SkyDomain {
 
     public func describe(_ s: Subject, _ r: Realm) -> [Page.Section] { switch s {
         case .world: let c = r.age.climate; return [Page.Section("Sky", tab: "Sky", [.init("Month", r.monthName), .init("Moon", r.isBloodMoon ? "Red and full" : r.isFullMoon ? "Full" : "\(3 - r.nights % 4) nights to full"), .init("Clouds", "\(r.clouds.count)")]),
-            Page.Section("Age", tab: "Sky", [.init(r.age.title, Lore.find(.age, r.age.rawValue)?.line ?? "", colour: c.tint), .init("Ends in", r.ages.isHeld ? "It stays" : "\(max(0, Int(r.ages.left.rounded(.up)))) years"), .init("Fields give", "\(Int(c.crops * 100)) in 100"), .init("Wild plants grow", "\(Int(c.growth * 100)) in 100"), .init("Warmth", c.warmth == 0 ? "As usual" : "\(Int(c.warmth / 3)) degrees"), .init("Hold it", power: "sky.hold", control: .toggle(r.ages.isHeld)), .init("Next age", power: "sky.next", control: .button)])]
+            Page.Section("Age", tab: "Sky", [.init(r.age.title, Lore.find(.age, r.age.rawValue)?.line ?? "", colour: c.tint), .init("Ends in", r.ages.isHeld ? "It stays" : "\(max(0, Int(r.ages.left.rounded(.up)))) years"), .init("Years each time", power: "sky.length", control: .number(duration(r.age), 1...100)), .init("Fields give", "\(Int(c.crops * 100)) in 100"), .init("Wild plants grow", "\(Int(c.growth * 100)) in 100"), .init("Warmth", c.warmth == 0 ? "As usual" : "\(Int(c.warmth / 3)) degrees"), .init("Hold it", power: "sky.hold", control: .toggle(r.ages.isHeld)), .init("Next age", power: "sky.next", control: .button)])]
         case let .cloud(n): guard let c = r.clouds[n], let e = Lore.find(.weather, c.kind) else { return [] }; return [Page.Section("Cloud", [.init(e.line), .init("Gone in", "\(Int(c.left)) seconds"), .init("Follows", kept.chase[n].flatMap { r.souls[$0]?.name } ?? "The wind", link: kept.chase[n].map { .being($0) })])]
         default: return [] } }
 
     public func plumes(_ r: Realm) -> (plumes: [Plume], lights: [Light]) { var out: [Plume] = [], lights: [Light] = []
-        // Kind 7 is the engine's cloud, where it has one.
-        let cloud = Plume.Kind(rawValue: 7) ?? .smoke; for n in r.clouds.keys.sorted() { let c = r.clouds[n]!; out.append(Plume(id: 0x534B_0000_0000 | UInt64(n), kind: cloud, base: c.at, reach: SIMD3(c.drift, 0), radius: SIMD2(repeating: c.size), strength: min(1, max(0, c.left / 3)), rate: 1, color: Self.shades[c.kind] ?? 0)) }
+        for n in r.clouds.keys.sorted() { let c = r.clouds[n]!; out.append(Plume(id: 0x534B_0000_0000 | UInt64(n), kind: .cloud, base: c.at, reach: SIMD3(c.drift, 0), radius: SIMD2(repeating: c.size), strength: min(1, max(0, c.left / 3)), rate: 1, color: Self.shades[c.kind] ?? 0)) }
         for (k, f) in flashes.enumerated() { let z = r.land.index(f.at).map { Float(r.land[$0].rise) * 0.25 } ?? 0, s = Float(max(0, 1 - (r.time - f.since) / 0.5)); out.append(Plume(id: 0x534C_0000_0000 | UInt64(k), kind: .glow, base: SIMD3(f.at, z), reach: [0.1, 0.1, 9], radius: [0.16, 0.3], strength: s, rate: 3, color: 0xE8F0FF)); lights.append(Light(position: SIMD3(f.at, z + 2), color: 0xD9E6FF, radius: 12, intensity: 5 * s)) }
         return (out, lights) }
 }

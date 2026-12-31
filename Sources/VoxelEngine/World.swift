@@ -23,6 +23,8 @@ extension SIMD4 where Scalar == Float { var xyz: SIMD3<Float> { SIMD3(x, y, z) }
 struct Terrain {
     var origin = SIMD2<Float>.zero, cell: Float = 1, columns = 0, rows = 0, lowest: Float = 0, highest: Float = 0
     var surface: [SIMD2<Float>] = [], paint: [UInt32] = [] // height and water, texels
+    /// The same as first given, so that a patch can hand the ground back. Shares its memory until the first patch.
+    private var native: (surface: [SIMD2<Float>], paint: [UInt32]) = ([], [])
     /// Which blocks of 8 x 8 cells hold any water, and how low it lies.
     private var wet: [Bool] = []; private(set) var sea: Float = .infinity
     /// One for each cell once anybody has given one; empty in a city nobody plays god in.
@@ -33,20 +35,20 @@ struct Terrain {
     init(origin o: SIMD2<Float>, cell c: Float, columns n: Int, heights: [Float], paint p: [UInt32], water: [Float]) {
         precondition(n > 0 && heights.count % n == 0 && p.count == heights.count && water.count == heights.count, "terrain arrays must agree")
         (origin, cell, columns, rows, paint) = (o * texels, c * texels, n, heights.count / n, p)
-        surface = zip(heights, water).map { SIMD2($0 * texels, $1 < -1000 ? -1e9 : $1 * texels) }
+        surface = zip(heights, water).map { SIMD2($0 * texels, $1 < -1000 ? -1e9 : $1 * texels) }; native = (surface, paint)
         for s in surface { let top = max(s.x, s.y); lowest = min(lowest, top); highest = max(highest, top) }
         wet = .init(repeating: false, count: (columns / 8 + 1) * (rows / 8 + 1))
         for y in 0..<rows { for x in 0..<columns { let s = surface[y * columns + x]; if s.y >= s.x { wet[y / 8 * (columns / 8 + 1) + x / 8] = true; sea = min(sea, s.y) } } } }
     /// What a patch did: the cells whose shape changed and those that only look different, with everything that stood there before or stands there now.
     struct Patched { let shape: Extent?, looks: Extent?, rows: ClosedRange<Int>, shores: Bool }
-    /// A rectangle of cells anew, in place. A height that is not a number keeps that cell's shape, and without a pattern also its paint.
+    /// A rectangle of cells anew, in place. A height that is not a number means the shape the cell had at first, and without a pattern also its first paint.
     mutating func patch(_ low: SIMD2<Int32>, _ size: SIMD2<Int32>, _ heights: [Float], _ p: [UInt32], _ water: [Float], _ skin: [GroundSkin]) -> Patched? {
         let w = Int(size.x), h = Int(size.y), x0 = Int(low.x), y0 = Int(low.y)
         precondition(x0 >= 0 && y0 >= 0 && x0 + w <= columns && y0 + h <= rows && heights.count == w * h && p.count == w * h && water.count == w * h && skin.count == w * h, "a patch must lie inside the terrain")
         if skins.isEmpty, skin.contains(where: { !$0.isPlain }) { skins = .init(repeating: .zero, count: columns * rows) }
         var shape = Extent(), looks = Extent(), shores = false, a = Int.max, b = -1
         for y in 0..<h { for x in 0..<w { let k = (y0 + y) * columns + x0 + x, j = y * w + x, old = surface[k], keeps = heights[j].isNaN
-            let new = keeps ? old : SIMD2(heights[j] * texels, water[j] < -1000 ? -1e9 : water[j] * texels), tone = keeps && skin[j].pattern == .none ? paint[k] : p[j], over = skins.isEmpty ? false : skins[k] != skin[j].bits
+            let new = keeps ? native.surface[k] : SIMD2(heights[j] * texels, water[j] < -1000 ? -1e9 : water[j] * texels), tone = keeps && skin[j].pattern == .none ? native.paint[k] : p[j], over = skins.isEmpty ? false : skins[k] != skin[j].bits
             guard new != old || tone != paint[k] || over else { continue }
             let at = origin + SIMD2(Float(x0 + x), Float(y0 + y)) * cell, box = Extent(low: SIMD3(at, min(max(old.x, old.y), max(new.x, new.y), old.x, new.x)), high: SIMD3(at + cell, max(old.x, old.y, new.x, new.y)))
             if new != old { shape.add(box); let top = max(new.x, new.y); lowest = min(lowest, top); highest = max(highest, top); if new.y >= new.x { wet[(y0 + y) / 8 * (columns / 8 + 1) + (x0 + x) / 8] = true; sea = min(sea, new.y) }; if isOpen(old) != isOpen(new) { shores = true } } else { looks.add(box) }

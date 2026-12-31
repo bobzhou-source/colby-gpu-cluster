@@ -35,7 +35,10 @@ final class Folk {
     private(set) var errants: UnsafeMutablePointer<Errant>!, trails: UnsafeMutablePointer<SIMD2<Float>>!, mine: UnsafeMutablePointer<Int32>!, big: UnsafeMutablePointer<Int32>!
     var count = 0, bigCount = 0, turf: Turf!, finder: Wayfinder!, flying: [Missile] = [], wars: Set<UInt32> = [], hosts: Set<UInt16> = []
     /// Spawned since the last look round, so that nobody overlooks them.
-    var newcomers: [Int32] = []
+    private(set) var newcomers: [Int32] = []
+    private var arrivals = Set<Int32>()
+    func arrived(_ i: Int) { if arrivals.insert(Int32(i)).inserted { newcomers.append(Int32(i)) } }
+    func isNew(_ i: Int) -> Bool { !newcomers.isEmpty && arrivals.contains(Int32(i)) }
     /// 0 no blood, 1 some, 2 all of it.
     var gore: UInt8 = 2
     private var cursor = 0
@@ -50,7 +53,7 @@ final class Folk {
         turf = Turf(low: w.footing.view.low, high: w.bounds, revision: w.solids.revision); turf.bake(w.solids, w.isWild ? nil : w.footing.view, w.workers); finder = Wayfinder(turf) }
 
     func end() { guard isOn else { return }; isOn = false; errants.deallocate(); trails.deallocate(); mine.deallocate(); big.deallocate(); (errants, trails, mine, big) = (nil, nil, nil, nil); turf = nil; finder = nil; count = 0; bigCount = 0
-        flying = []; wars = []; hosts = []; newcomers = []; own.update(repeating: 0, count: capacity) }
+        flying = []; wars = []; hosts = []; newcomers = []; arrivals = []; own.update(repeating: 0, count: capacity) }
 
     @inline(__always) func isOwn(_ i: Int, _ c: Columns) -> Bool { own[i] == c.generation[i] }
     /// Its memory; a newcomer in the row starts with a clean one.
@@ -72,7 +75,8 @@ final class Folk {
     /// Between the crowd's own fight and its moving.
     func step(_ w: CrowdWorld) {
         let solids = w.solids; if !w.isTakingInGround { turf.refresh(solids, w.isWild ? nil : w.footing.view, w.workers) }
-        let f = w.frame, c = f.c, life = w.life; count = 0; bigCount = 0; newcomers.removeAll(keepingCapacity: true)
+        let f = w.frame, c = f.c, life = w.life; count = 0; bigCount = 0
+        if !newcomers.isEmpty { newcomers.removeAll(keepingCapacity: true); arrivals.removeAll(keepingCapacity: true) }
         for i in 0..<f.rows where own[i] == c.generation[i] && c.flags[i].contains(.alive) { mine[count] = Int32(i); count += 1
             if bigCount < Self.giants, !errants[i].isHidden, c.posture[i] != .dead, radius(i, c) > 0.4 { big[bigCount] = Int32(i); bigCount += 1 } }
         guard count > 0 || !flying.isEmpty else { return }
@@ -296,10 +300,13 @@ final class Folk {
         let hard = -c.lift[i]; c.height[i] = under; c.lift[i] = 0; c.velocity[i] *= 0.2; c.flags[i].remove(.airborne); e.pointee.level = isSea ? t.z[k] : under; e.pointee.home = q; e.pointee.turns = 0
         if isSea { e.pointee.due |= Due.splash; e.pointee.isSwimming = true; if c.posture[i] == .down { c.timer[i] = 10 } } else { e.pointee.fall = hard; e.pointee.due |= Due.landed; if c.posture[i] == .down || c.posture[i] == .staggered { c.posture[i] = .down; c.timer[i] = UInt16(20 + f.keyed.bits(i, c.generation[i], f.step, .linger) % 40) } else { c.posture[i] = .standing } } }
 
-    /// How it looks beside what it does: what its hands are at, and no blood where none is wanted.
+    /// How it looks beside what it does: its own colours, size and light, what its hands are at, and no blood where none is wanted.
     @inline(__always) func present(_ body: inout CrowdBody, _ i: Int, _ c: Columns) {
         if gore == 0 { body.flags = 0 }
-        guard let m = errants[i].tuning.manner else { return }
+        guard isKnown(i, c) else { return }; let t = errants[i].tuning
+        if t.tinted > 0 { body.tint = UInt32(min(1, t.tinted) * 255) << 24 | t.tint & 0xFFFFFF }; body.coat = t.coat; body.metal = t.metal
+        if t.size != 1 { body.size = UInt8(max(1, min(255, (t.size * 32).rounded()))) }; if t.glow > 0 { body.glow = UInt8(min(1, t.glow) * 255) }
+        guard let m = t.manner else { return }
         switch (c.posture[i], m) { case (.standing, .carrying), (.walking, .carrying), (.running, .carrying), (.standing, .working), (.standing, .seated), (.standing, .sleeping), (.standing, .feeding): body.posture = m.rawValue; default: break } }
 
     // MARK: What flies

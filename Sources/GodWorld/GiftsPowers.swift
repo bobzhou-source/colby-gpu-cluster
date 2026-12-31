@@ -20,6 +20,15 @@ private enum Pictures {
 }
 
 extension GiftsDomain {
+    /// What was put in a basket, under whatever heading, or sent bare.
+    private static func given(_ v: Value?) -> [String] { v?.list ?? v?.text.map { [$0] } ?? ["give", "stuff", "quality"].flatMap { v?[$0]?.list ?? [] } }
+    /// The basket before it is tipped.
+    public static func setUp(_ power: String, _ now: Value?) -> Page? {
+        func many(_ k: String, _ label: String, _ all: [Entry]) -> Page.Line { .init(label, power: k, control: .choice(all.map { (id: $0.id, name: $0.name) }.sorted { $0.name < $1.name }, now: now?[k]?.list ?? [], many: true)) }
+        switch power {
+        case "gifts.drop": return Page(nil, "Rain of things", "Leave it empty and anything may fall.", [.init("Things", [many("give", "What falls", Things.items)]), .init("Made of", [many("stuff", "Only of these", Things.materials)]), .init("Quality", [many("quality", "Each has", Lore.all(.quality))])])
+        case "gifts.teach": return Page(nil, "Teach a spell", "Leave it empty and chance is the teacher.", [.init("Spells", [many("give", "They learn", Lore.all(.spell).filter { Spells.all[$0.id] != nil })]), .init("Moves", [many("stuff", "And these moves", Lore.all(.move))])])
+        default: return nil } }
     private static func boon(_ id: String, _ group: String, _ name: String, _ hint: String, _ picture: [String], _ c: Character, _ thens: [Rule.Then], _ says: String = "") -> Boon { Boon(id: "gifts." + id, group: group, name: name, hint: hint, icon: Pictures.paint(picture, c), thens: thens, says: says) }
     private static let boons: [Boon] = [
         boon("bless", "Blessings", "Blessing", "Stronger, luckier, harder to curse. Ghosts dislike it.", Pictures.star, "y", [.afflict("blessed", 180), .cheer]),
@@ -53,11 +62,11 @@ extension GiftsDomain {
         case "disarm": each { id in guard let t = r.place(id).flatMap(r.land.index) else { return }; for k in r.souls[id]!.items.values.sorted() where r.items[k]?.isClingy == false { lay(k, .ground(t), r) } }
         case "arm": each { id in guard r.has(id, tag: .person), r.souls[id]!.isGrown else { return }; for slot in [Item.Slot.weapon, .armour, .helmet] where r.souls[id]!.items[slot] == nil { if let e = r.dice.pick(Things.items.filter { $0.group == slot.rawValue && Things.handling[$0.id]?.isSpecial != true }) { forge(e.id, of: "brass", for: .being(id), tries: 3, r) } } }
         case "mend": each { id in for k in r.souls[id]!.items.values { r.items[k]?.wear = 1 }; r.renew(id) }
-        case "drop": guard let t = r.land.index(s.at) else { return "Not out there." }; let list = s.value?.list ?? s.value?.text.map { [$0] } ?? [], kinds = list.filter { Lore.find(.item, $0) != nil }, stuffs = list.filter { Things.rank[$0] != nil }
+        case "drop": guard let t = r.land.index(s.at) else { return "Not out there." }; let list = Self.given(s.value), kinds = list.filter { Lore.find(.item, $0) != nil }, stuffs = list.filter { Things.rank[$0] != nil }
             guard let e = r.dice.pick(kinds).flatMap({ Lore.find(.item, $0) }) ?? r.dice.pick(Things.items) else { return nil }; let fitting = Things.materials.map(\.id).filter { Things.isMade(e, of: $0) && (stuffs.isEmpty || stuffs.contains($0)) }; let grades = Dictionary(list.filter { Lore.find(.quality, $0) != nil }.map { ($0, 3) }) { a, _ in a }
             guard let k = forge(e.id, of: r.dice.pick(fitting) ?? "copper", for: .ground(t), tries: 4, qualities: grades, r) else { return nil }; return s.isFirst ? "\(r.items[k]!.name) lands with a clang." : nil
         case "legend": guard let t = r.land.index(s.at), let e = r.dice.pick(Things.items), let q = r.dice.pick(["light", "sure", e.group == "weapon" ? "heavy" : "hearty"]) else { return "Not out there." }; guard let k = forge(e.id, of: r.dice.roll() < 0.5 ? "starmetal" : "moonstone", for: .ground(t), tries: 4, qualities: [q: 5], r) else { return nil }; poof(s.at, .glow, 0xF3CF55, r); return "\(r.items[k]!.name) is waiting to be found."
-        case "teach": let list = (s.value?.list ?? s.value?.text.map { [$0] } ?? []).filter { Spells.all[$0] != nil || Lore.find(.move, $0) != nil }; each { id in guard r.has(id, tag: .person) || r.has(id, tag: .mage) else { return }; let known = Set(r.build(id)?.arts ?? []), open = (list.isEmpty ? Spells.all.keys.sorted() : list).filter { !known.contains($0) }; if list.isEmpty { if s.isFirst, let a = r.dice.pick(open) { learn(a, id, r) } } else { for a in open { learn(a, id, r) } } }
+        case "teach": let list = Self.given(s.value).filter { Spells.all[$0] != nil || Lore.find(.move, $0) != nil }; each { id in guard r.has(id, tag: .person) || r.has(id, tag: .mage) else { return }; let known = Set(r.build(id)?.arts ?? []), open = (list.isEmpty ? Spells.all.keys.sorted() : list).filter { !known.contains($0) }; if list.isEmpty { if s.isFirst, let a = r.dice.pick(open) { learn(a, id, r) } } else { for a in open { learn(a, id, r) } } }
         case "forget": each { id in r.souls[id]!.spells = []; r.renew(id) }
         case "drill": if s.isFirst { each { id in let known = Set(r.build(id)?.arts ?? []); if let m = r.dice.pick(Moves.trained.filter { !known.contains($0) }) { learn(m, id, r) } } }
         case "cast": guard case let .being(id)? = s.from, r.isAlive(id) else { return "Choose a caster first." }; let known = spells(of: id, r); guard let a = s.value?.text ?? r.dice.pick(known), Spells.all[a] != nil else { return "\(r.souls[id]!.name.isEmpty ? "This one" : r.souls[id]!.name) knows no spells." }; guard known.contains(a) else { return "Has not learnt that." }

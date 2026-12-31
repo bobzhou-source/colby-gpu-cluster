@@ -8,7 +8,7 @@ extension Creature {
     private static func trade(_ kind: BodyKind, _ name: String, _ line: String, health: Float = 120, damage: Float = 14, _ shape: @escaping (inout Creature) -> Void = { _ in }) -> Creature { folk(kind, name, line, .all, [], [.meadow], health: health, damage: damage) { $0.s.limit = 200; $0.s.isHerd = false; shape(&$0) } }
 
     static let peoples: [Creature] = [
-        folk(.civilian, "Townsfolk", "Lives in the machines and complains about the fans.", .all, [.meadow, .copperleaf, .luckyfield]) { $0.e.regard[.wolfish] = -0.3; $0.s.traits = []; $0.friends = ["dog", "corgifolk"] },
+        folk(.civilian, "Townsfolk", "Lives in the machines and complains about the fans.", .all, [], [.meadow, .copperleaf, .luckyfield]) { $0.e.regard[.wolfish] = -0.3; $0.s.traits = []; $0.friends = ["dog", "corgifolk"] },
         trade(.worker, "Technician", "Has turned it off and on again. Twice.") { $0.e.add[.stewardship] = 3; $0.e.rules = [Rule(.seen(.ruined), .mood(-0.2, "I shall need the ladder.")), Rule(.seen(.built), .mood(0.2, "Lovely cable work."))] },
         trade(.rifle, "Soldier", "Guards a door that goes nowhere important.", damage: 24) { $0.e.add[.warfare] = 4; $0.s.traits = ["brave"]; $0.e.regard[.monster] = -0.9; $0.shot = .bolt; $0.urge("life.guard") },
         trade(.heavy, "Heavy Soldier", "The floor files complaints.", health: 220, damage: 32) { $0.e.add[.warfare] = 5; $0.e.add[.armour] = 40; $0.e.times = [.pace: 0.8]; $0.e.regard[.giant] = -0.6; $0.shot = .bolt; $0.urge("life.guard") },

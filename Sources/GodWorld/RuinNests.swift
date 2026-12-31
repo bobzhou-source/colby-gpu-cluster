@@ -49,8 +49,7 @@ extension RuinDomain {
             if beat % UInt64(k.pace) == 0, !bare(r) { while n.walkers.count < k.workers { n.walkers.append(Walker(tile: r.land.index(s.middle)!, way: r.dice.below(4), left: 0)) }; for w in n.walkers.indices { walk(&n.walkers[w], w, k, ref, s, r) } }
             if beat % 30 == 0 { n.brood.removeAll { !r.isAlive($0) }; r.structures[ref]!.brood = n.brood.count; heart(k, ref, s, r)
                 if r.time >= n.hatch { n.hatch = r.time + Realm.month * k.brood * Double(0.8 + 0.4 * r.dice.roll()); if n.brood.count < 5 { let a = r.dice.roll() * 6.28; if let id = r.create(k.guest, at: s.middle + SIMD2(cos(a), sin(a)) * 2.2, shape: { $0.maker = ref }) { n.brood.append(id); r.tell(Tiding(.hatched, id, at: s.middle, subject: .structure(ref))) } } }
-                n.held = kept.nests[ref]?.held ?? 0 }
-            if beat % 90 == 0 { n.held = kept.creep.values.reduce(0) { $0 + ($1 == ref ? 1 : 0) } }
+            }
             kept.nests[ref] = n } }
     /// One step of a worker. It turns the ground into its own and at the end of its walk begins again at the nest.
     private func walk(_ w: inout Walker, _ number: Int, _ k: NestKind, _ ref: Ref, _ s: Structure, _ r: Realm) {
@@ -81,7 +80,7 @@ extension RuinDomain {
         func clear(_ char: Float) { kept.creep[i] = nil; r.land.edit(i) { $0.cover = .none; $0.depth = 0; $0[.char] += char; $0.isTouched = true } }
         if !isAlive, !r.isLaw("ruin.creep"), r.dice.roll() < 0.06 { clear(0); return }
         if k.cover == .tracks { if t.water > 40, r.dice.roll() < 0.3 { clear(0); return } }
-        else if t.fire > 25 || t.heat >= 70 { let isEager = k.cover == .tangle; if r.dice.roll() < (isEager ? 0.7 : 0.4) { clear(0.4); r.land.around(i) { n in if r.land[n].cover.isCreep, r.land[n].cover != .tracks, r.land[n].water < 40, r.dice.roll() < (isEager ? 0.8 : 0.4) { r.land.edit(n) { $0.fire = max($0.fire, 120) } } } }; return }
+        else if t.fire > 25 || t.heat >= 70 { let isEager = k.cover == .tangle; if r.dice.roll() < (isEager ? 0.7 : 0.4) { clear(0.4); r.editNeighbours(i) { n in if r.land[n].cover.isCreep, r.land[n].cover != .tracks, r.land[n].water < 40, r.dice.roll() < (isEager ? 0.8 : 0.4) { r.land.edit(n) { $0.fire = max($0.fire, 120) } } } }; return }
         guard isAlive else { return }
         // Each leaves its own mark on the fields, and others take it from there: warmth draws giants, magic shrinks storms.
         switch k.cover { case .tangle: if t.heat < 20 { r.land.edit(i) { $0.heat += 1 } }; case .slumber: if t.magic < 70 { r.land.edit(i) { $0.magic += 2 } }; case .vines: if t.growth == .none, r.dice.roll() < 0.004 { r.land.edit(i) { $0.growth = .fruit; $0.stage = 1 } }; default: if t.heat < 35 { r.land.edit(i) { $0.heat += 1 } } } }
@@ -93,7 +92,11 @@ extension RuinDomain {
     func fell(_ ref: Ref, by id: BodyID?, _ r: Realm) { guard let s = r.structures[ref] else { return }; let place = near(r, s.middle)
         func reward(_ goods: [Good: Int]) { let v = id.flatMap { r.souls[$0]?[.village] } ?? r.owner(at: s.middle); if v != 0, r.groups[v] != nil { for (g, n) in goods { r.groups[v]!.goods[g, default: 0] += n } }; if let id { r.souls[id]?.renown += 20; r.cheer(id, 0.5, "It stopped, because of me.") } }
         if let n = kept.nests[ref], let k = NestKind.all[n.kind] { kept.nests[ref] = nil; r.structures[ref] = nil; reward(k.loot); r.counts["nests fell", default: 0] += 1; for x in everybody(s.middle, 9, r) { r.souls[x.id]?[.safety] += 0.5 }
-            for x in r.souls.keys.sorted() where r.has(status: "plugged", x) || r.has(status: "hired", x) { if nearest(x, r) { $0.kind == n.kind } == nil { r.cure(x, n.kind == "tangle" ? "plugged" : "hired") } }
+            for x in r.souls.keys.sorted() where r.souls[x]?.maker == ref { r.souls[x]?.maker = 0 }
+            if n.kind == "tangle" || n.kind == "foundry", !kept.nests.values.contains(where: { $0.kind == n.kind }) {
+                let status = n.kind == "tangle" ? "plugged" : "hired"
+                for x in r.souls.keys.sorted() where r.has(status: status, x) { r.cure(x, status) }
+            }
             r.record("\(Lore.find(.landmark, n.kind)?.name ?? n.kind)\(place) is dead. The ground is thinking it over.", 0x9BD45A, at: s.middle, in: .disasters) }
         else if Self.desires.contains(s.kind) { for x in kept.flock.filter({ $0.value.thing == ref }).keys.sorted() { release(x, s.kind, r) }; for x in r.souls.keys.sorted() where r.has(x, s.kind + "struck") { r.lose(x, s.kind + "struck") }; r.structures[ref] = nil; reward([:]); r.record("\(Lore.find(.landmark, s.kind)?.name ?? s.kind)\(place) is broken. Several people ask what day it is.", 0x9BD45A, at: s.middle) }
         else if s.kind == "backup" { kept.memories[ref] = nil; r.structures[ref] = nil } else if s.kind == "meteorstone" { r.structures[ref] = nil } }
@@ -103,10 +106,9 @@ extension RuinDomain {
     func rot(_ i: Int, _ t: Tile, _ r: Realm) { if bare(r) { return }; let p = r.land.middle(i)
         if t.heat >= 55 || t.fire > 200 || t.soil == .deep || isRemembered(p, r) { r.land.edit(i) { $0.cover = .none; $0.depth = 0 }; return }
         r.note("cover.bitrot"); var isDozing = false; r.land.around(i) { if r.land[$0].cover == .slumber { isDozing = true } }
-        r.land.around(i) { n in let u = r.land[n]; guard isFood(u), r.dice.roll() < (isDozing ? 0.04 : 0.4), !isRemembered(r.land.middle(n), r) else { return }
+        r.editNeighbours(i) { n in let u = r.land[n]; guard isFood(u), r.dice.roll() < (isDozing ? 0.04 : 0.4), !isRemembered(r.land.middle(n), r) else { return }
             if let o = kept.creep[n] { kept.creep[n] = nil; if let s = r.structures[o], inside(s, r.land.middle(n)) <= 0 { r.batter(o, 0.05) } }
             r.land.edit(n) { $0.cover = .bitrot; $0.depth = 6; $0.isTouched = true } }
-        for s in r.structures.values where inside(s, p) <= 0 { r.batter(s.id, 0.03) }
         if t.depth > 1 { r.land.edit(i) { $0.depth -= 1; $0.growth = .none; $0.stage = 0; $0.water = 0 } }
         else { r.land.edit(i) { $0.cover = .none; $0.depth = 0; $0.biome = .none; $0.growth = .none; $0.blood = 0; $0.water = 0; $0.rise = max(-1, $0.rise - 2); $0.char = max($0.char, 120); $0.isTouched = true } } }
     func isFood(_ t: Tile) -> Bool { if t.isBuilt || t.soil == .deep || t.soil == .ocean { return false }; switch t.cover { case .bitrot, .saltsand, .solder, .slag, .wallLight: return false; case .none: return t.biome != .none || t.growth != .none; default: return !t.cover.isCharge } }
@@ -116,7 +118,8 @@ extension RuinDomain {
     func remember(_ r: Realm) { guard r.steps % 10 == 4, !bare(r) else { return }; for ref in kept.memories.keys.sorted() { guard let s = r.structures[ref] else { kept.memories[ref] = nil; continue }; let m = kept.memories[ref]!
         for step in 0..<20 { let k = (m.at + step) % m.places.count, i = m.places[k], now = r.land[i], was = m.ground[k]; kept.memories[ref]!.at = k + 1
             // People's own work is no damage.
-            guard now.char > 60 && was.char < 60 || now.cover.isCreep || now.cover == .bitrot || now.cover == .etched && was.cover != .etched || now.biome == .none && was.biome != .none || now.rise < was.rise, now.fire < 30 else { continue }
+            guard !now.isBuilt, !now.cover.isCharge, !now.cover.isWall, now.fire < 30,
+                  now.char > 60 && was.char < 60 || now.cover.isCreep && now.cover != was.cover || now.cover == .bitrot && was.cover != .bitrot || now.cover == .etched && was.cover != .etched || now.biome == .none && was.biome != .none || now.rise < was.rise else { continue }
             kept.creep[i] = nil; r.land.edit(i) { $0.soil = was.soil; $0.rise = was.rise; $0.biome = was.biome; $0.cover = was.cover; $0.depth = was.depth; $0.growth = was.growth; $0.stage = was.stage; $0.strain = was.strain; $0.char = was.char; $0.water = was.water }; r.note("landmark.backup"); r.batter(s.id, 0.002); break } } }
 
     // MARK: Nobody can resist

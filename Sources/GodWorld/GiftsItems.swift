@@ -139,7 +139,7 @@ extension GiftsDomain {
             let all = Things.known.filter { $0.group == slot.rawValue }, plain = all.filter { e in !(Things.handling[e.id]?.isSpecial ?? !Things.items.contains(where: { i in i.id == e.id })) }
             var wanted = plain.filter { custom.ways.contains(Things.handling[$0.id]?.way ?? "") }; if wanted.isEmpty { wanted = plain }
             // Half the time a village with a secret tries the secret.
-            let secret = all.filter { e in !plain.contains { $0.id == e.id } && (custom.ways.contains(Things.handling[e.id]?.way ?? "forge.odd") || r.has(id, tag: .mage) && Things.handling[e.id]?.way == "forge.staves") }; if !secret.isEmpty, r.dice.roll() < 0.5 { wanted = secret }
+            let secret = all.filter { e in !plain.contains { $0.id == e.id } && (custom.ways.contains("forge." + e.id) || custom.ways.contains(Things.handling[e.id]?.way ?? "forge.odd") || r.has(id, tag: .mage) && Things.handling[e.id]?.way == "forge.staves") }; if !secret.isEmpty, r.dice.roll() < 0.5 { wanted = secret }
             guard let kind = r.dice.pick(wanted) else { continue }
             for m in Things.materials.reversed() where Things.isMade(kind, of: m.id) { var cost = kind.takes; for (g, n) in m.takes { cost[g, default: 0] += slot == .armour ? n * 3 : slot == .ring || slot == .amulet ? n : n * 2 }
                 if slot == .ring || slot == .amulet { cost[.glass, default: 0] += 1 }; guard cost.allSatisfy({ v.goods[$0.key] ?? 0 >= $0.value }) else { continue }
@@ -203,7 +203,7 @@ extension GiftsDomain {
     func itemList(_ r: Realm) -> [Page.Line] { r.items.values.filter { $0.rarity.rawValue > 0 || $0.isFavourite || $0.isTouched }.sorted { ($0.isFavourite ? 1 : 0, $0.worth, $1.id) > ($1.isFavourite ? 1 : 0, $1.worth, $0.id) }.prefix(200).map { i in
         let who: String = switch i.holder { case let .being(b): r.souls[b]?.name ?? ""; case let .group(g): r.groups[g]?.name ?? ""; case .ground: "nobody" }; return Page.Line(i.name, who, bar: i.wear, colour: Item.colour(i.rarity), link: .item(i.id)) } }
     /// The workbench. `hit` is the item.
-    func editItem(_ s: Stroke, _ what: String, _ r: Realm) -> String? { guard case let .item(k)? = s.hit, var i = r.items[k] else { return "Choose a thing first." }
+    func editItem(_ s: Stroke, _ what: String, _ r: Realm) -> String? { guard case let .item(k)? = s.hit, var i = r.items[k] else { return "Choose a thing first." }; if case let .being(o) = i.holder { r.heed(.being(o)) }
         func again(_ tries: Int) { let old = i.qualities.filter { !Things.graded.contains($0.key) }; i.qualities = old; let open = Things.graded.sorted().filter { Things.fits($0, i.slot) }; for _ in 0..<tries { if let q = r.dice.pick(open), r.dice.roll() < 0.6 { i.qualities[q] = min(5, (i.qualities[q] ?? 0) + 1) } } }
         switch what { case "name": guard let t = s.value?.text, !t.isEmpty else { return nil }; i.name = String(t.prefix(40)); case "kind": guard let t = s.value?.text ?? s.value?.list?.first, Lore.find(.item, t)?.group == i.slot.rawValue else { return nil }; i.kind = t; i.name = Things.name(i, maker: i.maker, &r.dice)
             case "material": guard let t = s.value?.text ?? s.value?.list?.first, Things.rank[t] != nil else { return nil }; i.material = t; if i.rarity == .common { i.name = Things.name(i, maker: "", &r.dice) }

@@ -16,9 +16,12 @@ public final class StatesDomain: Domain {
     var tongues: [Ref: Sounds] = [:], recipes: [Ref: [Int: [String]]] = [:], rulers: [Ref: [String]] = [:], truces: [SIMD2<Ref>: Double] = [:]
     // Worked out again from the realm.
     var alive: [GroupKind: [Ref]] = [:], armyOf: [Ref: Ref] = [:], area: [Ref: Int] = [:], touching: Set<SIMD2<Ref>> = [], shore: [Int32] = [], isListed = false
+    var shelves: [Ref: [Ref]] = [:], temples: [Ref: SIMD2<Float>] = [:], yards: [Ref: SIMD2<Float>] = [:]
     var chores: [(Chore, Ref)] = [], news: [Tiding] = [], busy: [BodyID: Double] = [:], foes: [BodyID: (BodyID, Double)] = [:], waiting: Set<Ref> = [], painter: Ref = 0, lap = 1.0, lapped = -1.0
-    /// Takes an army over water, if towns have a ferry: whom, from which village, where to.
-    var ferry: (([BodyID], Ref, SIMD2<Float>, Realm) -> Bool)?
+    /// Armies use the same routes and ships as settlers.
+    var waitingForShip: Set<Ref> = []
+    /// Villages with a ferry of their own: their armies cross water.
+    var harbours: Set<Ref> = []
     enum Chore { case kingdom, village, war, plot, belief, clan, family, alliance, book }
 
     public func begin(_ r: Realm) { r.namer = { [unowned self, unowned r] k, id in self.name(k, by: id, r) } }
@@ -41,7 +44,7 @@ public final class StatesDomain: Domain {
     public func kingdoms(of alliance: Ref, _ r: Realm) -> [Ref] { all(.kingdom).filter { r.groups[$0]?.parent == alliance } }
     public func wars(of k: Ref, _ r: Realm) -> [Ref] { all(.war).filter { r.groups[$0]!.sides.contains { $0.contains(k) } } }
     public func armies(of k: Ref, _ r: Realm) -> [Ref] { all(.army).filter { r.groups[$0]?.parent == k } }
-    public func books(in v: Ref, _ r: Realm) -> [Ref] { all(.book).filter { r.groups[$0]?.parent == v } }
+    public func books(in v: Ref, _ r: Realm) -> [Ref] { (shelves[v] ?? []).filter { lives($0, r) && r.groups[$0]!.parent == v } }
     public func official(_ k: GroupKind, of g: Ref, _ r: Realm) -> Ref { let x = Ref(num(g, "\(k)", r)); return lives(x, r) ? x : 0 }
     public func soldiers(_ k: Ref, _ r: Realm) -> Int { armies(of: k, r).reduce(0) { $0 + (r.members[$1]?.count ?? 0) } }
     /// Soldiers count double, villages five.
@@ -64,7 +67,8 @@ public final class StatesDomain: Domain {
     func isNear(_ v: Ref, _ u: Ref, _ r: Realm) -> Bool { touching.contains(pair(v, u)) || simd_distance(middle(v, r), middle(u, r)) < 26 }
     func areNeighbours(_ a: Ref, _ b: Ref, _ r: Realm) -> Bool { let x = villages(of: a, r), y = villages(of: b, r); return x.contains { v in y.contains { isNear(v, $0, r) } } }
     /// Which piece of dry land a village stands on; 0: nobody has looked yet.
-    func coast(_ v: Ref, _ r: Realm) -> Int32 { guard let i = r.land.index(middle(v, r)), i < shore.count else { return 0 }; return shore[i] }
+    func coast(_ v: Ref, _ r: Realm) -> Int32 { coast(middle(v, r), r) }
+    func coast(_ p: SIMD2<Float>, _ r: Realm) -> Int32 { guard let i = r.land.index(p), i < shore.count else { return 0 }; return shore[i] }
 
     // MARK: Names
     /// A name in the tongue and by the customs of whoever founds it.
@@ -83,7 +87,7 @@ public final class StatesDomain: Domain {
         r.groups[c]!.numbers.merge(["build.dense": w(.housing), "build.roads": w(.roads), "build.towers": w(.towers), "build.statues": w(.statues), "build.plan": plan, "build.scale": max(1, w(.scale)), "build.claims": w(.claims), "build.workAge": w(.workAge)]) { $1 } }
 
     // MARK: Running
-    func list(_ r: Realm) { alive = [:]; armyOf = [:]; for g in r.groups.values where g.ended == nil { alive[g.kind, default: []].append(g.id) }; for k in alive.keys { alive[k]!.sort() }; for a in all(.army) { if let v = r.groups[a]?.seat { armyOf[v] = a } }; isListed = true }
+    func list(_ r: Realm) { alive = [:]; armyOf = [:]; for g in r.groups.values where g.ended == nil { alive[g.kind, default: []].append(g.id) }; for k in alive.keys { alive[k]!.sort() }; for a in all(.army) { if let v = r.groups[a]?.seat { armyOf[v] = a } }; shelves = Dictionary(grouping: all(.book)) { r.groups[$0]?.parent ?? 0 }; isListed = true }
     public func step(_ r: Realm) {
         if !isListed || r.tidings.contains(where: { $0.event == .founded || $0.event == .ended }) { list(r) }
         if area.isEmpty, !all(.village).isEmpty { census(r) }
@@ -101,7 +105,7 @@ public final class StatesDomain: Domain {
         if m % 12 == 0 { sample(r) } }
     private func work(_ c: Chore, _ g: Ref, _ r: Realm) { switch c { case .kingdom: govern(g, r); case .village: tend(g, r); case .war: wage(g, r); case .plot: brew(g, r); case .belief: believe(g, r); case .clan: gather(g, r); case .family: visit(g, r); case .alliance: league(g, r); case .book: gatherDust(g, r) } }
     /// Who has how much land and who touches whom; once a year, which land hangs together.
-    func census(_ r: Realm) { area = [:]; touching = []; let o = r.land.owner, w = r.land.width; var i = 0, last: Ref = 0, run = 0
+    func census(_ r: Realm) { area = [:]; touching = []; temples = [:]; yards = [:]; harbours = []; for s in r.structures.values.sorted(by: { $0.id < $1.id }) where s.group != 0 && s.done >= 1 { if s.kind == "temple", temples[s.group] == nil { temples[s.group] = s.middle } else if s.kind == "barracks", yards[s.group] == nil { yards[s.group] = s.middle } else if s.kind == "ferryBoat" { harbours.insert(s.group) } }; let o = r.land.owner, w = r.land.width; var i = 0, last: Ref = 0, run = 0
         while i < o.count { let a = o[i]; if a != last { if last != 0 { area[last, default: 0] += run }; last = a; run = 0 }; run += 1
             if a != 0 { if (i + 1) % w != 0, o[i + 1] != 0, o[i + 1] != a { touching.insert(pair(a, o[i + 1])) }; if i + w < o.count, o[i + w] != 0, o[i + w] != a { touching.insert(pair(a, o[i + w])) } }; i += 1 }
         if last != 0 { area[last, default: 0] += run }; if shore.isEmpty || Int(r.time / Realm.month) % 12 == 0 { islands(r) } }
@@ -117,9 +121,9 @@ public final class StatesDomain: Domain {
 
     private func hear(_ t: Tiding, _ r: Realm) { if t.word == "news" { return }; switch t.event {
         case .founded: if case let .group(g)? = t.subject, lives(g, r) { complete(g, r); if r.groups[g]!.kind == .village { if r.groups[g]!.parent == 0 { newKingdom(g, r) } else { settle(g, r) } } }
-        case .ended: if case let .group(g)? = t.subject, r.groups[g]?.kind == .village { for b in books(in: g, r) { lose(b, "went down with \(title(g, r))", r) }; if let a = armyOf[g], lives(a, r) { r.end(a) } }
+        case .ended: if case let .group(g)? = t.subject, r.groups[g]?.kind == .village { for b in books(in: g, r) { lose(b, "went down with \(title(g, r))", r) }; if let a = armyOf[g], lives(a, r) { r.end(a) } } else if case let .group(a)? = t.subject, r.groups[a]?.kind == .army { waiting.remove(a); waitingForShip.remove(a) }
         case .joined: guard let id = t.who else { return }; if t.word == "city" { christen(id, r) }; if case let .group(g)? = t.subject, r.groups[g]?.kind == .village { sync(id, r) }
-        case .left: if let id = t.who, case let .group(g)? = t.subject, r.groups[g]?.kind == .army, r.souls[id]?[.army] == 0 { demob(id, r) }
+        case .left: if let id = t.who, case let .group(g)? = t.subject { departed(id, g, r) }
         case .born: if let id = t.who { newborn(id, r) }
         case .died: if let id = t.who { fallen(id, t.other, r) }
         case .talked: if let a = t.who, let b = t.other { talk(a, b, r) }
@@ -129,7 +133,7 @@ public final class StatesDomain: Domain {
         case .levelled: if let id = t.who, t.word != "extra", has(id, .culture, "extralesson", r) { r.souls[id]!.level += 1; r.renew(id); r.tell(Tiding(.levelled, id, at: t.at, word: "extra")) }
         case .hurt: if let id = t.who, let by = t.other { offer(id, by, r) }
         case .betrayed: if let id = t.who, let k = r.souls[id]?[.kingdom], k != 0 { set(k, "shame", r.years, r) }
-        case .spell: if let id = t.who, let f = r.souls[id]?[.religion], r.groups[f]?.traits.contains("bloodbond") == true, r.souls[id]![.clan] == 0 { r.afflict(id, "stunned", for: 4); r.cheer(id, -0.2, "The words asked for my surname."); r.harm(id, 8, .curse) }
+        case .spell: if let id = t.other, let f = r.souls[id]?[.religion], r.groups[f]?.traits.contains("bloodbond") == true, r.souls[id]![.clan] == 0 { r.afflict(id, "stunned", for: 4); r.cheer(id, -0.2, "The words asked for my surname."); r.harm(id, 8, .curse) }
         case .ruined: if case let .structure(s)? = t.subject { for b in all(.book) where r.groups[b]?.seat == s { lose(b, "burnt with the shelf it stood on", r) } }
         case .warEnded, .crowned, .captured: break
         default: break } }
@@ -155,7 +159,7 @@ public final class StatesDomain: Domain {
             // A family does not forget.
             if s[.family] != 0 { for x in (r.members[s[.family]] ?? []).prefix(12) where x != by { r.feel(x, for: by, -0.5) } } }
         switch s.office { case "king": let k = s[.kingdom]; if r.groups[k]?.leader == id || r.groups[k]?.leader == nil { r.record(by.map { "\(called($0, r)) killed \(s.name), king of \(title(k, r))." } ?? "King \(s.name) of \(title(k, r)) is dead.", 0xD1493F, at: p, in: .rulers, of: .group(k)); close(k, by == nil ? "died" : "was slain by \(called(by, r))", r); set(k, "vacant", r.years, r); r.tell(Tiding(.dethroned, id, by: by, at: p, subject: .group(k)))
-                if let by { r.souls[by]?.renown += 60; let o = r.souls[by]![.kingdom]; if o != 0, o != k { grudge(k, against: o, "killed our king", r) } } }
+                if let by, let o = r.souls[by]?[.kingdom] { r.souls[by]?.renown += 60; if o != 0, o != k { grudge(k, against: o, "killed our king", r) } } }
             case "leader": if let v = Optional(s[.village]), r.groups[v]?.leader == id { r.groups[v]!.leader = nil }
             case "captain": r.groups[s[.army]]?.leader = nil
             default: break } }
@@ -185,7 +189,7 @@ public final class StatesDomain: Domain {
     /// Nobody of a ruling house at hand: a throw of merit. The god's favourites throw three times.
     func merit(_ c: [BodyID], _ r: Realm) -> BodyID? { var top: Float = -1, won: BodyID?; for id in c { let s = r.stats(id), x = 3 + s[.diplomacy] + s[.warfare] + s[.stewardship]; for _ in 0..<(r.souls[id]!.isFavourite ? 3 : 1) { let n = r.dice.roll() * x; if n > top { (top, won) = (n, id) } } }; return won }
     /// Who would be king if this one fell down the stairs now.
-    public func heir(of k: Ref, _ r: Realm) -> BodyID? { if num(k, "heirByGod", r) == 1, let h = r.groups[k]?.heir, r.isAlive(h) { return h }; let c = Ref(num(k, "clan", r)), all = (r.members[c] ?? []).filter { r.isAlive($0) && $0 != r.groups[k]?.leader && r.souls[$0]?[.kingdom] == k && r.souls[$0]!.office != "king" }, grown = all.filter { isAdult($0, r) }; return best(grown.isEmpty ? all : grown, by: official(.culture, of: k, r), r) }
+    public func heir(of k: Ref, _ r: Realm) -> BodyID? { if num(k, "heirByGod", r) == 1, let h = r.groups[k]?.heir, r.isAlive(h), r.souls[h]?[.kingdom] == k, r.groups[k]?.leader != h { return h }; let c = Ref(num(k, "clan", r)), all = (r.members[c] ?? []).filter { r.isAlive($0) && $0 != r.groups[k]?.leader && r.souls[$0]?[.kingdom] == k && r.souls[$0]!.office != "king" }, grown = all.filter { isAdult($0, r) }; return best(grown.isEmpty ? all : grown, by: official(.culture, of: k, r), r) }
 
     // MARK: Kingdoms
     /// A village that belongs to nobody declares itself a kingdom, with ways, words and a ruling house of its own.
@@ -229,11 +233,11 @@ public final class StatesDomain: Domain {
         for v in vs { move(v, to: n, r) }; crown(who, n, r); return n }
     /// A village changes hands with everybody in it. The old king runs.
     func move(_ v: Ref, to k: Ref, _ r: Realm) { let old = r.groups[v]!.parent; guard old != k else { return }; r.groups[v]!.parent = k; set(v, "joined", r.years, r); set(v, "sulk", nil, r); set(v, "capture", nil, r); set(v, "captor", nil, r); let king = r.groups[old]?.leader
-        if let a = armyOf[v], lives(a, r) { r.groups[a]!.parent = k; r.groups[a]!.target = nil }; if let king, r.souls[king]?[.village] == v { let next = villages(of: old, r).filter { $0 != v }.first ?? 0; if next == 0, r.dice.roll() < 0.3 { abdicate(old, "has thrown the crown into a hedge", r) } else { r.join(king, .village, next); r.record("King \(called(king, r)) has fled \(title(v, r)) through the kitchen.", 0xE8C79A, at: middle(v, r), in: .rulers, of: .group(old)) } }
+        if let a = armyOf[v], lives(a, r) { r.groups[a]!.banner = r.groups[k]!.banner; r.groups[a]!.parent = k; r.groups[a]!.target = nil }; if let king, r.souls[king]?[.village] == v { let next = villages(of: old, r).filter { $0 != v }.first ?? 0; if next == 0, r.dice.roll() < 0.3 { abdicate(old, "has thrown the crown into a hedge", r) } else { r.join(king, .village, next); r.record("King \(called(king, r)) has fled \(title(v, r)) through the kitchen.", 0xE8C79A, at: middle(v, r), in: .rulers, of: .group(old)) } }
         for id in r.members[v] ?? [] where id != king || r.souls[id]?.office != "king" { if r.souls[id]?.office == "heir" { office(id, "", r) }; r.join(id, .kingdom, k); sync(id, r) }
         if lives(old, r), r.groups[old]!.seat == v { r.groups[old]!.seat = 0; newSeat(old, r) } }
     /// The end of a kingdom.
-    func fall(_ k: Ref, _ r: Realm) { guard lives(k, r) else { return }; r.record("\(title(k, r)) is no more. Its flag is a tablecloth now.", 0xD1493F, at: r.groups[k]!.middle, in: .places, of: .group(k)); if let id = r.groups[k]!.leader { office(id, "", r); close(k, "had nothing left to rule", r) }; if let h = r.groups[k]!.heir, r.souls[h]?.office == "heir" { office(h, "", r) }; for a in armies(of: k, r) { r.end(a) }; for v in villages(of: k, r) { r.groups[v]!.parent = 0 }; r.groups[k]!.parent = 0; r.end(k); isListed = false; list(r); refreshWars(r) }
+    func fall(_ k: Ref, _ r: Realm) { guard lives(k, r) else { return }; r.record("\(title(k, r)) is no more. Its flag is a tablecloth now.", 0xD1493F, at: r.groups[k]!.middle, in: .places, of: .group(k)); if let id = r.groups[k]!.leader { office(id, "", r); close(k, "had nothing left to rule", r) }; if let h = r.groups[k]!.heir, r.souls[h]?.office == "heir" { office(h, "", r) }; let conflicts = wars(of: k, r); leave(k, r); for a in armies(of: k, r) { r.end(a) }; for v in villages(of: k, r) { r.groups[v]!.parent = 0 }; r.groups[k]!.parent = 0; r.end(k); isListed = false; list(r); for w in conflicts where lives(w, r) { wage(w, r) }; refreshWars(r) }
 
     // MARK: Villages
     private func tend(_ v: Ref, _ r: Realm) { let k = r.groups[v]!.parent; if !lives(k, r) { newKingdom(v, r); return }; let grown = adults(v, r), isTaken = num(v, "capture", r) > 0

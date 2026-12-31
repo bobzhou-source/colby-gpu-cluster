@@ -38,7 +38,7 @@ public final class GoreDomain: Domain {
 
     /// Something that lies dead. Once a body, then bones.
     struct Remain: Codable { var id: Int, body: BodyID?, at: SIMD2<Float>, species, name: String, died: Double, rot: Float = 0, meat: Float = 1, isPerson: Bool, cause: UInt8, killer: BodyID?, village: Ref, family: Ref, isTainted, isMonster: Bool, isJudged = false }
-    struct Grave: Codable { var name, species: String, born, died: Double, cause: UInt8, family: Ref, village: Ref }
+    struct Grave: Codable { var name, species: String, born, died: Double, cause: UInt8, family: Ref, village: Ref, sealed: String? }
     struct Stir: Codable { var body: BodyID, into: String, at: Double }
     struct Digging: Codable { var remain: Int, spot: SIMD2<Float>?, isCarried = false, work = 0 }
     struct Kept: Codable { var scent, juice: Data, remains: [Remain], graves: [Ref: Grave], stirs: [Stir], next: Int }
@@ -47,7 +47,7 @@ public final class GoreDomain: Domain {
     /// Counts of the living by species, and of people, renewed every month.
     private(set) var census: [String: Int] = [:], persons = 0
     public init() {}
-    public func begin(_ r: Realm) { fit(r); count(r) }
+    public func begin(_ r: Realm) { fit(r); count(r); r.people.setGore(UInt8(r.gore.rawValue)) }
     private func fit(_ r: Realm) { let n = r.land.tiles.count; if scent.count != n { scent = .init(repeating: 0, count: n); juice = .init(repeating: 0, count: n) } }
     @inline(__always) func smell(_ i: Int) -> Float { i < scent.count ? Float(scent[i]) / 255 : 0 }
     func count(_ r: Realm) { census = [:]; persons = 0; for (id, s) in r.souls where r.isAlive(id) { census[s.species, default: 0] += 1; if Lore.species[s.species]?.isSapient == true { persons += 1 } } }
@@ -95,7 +95,7 @@ public final class GoreDomain: Domain {
         if !r.isAlive(id), r.dice.roll() < 0.4 { cut(id, c == .blast ? .waist : .head, by: t.other, r) } else if let part = r.dice.pick(Self.limbs.filter { r.souls[id]!.lost & $0.mark == 0 }) { cut(id, part, by: t.other, r) } }
     /// The body answers with an event of its own in the next step; where it does not, `settle` tells it.
     func cut(_ id: BodyID, _ part: Part, by other: BodyID? = nil, _ r: Realm) { guard r.souls[id] != nil, r.souls[id]!.lost & part.mark == 0 else { return }
-        if r.gore != .off { r.people.sever(id, part, velocity: SIMD3(r.dice.roll() - 0.5, r.dice.roll() - 0.5, 1.5)) }; cuts.append((id, part, other)) }
+        if r.gore != .off { r.people.sever(id, part, velocity: SIMD3(r.dice.roll() - 0.5, r.dice.roll() - 0.5, 1.5)) }; r.souls[id]!.brass &= ~part.mark; cuts.append((id, part, other)) }
     private func settle(_ r: Realm) { guard !cuts.isEmpty else { return }; let all = cuts; cuts = []
         for (id, part, by) in all where r.souls[id] != nil { if r.told.contains(where: { $0.event == .maimed && $0.who == id && $0.word == "\(part)" }) { continue }; r.souls[id]!.lost |= part.mark; r.souls[id]!.brass &= ~part.mark; r.renew(id); r.tell(Tiding(.maimed, id, by: by, at: r.place(id), word: "\(part)")) } }
     /// Grows it back, or puts brass in its place.
@@ -107,10 +107,10 @@ public final class GoreDomain: Domain {
     private func tend(_ id: BodyID, _ r: Realm) { guard let s = r.souls[id], let p = r.place(id) else { return }
         if s.lost != 0 || s.brass != 0 || !s.traits.isDisjoint(with: ["onearm", "oneleg", "brassarm", "brassleg"]) { limp(id, r)
             if s.lost != 0, r.dice.roll() < 0.02 { if s.traits.contains("regenerates"), let part = Self.limbs.first(where: { s.lost & $0.mark != 0 }) { restore(id, part, brass: false, r); r.cheer(id, 0.3, "It grew back. Slightly pinker.") }
-                else if let part = Self.limbs.first(where: { s.lost & $0.mark != 0 }), r.take(.brass, 2, from: s[.village]) { restore(id, part, brass: true, r); r.cheer(id, 0.3, "The new one ticks."); r.tell(Tiding(.healed, id, at: p, word: "brass")) } } }
+                else if let part = Self.limbs.first(where: { s.lost & $0.mark != 0 }), r.take(.brass, 2, from: s[.village]) { restore(id, part, brass: true, r); r.cheer(id, 0.3, "The new one ticks.") } } }
         if let i = r.land.index(p), i < scent.count, scent[i] > 90, r.souls[id]?.lastTile == i { r.afflict(id, "bloodied", for: 12) }
         guard r.has(status: "bleeding", id) else { return }; spill(r, at: p, 0.07, juice(id, r)); if s.traits.contains("regenerates") { r.cure(id, "bleeding"); return }
-        if s[.village] != 0, r.dice.roll() < 0.12, r.take(.cloth, 1, from: s[.village]) || r.take(.herbs, 1, from: s[.village]) { r.cure(id, "bleeding"); r.tell(Tiding(.healed, id, at: p, word: "bandage")); return }
+        if s[.village] != 0, r.dice.roll() < 0.12, r.take(.cloth, 1, from: s[.village]) || r.take(.herbs, 1, from: s[.village]) { r.cure(id, "bleeding"); r.cheer(id, 0.03, "It is a neat bandage."); return }
         if r.dice.roll() < 0.15 { call(r, to: p, from: id) }; let much: Float = r.isBloodMoon ? 2.4 : 1.2, left = (r.people.being(id)?.health ?? 1) * r.stats(id)[.health]; if left < 40 { r.afflict(id, "pale", for: 40) }
         // Whoever struck the wound is told only when it kills: otherwise every drop would count as a new blow.
         r.harm(id, much, .drained, by: left <= much * 1.5 ? r.lastBlow[id]?.by : nil) }
@@ -198,7 +198,7 @@ public final class GoreDomain: Domain {
         if let a = mine.first { from = r.structures[a]!.middle; let n = mine.count; from += SIMD2(Float(n % 6), Float(n / 6)) * SIMD2(1, 1.4) } else { let m = r.groups[x.village]?.middle ?? x.at, a = Float(Dice.hash(UInt64(x.village), 77) % 628) / 100; from = m + SIMD2(cos(a), sin(a)) * 7 }
         for ring in 0..<12 { let q = from + SIMD2(Float(ring % 4), Float(ring / 4)); if simd_distance(q, x.at) < 24, let i = r.land.index(q), !r.land[i].isBuilt, !r.land[i].soil.isSea, !r.land[i].isBarred, r.land[i].cover == .none { return q } }; return nil }
     private func lay(_ x: Remain, at p: SIMD2<Float>, by id: BodyID?, _ r: Realm) { let s = x.body.flatMap { r.souls[$0] }; clear(x.id, r); guard let i = r.land.index(p) else { return }; if r.land[i].isBuilt || r.land[i].soil.isSea { return }
-        let n = r.ref(); var g = Structure(id: n, kind: "grave", low: p - SIMD2(0.35, 0.25), high: p + SIMD2(0.35, 0.25)); g.group = x.village; g.name = x.name.isEmpty ? "A small grave" : "Here lies \(x.name)"; r.structures[n] = g; graves[n] = Grave(name: x.name, species: x.species, born: s?.born ?? x.died, died: x.died, cause: x.cause, family: x.family, village: x.village)
+        let n = r.ref(); var g = Structure(id: n, kind: "grave", low: p - SIMD2(0.35, 0.25), high: p + SIMD2(0.35, 0.25)); g.group = x.village; g.name = x.name.isEmpty ? "A small grave" : "Here lies \(x.name)"; r.structures[n] = g; graves[n] = Grave(name: x.name, species: x.species, born: s?.born ?? x.died, died: x.died, cause: x.cause, family: x.family, village: x.village, sealed: s.flatMap { r.part(HorrorDomain.self).sealed($0, at: i, r) })
         r.land.edit(i) { $0.taint = 0; $0.growth = .flower; $0.stage = 0; $0.strain = $0.biome }; r.tell(Tiding(.buried, x.body, by: id, at: p, word: x.name, subject: .structure(n)))
         if let id { r.cheer(id, 0.05, "It is a good spot, with a view.") }; if x.family != 0 { for k in r.members[x.family] ?? [] { r.cure(k, "mourning"); r.cheer(k, 0.1, "At least there is a grave.") } }
         if graves.count > 300, let old = graves.keys.min() { fill(old, r) } }
@@ -222,8 +222,9 @@ public final class GoreDomain: Domain {
     public func pursue(_ urge: UrgeID, _ id: BodyID, _ r: Realm) -> Pursuit { switch urge { case "gore.bury": bury(id, r); case "gore.follow": follow(id, r); default: .failed } }
 
     // MARK: A step
-    public func step(_ r: Realm) { fit(r); settle(r)
-        for t in r.tidings { switch t.event { case .hurt, .bitten: hurt(t, r); case .died: fell(t, r)
+    public func step(_ r: Realm) { r.people.setGore(UInt8(r.gore.rawValue)); fit(r); settle(r)
+        for t in r.tidings { switch t.event { case .born: if let id = t.who, let k = r.souls[id]?.species { census[k, default: 0] += 1; if Lore.species[k]?.isSapient == true { persons += 1 } }
+            case .hurt, .bitten: hurt(t, r); case .died: fell(t, r)
             case .ate where t.amount > 0 && (t.word == "meat" || t.word == "fish"): if let prey = t.other { _ = eatBody(prey, t.amount, r) }
             case .maimed: if let id = t.who, r.souls[id] != nil, let p = t.at { limp(id, r); spill(r, at: p, 0.6, juice(id, r)); if r.isAlive(id), juice(id, r) != .none { r.afflict(id, "bleeding", for: 35); r.cheer(id, -0.4, "I am sure I had two of those.") } }
             case .month: count(r); for (id, _) in digs where r.souls[id] == nil || !r.has(status: "gravebound", id) { digs[id] = nil }; for id in noses.keys where r.souls[id] == nil { noses[id] = nil; bites[id] = nil }; for g in graves.keys where r.structures[g] == nil { graves[g] = nil }
@@ -236,11 +237,14 @@ public final class GoreDomain: Domain {
     private func weather(_ r: Realm) { for i in stride(from: Int(r.steps % 300), to: r.land.tiles.count, by: 300) where r.land[i].growth == .bones && r.dice.roll() < 0.05 { let v = r.land.owner[i]; if v != 0, r.groups[v] != nil { r.groups[v]!.goods[.bones, default: 0] += 1; r.land.edit(i) { $0.growth = .none } } else { r.land.edit(i) { $0.growth = $0.biome == .none ? .none : .flower; $0.stage = 0 } } } }
     /// One of three, always.
     private func rule(_ id: String, _ r: Realm) { let three = ["gore.off", "gore.some", "gore.full"]; guard three.contains(id) else { return }; if r.isLaw(id) { for x in three where x != id { r.setLaw(x, false) } } else if !three.contains(where: r.isLaw) { r.setLaw(id == "gore.full" ? "gore.off" : "gore.full", true) }
-        let now = r.gore; guard now != shown else { return }; for i in scent.indices where scent[i] > 0 || r.land[i].blood > 0 { set(r, i, max(scent[i], shown == .some ? 0 : r.land[i].blood)) }
+        let now = r.gore; r.people.setGore(UInt8(now.rawValue)); guard now != shown else { return }; for i in scent.indices where scent[i] > 0 || r.land[i].blood > 0 { set(r, i, max(scent[i], shown == .some ? 0 : r.land[i].blood)) }
         for (id, s) in r.souls where s.lost != 0 { for p in Part.allCases where s.lost & p.mark != 0 { if now == .off { r.people.restore(id, p) } else if shown == .off { r.people.sever(id, p, velocity: .zero) } }; r.renew(id) }; shown = now }
 
     // MARK: The god's hand
-    public func wield(_ s: Stroke, _ r: Realm) -> String? { switch s.power {
+    private func note(_ s: Stroke, _ r: Realm) { let tiles = s.power == "gore.blood" || s.power == "gore.wash" ? r.land.under(s.at, Brush(radius: s.brush.radius + 1, shape: s.brush.shape)).map { ($0, scent[$0], juice[$0]) } : [], lying = ["gore.bury", "gore.raise", "gore.open", "gore.mend"].contains(s.power) ? remains.filter { under($0.at, s) || $0.body.map(s.beings.contains) == true } : [], dug = lying.isEmpty && s.power != "gore.raise" && s.power != "gore.open" ? [:] : graves
+        for x in lying { if let b = x.body { r.heed(.being(b)) } }; for g in dug.keys where r.structures[g].map({ under($0.middle, s) }) == true || s.hit == .structure(g) { r.heed(.structure(g)) }
+        r.onUndo { [unowned self] _ in for (i, a, b) in tiles { (scent[i], juice[i]) = (a, b) }; if !dug.isEmpty || !lying.isEmpty { graves.merge(dug) { $1 } }; for x in lying { remains.removeAll { $0.id == x.id }; remains.append(x) } } }
+    public func wield(_ s: Stroke, _ r: Realm) -> String? { note(s, r); switch s.power {
         case "gore.blood": for i in r.land.under(s.at, s.brush, salt: r.steps) { pour(r, i, 0.6, .red) }; if s.isFirst { call(r, to: s.at) }; return nil
         case "gore.wash": for i in r.land.under(s.at, s.brush, salt: r.steps) { scent[i] = 0; r.land.edit(i) { $0.blood = 0; $0.taint = 0 } }; for (id, _) in r.around(s.at, Float(s.brush.radius) + 0.5) { r.cure(id, "bloodied") }; return nil
         case "gore.limb": var n = 0; for id in s.beings { if let part = r.dice.pick(Self.limbs.filter { (r.souls[id]?.lost ?? 0) & $0.mark == 0 }) { cut(id, part, r); n += 1 } }; return s.beings.isEmpty ? nil : n == 0 ? "There is nothing left to loosen." : nil
@@ -273,5 +277,5 @@ public final class GoreDomain: Domain {
     // MARK: Keeping
     public func save(_ r: Realm) throws -> Data { try PropertyListEncoder.binary.encode(Kept(scent: Data(scent), juice: Data(juice), remains: remains, graves: graves, stirs: stirs, next: next)) }
     public func load(_ d: Data, _ r: Realm) throws { let k = try PropertyListDecoder().decode(Kept.self, from: d); func now(_ x: BodyID?) -> BodyID? { x.flatMap { r.reborn[$0] } }
-        (scent, juice, graves, next) = ([UInt8](k.scent), [UInt8](k.juice), k.graves, k.next); remains = k.remains.map { var x = $0; (x.body, x.killer) = (now(x.body), now(x.killer)); return x }; stirs = k.stirs.compactMap { x in now(x.body).map { Stir(body: $0, into: x.into, at: x.at) } }; shown = r.gore; fit(r); count(r) }
+        (scent, juice, graves, next) = ([UInt8](k.scent), [UInt8](k.juice), k.graves, k.next); remains = k.remains.map { var x = $0; (x.body, x.killer) = (now(x.body), now(x.killer)); return x }; stirs = k.stirs.compactMap { x in now(x.body).map { Stir(body: $0, into: x.into, at: x.at) } }; shown = r.gore; r.people.setGore(UInt8(shown.rawValue)); fit(r); count(r) }
 }

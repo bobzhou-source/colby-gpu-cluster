@@ -7,17 +7,29 @@ import WorldSim
 extension LandDomain {
     /// The laws and the age, read once per step rather than once per tile.
     struct Rules { var climate: Climate, grass, over, dense, seeds, roots, ores, erosion, trees, treesFast, plants, plantsFast, fungi, fungiFast, noThaw, bites: Bool, age: Age
-        init(_ r: Realm) { climate = r.age.climate; age = r.age; func l(_ x: String) -> Bool { r.isLaw("land." + x) }; (grass, over, dense, seeds, roots, ores, erosion) = (l("grass"), l("over"), l("dense"), l("seeds"), l("roots"), l("ores"), l("erosion")); (trees, treesFast, plants, plantsFast, fungi, fungiFast, noThaw, bites) = (l("trees"), l("treesfast"), l("plants"), l("plantsfast"), l("fungi"), l("fungifast"), l("frozenforever"), l("barkbite")) }
+        init(_ r: Realm) { climate = r.age.climate; age = r.age
+            grass = r.isLaw("land.grass"); over = r.isLaw("land.over"); dense = r.isLaw("land.dense"); seeds = r.isLaw("land.seeds")
+            roots = r.isLaw("land.roots"); ores = r.isLaw("land.ores"); erosion = r.isLaw("land.erosion")
+            trees = r.isLaw("land.trees"); treesFast = r.isLaw("land.treesfast"); plants = r.isLaw("land.plants"); plantsFast = r.isLaw("land.plantsfast")
+            fungi = r.isLaw("land.fungi"); fungiFast = r.isLaw("land.fungifast"); noThaw = r.isLaw("land.frozenforever"); bites = r.isLaw("land.barkbite") }
         /// How fast this kind may grow now; 0 not at all.
         func pace(_ g: Growth) -> Float { switch g { case .tree: trees ? treesFast ? 3 : 1 : 0; case .mushroom: fungi ? fungiFast ? 3 : 1 : 0; case .wheat: 0; default: g.isPlant && plants ? plantsFast ? 3 : 1 : 0 } } }
 
-    func sweep(_ r: Realm) { let n = r.land.tiles.count, k = Int(r.steps % 30); if k == 0 { settleCounts(r) }; let x = Rules(r); for i in stride(from: k, to: n, by: 30) { count(r.land[i]); tend(i, x, r) } }
+    func sweep(_ r: Realm) { let n = r.land.tiles.count, k = Int(r.steps % 30); if k == 0 { settleCounts(r) }; let x = Rules(r)
+        var i = k
+        while i < n { let t = r.land[i]; count(t); tend(i, t, x, r); i += 30 }
+    }
 
-    private func tend(_ i: Int, _ x: Rules, _ r: Realm) { var t = r.land[i]
+    private func tend(_ i: Int, _ tile: Tile, _ x: Rules, _ r: Realm) { var t = tile
         // Somebody else dug or piled it up, or named another soil: height and soil agree again.
         if !agrees(t) { r.land.edit(i) { t in if t.soil.isSea, t.rise > t.soil.rise { t.rise = t.soil.rise } else { Land.settle(&t, raised: t.rise < 0) }; t.isTouched = true }; t = r.land[i]; water.add(i); r.land.around(i) { water.add($0) } }
         if stood[i], t.growth == .none, t.char == 0, !t.isBuilt, x.bites { bite(back: i, r) }; stood[i] = t.growth == .tree && t.stage > 100
         if t.fire > 0 { fires.add(i) }; if t.cover == .solder || t.cover == .etchant { molten.add(i) } else if t.cover == .gliderUp || t.cover == .gliderDown { cells.add(i) }
+        if t.biome == .emberfield, t.cover == .none, t.fire == 0, t.char == 0, !t.isBuilt, r.dice.roll() < 0.00015, !r.isLaw("ruin.mercy") {
+            var neighbours = 0
+            r.land.around(i) { if r.land[$0].biome == .emberfield { neighbours += 1 } }
+            if neighbours >= 3 { ignite(i, r) }
+        }
         if t.heat != 0 { warm(i, t, r); t = r.land[i] }
         let w = Float(t.heat) + t.biome.warmth + x.climate.warmth - (t.soil == .summit ? 30 : t.soil == .mountain ? 14 : 0)
         if t.water > 0 { wet(i, t, w, r) }
@@ -39,7 +51,10 @@ extension LandDomain {
         if h > 70, t.cover != .solder, !t.isBuilt, !t.cover.isWall, r.dice.roll() < 0.35 { switch t.soil { case .soil: if t.water == 0 { r.land.edit(i) { t in t.soil = .sand; t.biome = .none; if t.growth.isPlant { t.growth = .none }; t.isTouched = true } }; case .sand, .hills: if h > 85 { pour(.solder, i, 2, r) }; case .mountain, .summit: if h > 94 { r.land.lift(i, -1); pour(.solder, i, 1, r) }; default: break } }
         r.land.edit(i) { $0.heat = Int8(h > 0 ? h - step : h + step) } }
 
-    private func wet(_ i: Int, _ t: Tile, _ w: Float, _ r: Realm) { guard t.frost <= 128 else { return }; let s = t.surface; var runs = false; r.land.around(i) { j in let u = r.land[j]; if s - u.surface > 1, !u.cover.isWall, !u.isBuilt || u.soil.isSea { runs = true } }; if runs { water.add(i) }
+    private func wet(_ i: Int, _ t: Tile, _ w: Float, _ r: Realm) { guard t.frost <= 128 else { return }; let s = t.surface; var runs = false; r.land.around(i) { j in
+            guard !runs else { return }; let u = r.land[j]
+            if u.water < 255, s - u.surface > 1, !u.cover.isWall, !u.isBuilt || u.soil.isSea, u.frost <= 128 || u.water == 0 { runs = true }
+        }; if runs { water.add(i) }
         // Puddles soak away; what is really hot steams.
         if t.heat > 35 { r.land.edit(i) { $0.water -= min($0.water, 20) }; if r.dice.roll() < 0.1 { puff(i, r) } } else if !t.soil.isSea, r.dice.roll() < (w > 20 ? 0.8 : 0.35) { r.land.edit(i) { $0.water -= min($0.water, 4) } } }
 
@@ -64,9 +79,9 @@ extension LandDomain {
         if t.soil == .soil, sea > 0, t.cover == .none, t.growth != .tree { r.land.shape(i, .sand) } else if t.soil == .sand, sea == 0, green >= 2, t.cover == .none { r.land.edit(i) { $0.soil = .soil; $0.isTouched = true } } }
 
     /// How strongly a country pushes now: its own strength, the age's favour, and the less the more of the world it has already.
-    func push(_ b: Biome, _ age: Age) -> Float { let x = Self.push[Int(b.rawValue)], all = max(1, kept.counts.reduce(0, +)), share = Float(kept.counts[Int(b.rawValue)]) / Float(all); return x.strength * (x.age == age ? 2.2 : 1) * max(0.15, 1.25 - share * 3) }
+    func push(_ b: Biome, _ age: Age) -> Float { let x = Self.push[Int(b.rawValue)], share = Float(kept.counts[Int(b.rawValue)]) / Float(area); return x.strength * (x.age == age ? 2.2 : 1) * max(0.15, 1.25 - share * 3) }
     private static let push: [(strength: Float, age: Age?, stimulus: BiomeInfo.Stimulus?)] = Biome.allCases.map { ($0.info.strength, $0.info.age, $0.info.stimulus) }
-    private func spread(_ i: Int, _ t: Tile, _ x: Rules, _ r: Realm) { let roll = r.dice.roll(); guard roll < 0.12 else { return }; let w = r.land.width, way = r.dice.below(4), j = i + [1, -1, w, -w][way]
+    private func spread(_ i: Int, _ t: Tile, _ x: Rules, _ r: Realm) { let roll = r.dice.roll(); guard roll < 0.12 else { return }; let w = r.land.width, way = r.dice.below(4), j = i + (way == 0 ? 1 : way == 1 ? -1 : way == 2 ? w : -w)
         guard j >= 0, j < r.land.tiles.count, way > 1 || j / w == i / w, t.char < 100 || t.biome == .emberfield else { return }; let u = r.land[j]; guard u.biome != t.biome, u.isOpen, u.soil.isFertile, u.cover == .none else { return }
         // Some only creep when they are given what they like.
         let mine = Self.push[Int(t.biome.rawValue)]; var eager: Float = mine.age == x.age ? 2 : 1

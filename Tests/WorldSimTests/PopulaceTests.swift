@@ -81,7 +81,7 @@ final class PopulaceTests: XCTestCase {
 
     func testHiddenIsOutOfReachAndAFallHurts() {
         let l = Land(), a = l.add(.orc, 20, 10), b = l.add(.elf, 23, 10); l.w.hide(b, true); l.w.order(a, .attack(b)); l.run(120); XCTAssertEqual(l.w.being(b)?.health, 1); XCTAssertEqual(l.w.being(b)?.isIndoors, true)
-        l.w.withCrowd { XCTAssertFalse($0.contains { $0.position.x > 22.5 && $0.position.x < 23.5 && abs($0.position.y - 10) < 0.5 }, "drawn though hidden") }
+        var bodies = [CrowdBody](repeating: CrowdBody(), count: 2000); let drawn = bodies.withUnsafeMutableBufferPointer { l.w.writeCrowd(into: $0) }; XCTAssertEqual(bodies.prefix(drawn).filter { $0.generation != 0 }.count, 1, "drawn though hidden")
         l.w.place(b, at: [40, 10, 0]); l.w.hide(b, false); XCTAssertEqual(l.at(b).x, 40, accuracy: 0.1); XCTAssertFalse(l.w.being(b)!.isIndoors)
         l.w.order(a, nil); l.w.launch(b, [3, 0, 2]); l.run(60); XCTAssertGreaterThan(l.at(b).x, 40.5); XCTAssertGreaterThan(l.w.being(b)!.health, 0.8, "a tumble")
         l.w.place(b, at: [40, 20, 12]); l.w.launch(b, [0.5, 0, 0.1]); l.run(120); XCTAssertLessThan(l.w.being(b)!.health, 0.8, "twelve floors"); XCTAssertEqual(l.w.being(b)!.place.z, 0, accuracy: 0.1)

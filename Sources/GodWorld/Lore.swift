@@ -126,7 +126,7 @@ public enum Lore {
             // A body with a tag feels whatever is aimed at that tag.
             for g in e.tags.all { from[e.key, default: []].formUnion(readers["tag.\(g)"] ?? []) }
             for k in e.affects { to[e.key, default: []].insert(k); from[k, default: []].insert(e.key) }; for k in e.affectedBy { from[e.key, default: []].insert(k); to[k, default: []].insert(e.key) } }
-        return Dictionary(uniqueKeysWithValues: all.map { e in (e.key, (from[e.key, default: []].subtracting([e.key]).count, to[e.key, default: []].subtracting([e.key]).count)) }) }
+        return Dictionary(all.map { e in (e.key, (from[e.key, default: []].subtracting([e.key]).count, to[e.key, default: []].subtracting([e.key]).count)) }, uniquingKeysWith: { first, _ in first }) }
     /// Whatever fewer than two others affect, or that affects fewer than two others.
     public static func loners(_ all: [Entry] = entries) -> [String] { links(all).filter { $0.value.from < 2 || $0.value.to < 2 }.map { "\($0.key): \($0.value.from) in, \($0.value.to) out" }.sorted() }
 }

@@ -14,7 +14,7 @@ public extension Cover {
     /// Full `depth`: how much harm a wall takes before it falls, how many levels of something molten, or 0 where depth says nothing.
     var strength: UInt8 { switch self { case .wallIce: 60; case .wallGlass: 50; case .wallPlank: 80; case .wallHedge: 90; case .wallBrass: 140; case .wallGrumbling: 180; case .wallStone: 200; case .wallLight: 255; case .solder, .etchant: 4; default: 0 } }
     /// 0 never burns ... 1 like paper.
-    var burns: Float { switch self { case .wallPlank: 0.6; case .wallHedge: 0.5; case .field: 0.7; case .tangle: 0.9; case .vines: 0.55; case .slumber: 0.5; case .wick: 1; case .parcel, .clock, .squeaker, .rockets: 0.8; case .road: 0.04; default: 0 } }
+    var burns: Float { switch self { case .wallPlank: 0.6; case .wallHedge: 0.5; case .field: 0.7; case .tangle: 0.9; case .vines: 0.55; case .slumber: 0.5; case .wick: 1; case .parcel, .clock, .squeaker, .bath, .rockets: 0.8; case .road: 0.04; default: 0 } }
     /// Covers that keep plants, biomes and frost off the soil below.
     var isSealed: Bool { self != .none && self != .field && self != .slumber && self != .vines } }
 
