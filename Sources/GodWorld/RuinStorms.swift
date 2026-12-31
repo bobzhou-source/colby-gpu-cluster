@@ -42,16 +42,22 @@ extension RuinDomain {
             if let p = at, let mill = r.structures.values.first(where: { $0.kind == "mill" && inside($0, p) <= 0 }) {
                 r.batter(mill.id, 2); r.part(TownsDomain.self).clear(mill.id, r)
             }
+        case "interns", "necromancer": if at == nil {
+            let mines = r.structures.values.filter { $0.kind == "mine" && $0.health > 0 && $0.done >= 1 }.sorted { $0.id < $1.id }
+            if let mine = r.dice.pick(mines) { at = mine.middle }
+        }
         case "madthoughts": if at == nil { guard let v = r.dice.pick(villages(r)) else { return false }; at = v.middle }
         default: break }
         guard let p = at ?? spot(r, isWild: !["quake", "heatwave", "meteor", "whirl"].contains(id)) else { return false }
         switch id {
         case "quake": kept.troubles.append(Trouble(kind: id, at: p, radius: isNatural ? 7 : 10, left: 6, isGentle: isNatural, stroke: stroke))
         case "heatwave": kept.troubles.append(Trouble(kind: id, at: p, radius: isNatural ? 7 : 10, left: 20, isGentle: isNatural, stroke: stroke))
-        case "meteor", "reader": let small = isNatural || id == "reader"; drop(small ? "pebble" : "meteor", at: SIMD3(p + SIMD2(-6, -6), floor(p, r) + 18), velocity: SIMD3(6, 6, -18), by: who, r)
+        case "meteor", "reader":
+            let small = isNatural || id == "reader", delta = simd_min(SIMD2<Float>(repeating: 6), p - r.land.origin)
+            drop(small ? "pebble" : "meteor", at: SIMD3(p - delta, floor(p, r) + 18), velocity: SIMD3(delta, -18), by: who, r)
         case "whirl": kept.whirls.append(Whirl(id: r.ref(), at: p, way: r.dice.roll() * 6.28, size: isNatural ? 1.6 : 2.6, left: isNatural ? 25 : 45, stroke: stroke))
         case "slumber", "gourd", "tangle": if settle(id, at: p, r) == nil { var done = false; for _ in 0..<12 where !done { done = settle(id, at: p + SIMD2(r.dice.roll() - 0.5, r.dice.roll() - 0.5) * 12, r) != nil }; if !done { return false } }
-        case "madthoughts": let near = everybody(p, 12, r).filter { r.has($0.id, tag: .person) && !r.has($0.id, "strongminded") && !r.has(status: "blessed", $0.id) }; for (k, b) in near.enumerated() where k % 5 == 0 && k < 60 { r.afflict(b.id, "mad", for: 60) }
+        case "madthoughts": let near = everybody(p, 12, r).filter { r.has($0.id, tag: .person) && !r.has($0.id, "strongminded") && !r.has(status: "blessed", $0.id) }; for (k, b) in near.enumerated() where k % 5 == 0 && k < 60 { r.afflict(b.id, "mad", for: 60); flash(b.place + [0, 0, 1], 0.8, 0xD762CE, .glow, lasts: 1.8) }
         default: break }
         // Its entry says who comes along and what it does to the ground and to those who see it begin.
         for rule in e.rules { if rule.when == .by(.disaster) { r.note(e.key); for t in rule.thens { let a = r.dice.roll() * 6.28; r.act(t, Moment(me: Self.nobody, other: nil, at: p + SIMD2(cos(a), sin(a)) * r.dice.roll() * 2.5, key: e.key)) } }

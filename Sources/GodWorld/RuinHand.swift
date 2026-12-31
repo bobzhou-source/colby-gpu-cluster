@@ -84,7 +84,7 @@ extension RuinDomain {
         for t in kept.troubles where t.kind == "quake" { for k in 0..<4 { let a = Float(k) * 1.57 + t.left, q = t.at + SIMD2(cos(a), sin(a)) * t.radius * 0.6; plumes.append(Plume(id: base + 0x2000_0000 + UInt64(k) + UInt64(abs(t.at.x * 64)) * 8, kind: .dust, base: SIMD3(q, floor(q, r)), reach: [0, 0, 1.2], radius: [0.8, 2], strength: 0.7, rate: 1)) } }
         for (k, t) in kept.troubles.enumerated() where t.kind == "heatwave" {
             let z = floor(t.at, r), pulse = 0.5 + 0.2 * sin(t.left * 3)
-            plumes.append(Plume(id: base + 0x4000_0000 + UInt64(k), kind: .glow, base: SIMD3(t.at, z + 0.25), reach: [0, 0, 1.2], radius: [t.radius * 0.65, t.radius], strength: pulse, rate: 0.4, color: 0xFFAC45))
+            plumes.append(Plume(id: base + 0x5000_0000 + UInt64(k), kind: .glow, base: SIMD3(t.at, z + 0.25), reach: [0, 0, 1.2], radius: [t.radius * 0.65, t.radius], strength: pulse, rate: 0.4, color: 0xFFAC45))
         }
         for (k, f) in kept.falling.enumerated() where f.what == "meteor" || f.what == "pebble" || f.what == "rocket" { let back = -simd_normalize(f.velocity) * (f.what == "meteor" ? 5 : 2); plumes.append(Plume(id: base + 0x3000_0000 + UInt64(k), kind: .fire, base: f.at, reach: back, radius: [f.what == "rocket" ? 0.1 : 0.6, 0.2], strength: 1, rate: 3)); lights.append(Light(position: f.at, color: 0xFFB060, radius: 5, intensity: 1.2)) }
         for ref in kept.nests.keys.sorted() { guard let s = r.structures[ref], let k = kept.nests[ref]?.kind else { continue }; let at = SIMD3(s.middle, floor(s.low - 0.5, r) + 1.6), id = base + 0x4000_0000 + UInt64(ref)
