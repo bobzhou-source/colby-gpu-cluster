@@ -82,11 +82,22 @@ static inline float3 inShade(float3 c, float amount, constant Frame& F, constant
   if (F.sunRay.w <= 1) return mix(c, F.ink.xyz, amount);
   return c * (1 - amount * float3(1, 0.89, 0.59 - 0.29 * sky.air.x)); }
 
-// A seam only beside low voxels. Ignore roofs and branches crossing the view ray. The samples
-// span a few texels, not a device pixel, so tufts of grass and sheaves read as clumps.
-static inline float footing(float3 p, uint2 q, uint2 T, uint2 corner, constant Frame& F, device const Scene& S, device const Ray* rays, device const Ray* layer, device const ushort* table) {
+// A low, non-solid model (grass, sheaf, flowers) shares one patch across its stems.
+static inline bool clump(device const Slot& item, float3 size, float z) {
+  return ((item.wear.x >> 8) & 3) == 2 && size.z < max(size.x, size.y) && abs(item.low.z - z) < 3; }
+
+// A seam only beside low voxels. Ignore roofs and branches crossing the view ray.
+static inline float footing(float3 p, float2 base, int2 b, uint2 T, uint2 corner, constant Frame& F, device const Scene& S, device const Ray* rays, device const Ray* layer, device const ushort* table) {
   float pitch = max(F.cam.z, F.cam.w), reach = max(1.0, round(0.28 / pitch)) * pitch;
-  float2 base = projectedOf(q, F); float shade = 0;
+  float shade = 0;
+  if (all(b >= 0) && all(b < int2(F.size.zw))) {
+    uint bin = b.y * F.size.z + b.x;
+    for (uint i = S.viewStart[bin]; i < S.viewStart[bin + 1]; i++) {
+      device const Slot& item = S.slots[S.viewList[i]];
+      float3 size = item.high.xyz - item.low.xyz;
+      if (!clump(item, size, p.z)) continue;
+      float2 d = abs(2 * p.xy - item.low.xy - item.high.xy) / (size.xy + 3);
+      float r = dot(d, d); shade = max(shade, r < 0.7 ? 0.26 : r < 1.2 ? 0.13 : 0); } }
   for (int i = 0; i < 4; i++) {
     float2 d = float2(i == 0 ? -1 : i == 1 ? 1 : 0, i == 2 ? -1 : i == 3 ? 1 : 0);
     int2 at = int2(floor((base + d * reach - F.cam.xy) / F.cam.z));
@@ -96,9 +107,8 @@ static inline float footing(float3 p, uint2 q, uint2 T, uint2 corner, constant F
     if (z < -1 || z >= 9) continue;
     device const Slot& item = S.slots[slotOf(e)];
     float3 size = item.high.xyz - item.low.xyz;
-    // Short, broad foliage is one planted patch. Share a single tone between stalks.
-    bool tuft = ((e.a >> 24) & 15) == FOLIAGE && size.z < max(size.x, size.y) && abs(item.low.z - p.z) < 3;
-    float weight = tuft ? 0.24 : (0.32 - 0.022 * abs(z)) * mix(0.65, 1.0, ramp(1, 8, size.z));
+    if (clump(item, size, p.z)) continue;
+    float weight = (0.32 - 0.022 * abs(z)) * mix(0.65, 1.0, ramp(1, 8, size.z));
     shade = max(shade, weight); }
   return shade; }
 
@@ -138,8 +148,9 @@ kernel void lightTiles(constant Frame& F [[buffer(0)]], device const Scene& S [[
         back = shade(seen, sky, 0, 1, cell, p, S.lamps, 0, 1, true); }
         Surface white = {float3(255), 0, float3(0, 0, 1), 0, 0, 0, false}; float3 light = lampPool(shade(white, sky, 0, 1, cell, p, S.lamps, 0, 1, false), p, S.lamps, run, sky.weather.w); if (!sunny) light = inShade(light, shadowed * (deep ? 0.5 : 1), F, sky);
         c = waterColour(h, c, back, light / 255, q, F, S, float4(sky.air.x, sky.weather.y, sky.energy.w, sky.air.y)); }
-      if (F.sunRay.w > 1 && face == 0 && F.cam.z < 1.1) {
-        float contact = footing(p, q, T, corner, F, S, rays, layer, table);
+      // Past two texels per pixel the seam is smaller than a pixel; the cast carries the footing.
+      if (F.sunRay.w > 1 && face == 0 && F.cam.z * float(side) <= 11 / TEXELS) {
+        float contact = footing(p, pp, b, T, corner, F, S, rays, layer, table);
         c = inShade(c, contact * (sunny ? 1 : 0.62), F, sky); }
       ksum += flashFactor(float3(0, 0, 1), 0); }
     else { uint id = slotOf(h); device const Slot& I = S.slots[id]; Surface m = surfaceOf(h, S, sky); uint flags = I.wear.x >> 8; float scale = max(1.0, I.pivot.w);

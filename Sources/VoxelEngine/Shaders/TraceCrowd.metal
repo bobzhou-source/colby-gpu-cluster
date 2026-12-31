@@ -236,6 +236,19 @@ vertex CrowdF crowdShade(uint v [[vertex_id]], uint i [[instance_id]], constant 
   CrowdF o = {}; o.at = float4(-2, -2, 0, 1); CrowdSpot b = crowdSpot(i, C, before, now, outfit, entries, builds, poses, cloth); if (!b.here) return o;
   if (F.sunRay.w > 1) {
     CrowdSheet sheet = poses[b.pose]; CrowdBody row = now[i]; bool laid = sheet.body.y < -1.5, piece = b.part >= 0;
+    // A distant figure is itself a rectangle. Join its bottom row on precisely the same pixel grid.
+    float3 base = b.foot;
+    if (S.landSize.x) {
+      int2 tile = clamp(int2(floor((base.xy - S.land.xy) * S.land.z)), 0, int2(S.landSize.xy) - 1);
+      float2 land = S.ground[tile.y * int(S.landSize.x) + tile.x];
+      base.z = min(base.z, max(land.x, land.y)); }
+    float tall = b.height * 5.5 / TEXELS / C.step.z;
+    if (tall < 5 && !piece && !laid) {
+      float2 at = floor(crowdPixel(projectWorld(base), F));
+      float wide = max(1.0, round(tall * 0.3));
+      if ((b.cloth.x >> 25) & 1) { wide = 2 * round(max(2.0, round(tall * 1.3)) * 0.5); at.x -= wide / 2; }
+      o.at = crowdClip(at + float2(v & 1, v >> 1) * float2(wide, 1), C); o.at.z = 0.9;
+      o.foot = base; o.r = b.foot.z - base.z; return o; }
     float yaw = float(row.yaw) * M_PI_F / 128, t = laid || piece ? yaw : float((uint(row.yaw) + 8) >> 4) * M_PI_F / 8;
     o.turn = float2(cos(t), sin(t)); o.big = b.big; o.foot = b.foot; o.belt = sheet.body.y;
     o.cell = max(C.step.y * b.big, C.step.z);
@@ -247,14 +260,8 @@ vertex CrowdF crowdShade(uint v [[vertex_id]], uint i [[instance_id]], constant 
       o.heading = float2(cos(yaw), sin(yaw)); Legs g = planted(i, row, b, C, before, o.heading);
       o.left = g.left; o.right = g.right; o.kneeL = g.kneeL; o.kneeR = g.kneeR; o.hip = g.hip; }
     // Bound the receiver, not the foot plane. Airborne bodies can be many storeys above it.
-    float floorZ = b.foot.z;
-    if (S.landSize.x) {
-      int2 tile = clamp(int2(floor((b.foot.xy - S.land.xy) * S.land.z)), 0, int2(S.landSize.xy) - 1);
-      float2 land = S.ground[tile.y * int(S.landSize.x) + tile.x];
-      floorZ = min(floorZ, max(land.x, land.y)); }
-    float drop = b.foot.z - floorZ;
+    float drop = b.foot.z - base.z;
     o.r = drop / b.big;
-    float3 base = float3(b.foot.xy, floorZ);
     float2 a = projectWorld(base), end = projectWorld(base - float3(F.sunRay.xy * (b.height + min(drop, 18.0)), 0));
     float radius = (length(o.span) + 4) * b.big;
     float2 pad = float2(radius * 7.8 + 90, radius * 4.9 + 108) / TEXELS;
@@ -264,9 +271,10 @@ vertex CrowdF crowdShade(uint v [[vertex_id]], uint i [[instance_id]], constant 
     o.at = crowdClip(mix(floor(q0), ceil(q1), float2(v & 1, v >> 1)), C); o.at.z = 0.9; return o; }
   if (poses[b.pose].body.y < 0 && b.part < 0) b.height = 14; o.foot = b.foot; o.r = b.height * 0.17; o.lean = -F.sunRay.xy * b.height; float2 c0 = projectWorld(b.foot), c1 = projectWorld(b.foot + float3(o.lean, 0)), pad = float2(o.r * 7.8, o.r * 4.9) / TEXELS, q0 = crowdPixel(min(c0, c1) - pad, F), q1 = crowdPixel(max(c0, c1) + pad, F);
   if (any(q1 < 0) || any(q0 > C.target.xy)) return o; o.at = crowdClip(mix(q0, q1, float2(v & 1, v >> 1)), C); o.at.z = 0.9; return o; }
+// Two flat tones with a hard edge, as the rest of the picture is drawn.
+static inline float contactTone(float2 d) { float r = dot(d, d); return r < 0.45 ? 1 : r < 1 ? 0.5 : 0; }
 static inline float soleShade(float3 q, float3 sole) {
-  float2 d = (q.xy - sole.xy - float2(0.5, 0)) / float2(5.2, 3.8);
-  return (1 - ramp(0.23, 1, dot(d, d))) * (1 - ramp(1, 7, abs(q.z - sole.z))); }
+  return contactTone((q.xy - sole.xy - float2(0.5, 0)) / float2(4.6, 3.3)) * (1 - ramp(1, 7, abs(q.z - sole.z))); }
 
 // Cast from the actual receiver back into this pose. One depth for both contact and cast,
 // so a herd never gets darker with each animal that walks over a pixel.
@@ -274,15 +282,18 @@ fragment float4 crowdFoot(CrowdF in [[stage_in]], constant Frame& F [[buffer(0)]
   uint2 P = uint2(int2(in.at.xy) * F.origin.z + F.origin.xy); Ray under = seenAt(P, F, rays, layer, tiles);
   if (F.sunRay.w > 1) {
     if (under.s < -1e8) discard_fragment();
+    if (in.cell == 0) {
+      if (under.s * RISE > in.foot.z + 6) discard_fragment();
+      return float4(0.025, 0.054, 0.14, ((under.info & LIT) ? 0.36 : 0.22) / (1 + in.r / 150)); }
     float2 pp = projectedOf(P, F), mid = (floor(pp / in.cell) + 0.5) * in.cell;
     float3 p = float3(groundOf(mid), 0) + under.s * float3(1, 1, RISE);
     float3 rel = (p - in.foot) / in.big, q = turnBack(rel, in.turn);
     // A lower receiver on a hillside does not make a grounded animal airborne.
     float gap = max(0.0, -rel.z), air = ramp(4, 30, min(gap, in.r));
     float2 axes = max(float2(3.5), in.span * float2(0.86, 0.84) + 1.6);
-    float2 uv = q.xy / axes; float contact = (1 - ramp(0.32, 1.32, dot(uv, uv))) * (1 - ramp(1, 10, abs(q.z)));
     float3 walk = turnBack(rel, in.heading);
-    if (in.hip > 0) contact = max(0.55 * contact, max(soleShade(walk, in.left), soleShade(walk, in.right)));
+    // On two legs the soles touch, not the body: an oval under it would read as a second, round shadow.
+    float contact = in.hip > 0 ? max(soleShade(walk, in.left), soleShade(walk, in.right)) : contactTone(q.xy / axes) * (1 - ramp(1, 10, abs(q.z)));
     bool sunny = under.info & LIT;
     float amount = contact * (sunny ? 0.48 : 0.30);
     // Keep a bird's landing point readable rather than sending it a whole hill away at dusk.

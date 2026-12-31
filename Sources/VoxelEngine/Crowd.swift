@@ -262,7 +262,7 @@ final class CrowdPass {
         table.values.withUnsafeBytes { e.setVertexBytes($0.baseAddress!, length: $0.count, index: 13); e.setFragmentBytes($0.baseAddress!, length: $0.count, index: 13) }
         for (i, b) in [(c.scene, c.sceneOffset), (blank, 0)].enumerated() { e.setFragmentBuffer(b.0, offset: b.1, index: i + 1) }; e.setFragmentBuffer(corpses, offset: 0, index: 9); for (i, b) in [(c.rays, 0), (c.layer, 0), (c.tiles, c.tilesOffset)].enumerated() { e.setFragmentBuffer(b.0, offset: b.1, index: i + 5) }
         func quads(_ pipe: MTLRenderPipelineState, _ d: MTLDepthStencilState) { e.setRenderPipelineState(pipe); e.setDepthStencilState(d); e.drawPrimitives(type: .triangleStrip, vertexStart: 0, vertexCount: 4, instanceCount: to.count) }
-        if c.frame.sunRay.w > 0, casting || 40 * Float(5.5 / 36) / (v.sample * Float(v.side)) >= 5 { quads(feet, once) }; quads(bodies, nearer)
+        if c.frame.sunRay.w > 0, c.frame.sunRay.w > 1 || 40 * Float(5.5 / 36) / (v.sample * Float(v.side)) >= 5 { quads(feet, once) }; quads(bodies, nearer)
         guard poses.contains(where: \.isLaid) else { return }; var rows: [UInt32] = []; for (i, b) in to.rows.enumerated() where b.generation != 0 { if let p = pose(b), poses[p].isLaid { rows.append(UInt32(i)) } }
         guard !rows.isEmpty, let list = device.makeBuffer(bytes: rows, length: rows.count * 4, options: .storageModeShared) else { return }
         e.setVertexBuffer(list, offset: 0, index: 16); e.setRenderPipelineState(fallen); e.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: CorpsePose.pieces * 6, instanceCount: rows.count) }
