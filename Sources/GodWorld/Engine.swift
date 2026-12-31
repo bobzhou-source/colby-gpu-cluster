@@ -48,7 +48,7 @@ extension Realm {
     /// Whoever is drawn at every stage of life gets the look of the one it is in.
     private func tune(_ id: BodyID, _ b: Build) { if let s = souls[id], let was = people.being(id) { let look = Figures.look(was.look, was.kind, s.isEgg ? .egg : s.isGrown ? .grown : .young); if look != was.look { people.turn(id, into: was.kind, look: look) } }
         var t = Tuning(pace: b.stats[.pace], strength: b.stats[.damage] / 10, armour: 1 + b.stats[.armour] / 50, isShielded: has(status: "shielded", id), size: b.stats[.size]); t.reach = b.stats[.reach]; t.life = max(0.01, b.stats[.health] / 100)
-        for p in parts { p.dress(id, &t, self) }; people.tune(id, t) }
+        for p in parts { p.dress(id, &t, self) }; Figures.dress(id, &t, self); people.tune(id, t) }
 
     // MARK: A step
     func live(_ dt: Double) { clock(dt); adopt(); hear(); react(); pulse(); think() }
@@ -94,7 +94,7 @@ extension Realm {
         case let .sameGroup(k): m.other.map { souls[m.me]?[k] != 0 && souls[m.me]?[k] == souls[$0]?[k] } ?? false; case let .belongs(k): (souls[m.me]?[k] ?? 0) != 0; case let .chance(x): dice.roll() < x; case let .not(x): !holds(x, m) } }
     func act(_ t: Rule.Then, _ m: Moment) { let id = m.me; switch t {
         case let .need(n, x): if souls[id] != nil { souls[id]![n] += x }
-        case let .health(x, w): if x < 0 { harm(id, -x, w, by: m.other) } else { mend(id, x) }
+        case let .health(x, w): if x < 0 { harm(id, -x, w, by: m.other) } else if isAlive(id) { mend(id, x) }
         case let .afflict(s, x): afflict(id, s, for: Double(x)); case let .cure(s): cure(id, s); case let .gain(x): gain(id, x); case let .lose(x): lose(id, x)
         case let .ground(f, x, r): if let p = m.at { for i in land.under(p, Brush(radius: r)) { land.edit(i) { $0[f] += x; $0.isTouched = true } } }
         case let .biome(b, r): if let p = m.at { for i in land.under(p, Brush(radius: r)) where !land[i].isBuilt && !land[i].soil.isSea { land.edit(i) { $0.biome = b; $0.isTouched = true } } }

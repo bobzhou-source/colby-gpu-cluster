@@ -33,6 +33,7 @@ public final class TownsDomain: Domain {
     public init() {}
 
     public func begin(_ r: Realm) { rezone(r) }
+
     public func step(_ r: Realm) { listen(r); let s = Int(r.steps); if s % 60 == 1 { rezone(r) }; if s % 30 == 11 { tidy(r); travel(r) }
         for (k, v) in order.enumerated() where (s + k * 7) % 30 == 0 { if let t = towns[v] { tick(t, r) } }
         for k in stride(from: s % 90, to: all.count, by: 90) { visit(all[k], r) }

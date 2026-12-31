@@ -61,7 +61,7 @@ extension LandDomain {
                     if u.cover != .solder { ignite(j, r) }
                     let low = Int(u.rise) * 4 + (u.cover == .solder ? Int(u.depth) : 0); if d > 1, high > low + 1, u.cover != .solder || u.depth < 4, r.dice.roll() < (d == 4 ? 0.9 : 0.35) { pour(.solder, j, 1, r); d -= 1 } }
                 if d < Int(t.depth) { r.land.edit(i) { if d > 0 { $0.depth = UInt8(d) } else { $0.cover = .slag; $0.depth = 1 } } }
-                if !forever, t.biome != .emberfield, d > 0, r.dice.roll() < 0.02 { cool(i, r) }
+                if !forever, t.biome != .emberfield, d > 0, r.dice.roll() < 0.035 { cool(i, r) }
                 if r.land[i].cover == .solder { molten.add(i) } }
             else if t.cover == .etchant { bite(i, t, r); if r.land[i].cover == .etchant { molten.add(i) } } } }
     /// Etchant strips what grows, then the country, gnaws at walls, runs downhill and is used up. Copper holds out longest.
