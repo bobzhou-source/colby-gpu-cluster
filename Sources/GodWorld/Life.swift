@@ -35,16 +35,16 @@ public final class LifeDomain: Domain {
     /// Where this kind can be near `p`, nil: it cannot.
     func spot(_ p: SIMD2<Float>, _ id: BodyID, _ r: Realm) -> SIMD3<Float>? { guard let i = r.land.index(p), let k = creature(id, r)?.s.habitat else { return nil }; let t = r.land[i], z = r.people.being(id)?.place.z ?? 0
         switch k { case .water: return isWet(t) ? SIMD3(p, z) : nil; case .land: return isWet(t) || t.isBarred ? nil : r.people.footing(near: p); case .both: return isWet(t) ? SIMD3(p, z) : t.isBarred ? nil : r.people.footing(near: p); case .air: return r.people.footing(near: p) ?? SIMD3(p, z) } }
-    @discardableResult func go(_ id: BodyID, _ p: SIMD2<Float>, run: Bool = false, _ r: Realm) -> Bool { guard let q = spot(p, id, r) else { return false }; r.people.order(id, .go(q, run: run)); return true }
+    @discardableResult func go(_ id: BodyID, _ p: SIMD2<Float>, run: Bool = false, _ r: Realm) -> Bool { guard !r.driven.contains(id), !(r.held.contains(id) || r.has(status: "ordered", id) || r.has(status: "follower", id)), let q = spot(p, id, r) else { return false }; r.people.order(id, .go(q, run: run)); return true }
     func far(_ id: BodyID, _ p: SIMD2<Float>, _ r: Realm) -> Float { r.place(id).map { simd_distance($0, p) } ?? .infinity }
     func about(_ p: SIMD2<Float>, _ d: Float, _ r: Realm) -> SIMD2<Float> { p + SIMD2(r.dice.roll() - 0.5, r.dice.roll() - 0.5) * 2 * d }
     /// The best of the tiles nearby by `worth`, its own first. Looks at a few, not at all.
-    func tile(near p: SIMD2<Float>, _ reach: Float, _ r: Realm, tries: Int = 14, worth: (Tile) -> Float) -> Int? { var best: Int?, most: Float = 0
-        for n in 0...tries { let q = n == 0 ? p : about(p, n < tries / 2 ? reach / 3 : reach, r); guard let i = r.land.index(q) else { continue }; let w = worth(r.land[i]) * (1.4 - simd_distance(q, p) / (reach * 2)); if w > most { most = w; best = i } }; return best }
+    func tile(near p: SIMD2<Float>, _ reach: Float, _ r: Realm, tries: Int = 14, beyond: Float = 0, worth: (Tile) -> Float) -> Int? { var best: Int?, most: Float = 0
+        for n in 0...tries { let q = n == 0 ? p : about(p, n < tries / 2 ? reach / 3 : reach, r); guard let i = r.land.index(q), beyond == 0 || simd_distance(r.land.middle(i), p) > beyond else { continue }; let w = worth(r.land[i]) * (1.4 - simd_distance(q, p) / (reach * 2)); if w > most { most = w; best = i } }; return best }
     /// Nearest somebody who pleases, asleep or not.
     func nearest(_ id: BodyID, _ reach: Float, _ r: Realm, _ fits: (BodyID, Soul) -> Bool) -> BodyID? { guard let p = r.place(id) else { return nil }; var out: BodyID?, best = reach
         r.people.near(p, reach) { b in let d = simd_distance(SIMD2(b.place.x, b.place.y), p); if d < best, b.id != id, !b.isDead, let s = r.souls[b.id], fits(b.id, s) { best = d; out = b.id }; return true }; return out }
-    func aim(_ id: BodyID, _ urge: UrgeID, _ r: Realm, _ make: () -> Aim?) -> Aim? { if let a = aims[id], a.urge == urge, r.time < a.until { return a }; aims[id] = make(); return aims[id] }
+    func aim(_ id: BodyID, _ urge: UrgeID, _ r: Realm, _ make: () -> Aim?) -> Aim? { if let a = aims[id], a.urge == urge { if r.time < a.until { return a }; aims[id] = nil; return nil }; aims[id] = make(); return aims[id] }
     func finish(_ id: BodyID, _ how: Pursuit = .done) -> Pursuit { aims[id] = nil; return how }
     /// Old quarrels and friendships by name, on top of what the shared words say.
     func liking(_ a: BodyID, _ b: BodyID, _ r: Realm) -> Float { guard let x = r.souls[a], let y = r.souls[b], let c = Creature.of[x.species] else { return 0 }; var n = r.regard(a, b); if x.species == y.species { n = max(n, 0.2) }; if c.friends.contains(y.species) { n += 0.6 }; if c.foes.contains(y.species) { n -= 0.7 }; return n }
@@ -69,9 +69,13 @@ public final class LifeDomain: Domain {
 
     // MARK: Keeping
 
-    struct Kept: Codable { var beasts: [Pair<Beast>] = [], walks: [Pair<Walk>] = [], herds: [Ref] = [], arrived: [String: Int] = [:], nectar: [Int: Int] = [:] }
+    struct Kept: Codable { var beasts: [Pair<Beast>] = [], walks: [Pair<Walk>] = [], herds: [Ref] = [], arrived: [String: Int] = [:], nectar: [Int: Int] = [:], lures: [Pair<SIMD2<Float>>]?, ready: [Pair<Double>]? }
     struct Pair<T: Codable>: Codable { var id: BodyID, it: T }
-    public func save(_ r: Realm) throws -> Data { try PropertyListEncoder.binary.encode(Kept(beasts: beasts.keys.sorted().map { Pair(id: $0, it: beasts[$0]!) }, walks: walks.keys.sorted().map { Pair(id: $0, it: walks[$0]!) }, herds: herds.sorted(), arrived: arrived, nectar: nectar)) }
+    public func save(_ r: Realm) throws -> Data { try PropertyListEncoder.binary.encode(Kept(beasts: beasts.keys.sorted().map { Pair(id: $0, it: beasts[$0]!) }, walks: walks.keys.sorted().map { Pair(id: $0, it: walks[$0]!) }, herds: herds.sorted(), arrived: arrived, nectar: nectar, lures: lures.keys.sorted().map { Pair(id: $0, it: lures[$0]!) }, ready: ready.keys.sorted().map { Pair(id: $0, it: ready[$0]!) })) }
     public func load(_ d: Data, _ r: Realm) throws { guard !d.isEmpty else { return }; let k = try PropertyListDecoder().decode(Kept.self, from: d); (beasts, walks, aims, grudges, frights, lures, ready, buried) = ([:], [:], [:], [:], [:], [:], [:], [])
-        for p in k.beasts { if let id = r.reborn[p.id] { var b = p.it; b.prey = b.prey.flatMap { r.reborn[$0] }; b.away = b.away.compactMap { r.reborn[$0] }; for x in b.away { r.people.hide(x, true) }; beasts[id] = b } }; for p in k.walks { if let id = r.reborn[p.id] { walks[id] = p.it } }; herds = Set(k.herds); arrived = k.arrived; nectar = k.nectar; month = Int(r.time / Realm.month); survey(r) }
+        for p in k.beasts { if let id = r.reborn[p.id] { var b = p.it; b.prey = b.prey.flatMap { r.reborn[$0] }; b.away = []; b.due = []
+            for (old, due) in zip(p.it.away, p.it.due) { guard let x = r.reborn[old] else { continue }; b.away.append(x); b.due.append(due); r.held.insert(x); r.people.hide(x, true) }; beasts[id] = b } }; for p in k.walks { if let id = r.reborn[p.id] { walks[id] = p.it } }
+        for p in k.lures ?? [] { if let id = r.reborn[p.id] { lures[id] = p.it } }
+        for p in k.ready ?? [] { if let id = r.reborn[p.id] { ready[id] = p.it } }
+        glows = []; count(r); herds = Set(k.herds); arrived = k.arrived; nectar = k.nectar; month = Int(r.time / Realm.month); survey(r) }
 }

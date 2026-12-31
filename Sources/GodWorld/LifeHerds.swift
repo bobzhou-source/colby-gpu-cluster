@@ -6,7 +6,7 @@ import WorldSim
 extension LifeDomain {
     static let herdMost = 12
     /// Twice in four seconds for everybody wild: look around, look down, look for the others.
-    func feel(_ id: BodyID, _ r: Realm) { guard r.isAlive(id), let s = r.souls[id], !s.isEgg, let c = Creature.of[s.species], !c.s.isSapient, let p = r.place(id), let i = r.land.index(p) else { return }; let t = r.land[i], tags = c.e.tags
+    func feel(_ id: BodyID, _ r: Realm) { guard r.isAlive(id), !r.held.contains(id), let s = r.souls[id], !s.isEgg, let c = Creature.of[s.species], !c.s.isSapient, let p = r.place(id), let i = r.land.index(p) else { return }; let t = r.land[i], tags = c.e.tags
         if buried.contains(id), s.urge != "life.burrow" { buried.remove(id); r.people.hide(id, false) }
         var danger: SIMD2<Float>?
         if !tags.contains(.hot), t.fire > 30 { danger = p } else if c.isTimid { let sight = min(9, r.stats(id)[.sight]); r.people.near(p, sight) { b in guard b.id != id, !b.isDead, let o = r.souls[b.id], let k = Creature.of[o.species], k.s.rank > c.s.rank, !c.friends.contains(o.species), !k.friends.contains(s.species) else { return true }
@@ -32,38 +32,44 @@ extension LifeDomain {
     // MARK: Going about
 
     func wander(_ v: Life, _ r: Realm) -> Pursuit { if let a = aims[v.id], a.urge == v.urge, r.time < a.until { return simd_distance(v.p, a.at) < 1 ? finish(v.id) : .going }
-        if aims[v.id]?.urge == v.urge { return finish(v.id) }; let d = diet(v.id, r), leads = r.groups[v.s[.family]]?.leader == v.id
+        if aims[v.id]?.urge == v.urge { return finish(v.id) }; let d = diet(v.id, r), leads = r.isLaw("life.herds") && r.groups[v.s[.family]]?.leader == v.id
         for _ in 0..<4 { var q = about(v.p, leads ? 11 : 6, r); if leads, let i = tile(near: v.p, 14, r, tries: 10, worth: { Self.worth($0, d) }) { q = r.land.middle(i) }; if let i = r.land.index(q), r.land[i].fire == 0, go(v.id, q, r) { aims[v.id] = Aim(urge: v.urge, until: r.time + 6, at: q); return .going } }; return .failed }
-    func follow(_ v: Life, _ r: Realm) -> Pursuit { guard let l = r.groups[v.s[.family]]?.leader, l != v.id, let q = r.place(l), r.isAlive(l) else { return .failed }; let d = simd_distance(v.p, q); if d < 3.5 || d > 40 { return .failed }; if let a = aims[v.id], a.urge == v.urge { if r.time > a.until { return finish(v.id) } } else { aims[v.id] = Aim(urge: v.urge, until: r.time + 8) }; return go(v.id, about(q, 1.5, r), run: d > 10, r) ? .going : finish(v.id, .failed) }
+    func follow(_ v: Life, _ r: Realm) -> Pursuit { guard r.isLaw("life.herds"), let l = r.groups[v.s[.family]]?.leader, l != v.id, let q = r.place(l), r.isAlive(l) else { return .failed }; let d = simd_distance(v.p, q); if d < 3.5 || d > 40 { return .failed }; if let a = aims[v.id], a.urge == v.urge { if r.time > a.until { return finish(v.id) } } else { aims[v.id] = Aim(urge: v.urge, until: r.time + 8) }; return go(v.id, about(q, 1.5, r), run: d > 10, r) ? .going : finish(v.id, .failed) }
     func homeward(_ v: Life, _ r: Realm) -> Pursuit { guard let i = r.land.index(v.p), !v.c.s.biomes.contains(r.land[i].biome) else { return finish(v.id, .failed) }
         guard let a = aim(v.id, v.urge, r, { var best: Aim?, near: Float = 60; for b in v.c.s.biomes { for _ in 0..<12 { if let i = r.dice.pick(grounds[b] ?? []) { let q = r.land.middle(i), d = simd_distance(q, v.p); if d < near, spot(q, v.id, r) != nil { near = d; best = Aim(urge: v.urge, until: r.time + 25, at: q) } } } }; return best }) else { return .failed }; return go(v.id, a.at, r) ? .going : finish(v.id, .failed) }
     func flee(_ v: Life, _ r: Realm) -> Pursuit { if let a = aims[v.id], a.urge == v.urge { if r.time < a.until { return .going }; if r.souls[v.id] != nil { r.souls[v.id]![.safety] = max(0.6, v.s[.safety]) }; return finish(v.id) }; let from = frights[v.id] ?? about(v.p, 2, r); aims[v.id] = Aim(urge: v.urge, until: r.time + 3.5); r.people.order(v.id, .flee(SIMD3(from, r.people.being(v.id)?.place.z ?? 0)))
-        if v.s[.family] != 0 { for x in r.members[v.s[.family]] ?? [] where x != v.id && far(x, v.p, r) < 5 { frights[x] = from; if let safety = r.souls[x]?[.safety], safety > 0.4 { r.souls[x]?[.safety] = 0.4 } } }; return .going }
+        if r.isLaw("life.herds"), v.s[.family] != 0 { for x in r.members[v.s[.family]] ?? [] where x != v.id && far(x, v.p, r) < 5 { frights[x] = from; if let safety = r.souls[x]?[.safety], safety > 0.4 { r.souls[x]?[.safety] = 0.4 } } }; return .going }
     /// Into the ground, or into itself, until it is quiet.
     func burrow(_ v: Life, _ r: Realm) -> Pursuit { if let a = aims[v.id], a.urge == v.urge { if r.time < a.until { return .going }; buried.remove(v.id); r.people.hide(v.id, false); r.souls[v.id]?[.safety] = 0.9; return finish(v.id) }; guard let i = r.land.index(v.p), !r.land[i].isBuilt, r.land[i].fire == 0 else { return .failed }
         aims[v.id] = Aim(urge: v.urge, until: r.time + 5 + Double(r.dice.roll()) * 5); buried.insert(v.id); r.people.order(v.id, .stay); r.people.hide(v.id, true); return .going }
     func gasp(_ v: Life, _ r: Realm) -> Pursuit { guard let i = r.land.index(v.p), !isWet(r.land[i]) else { return .failed }; if let w = tile(near: v.p, 6, r, tries: 30, worth: { isWet($0) ? 1 : 0 }) { r.people.order(v.id, .go(SIMD3(r.land.middle(w), r.people.being(v.id)?.place.z ?? 0), run: true)); return .going }; return .failed }
-    func lured(_ v: Life, _ r: Realm) -> Pursuit { guard let q = lures[v.id] else { return .failed }; if simd_distance(v.p, q) < 1 { return .done }; return go(v.id, q, r) ? .going : .failed }
+    func lured(_ v: Life, _ r: Realm) -> Pursuit { guard r.has(status: "lured", v.id), let q = lures[v.id] else { lures[v.id] = nil; return .failed }; if simd_distance(v.p, q) < 1 { return .done }; return go(v.id, q, r) ? .going : .failed }
     func rest(_ v: Life, _ r: Realm, isDeep: Bool) -> Pursuit { guard let a = aims[v.id], a.urge == v.urge else { aims[v.id] = Aim(urge: v.urge, until: r.time + 12); r.people.order(v.id, isDeep ? .sleep : .stay); return .going }; if isDeep { r.souls[v.id]?[.sleep] += 0.05; r.souls[v.id]?[.food] += 0.003 }; return r.time < a.until ? .going : finish(v.id) }
 
     // MARK: Quarrels
 
     func hear(_ t: Tiding, _ r: Realm) { switch t.event {
-        case .hurt: guard let id = t.who, let by = t.other, r.isAlive(id), r.isAlive(by), id != by, let s = r.souls[id], let c = Creature.of[s.species] else { return }; if beasts[id] != nil { struck(id, by, t.amount, r); return }; guard !c.s.isSapient else { return }
+        case .born, .turned: if let id = t.who, let s = r.souls[id] { enrol(id, s, r) }
+        case .hurt: guard let id = t.who, let by = t.other, r.isAlive(id), r.isAlive(by), id != by, let s = r.souls[id], let c = Creature.of[s.species] else { return }; if t.cause != .etch, r.souls[by]?.species == "etchblob" { r.harm(id, 3, .etch, by: by) }; if beasts[id] != nil { struck(id, by, t.amount, r); return }; guard !c.s.isSapient else { return }
             let q = r.place(by); if c.isTimid, (creature(by, r)?.s.rank ?? 0) >= c.s.rank { frights[id] = q; r.souls[id]?[.safety] = 0.1 } else { grudge(id, by, r) }
             // A herd that stands its ground does so together.
-            if c.s.isHerd, !c.isTimid, s[.family] != 0 { for x in r.members[s[.family]] ?? [] where x != id && r.isAlive(x) && grudges[x] == nil && far(x, q ?? .zero, r) < 10 { grudge(x, by, r) } }
+            if r.isLaw("life.herds"), c.s.isHerd, !c.isTimid, s[.family] != 0 { for x in r.members[s[.family]] ?? [] where x != id && r.isAlive(x) && grudges[x] == nil && far(x, q ?? .zero, r) < 10 { grudge(x, by, r) } }
         case .died: guard let id = t.who, let s = r.souls[id] else { return }; ended(id, s, t, r)
+            if t.cause == .age, !r.isAlive(id), let kind = Lore.species[s.species]?.reborn, let p = t.at { r.create(kind, at: p) }
         case .killed: guard let by = t.other, let k = r.souls[by], let id = t.who, let o = r.souls[id], let prey = Lore.species[o.species] else { return }
             // Somebody with a village brings the hide home.
             if k[.village] != 0, !prey.isSapient, r.groups[k[.village]] != nil { for (good, count) in prey.drops { r.groups[k[.village]]!.goods[good, default: 0] += count } }
-        case .converted, .rite: if t.word == "ascension", let id = t.who { ascend(id, r) }
-        case .ruined: if case let .structure(x)? = t.subject { for b in r.structures[x]?.residents ?? [] where r.isAlive(b) && r.souls[b]?.species == "bee" { r.souls[b]?.maker = 0 } }
+
+        case .ruined: if case let .structure(x)? = t.subject, Self.ownMarks.contains(t.word) {
+            guard let mark = r.structures[x], mark.health <= 0 else { return }
+            for b in mark.residents where r.souls[b]?.maker == x { r.souls[b]?.maker = 0 }
+            r.structures[x] = nil; return
+        }
             // A house fallen in gives up its rats.
-            if let p = t.at, !Self.ownMarks.contains(t.word), !r.structures.values.contains(where: { Self.ownMarks.contains($0.kind) && simd_distance($0.middle, p) < 0.1 }), census["rat"] ?? 0 < 60, r.dice.roll() < 0.4 { for k in 0..<2 where r.create("rat", at: about(p, 1.5, r), shape: { $0.sex = k == 0 ? .female : .male }) != nil { census["rat", default: 0] += 1 } }
+            if let p = t.at, census["rat"] ?? 0 < 60, r.dice.roll() < 0.4 { for k in 0..<2 where r.create("rat", at: about(p, 1.5, r), shape: { $0.sex = k == 0 ? .female : .male }) != nil { census["rat", default: 0] += 1 } }
         default: break } }
     func grudge(_ id: BodyID, _ by: BodyID, _ r: Realm) { grudges[id] = (by, r.time + 9); r.afflict(id, "angry", for: 9) }
-    func defend(_ v: Life, _ r: Realm) -> Pursuit { guard let g = grudges[v.id], g.until > r.time, r.isAlive(g.who), let q = r.place(g.who), simd_distance(q, v.p) < 16 else { grudges[v.id] = nil; return .failed }; if simd_distance(v.p, q) > 1, v.c.shot == nil, !go(v.id, q, run: true, r) { return .failed }; r.people.order(v.id, .attack(g.who)); strike(v, g.who, r); return r.isAlive(g.who) ? .going : .done }
+    func defend(_ v: Life, _ r: Realm) -> Pursuit { guard r.has(status: "angry", v.id), let g = grudges[v.id], g.until > r.time, r.isAlive(g.who), let q = r.place(g.who), simd_distance(q, v.p) < 16 else { grudges[v.id] = nil; return .failed }; if simd_distance(v.p, q) > 1, v.c.shot == nil, !go(v.id, q, run: true, r) { return .failed }; r.people.order(v.id, .attack(g.who)); strike(v, g.who, r); return r.isAlive(g.who) ? .going : .done }
     /// Goes for whoever scores highest by nearness and dislike.
     func quarrel(_ v: Life, _ r: Realm, sight: Float, seconds: Double = 10, _ dislike: (BodyID, Soul) -> Float) -> Pursuit { guard let a = aim(v.id, v.urge, r, { var out: BodyID?, most: Float = 0; r.people.near(v.p, sight) { b in if b.id != v.id, !b.isDead, let o = r.souls[b.id], !o.isEgg { let n = dislike(b.id, o) * (1.2 - simd_distance(SIMD2(b.place.x, b.place.y), v.p) / sight); if n > most { most = n; out = b.id } }; return true }; return out.map { Aim(urge: v.urge, until: r.time + seconds, who: $0) } }), let x = a.who else { return .failed }
         guard r.isAlive(x), let q = r.place(x), simd_distance(q, v.p) < sight * 2 else { return finish(v.id) }; if simd_distance(q, v.p) > (v.c.shot == nil ? 1 : 6), !go(v.id, q, run: true, r) { return finish(v.id, .failed) }; r.people.order(v.id, .attack(x)); strike(v, x, r); return .going }

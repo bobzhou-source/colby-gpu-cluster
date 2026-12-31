@@ -37,7 +37,7 @@ public final class RuinDomain: Domain {
     private var claimed: [Ref: Int] = [:]
     var rotSeen = false
     /// Every tile once a second, a thirtieth of them a step.
-    private func scan(_ r: Realm) { let n = r.land.tiles.count; var i = Int(r.steps % 30); let isBaked = r.age == .longNoon && r.isLaw("ruin.other")
+    private func scan(_ r: Realm) { let n = r.land.tiles.count; var i = Int(r.steps % 30); let isBaked = !bare(r) && r.age == .longNoon && r.isLaw("ruin.other")
         while i < n { let t = r.land[i]
             if t.cover.isCreep {
                 tend(i, t, r)
@@ -58,7 +58,9 @@ public final class RuinDomain: Domain {
 
     public func save(_ r: Realm) throws -> Data { try PropertyListEncoder.binary.encode(kept) }
     public func load(_ d: Data, _ r: Realm) throws { kept = try PropertyListDecoder().decode(Kept.self, from: d); func now(_ x: BodyID?) -> BodyID? { x.flatMap { r.reborn[$0] } }
-        for i in kept.falling.indices { kept.falling[i].picture = 0; kept.falling[i].by = now(kept.falling[i].by) }; for i in kept.sleighs.indices { kept.sleighs[i].picture = 0 }
+        for i in kept.falling.indices { kept.falling[i].stroke = 0; kept.falling[i].picture = 0; kept.falling[i].by = now(kept.falling[i].by) }; for i in kept.sleighs.indices { kept.sleighs[i].stroke = 0; kept.sleighs[i].picture = 0 }
+        for i in kept.whirls.indices { kept.whirls[i].stroke = 0 }; for i in kept.troubles.indices { kept.troubles[i].stroke = 0 }
+        flashes = []; claimed = [:]; rotSeen = false; indexStructures(r)
         for k in kept.nests.keys { kept.nests[k]!.brood = kept.nests[k]!.brood.compactMap(now) }; kept.flock = Dictionary(uniqueKeysWithValues: kept.flock.compactMap { k, v in now(k).map { ($0, v) } }) }
 
     // MARK: Helpers of all its files

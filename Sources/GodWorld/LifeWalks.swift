@@ -7,8 +7,8 @@ struct Walk: Codable { var way = 0, left = 420, last = -1 }
 extension LifeDomain {
     static let ways = [SIMD2<Int>(0, 1), SIMD2(1, 0), SIMD2(0, -1), SIMD2(-1, 0)]
     func ahead(_ i: Int, _ way: Int, _ l: Land) -> Int? { let w = Self.ways[(way % 4 + 4) % 4], x = i % l.width + w.x, y = i / l.width + w.y; return x >= 0 && y >= 0 && x < l.width && y < l.depth ? y * l.width + x : nil }
-    func walk(_ r: Realm) { for id in walks.keys.sorted() { guard var w = walks[id], r.isAlive(id), let kind = r.souls[id]?.species, let p = r.place(id), let i = r.land.index(p) else { walks[id] = nil; continue }; w.left -= 1
-            if w.left <= 0 { walks[id] = nil; r.erase(id); continue }; if r.driven.contains(id) { walks[id] = w; continue }
+    func walk(_ r: Realm) { for id in walks.keys.sorted() { guard var w = walks[id], r.isAlive(id), let kind = r.souls[id]?.species, Self.walkers.contains(kind), let p = r.place(id), let i = r.land.index(p) else { walks[id] = nil; continue }; if r.driven.contains(id) || r.held.contains(id) || r.has(status: "ordered", id) || r.has(status: "follower", id) { continue }; w.left -= 1
+            if w.left <= 0 { walks[id] = nil; r.erase(id); continue }
             if kind != "worm" && r.land[i].isBuilt { w.way += r.dice.roll() < 0.5 ? 1 : 3 } else { deed(kind, id, i, &w, r) }
             if let n = ahead(i, w.way, r.land), !(r.land[n].cover.isWall) { let q = r.land.middle(n), z = r.people.footing(near: q)?.z ?? r.people.being(id)?.place.z ?? 0; r.people.place(id, at: SIMD3(q, z)) } else { w.way += 2 }; walks[id] = w } }
     /// Turn, paint, step: a small table each.
