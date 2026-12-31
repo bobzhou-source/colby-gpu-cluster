@@ -50,7 +50,25 @@ public final class StatesDomain: Domain {
     /// Soldiers count double, villages five.
     public func power(_ k: Ref, _ r: Realm) -> Float { Float(soldiers(k, r) * 2 + (r.members[k]?.count ?? 0) + villages(of: k, r).count * 5) }
     /// The kingdoms by power, the strongest first.
-    func ranking(_ r: Realm) -> [Ref] { all(.kingdom).map { ($0, power($0, r)) }.sorted { ($1.1, $0.0) < ($0.1, $1.0) }.map(\.0) }
+    // A diplomatic round compares all the kingdoms. Count each village and army once,
+    // without keeping a stale index across changes of ownership or combat losses.
+    struct Standings {
+        var villages: [Ref: [Ref]] = [:], strength: [Ref: Int] = [:], rank: [Ref] = []
+    }
+    func standings(_ r: Realm) -> Standings {
+        var table = Standings()
+        for k in all(.kingdom) { table.strength[k] = r.members[k]?.count ?? 0 }
+        for v in all(.village) {
+            let k = r.groups[v]!.parent
+            table.villages[k, default: []].append(v)
+            table.strength[k, default: 0] += 5
+        }
+        for a in all(.army) { table.strength[r.groups[a]!.parent, default: 0] += 2 * (r.members[a]?.count ?? 0) }
+        let scores = table.strength
+        table.rank = all(.kingdom).sorted { (scores[$1]!, $0) < (scores[$0]!, $1) }
+        return table
+    }
+    func ranking(_ r: Realm) -> [Ref] { standings(r).rank }
     public func villageLimit(_ k: Ref, _ r: Realm) -> Int { guard let id = ruler(k, r) else { return 2 }; let s = r.stats(id); return max(1, Int(s[.villageLimit] + s[.stewardship] / 5)) }
     func way(_ w: Way, _ k: GroupKind, of g: Ref, _ r: Realm) -> Double { let x = official(k, of: g, r); return Customs.way(w, k, r.groups[x]?.traits ?? []) }
     /// A number the culture of a village or kingdom has a say in.
@@ -214,7 +232,7 @@ public final class StatesDomain: Domain {
             if r.souls[id]![.clan] != 0 { set(k, "clan", Double(r.souls[id]![.clan]), r) }
             // Sooner or later the realm does as the king does.
             if r.dice.roll() < 0.1 { adoptWays(k, of: id, r) }; if r.dice.roll() < 0.3 { scheme(by: id, r) }; if Int(r.time / Realm.month) % 12 == 0 { r.souls[id]!.experience += 6; r.souls[id]!.renown += 2 } }
-        set(k, "limit", Double(villageLimit(k, r)), r); let top = ranking(r)
+        set(k, "limit", Double(villageLimit(k, r)), r); let top = standings(r)
         for o in all(.kingdom) where o != k { r.groups[k]!.regard[o] = Dictionary(opinion(of: k, about: o, r, top).map { ($0.text, $0.weight) }) { $0 + $1 } }; for o in r.groups[k]!.regard.keys where !lives(o, r) { r.groups[k]!.regard[o] = nil } }
     /// The most crowded village left becomes the capital, and the king moves.
     func newSeat(_ k: Ref, _ r: Realm) { guard let v = villages(of: k, r).max(by: { (r.members[$0]?.count ?? 0, $1) < (r.members[$1]?.count ?? 0, $0) }) else { return }; r.groups[k]!.seat = v; if let id = ruler(k, r), r.souls[id]?[.village] != v { if r.groups[v]?.leader == id { r.groups[v]!.leader = nil }; r.join(id, .village, v) }; r.record("\(title(v, r)) is the capital of \(title(k, r)) now.", 0xE8C79A, at: middle(v, r), in: .places, of: .group(k)) }
