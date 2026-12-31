@@ -1936,3 +1936,142 @@ private struct EngineCity: NSViewRepresentable {
     var target: CityCamera?
     var isBusy: Bool { target != nil }
 }
+
+/// A body keeps its place in the crowd for physics, commands and saves. Its visible parts
+/// are city instances instead of a second, atlas-sized rendition. Only the hit and sound
+/// mailboxes leave the simulation lane.
+final class CityGiantArt: GiantArt, @unchecked Sendable {
+    typealias Point = SIMD3<Float>
+    typealias Sound = (CitySoundscape.EventKind, CGPoint)
+    private struct Mail { var hits: [UInt32: Spot] = [:], sounds: [Sound] = [], last = 0.0 }
+    private let mail = OSAllocatedUnfairLock(uncheckedState: Mail())
+    private struct Part { var id: InstanceID, instance: Instance }
+    private var models = Set<String>(), parts: [BodyID: [Part]] = [:], visible = Set<BodyID>()
+    private var hits: [UInt32: Spot] = [:], lights: [Light] = [], beams: [Plume] = []
+    private var ambient: [Light] = [], weather: [Plume] = [], lit = false, beaming = false
+    private weak var owner: Realm?
+    func hideCostumes(_ rows: UnsafeMutableBufferPointer<CrowdBody>, _ n: Int) {
+        for id in parts.keys { let i = Int(id.index)
+            if i < n, rows[i].generation == UInt8(truncatingIfNeeded: id.generation) { rows[i].generation = 0 }
+        }
+    }
+    func pick(_ tag: UInt32) -> Spot? { mail.withLockUnchecked { $0.hits[tag] } }
+    func sound(at p: SIMD2<Float>, roar: Bool) {
+        let now = CACurrentMediaTime(), at = IsoProjection.project(CGFloat(p.x), CGFloat(p.y))
+        mail.withLockUnchecked { m in
+            if now - m.last > 0.25 { m.sounds.removeAll(keepingCapacity: true) }
+            if m.sounds.count < 16 { m.sounds.append((roar ? .roar : .kaijuStep, at)) }; m.last = now
+        }
+    }
+    func sounds() -> [Sound] { mail.withLockUnchecked { m in
+        defer { m.sounds.removeAll() }; return CACurrentMediaTime() - m.last < 0.25 ? m.sounds : []
+    } }
+    static func kaiju(_ p: GiantPose) -> KaijuRig {
+        let step = Double(p.walked / GiantPose.stride), walk = p.moving && !p.asleep
+        let age = p.chargeAge ?? 0, pulse = CityWorldDirector.torrent(age / WorldClock.dt, charging: age < GiantPose.windup)
+        var k = CityWorldDirector.KaijuPose(x: 0, y: 0, heading: -1, bob: walk ? 0.16 * sin(step * 2 * .pi) : 0)
+        k.step = step; k.stride = walk ? CGFloat(GiantPose.stride) / 4 : 0
+        k.tailPhase = p.time * 2 * .pi / 5.2; k.liveliness = walk ? 0.72 : 0
+        k.roar = p.roaring ? 1 : 0; k.travelYaw = CGFloat(p.yaw)
+        if !p.asleep, let target = p.target { let q = (target - p.body.place) / p.scale
+            k.target = CGPoint(x: CGFloat(q.x), y: CGFloat(q.y)); k.targetZ = CGFloat(q.z)
+            k.dorsalCharge = pulse.charge; k.skyBeam = pulse.beam
+        }
+        return KaijuRig(k, still: p.asleep, night: p.night ? 1 : 0)
+    }
+    func mouth(_ p: GiantPose) -> Point { p.body.place + Self.kaiju(p).mouth * p.scale }
+    func foot(_ p: GiantPose, near: Bool) -> (SIMD2<Float>, Float) {
+        let q = Self.kaiju(p).footContact(near: near), a = p.body.place
+        return (SIMD2(a.x, a.y) + SIMD2(Float(q.x), Float(q.y)) * p.scale, CityScale.footRadius * p.scale)
+    }
+    func draw(_ p: GiantPose, in r: Realm) {
+        if owner !== r { parts.removeAll(); models.removeAll(); owner = r; ambient = []; weather = [] }
+        let b = p.body, id = b.id, base = b.place, scale = p.scale, dead = b.isDead
+        let tag = UInt32(0x8000_0000) | UInt32(truncatingIfNeeded: id.index) << 9 | UInt32(truncatingIfNeeded: id.generation) << 1 & 510
+        hits[tag] = Spot(ground: [base.x, base.y], seat: .init(row: Int(id.index), generation: UInt8(truncatingIfNeeded: id.generation)), height: base.z)
+        visible.insert(id)
+        var pieces = parts.removeValue(forKey: id) ?? [], slot = 0
+        let remains = dead ? min(4, max(1, Int(ceil(p.meat * 4)))) : 4
+        let rest = dead ? Float(0.28) : p.asleep && p.species != "golem" ? 0.72 : 1
+        func place(_ q: Point) -> Point { base + q * SIMD3(1, 1, rest) * scale }
+        func show(_ key: String, _ stack: @autoclosure () -> CityVoxelStack, _ yaw: Int, _ size: CGFloat, _ at: Point = .zero, opacity: Float = 1) {
+            let name = "realm.giant." + key + (dead ? ".fallen.\(remains)" : rest < 1 ? ".sleep" : "")
+            if models.insert(name).inserted {
+                let model = stack(); var boxes = model.engineBoxes()
+                if rest < 1 {
+                    if remains < 4 { let top = (boxes.lazy.map(\.high.z).max() ?? 0) * Float(remains) / 4; boxes.removeAll { $0.low.z > top } }
+                    for i in boxes.indices { boxes[i].low.z *= rest; boxes[i].high.z *= rest; boxes[i].emission = 0 }
+                }
+                r.news.scene.append(.define(name, boxes))
+            }
+            var x = Instance(model: name, position: place(at), yaw: UInt8(yaw & 15), scale: Float(size) * scale)
+            x.tag = tag; x.solid = false; x.opacity = opacity; x.castsShadow = opacity == 1
+            if slot == pieces.count { let number = r.instance(); pieces.append(Part(id: number, instance: x)); r.news.scene.append(.put(number, x)) }
+            else if pieces[slot].instance != x { let last = pieces[slot]
+                if last.instance.model == name && last.instance.scale == x.scale && last.instance.opacity == opacity {
+                    r.news.scene.append(.move(last.id, to: x.position, yaw: x.yaw, duration: 1 / 30))
+                } else { r.news.scene.append(.put(last.id, x)) }
+                pieces[slot].instance = x
+            }; slot += 1
+        }
+        func actor(_ key: String, _ m: ActorModel, _ q: Point = .zero) { show(key, m.stack, m.angle, m.scale, q) }
+        func light(_ l: CityPixelLight, size: Float = 1) {
+            guard !p.asleep else { return }; var lamp = CityEngineFeed.light(l)
+            lamp.position = place(lamp.position * size); lamp.radius *= scale * size; lights.append(lamp)
+        }
+        func beam(_ start: Point, _ end: Point, _ radius: SIMD2<Float>, _ power: Float, _ color: UInt32) {
+            beams.append(Plume(id: 0x4749_414E_0000_0000 | UInt64(tag), kind: .glow, base: place(start), reach: place(end), radius: radius * scale, strength: power, rate: 0, color: color))
+        }
+        let clock = p.asleep ? 0 : p.time, yaw = CityVoxelStack.angleStep(heading: CGFloat(p.yaw))
+        typealias Sea = CityVoxelEldritch
+        switch p.species {
+        case "kaiju":
+            let rig = Self.kaiju(p); rig.forEachPart { actor($0, $1, $2) }; rig.lights { light($0) }
+            if rig.beam > 0 { beam(rig.mouth, rig.beamTip, [0.5, 1.2], min(1, Float(rig.beam) * 1.25), 0x17D4FF) }
+        case "golem":
+            let phase = Int(p.walked / GiantPose.stride * 4) & 3
+            let titan = CityVoxelTitan(wake: p.asleep ? 0 : 1, load: Double(b.health), winking: false, beat: clock, reduceMotion: p.asleep,
+                                       yaw: (yaw + 12) & 15, gait: p.moving && !p.asleep ? .stride : .rest, step: [1, 0, -1, 0][phase], braced: b.posture == .striking)
+            actor(titan.body.key, titan.body.model)
+            if let legs = titan.legs { actor(legs.far.key, legs.far.model); actor(legs.near.key, legs.near.model) }
+            for l in titan.lights { light(l, size: Float(CityVoxelTitan.scale)) }
+        case "saucer":
+            typealias Ship = CityVoxelAerial
+            let frame = Ship.ufoFrame(at: clock, reduceMotion: p.asleep), size = Ship.ufoScale
+            let pivot: Point = [0, 0, -Float(Ship.ufoWorld(Ship.ufoKeel))]
+            show("saucer.hull", Ship.ufoHull(), 0, size, pivot)
+            show("saucer.lights.\(frame)", Ship.ufoBeacons(frame: frame), 0, size, pivot)
+            show("saucer.glass", Ship.ufoCanopy(), 0, size, pivot, opacity: p.night ? 0.84 : 0.7)
+            light(Ship.ufoBeaconLight(at: pivot, frame: frame))
+            if p.carrying && !p.asleep { let floor = r.people.footing(near: SIMD2(base.x, base.y))?.z ?? 0
+                beam(.zero, [0, 0, (floor - base.z) / scale], [0.5, Float(Ship.beamRadius)], 1, 0x65FFCF) }
+        case "deepOne", "kraken":
+            let beat = Int(clock * 1.3) & 3, deep = p.species == "deepOne"
+            if deep { let z = Float(Sea.cthulhuBaseZ), u = Float(CityScale.world(1) * Sea.cthulhuScale)
+                actor(Sea.cthulhuKey(beat, stirring: false), Sea.cthulhuModel(beat), [0, 0, z])
+                light(.world([10 * u, -2 * u, z + 48 * u], 0x9FFFE0, 12 * u, 2.6))
+            }
+            for i in 0..<6 { let v = i % 3, wave = (beat + i) & 3, a = Float(i) * .pi / 3 + p.yaw
+                let q = Point(cos(a), sin(a), 0) * (deep ? 12 : 2)
+                let m = Sea.rimTentacleModel(variant: v, beat: wave)
+                show(Sea.cthulhuTentacleKey(variant: v, beat: wave), m.stack, CityVoxelStack.angleStep(heading: CGFloat(a)), m.scale, q)
+                light(.world(q + [0, 0, 1.1], 0x53BDA7, 2.1, 0.32))
+            }
+        case "yellowKing":
+            let beat = Int(clock * 1.7) & 3
+            actor(Sea.yellowKingKey(beat: beat), Sea.yellowKingModel(beat)); light(.world([0, 0, 0.19], 0xFFE385, 2.7, 0.86))
+        case "wyrm", "greatWyrm":
+            let dragon = CityFantasyFrame.Dragon(x: 0, y: 0, z: 0, heading: CGFloat(p.yaw), wing: Motion.cycle(clock * 0.85, period: 1), opacity: 1).pose(still: p.asleep)
+            show(CityVoxelFantasy.dragonKey(wing: dragon.phase), CityVoxelFantasy.dragon(wing: dragon.phase), dragon.angle, CityVoxelFantasy.dragonScale)
+        default: preconditionFailure("No city rig for \(p.species)")
+        }
+        while pieces.count > slot { r.news.scene.append(.remove(pieces.removeLast().id)) }; parts[id] = pieces
+    }
+    func finish(_ r: Realm, whole: Bool) {
+        for id in parts.keys where !visible.contains(id) { for part in parts.removeValue(forKey: id) ?? [] { r.news.scene.append(.remove(part.id)) } }
+        if let a = r.news.lights { ambient = a }; if let a = r.news.plumes { weather = a }
+        if lit || !lights.isEmpty { r.news.lights = ambient + lights }; if beaming || !beams.isEmpty { r.news.plumes = weather + beams }
+        lit = !lights.isEmpty; beaming = !beams.isEmpty; lights.removeAll(keepingCapacity: true); beams.removeAll(keepingCapacity: true)
+        mail.withLockUnchecked { swap(&$0.hits, &hits) }; hits.removeAll(keepingCapacity: true); visible.removeAll(keepingCapacity: true)
+    }
+}

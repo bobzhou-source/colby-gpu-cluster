@@ -11,16 +11,14 @@ struct Nature {
     /// Has blood to lose. Upright bodies tumble as dolls; the others are thrown in one piece.
     var bleeds = true, isUpright = true
     var isGiant: Bool { mass >= 20 }
-    /// The same bit of fixed-point scale the renderer gets. Golem and kaiju
-    /// models are carved at quarter size to fit the atlas.
-    static func scale(_ kind: BodyKind, _ size: Float) -> Float {
-        let enlargement: Float = kind == .golem || kind == .kaiju ? 4 : 1
-        return max(1, min(255, (size * enlargement * 32).rounded())) / 32
+    /// The same fixed-point scale the renderer gets.
+    static func scale(_ size: Float) -> Float {
+        return max(1, min(255, (size * 32).rounded())) / 32
     }
     func speed(_ kind: BodyKind, _ t: Tuning, run fast: Bool) -> Float {
         // A longer leg covers more ground, but swings more slowly. Cap the
         // cadence of very short legs, not the reach of their drawn steps.
-        let cycle = (fast ? t.travel.y : t.travel.x) * Self.scale(kind, t.size) / 36
+        let cycle = (fast ? t.travel.y : t.travel.x) * Self.scale(t.size) / 36
         let usual = (fast ? run : pace) * 0.625 * max(0.6, t.size.squareRoot())
         let limit: Float = fast ? 4.5 : 2.5
         return (cycle > 0 ? min(usual, limit * min(cycle, 0.6 * cycle.squareRoot())) : usual) * t.pace
@@ -44,9 +42,9 @@ struct Nature {
         case .zombie: return folk(0.75, 1.35, 1, .bite)
         case .runner: return folk(1.2, 2.5, 1, .bite)
         case .dog: return beast(1.2, 3, 0.4, tall: 0.35)
-        case .golem: return giant(2, 2.6, 60, tall: 5, radius: 1.3, bleeds: false)
-        case .kaiju: return giant(2.2, 3, 90, tall: 7, radius: 1.5, shot: .fireball)
-        case .saucer: return giant(1.6, 3.4, 40, tall: 1, radius: 1.2, .shock, .air, hover: 3.4, shot: .beam, bleeds: false)
+        case .golem: return giant(2, 2.6, 60, tall: 30.23, radius: 7.42, bleeds: false)
+        case .kaiju: return giant(2.2, 3, 90, tall: 17.72, radius: 4.8, shot: .beam)
+        case .saucer: return giant(1.6, 3.4, 40, tall: 4.6, radius: 3.75, .shock, .air, hover: 6, shot: .beam, bleeds: false)
         case .car, .truck, .helicopter, .limb, .debris, .round: return Nature(bleeds: false, isUpright: false)
         case .boat, .fishingBoat: return Nature(pace: 1.4, run: 2, radius: 0.5, mass: 14, tall: 0.6, element: .water, cause: .crush, bleeds: false, isUpright: false)
         case .tradeBoat, .ferryBoat: return Nature(pace: 1.2, run: 1.7, radius: 0.8, mass: 24, tall: 1, element: .water, cause: .crush, bleeds: false, isUpright: false)

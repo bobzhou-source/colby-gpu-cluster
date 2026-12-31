@@ -1,3 +1,4 @@
+import Foundation
 import simd
 import VoxelEngine
 import WorldSim
@@ -30,7 +31,7 @@ extension LifeDomain {
             for d in r.drive.deeds { switch d {
                 case .strike: crush(id, p + direction(to - p) * 2, 2.5, 90, 0.4, r)
                 case .shoot: if kind == "kaiju" { if var b = beasts[id] { charge(id, to, &b, r); beasts[id] = b } } else if kind == "giantCrab" { spit(id, to, r) } else if kind == "deepOne" || kind == "yellowKing" { madden(id, to, 4, 1, r) } else if kind == "golem" { mend(id, to, 4, r) } else if kind == "giftbot" { drop(to, r) } else { ray(id, to, kind == "saucer" ? 45 : 70, r) }
-                case .shout: r.people.near(p, 12) { x in if x.id != id, !x.isDead { r.souls[x.id]?[.safety] = 0; r.afflict(x.id, "afraid", for: 5) }; return true }
+                case .shout: if kind == "kaiju" { var w = beasts[id]?.walk ?? GiantWalk(); w.roar = r.seconds + 0.6; beasts[id]?.walk = w; r.giantArt?.sound(at: p, roar: true) }; r.people.near(p, 12) { x in if x.id != id, !x.isDead { r.souls[x.id]?[.safety] = 0; r.afflict(x.id, "afraid", for: 5) }; return true }
                 default: break } } } }
     private func direction(_ d: SIMD2<Float>) -> SIMD2<Float> { simd_length_squared(d) > 1e-8 ? simd_normalize(d) : [1, 0] }
     private func away(_ p: SIMD2<Float>, _ d: Float, _ r: Realm) -> SIMD2<Float> { for _ in 0..<8 { let q = about(p, d, r); if r.land.index(q) != nil { return q } }; return p }
@@ -67,9 +68,9 @@ extension LifeDomain {
 
     private func charge(_ id: BodyID, _ to: SIMD2<Float>, _ b: inout Beast, _ r: Realm) {
         guard b.walk?.began == nil, let me = r.people.being(id) else { return }
-        var w = b.walk ?? GiantWalk(); w.began = r.time; w.fired = false
+        var w = b.walk ?? GiantWalk(); w.began = r.seconds; w.fired = false
         w.target = SIMD3(to, r.people.footing(near: to)?.z ?? me.place.z); b.walk = w
-        b.shot = r.time + GiantPose.recovery
+        b.shot = r.time + Realm.duration(GiantPose.recovery)
     }
 
     func advanceGiants(_ r: Realm) {
@@ -79,18 +80,21 @@ extension LifeDomain {
             var w = b.walk ?? GiantWalk()
             let delta = p - (w.last ?? p), distance = simd_length(delta), previous = w.walked
             w.last = p; w.moving = !resting && distance > 0.0001 && distance < 1
-            if w.moving { w.yaw = atan2(delta.y, delta.x); w.walked += distance / max(0.05, r.stats(id)[.size]) }
-            let age = w.began.map { r.time - $0 } ?? -1
+            if let gait = (r.people as? CrowdWorld)?.gait(of: id) {
+                w.yaw = gait.yaw; w.walked = gait.phase * GiantPose.stride
+                w.moving = w.moving && (me.posture == .walking || me.posture == .running || me.posture == .wading)
+            } else if w.moving { w.yaw = atan2(delta.y, delta.x); w.walked += distance / max(0.05, r.stats(id)[.size]) }
+            let age = w.began.map { r.seconds - $0 } ?? -1
             if resting || age >= GiantPose.recovery { w.began = nil; w.target = nil }
             let fire = w.target != nil && !w.fired && age >= GiantPose.windup
-            if fire { w.fired = true; w.roar = r.time + 0.6; r.giantArt?.sound(at: p, roar: true) }
+            if fire { w.fired = true; w.roar = r.seconds + 0.6; r.giantArt?.sound(at: p, roar: true) }
             b.walk = w; beasts[id] = b
             guard me.kind == .kaiju else { continue }
             if fire, let q = w.target, let pose = pose(id, r) {
                 ray(id, SIMD2(q.x, q.y), 70, r, mouth: r.giantArt?.mouth(pose) ?? me.place + [0, 0, BodyRoom(.kaiju, size: pose.scale).height * 0.8])
             }
             let half = GiantPose.stride / 2, landing = Int(w.walked / half)
-            if landing > Int(previous / half), let pose = pose(id, r) {
+            if w.moving, landing != Int(previous / half), let pose = pose(id, r) {
                 let (foot, radius) = r.giantArt?.foot(pose, near: landing.isMultiple(of: 2)) ?? (p, BodyRoom(.kaiju, size: pose.scale).width)
                 crush(id, foot, radius, 45, 0.12, r)
                 for i in r.land.under(foot, Brush(radius: Int(radius))) where r.land[i].cover == .none && !r.land[i].soil.isSea && !r.land[i].isBuilt {

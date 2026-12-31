@@ -32,9 +32,9 @@ extension LifeDomain {
         let meat = b.isDead ? r.part(GoreDomain.self).remains.first { $0.body == id }?.meat ?? 1 : 1
         let base: Float = s.species == "deepOne" ? 7 : s.species == "yellowKing" ? 3.4 : 1
         return GiantPose(body: b, species: s.species, scale: max(0.05, r.stats(id)[.size] / base), yaw: walk.yaw, walked: walk.walked,
-                         moving: walk.moving && !down, asleep: down, meat: meat, time: r.time, night: r.isNight,
-                         chargeAge: down ? nil : walk.began.map { r.time - $0 }, target: down ? nil : walk.target,
-                         warmth: min(1, (beast?.hoard ?? 0) / 45), roaring: !down && (walk.roar ?? -1) > r.time, carrying: beast?.away.isEmpty == false)
+                         moving: walk.moving && !down, asleep: down, meat: meat, time: r.seconds, night: r.isNight,
+                         chargeAge: down ? nil : walk.began.map { r.seconds - $0 }, target: down ? nil : walk.target,
+                         warmth: min(1, (beast?.hoard ?? 0) / 45), roaring: !down && (walk.roar ?? -1) > r.seconds, carrying: beast?.away.isEmpty == false)
     }
 
     func drawGiants(_ r: Realm, whole: Bool) {

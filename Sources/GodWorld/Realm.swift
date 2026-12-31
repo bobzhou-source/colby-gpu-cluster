@@ -136,6 +136,7 @@ public final class Realm {
         rota[Int(id.index) % 30].append(id); builds[id] = nil; for k in GroupKind.allCases where soul[k] != 0 { members[soul[k], default: []].append(id) } }
     /// Its body is gone: so is the soul. Groups remain, even without anybody.
     func forget(_ id: BodyID) { guard let s = souls.removeValue(forKey: id) else { return }; lostBodies = true
+        large.remove(id)
         if !dead.contains(id) { part(LifeDomain.self).census[s.species, default: 0] -= 1 }
         for k in GroupKind.allCases where s[k] != 0 { members[s[k]]?.removeAll { $0 == id } }
         for i in s.items.values { guard case .being(id)? = items[i]?.holder else { continue }; if items[i]?.isLasting == true, let t = s.lastTile { if items[i] != nil { items[i]!.holder = .ground(t) } } else { items[i] = nil } }
@@ -267,7 +268,7 @@ public final class Realm {
         hear()
         if laws["hand.run.land"] != false { part(LandDomain.self).physics(self) }
         if laws["hand.run.gifts"] != false { part(GiftsDomain.self).physics(self) }
-        if laws["hand.run.life"] != false { part(LifeDomain.self).command(self) }
+        if laws["hand.run.life"] != false { let life = part(LifeDomain.self); life.command(self); life.advanceGiants(self) }
         if laws["hand.run.ruin"] != false { part(RuinDomain.self).physics(self) }
         if laws["hand.run.hand"] != false { part(HandDomain.self).physics(self) }
         clearVacancies()
