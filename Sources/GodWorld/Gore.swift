@@ -176,7 +176,7 @@ public final class GoreDomain: Domain {
             var n: Float = 0; if x.family != 0, s[.family] == x.family { n += 3 }; if x.village != 0, s[.village] == x.village { n += 1 } else if x.village == 0 { n += 0.5 }; if let b = x.body { if s.lover == b || s.friend == b { n += 3 }; n += max(0, s.feelings[b] ?? 0) }; if s.job == "priest" || s.office == "priest" { n += 2 }
             if x.isMonster || x.isTainted { n += s.traits.contains("hunter") ? 3 : 0.4 }
             guard n > 0 else { continue }; n -= far * 0.05; if best == nil || n > much { (best, much) = (id, n) } }
-        if let id = best { digs[id] = Digging(remain: x.id); r.afflict(id, "gravebound", for: 45) } }
+        if let id = best { digs[id] = Digging(remain: x.id, spot: nil); r.afflict(id, "gravebound", for: 45) } }
     /// Not everybody ought to have a grave.
     private func burns(_ x: Remain, _ r: Realm) -> Bool { x.isTainted || x.isMonster || r.part(HorrorDomain.self).dread(of: x.village) >= 3 }
     private func bury(_ id: BodyID, _ r: Realm) -> Pursuit { guard var d = digs[id], let k = remains.firstIndex(where: { $0.id == d.remain }), let p = r.place(id) else { digs[id] = nil; r.cure(id, "gravebound"); return .failed }; let x = remains[k]; defer { if digs[id] != nil { digs[id] = d } }
