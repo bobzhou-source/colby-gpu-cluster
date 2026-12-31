@@ -336,6 +336,10 @@ public protocol Domain: AnyObject {
     func marks(_ r: Realm) -> [Mark]
     /// Smoke, fire and lamps it wants shown now.
     func plumes(_ r: Realm) -> (plumes: [Plume], lights: [Light])
+    /// Spells and moves it lets somebody use. Asked while its numbers are worked out: do not read its tags, numbers or regard here.
+    func arts(of id: BodyID, _ r: Realm) -> [String]
+    /// What the smiths of a village like to make, as "forge.sword", and how many more tries for a quality they get.
+    func smithing(in village: Ref, _ r: Realm) -> (ways: Set<String>, extra: Int)
     func save(_ r: Realm) throws -> Data
     func load(_ d: Data, _ r: Realm) throws
 }
@@ -353,6 +357,8 @@ public extension Domain {
     func zones(_ l: Layer, _ r: Realm) -> [UInt32]? { nil }
     func marks(_ r: Realm) -> [Mark] { [] }
     func plumes(_ r: Realm) -> (plumes: [Plume], lights: [Light]) { ([], []) }
+    func arts(of id: BodyID, _ r: Realm) -> [String] { [] }
+    func smithing(in village: Ref, _ r: Realm) -> (ways: Set<String>, extra: Int) { ([], 0) }
     func save(_ r: Realm) throws -> Data { Data() }
     func load(_ d: Data, _ r: Realm) throws {}
 }

@@ -9,7 +9,9 @@ extension Lore { public static let species: [String: Species] = Dictionary(Realm
     static let speciesOfKind: [BodyKind: String] = Dictionary(Realm.kinds.flatMap { $0.species }.map { ($0.kind, $0.id) }) { a, _ in a } }
 
 /// A being worked out from all its sources, until one of them changes.
-final class Build { var stats = Stats.plain, tags = Tags(), always: [(String, Rule)] = [], on: [Event: [(String, Rule)]] = [:], urges: [UrgeID: Float] = [:], regard: [(Tag, Float)] = [] }
+final class Build { var stats = Stats.plain, tags = Tags(), always: [(String, Rule)] = [], on: [Event: [(String, Rule)]] = [:], urges: [UrgeID: Float] = [:], regard: [(Tag, Float)] = []
+    /// Spells and moves it can use, sorted.
+    var arts: [String] = [] }
 /// One rule's here and now.
 struct Moment { var me: BodyID, other: BodyID?, at: SIMD2<Float>?, key: String }
 
@@ -20,12 +22,15 @@ extension Realm {
     /// Everything somebody is, bears, wears and belongs to that has a say in its numbers, and how strongly.
     func sources(_ id: BodyID) -> [(Entry, Float)] { guard let s = souls[id] else { return [] }; var from: [(Entry, Float)] = []; func take(_ k: Entry.Kind, _ n: String, _ much: Float = 1) { if let e = Lore.find(k, n) { from.append((e, much)) } }
         take(.species, s.species); for t in s.traits.sorted() { take(.trait, t) }; for t in s.statuses.keys.sorted() { take(.status, t) }; if !s.job.isEmpty { take(.job, s.job) }; if !s.office.isEmpty { take(.job, s.office) }
-        for slot in Item.Slot.allCases { if let i = s.items[slot].flatMap({ items[$0] }), i.wear > 0 { take(.item, i.kind); take(.material, i.material); for q in i.qualities.keys.sorted() { take(.quality, q, Float(i.qualities[q]!)) } } }
-        for k in GroupKind.allCases { if let t = k.traits, let g = groups[s[k]] { for x in g.traits.sorted() { take(t, x) } } } 
+        for slot in Item.Slot.allCases { if let i = s.items[slot].flatMap({ items[$0] }), i.wear > 0 { take(.item, i.kind); if var m = Lore.find(.material, i.material) { m.add = m.add.filter { i.slot.takes($0.key) }; from.append((m, 1)) }; for q in i.qualities.keys.sorted() { take(.quality, q, Float(i.qualities[q]!)) } } }
+        for k in GroupKind.allCases { if let t = k.traits, let g = groups[s[k]] { for x in g.traits.sorted() { take(t, x) } } }
+        // Whoever bears something that names a spell or a move can use it.
+        var arts = s.spells; for (e, _) in from { if e.kind == .trait, Lore.find(.move, e.id) != nil { arts.insert(e.id) }; for k in e.affects { if k.hasPrefix("spell.") { arts.insert(String(k.dropFirst(6))) } else if k.hasPrefix("move.") { arts.insert(String(k.dropFirst(5))) } } }
+        for p in parts { arts.formUnion(p.arts(of: id, self)) }; for a in arts.sorted() { take(Lore.find(.spell, a) != nil ? .spell : .move, a) }
         return from }
     func build(_ id: BodyID) -> Build? { if let b = builds[id] { return b }; guard let s = souls[id] else { return nil }; let b = Build(); builds[id] = b
         // Always in the same order: float sums depend on it.
-        let from = sources(id); var add = SIMD32<Float>.zero, times = SIMD32<Float>(repeating: 1), likes: [Tag: Float] = [:]
+        let from = sources(id); b.arts = from.lazy.filter { $0.0.kind == .spell || $0.0.kind == .move }.map(\.0.id); var add = SIMD32<Float>.zero, times = SIMD32<Float>(repeating: 1), likes: [Tag: Float] = [:]
         if let m = groups[s[.make]]?.make { for (k, v) in m.add { add[k.rawValue] += v }; for (k, v) in m.times { times[k.rawValue] *= v } }
         for (e, much) in from { for (k, v) in e.add { add[k.rawValue] += v * much }; for (k, v) in e.times { times[k.rawValue] *= much == 1 ? v : 1 + (v - 1) * much }; b.tags.formUnion(e.tags)
             for r in e.rules { if let v = r.when.event { b.on[v, default: []].append((e.key, r)) } else { b.always.append((e.key, r)) } }
