@@ -34,6 +34,8 @@ public final class Realm {
     /// Those who hang from the god's hand or sit in his basket: they neither think nor hunger. And what his window shows, and his loop.
     public var held: Set<BodyID> = []; public internal(set) var watched: Subject?, loop: [BodyID] = []
     public var news = CompanionNews()
+    /// Outfits whose figures were made already, see `Figures.dress`.
+    var worn: Set<UInt32> = []
     /// How often each entry's rules came true: links that exist only on paper stay at nothing.
     public internal(set) var tally: [String: Int] = [:]
     /// Lasting counts of the world, such as "killed by.wolf".

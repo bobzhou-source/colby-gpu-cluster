@@ -5,7 +5,14 @@ import WorldSim
 
 /// Bodies, characters and lines of descent: what sets beings apart, what they need, how they feel, love, multiply, grow and grow old.
 public final class BodyDomain: Domain {
-    public static let name = "body", powers: [Power] = [], urges = BodyMind.urges, entries = BodyTraits.all + BodyMakes.all + BodyGenes.all + BodyFoods.all + BodyMind.entries
+    public static let name = "body", powers: [Power] = [], urges = BodyMind.urges, entries = linked(BodyTraits.all + BodyMakes.all + BodyGenes.all + BodyFoods.all + BodyMind.entries)
+    /// Ties that the code makes and no rule shows: chance hands out and swaps traits, diets decide what is eaten, a meal fills, brains carry the talking.
+    private static func linked(_ all: [Entry]) -> [Entry] { let chance = ["gene.\(BodyGenes.jumper)", "make.mirror"], swaps = ["gene.\(BodyGenes.jumper)", "make.restless"]
+        let to: [String: [String]] = ["make.speech": ["urge.body.farchat"], "make.farspeakers": ["urge.body.farchat"], "make.dreamwalkers": ["urge.body.dreamwalk", "food.dreams"], "make.sunnyside": ["make.feeling"], "trait.coldhearted": ["make.feeling"], "trait.bookish": ["make.memory"], "trait.bubbleborn": ["status.shielded", "urge.body.hitback"], "urge.body.flee": ["urge.body.look"], "urge.body.fight": ["trait.veteran", "trait.giantslayer"], "urge.body.hitback": ["trait.giantslayer"], "make.uplifted": ["make.reason", "make.memory", "make.feeling", "make.speech"], "make.reason": ["urge.body.potter", "urge.body.stand"]]
+        return all.map { e in var e = e; e.affects += (to[e.key] ?? []).filter { !e.affects.contains($0) }; var from: [String] = []
+            if e.kind == .trait, e.inborn > 0 { from = chance } else if e.kind == .make, e.group != "Mind", e.group != "How many" { from = swaps } else if e.kind == .food { e.affects.append("status.justfed"); if let g = Good(rawValue: e.id) { from = BodyMakes.diets.filter { BodyFoods.suits(g, $0.diet) }.map { "make." + $0.id } } }
+            if BodyMakes.births.contains(e.id), e.kind == .make { e.affects += ["status.afterglow", BodyMakes.births.prefix(2).contains(e.id) ? "urge.body.court" : "urge.body.solo"] }
+            e.affectedBy += from.filter { $0 != e.key && !e.affectedBy.contains($0) }; return e } }
     public static let laws = [Law("body.hunger", "Bodies", "Hunger", "Everybody needs to eat. Off: nobody does, and nobody cooks either.", true), Law("body.age", "Bodies", "Old age", "Lives end. Off: birthdays without consequences.", true), Law("body.births", "Bodies", "Children", "Peoples have children.", true), Law("body.littleones", "Bodies", "Young animals", "Beasts have young.", true),
         Law("body.scramble", "Bodies", "Tangled genes", "New makes are woven from whatever is in the drawer.", false), Law("body.oddmakes", "Bodies", "Odd makes", "New makes come with a surprise or two.", false), Law("body.splits", "Bodies", "New makes split off", "Now and then a child founds a make of its own.", true)]
     /// Learned in life, `Soul.skills` in this order.

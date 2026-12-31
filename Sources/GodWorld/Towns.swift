@@ -32,7 +32,9 @@ public final class TownsDomain: Domain {
     var shores: Shores?
     public init() {}
 
-    public func begin(_ r: Realm) { rezone(r) }
+    public func begin(_ r: Realm) { rezone(r); lendFerries(r) }
+    /// Armies cross the water on our ferries.
+    private func lendFerries(_ r: Realm) { r.part(StatesDomain.self).ferry = { [unowned self] men, v, to, r in ferry(men, from: v, to: to, r) } }
     public func step(_ r: Realm) { listen(r); let s = Int(r.steps); if s % 60 == 1 { rezone(r) }; if s % 30 == 11 { tidy(r); travel(r) }
         for (k, v) in order.enumerated() where (s + k * 7) % 30 == 0 { if let t = towns[v] { tick(t, r) } }
         for k in stride(from: s % 90, to: all.count, by: 90) { visit(all[k], r) }
@@ -153,7 +155,7 @@ public final class TownsDomain: Domain {
     // MARK: Keeping
     struct Kept: Codable { var boats: [Ref: Boat], journeys: [Journey], loads: [BodyID: Load], shoals: [Int: Float] }
     public func save(_ r: Realm) throws -> Data { try PropertyListEncoder.binary.encode(Kept(boats: boats, journeys: journeys, loads: loads, shoals: shoals)) }
-    public func load(_ d: Data, _ r: Realm) throws { let k = try PropertyListDecoder().decode(Kept.self, from: d); func now(_ x: [BodyID]) -> [BodyID] { x.compactMap { r.reborn[$0] } }
+    public func load(_ d: Data, _ r: Realm) throws { lendFerries(r); let k = try PropertyListDecoder().decode(Kept.self, from: d); func now(_ x: [BodyID]) -> [BodyID] { x.compactMap { r.reborn[$0] } }
         boats = k.boats.mapValues { var b = $0; b.riders = now(b.riders); return b }; journeys = k.journeys.map { var j = $0; j.people = now(j.people); return j }; loads = Dictionary(uniqueKeysWithValues: k.loads.compactMap { a, b in r.reborn[a].map { ($0, b) } }); shoals = k.shoals
         (towns, doing, inside, taken, shores) = ([:], [:], [:], [:], nil); for b in boats.values { for id in b.riders { r.people.hide(id, true) } }; rezone(r) }
 }
