@@ -3,9 +3,95 @@ import simd
 import VoxelEngine
 import WorldSim
 
+/// What can be known: windows, lists, maps, marks, graphs, the album and the deeds. It changes nothing but its own notebook.
 public final class TalesDomain: Domain {
-    public static let name = "tales", powers: [Power] = []
+    public static let name = "tales", group = "On the map"
+    /// What the small marks show; each a switch.
+    static let shown: [(id: String, name: String, line: String, icon: [String])] = [
+        ("threads", "Family threads", "Whoever's window is open: lines to its love, home, parents and best friend.", ["r......r", ".r....r.", "..r..r..", "...rr...", "...rr...", "..r..r..", ".r....r.", "r......r"]),
+        ("names", "Names", "Name tags, as at a conference.", ["........", "wwwwwwww", "wkkwkkkw", "wwwwwwww", "wkkkkwkw", "wwwwwwww", "........", "........"]),
+        ("moods", "Moods", "Who is happy, and who would rather not say.", ["..yyyy..", ".yyyyyy.", "yykyykyy", "yyyyyyyy", "ykyyyyky", "yykkkkyy", ".yyyyyy.", "..yyyy.."]),
+        ("tasks", "What they are doing", "At least officially.", ["......nn", ".....nn.", "gg..nn..", ".ggnn...", "..ggn...", ".nngg...", "nn..gg..", "n....gg."]),
+        ("kinds", "Kinds", "Two legs or six. Helps at night.", []), ("statuses", "Statuses", "What ails them, or what glows.", []), ("lights", "Porch lights", "Your favourites, wherever they hide.", []),
+        ("unknown", "Collector's glass", "Points at anybody who still has something for the album.", ["..cccc..", ".c....c.", "c..ww..c", "c..w...c", ".c....c.", "..cccc..", "......nn", ".......n"])]
+    public static let powers: [Power] = shown.map { Power("tales.\($0.id)", .world, group, $0.name, $0.line, .toggle, icon: $0.icon) }
+    var on: Set<String> = ["threads", "lights"], found: Set<String> = [], earned: [String: Double] = [:], world: [String: [Float]] = [:]
+    // Counted anew for every window and list; never kept.
+    var alive: [GroupKind: [Ref]] = [:], land: [Ref: Int] = [:], pending: [Event: Int] = [:], bearers: Set<BodyID> = [], page: (count: Int, sections: [Page.Section])?, looked: Subject?
     public init() {}
-    public func step(_ r: Realm) {}
-    public func wield(_ s: Stroke, _ r: Realm) -> String? { nil }
+
+    public func begin(_ r: Realm) { sample(r) }
+    public func step(_ r: Realm) { for t in r.tidings { pending[t.event, default: 0] += 1; if !t.word.isEmpty { witness(t, r) } }
+        if r.steps % 30 == 0 { for (e, n) in pending { r.counts["event.\(e.rawValue)", default: 0] += n }; pending = [:] }
+        if let s = r.watched, s != looked || r.steps % 60 == 0 { looked = s; discover(s, r) } else if r.watched == nil { looked = nil }
+        if r.steps % 150 == 75 { award(r) }; if r.tidings.contains(where: { $0.event == .month }) { sample(r) }; if r.tidings.contains(where: { $0.event == .year }) { yearly(r) } }
+    public func wield(_ s: Stroke, _ r: Realm) -> String? { let k = String(s.power.dropFirst(6)); guard let w = Self.shown.first(where: { $0.id == k }) else { return nil }; let was = on; if on.contains(k) { on.remove(k) } else { on.insert(k) }; if k == "unknown" { bearers = [] }; r.onUndo { [weak self] _ in self?.on = was }; return on.contains(k) ? "\(w.name): shown." : "\(w.name): hidden." }
+
+    // MARK: Counting
+    func count(_ r: Realm) { alive = [:]; for g in r.groups.values where g.ended == nil { alive[g.kind, default: []].append(g.id) }; for k in alive.keys { alive[k]!.sort { let a = r.members[$0]?.count ?? 0, b = r.members[$1]?.count ?? 0; return a != b ? a > b : $0 < $1 } }
+        land = [:]; for o in r.land.owner where o != 0 { land[o, default: 0] += 1 }; for (v, n) in land { if let k = r.groups[v]?.parent, k != 0 { land[k, default: 0] += n } } }
+    static let series: [(title: String, lines: [(id: String, name: String, colour: UInt32)])] = [
+        ("The living", [("people", "Peoples", 0x3E7BD1), ("beasts", "Animals", 0x4E9A45), ("monsters", "Monsters", 0xA35BC9)]), ("Comings and goings", [("born", "Born", 0x9BD45A), ("died", "Died", 0xD1493F)]), ("Places", [("villages", "Villages", 0xE88A3A), ("kingdoms", "Kingdoms", 0xF3CF55), ("houses", "Houses", 0x9A6A43)]),
+        ("Beliefs and ways", [("religions", "Religions", 0xF4F1E6), ("cultures", "Cultures", 0x5FC9D6), ("languages", "Languages", 0xE889B5)]), ("The land", [("plants", "Plants", 0x2C6140), ("burning", "Burning tiles", 0xE88A3A), ("sick", "Sick ground", 0x9BD45A), ("owned", "Land with an owner", 0x3E7BD1)]), ("How they feel", [("mood", "Mood, in hundredths", 0xF3CF55)]), ("Money", [("money", "Coins in all pockets", 0xF3CF55)])]
+    private func sample(_ r: Realm) { count(r); var x: [String: Float] = [:], mood: Float = 0; func add(_ k: String, _ n: Float = 1) { x[k, default: 0] += n }
+        for (id, s) in r.souls where r.isAlive(id) { let k = Lore.species[s.species], e = Lore.find(.species, s.species); add(k?.isSapient == true ? "people" : e?.tags.contains(.monster) == true || e?.tags.contains(.undead) == true ? "monsters" : "beasts"); mood += s.mood; add("money", Float(s.money)) }
+        for t in r.land.tiles { if t.growth != .none { add("plants") }; if t.fire > 0 { add("burning") }; if t.taint > 0 { add("sick") } }; add("owned", Float(r.land.owner.reduce(0) { $0 + ($1 == 0 ? 0 : 1) }))
+        add("villages", Float(alive[.village]?.count ?? 0)); add("kingdoms", Float(alive[.kingdom]?.count ?? 0)); add("religions", Float(alive[.religion]?.count ?? 0)); add("cultures", Float(alive[.culture]?.count ?? 0)); add("languages", Float(alive[.language]?.count ?? 0)); add("houses", Float(r.structures.values.reduce(0) { $0 + ($1.health > 0 ? 1 : 0) }))
+        x["mood"] = r.souls.isEmpty ? 0 : (mood / Float(r.souls.count) * 100).rounded(); for (k, e) in [("born", "event.born"), ("died", "died")] { let n = r.counts[e] ?? 0; x[k] = Float(n - (r.counts["told.\(k)"] ?? 0)); r.counts["told.\(k)"] = n }
+        for s in Self.series { for l in s.lines { world[l.id, default: []].append(x[l.id] ?? 0); if world[l.id]!.count > 1200 { world[l.id]!.removeFirst(200) } } } }
+    /// A sample a year of every group worth a graph.
+    private func yearly(_ r: Realm) { count(r); for k in [GroupKind.village, .kingdom, .clan, .culture, .religion, .language, .alliance] { for g in alive[k] ?? [] { let ids = people(of: g, r); var kills = 0, mood: Float = 0, purse = 0; for id in ids { if let s = r.souls[id] { kills += s.kills; mood += s.mood; purse += s.money } }
+        var y = r.groups[g]!.years; func add(_ n: String, _ v: Float) { y[n, default: []].append(v); if y[n]!.count > 400 { y[n]!.removeFirst(100) } }; add("people", Float(ids.count)); add("kills", Float(kills)); add("mood", ids.isEmpty ? 0 : (mood / Float(ids.count) * 100).rounded()); add("money", Float(r.groups[g]!.money + purse)); if k == .village || k == .kingdom { add("land", Float(land[g] ?? 0)) }; r.groups[g]!.years = y } } }
+
+    func title(_ s: Subject, _ r: Realm) -> String { switch s { case let .being(id): name(id, r); case let .group(g): r.groups[g]?.name ?? "something gone"; case let .item(i): r.items[i]?.name ?? "something lost"; case let .structure(b): r.structures[b].map(called) ?? "a ruin"; case let .cloud(c): r.clouds[c].map { Words.name(.weather, $0.kind) } ?? "clear sky"; case let .tile(i): r.land.tiles.indices.contains(i) ? Words.name(.biome, "\(r.land[i].biome)") : "the edge"; case .world: r.plan.name } }
+    /// One line on whatever is under an empty hand; with shift its village or kingdom.
+    public func foretell(_ s: Stroke, _ r: Realm) -> String? { guard s.power == "look" else { return nil }; let wide = s.value?.isOn ?? false; func home(_ g: Ref) -> String? { guard let v = r.groups[g], v.ended == nil else { return nil }; let n = r.members[g]?.count ?? 0; return "\(v.name), \(n) \(n == 1 ? "person" : "people")" + (r.groups[v.parent].map { ", in \($0.name)" } ?? "") + (v.leader.map { ". Led by \(name($0, r))" } ?? "") }
+        switch s.hit { case let .being(id)?: guard let x = r.souls[id] else { return nil }; if wide { return home(x[.village]) ?? "\(name(id, r)) belongs nowhere." }; let k = Words.species(x.species); return (x.name.isEmpty ? k : "\(x.name), \(k.lowercased())") + (r.isAlive(id) ? x.isEgg ? ", an egg" : x.task.isEmpty ? ", \(Words.mood(x.mood))" : ": \(x.task.lowercased())" : ", dead")
+        case let .structure(b)?: guard let x = r.structures[b] else { return nil }; if wide, let h = home(x.group) { return h }; return called(x) + (x.health <= 0 ? ", a ruin" : x.done < 1 ? ", \(Int(x.done * 100))% built" : x.fire > 0 ? ", on fire" : "") + (r.groups[x.group].map { ", \($0.name)" } ?? "")
+        case let .group(g)?: return home(g); case let .item(i)?: return r.items[i]?.name; case let .cloud(c)?: return title(.cloud(c), r)
+        default: guard let i = r.land.index(s.at) else { return nil }; if wide { return home(r.land.owner[i]) ?? "Nobody's land." }; let t = r.land[i]; return [t.cover == .none ? nil : Words.name(.cover, "\(t.cover)"), t.growth == .none ? nil : Words.name(.growth, "\(t.growth)"), t.soil.isSea || t.biome == .none ? Words.title("\(t.soil)") : Words.name(.biome, "\(t.biome)"), t.fire > 0 ? "burning" : nil].compactMap { $0 }.joined(separator: ", ") } }
+
+    // MARK: Lists and maps
+    private static let kindOf: [Layer: GroupKind] = [.kingdoms: .kingdom, .villages: .village, .alliances: .alliance, .clans: .clan, .cultures: .culture, .religions: .religion, .languages: .language, .families: .family, .makes: .make, .armies: .army, .wars: .war, .plots: .plot, .books: .book]
+    private func line(_ id: BodyID, _ r: Realm, _ value: String? = nil, _ bar: Float? = nil) -> Page.Line { let s = r.souls[id]!; return Page.Line(name(id, r), value ?? "\(s.renown)", bar: bar, colour: r.groups[s[.kingdom]]?.banner.colour, link: .being(id)) }
+    public func list(_ l: Layer, _ r: Realm) -> [Page.Line] { guard l != .none else { return [] }; count(r)
+        if let k = Self.kindOf[l] { let all = (alive[k] ?? []).prefix(300); func size(_ g: Ref) -> Double { switch k { case .war: r.groups[g]!.founded; case .plot: (r.groups[g]!.numbers["progress"] ?? 0); case .book: r.groups[g]!.numbers["read"] ?? 0; default: Double(people(of: g, r).count) } }; let sized = all.map { ($0, size($0)) }.sorted { ($0.1, $1.0) > ($1.1, $0.0) }, most = max(1, sized.first?.1 ?? 1)
+            return sized.map { g, n in Page.Line(r.groups[g]!.name, k == .war ? "since \(Int(n))" : "\(Int(n))", bar: k == .war ? nil : Float(n / most), colour: r.groups[g]!.banner.colour, link: .group(g)) } }
+        switch l {
+        case .beings: let a = r.souls.filter { r.isAlive($0.key) }.sorted { ($0.value.renown, $0.value.level, $1.key) > ($1.value.renown, $1.value.level, $0.key) }.prefix(300), most = Float(max(1, a.first?.value.renown ?? 1)); return a.map { line($0.key, r, nil, Float($0.value.renown) / most) }
+        case .favourites: return r.souls.filter { $0.value.isFavourite }.keys.sorted().map { line($0, r, r.isAlive($0) ? r.souls[$0]!.task : "dead") } + r.groups.values.filter(\.isFavourite).sorted { $0.id < $1.id }.map { Page.Line($0.name, Words.title("\($0.kind)"), colour: $0.banner.colour, link: .group($0.id)) } + r.structures.values.filter(\.isFavourite).sorted { $0.id < $1.id }.map { Page.Line(called($0), "House", link: .structure($0.id)) } + r.items.values.filter(\.isFavourite).sorted { $0.id < $1.id }.map { Page.Line($0.name, "Thing", link: .item($0.id)) }
+        case .biomes: var n: [Biome: (Int, Int)] = [:]; for (i, t) in r.land.tiles.enumerated() where t.biome != .none && !t.soil.isSea { n[t.biome, default: (0, i)].0 += 1 }; let most = Float(max(1, n.values.map(\.0).max() ?? 1)); return n.sorted { ($0.value.0, $1.key.rawValue) > ($1.value.0, $0.key.rawValue) }.map { Page.Line(Words.name(.biome, "\($0.key)"), "\($0.value.0)", bar: Float($0.value.0) / most, colour: Self.tint($0.key.rawValue), link: .tile($0.value.1)) }
+        case .sickness: let ill = r.souls.filter { !$0.value.statuses.keys.filter(HandDomain.ills.contains).isEmpty && r.isAlive($0.key) }.keys.sorted().prefix(300); return ill.map { id in line(id, r, Words.list(r.souls[id]!.statuses.keys.filter(HandDomain.ills.contains).sorted().map { Words.name(.status, $0) })) }
+        case .warmth, .crowds: var heat: [Ref: Int] = [:]; if l == .warmth { for i in r.land.owner.indices where r.land.owner[i] != 0 { heat[r.land.owner[i], default: 0] += Int(r.land[i].heat) } }; let a = (alive[.village] ?? []).map { v in (v, l == .crowds ? Double(r.members[v]?.count ?? 0) / Double(max(1, land[v] ?? 1)) * 100 : Double(heat[v] ?? 0) / Double(max(1, land[v] ?? 1))) }.sorted { ($0.1, $1.0) > ($1.1, $0.0) }, most = max(1, a.map { abs($0.1) }.max() ?? 1); return a.map { Page.Line(r.groups[$0]!.name, "\(Int($1.rounded()))", bar: Float(max(0, $1) / most), colour: r.groups[$0]!.banner.colour, link: .group($0)) }
+        default: return [] } }
+    static func tint(_ n: UInt8) -> UInt32 { let h = Dice.hash(UInt64(n), 77); return UInt32(60 + h % 170) << 16 | UInt32(60 + h / 256 % 170) << 8 | UInt32(60 + h / 65536 % 170) }
+    /// Each around everybody, a little.
+    private func around(_ r: Realm, _ colour: (BodyID, Soul) -> UInt32) -> [UInt32] { var z = [UInt32](repeating: 0, count: r.land.tiles.count); for id in r.souls.keys.sorted() where r.isAlive(id) { let c = colour(id, r.souls[id]!); if c != 0, let p = r.place(id) { for i in r.land.under(p, Brush(radius: 1, shape: .square)) { z[i] = c } } }; return z }
+    public func zones(_ l: Layer, _ r: Realm) -> [UInt32]? { switch l {
+        case .biomes: return r.land.tiles.map { $0.biome == .none || $0.soil.isSea ? 0 : Self.tint($0.biome.rawValue) }
+        case .warmth: return r.land.tiles.map { t in t.heat == 0 ? 0 : t.heat > 0 ? 0x603020 + UInt32(min(100, Int(t.heat))) << 16 : 0x203060 + UInt32(min(100, -Int(t.heat))) }
+        case .sickness: var z = around(r) { _, s in s.statuses.keys.contains(where: HandDomain.ills.contains) ? 0xD1493F : 0 }; for (i, t) in r.land.tiles.enumerated() where t.taint > 0 && z[i] == 0 { z[i] = 0x4E9A45 }; return z
+        case .crowds: let w = r.land.width, side = 4, across = (w + side - 1) / side; var n = [Int](repeating: 0, count: across * ((r.land.depth + side - 1) / side)); for id in r.souls.keys { if let p = r.place(id), let i = r.land.index(p) { n[i / w / side * across + i % w / side] += 1 } }; let most = max(1, n.max() ?? 1); return r.land.tiles.indices.map { i in let c = n[i / w / side * across + i % w / side]; return c == 0 ? 0 : UInt32(80 + 175 * c / most) << 16 | UInt32(60 + 100 * c / most) << 8 | 0x40 }
+        case .makes: return around(r) { _, s in s[.make] == 0 ? 0 : Self.shade(s[.make], r) }; case .favourites: return around(r) { _, s in s.isFavourite ? 0xF3CF55 : 0 }; case .beings: return around(r) { _, s in Self.tint(UInt8(truncatingIfNeeded: s.species.utf8.reduce(0) { $0 &* 31 &+ Int($1) })) }
+        case .families: return around(r) { _, s in s[.family] == 0 ? 0 : Self.shade(s[.family], r) }; case .armies: return around(r) { _, s in r.groups[s[.army]].map { r.groups[$0.parent]?.banner.colour ?? $0.banner.colour } ?? 0 }; case .plots: return around(r) { _, s in s[.plot] == 0 ? 0 : 0xB58CFF }
+        // Everybody at war, each side in its own colour.
+        case .wars: count(r); var at = Set<Ref>(); for w in alive[.war] ?? [] { at.formUnion(r.groups[w]!.sides.joined()) }; return r.land.owner.map { v in guard v != 0, let k = r.groups[v]?.parent, at.contains(k) else { return 0 }; return r.groups[k]!.banner.colour }
+        default: return nil } }
+    static func shade(_ g: Ref, _ r: Realm) -> UInt32 { Self.tint(UInt8(truncatingIfNeeded: Int(g) &* 37)) }
+
+    // MARK: Marks
+    public func marks(_ r: Realm) -> [Mark] { var out: [Mark] = []; func above(_ id: BodyID, _ h: Float = 1.5) -> SIMD3<Float>? { r.people.being(id).map { $0.place + SIMD3(0, 0, h * r.stats(id)[.size]) } }
+        if on.contains("threads"), case let .being(id)? = r.watched, let s = r.souls[id], let p = above(id, 0.8) { func to(_ o: BodyID?, _ k: Mark.Kind, _ c: UInt32, _ t: String) { if let o, o != id, let q = above(o, 0.8) { out.append(Mark(k, at: p, text: t, colour: c, to: q)) } }
+            to(s.lover, .love, 0xD1493F, "love"); to(s.friend, .arrow, 0x5FC9D6, "best friend"); to(s.mother, .family, 0xE889B5, "mother"); to(s.father, .family, 0x3E7BD1, "father"); if let b = r.structures[s.home] { out.append(Mark(.arrow, at: p, text: "home", colour: 0xF3CF55, to: SIMD3(b.middle, 1))) }
+            if s[.family] != 0 { for o in (r.members[s[.family]] ?? []).prefix(12) where ![s.mother, s.father, s.lover].contains(o) { to(o, .family, 0x9BD45A, "") } } }
+        if on.contains("lights") { for id in r.souls.keys.sorted() where r.souls[id]!.isFavourite { if let p = above(id, 1.8), out.count < 60 { out.append(Mark(.favourite, at: p, text: name(id, r), colour: 0xF3CF55)) } } }
+        let kinds = on.intersection(["names", "moods", "tasks", "kinds", "statuses"]); if !kinds.isEmpty { let first = r.loop.isEmpty ? r.souls.keys.sorted { let a = r.souls[$0]!, b = r.souls[$1]!; return (a.isFavourite ? 1 : 0, a.office.isEmpty ? 0 : 1, a.renown, $1) > (b.isFavourite ? 1 : 0, b.office.isEmpty ? 0 : 1, b.renown, $0) } : r.loop
+            for id in first.lazy.filter({ r.isAlive($0) && !r.held.contains($0) }).prefix(80) { guard let s = r.souls[id], var p = above(id, 1.6) else { continue }; func put(_ k: Mark.Kind, _ t: String, _ c: UInt32) { if !t.isEmpty { out.append(Mark(k, at: p, text: t, colour: c)); p.z += 0.5 } }
+                if kinds.contains("names") { put(.name, s.name, r.groups[s[.kingdom]]?.banner.colour ?? 0xF4F1E6) }; if kinds.contains("tasks") { put(.task, s.task, 0xF4F1E6) }; if kinds.contains("moods") { put(.mood, Words.mood(s.mood), s.mood < -0.25 ? 0xD1493F : s.mood < 0.25 ? 0xF3CF55 : 0x9BD45A) }; if kinds.contains("kinds") { put(.species, Words.species(s.species), 0x5FC9D6) }; if kinds.contains("statuses") { put(.status, s.statuses.keys.sorted().prefix(3).map { Words.name(.status, $0) }.joined(separator: ", "), 0xA35BC9) } } }
+        if on.contains("unknown") { let ids = r.souls.keys.sorted(); if !ids.isEmpty { let n = Int(r.steps / 8) * 120 % ids.count; for id in ids[n..<min(ids.count, n + 120)] { if keys(of: id, r).contains(where: { !found.contains($0) }) { bearers.insert(id) } else { bearers.remove(id) } } }; for id in bearers.sorted() { guard r.souls[id] != nil else { bearers.remove(id); continue }; if let p = above(id), out.count < 200 { out.append(Mark(.status, at: p, text: "?", colour: 0x5FC9D6)) } } }
+        return out }
+
+    struct Saved: Codable { var on, found: Set<String>, earned: [String: Double], world: [String: [Float]] }
+    public func save(_ r: Realm) throws -> Data { try PropertyListEncoder.binary.encode(Saved(on: on, found: found, earned: earned, world: world)) }
+    public func load(_ d: Data, _ r: Realm) throws { guard !d.isEmpty else { return }; let s = try PropertyListDecoder().decode(Saved.self, from: d); (on, found, earned, world) = (s.on, s.found, s.earned, s.world); page = nil }
 }

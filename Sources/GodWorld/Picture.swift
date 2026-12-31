@@ -38,7 +38,7 @@ public final class Picture {
                 if bare { s.cells = GroundCells(loose: t) } else { s.cells = GroundCells(t, fresh: isNew && t == Tile()) { rise(x + $0, y + $1) }; if original, t.cover != .solder, t.cover != .etchant { s.cells.heights = SIMD4(repeating: .nan) } }
                 if t.blood >= 8, let c = blood?(i) { s.cells.skin.blood = Self.vein(c) }
                 if t.growth != .none, !t.isBuilt, !bare || t.isTouched || was.growth != t.growth { let h = Dice.hash(UInt64(i), 77), v = UInt32(h % 3), strain = t.strain == .none ? t.biome : t.strain; let shy = t.growth == .grass ? h >> 8 % 7 != 0 : t.growth == .flower ? h >> 8 % 5 > 1 : false
-                    if !shy { let of = t.growth == .coral ? Biome.abyssShore : t.growth == .stone ? t.biome : t.growth.isRocky || t.growth == .wheat || t.growth == .bones ? .none : strain; let stage: UInt32 = t.growth.isRocky || t.growth == .bones ? 2 : t.stage < 70 ? 0 : t.stage < 150 ? 1 : 2
+                    if !shy { let of = t.growth == .stone || t.growth.isRocky || t.growth == .wheat || t.growth == .bones ? (t.growth == .stone ? t.biome : .none) : t.growth == .coral ? .none : strain; let stage: UInt32 = t.growth.isRocky || t.growth == .bones ? 2 : t.stage < 70 ? 0 : t.stage < 150 ? 1 : 2
                         s.plant = 1 << 31 | UInt32(t.growth.rawValue) << 24 | UInt32(of.rawValue) << 16 | v << 8 | stage } }
                 if t.cover.isWall || Self.hasThing(t.cover, i) { s.loose = 1 << 31 | UInt32(t.cover.rawValue) << 8 | UInt32(t.cover.isWall || t.cover == .tracks ? links(i, t.cover) : 0) }
                 if t.fire >= 40 || t.cover == .solder { hot.insert(i) } else { hot.remove(i) }
