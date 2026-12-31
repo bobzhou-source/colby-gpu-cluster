@@ -216,7 +216,7 @@ public final class GoreDomain: Domain {
     public func pursue(_ urge: UrgeID, _ id: BodyID, _ r: Realm) -> Pursuit { switch urge { case "gore.bury": bury(id, r); case "gore.follow": follow(id, r); default: .failed } }
 
     // MARK: A step
-    public func step(_ r: Realm) { fit(r); settle(r)
+    public func step(_ r: Realm) { r.people.setGore(UInt8(r.gore.rawValue)); fit(r); settle(r)
         for t in r.tidings { switch t.event { case .born: if let id = t.who, let k = r.souls[id]?.species { census[k, default: 0] += 1; if Lore.species[k]?.isSapient == true { persons += 1 } }
             case .hurt, .bitten: hurt(t, r); case .died: fell(t, r)
             case .maimed: if let id = t.who, r.souls[id] != nil, let p = t.at { limp(id, r); spill(r, at: p, 0.6, juice(id, r)); if r.isAlive(id), juice(id, r) != .none { r.afflict(id, "bleeding", for: 35); r.cheer(id, -0.4, "I am sure I had two of those.") } }

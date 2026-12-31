@@ -33,15 +33,18 @@ enum FiguresMonsters {
                 // Mostly still, now and then a breath or a glance.
                 return act == .stand ? [ids[0], ids[0], ids[0], ids[1], ids[0], ids[1], ids[1], ids[0]] : act == .strike ? [ids[0], ids[1], ids[2], ids[2]] : ids } }
             for act in Act.allCases { let frames = known[act] ?? known[act.instead] ?? known[.stand]!
-                for p in act.postures { var c = CrowdCostume(kind: a.kind.rawValue, posture: p.rawValue, frames: frames, cloth: a.cloth); c.fallen = p == .dead; c.edged = a.edged && act != .dead; c.blood = a.blood
-                    // A belt at 0 keeps the engine from giving it a person's two legs.
-                    for id in Set(frames.joined()) { c.joints[id] = SIMD3(0, act == .dead || act == .feed ? 255 : a.neck, 0) }; costumes.append(c) } } }
+                for p in act.postures { var c = CrowdCostume(kind: a.kind.rawValue, posture: p.rawValue, frames: frames, cloth: a.cloth); c.fallen = p == .dead; c.edged = a.edged && act != .dead; c.blood = a.blood; c.ownLegs = true; c.shines = act != .dead
+                    // Whoever can lose the head can lose the legs too; of the others, and of those lying or bent down, nothing comes off.
+                    let whole = a.neck == 255 || act == .dead || act == .feed
+                    for id in Set(frames.joined()) { c.joints[id] = SIMD3(whole ? 0 : (a.neck * 0.42).rounded(), whole ? 255 : a.neck, 0) }; costumes.append(c) } } }
         // Things in flight: the build is the shot, the phase turns it. No legs, no feet: the body's place is their middle.
         let flights = Shot.allCases.map { shot in (0..<4).map { turn -> ModelID in let id = "realm.monsters.round.\(shot).\(turn)"; var c = Clay(); flight(&c, shot, turn); models.append(.define(id, c.boxes)); return id } }
-        for p in Act.allCases.flatMap(\.postures) { var c = CrowdCostume(kind: BodyKind.round.rawValue, posture: p.rawValue, frames: flights, cloth: [[0xF7F2E4, 0xD8604A]]); for id in Set(flights.joined()) { c.joints[id] = SIMD3(0, 255, 0) }; costumes.append(c) }
+        for p in Act.allCases.flatMap(\.postures) { var c = CrowdCostume(kind: BodyKind.round.rawValue, posture: p.rawValue, frames: flights, cloth: [[0xF7F2E4, 0xD8604A]]); c.ownLegs = true; c.shines = true; for id in Set(flights.joined()) { c.joints[id] = SIMD3(0, 255, 0) }; costumes.append(c) }
         return (models, costumes) }()
     static func figure(_ a: Monster, _ act: Act, _ beat: Int, _ build: Int) -> [Box] { var c = Clay(); a.shape(&c, act, beat, build)
-        if act == .dead { switch a.falls { case .back: c.lieBack(); case .face: c.lieFace(); case .side: c.lay(); case .over: c.flip(); case .own: break } }; return c.boxes }
+        if act == .dead { switch a.falls { case .back: c.lieBack(); case .face: c.lieFace(); case .side: c.lay(); case .over: c.flip(); case .own: if c.boxes.contains(where: { $0.low.z < 0 }) { c.settle() } } }
+        // Claws and hems that hang lower than the ground end at it.
+        else { c.boxes.removeAll { $0.high.z <= 0 }; for i in c.boxes.indices where c.boxes[i].low.z < 0 { c.boxes[i].low.z = 0 } }; return c.boxes }
 
     // MARK: Clay
     static let coat = CrowdCostume.coat, second = CrowdCostume.trousers, ink: UInt32 = 0x1F1A28, bone: UInt32 = 0xEBDFC0, gore: UInt32 = 0xB3202A, meat: UInt32 = 0xD8545A, cream: UInt32 = 0xF7ECD2, gold: UInt32 = 0xF0B93A, steel: UInt32 = 0xAEB8C6

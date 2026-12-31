@@ -167,7 +167,7 @@ extension FiguresPeoples {
         func name(_ h: Hull, _ wreck: Bool, _ beat: Int) -> ModelID { "boat.\(kind).\(h).\(wreck ? "wreck" : "sail")\(beat)" }
         var models: [SceneChange] { Hull.allCases.flatMap { h in [false, true].flatMap { w in (0..<2).map { .define(name(h, w, $0), FiguresPeoples.boat(self, h, w, $0)) } } } }
         var costumes: [CrowdCostume] { let sails = warm + [cream], hulls: [UInt32] = [0x9A6A3F, 0x7A4A36, 0xB98A55]
-            return [(Posture.standing, false), (.dead, true)].map { p, w in var c = CrowdCostume(kind: kind.rawValue, posture: p.rawValue, frames: Hull.allCases.map { h in (0..<2).map { name(h, w, $0) } }, cloth: sails.flatMap { s in hulls.map { SIMD2(s, $0) } }); c.blood = 0xC9A27A; c.fallen = w
+            return [(Posture.standing, false), (.dead, true)].map { p, w in var c = CrowdCostume(kind: kind.rawValue, posture: p.rawValue, frames: Hull.allCases.map { h in (0..<2).map { name(h, w, $0) } }, cloth: sails.flatMap { s in hulls.map { SIMD2(s, $0) } }); c.blood = 0xC9A27A; c.fallen = w; c.ownLegs = true; c.shines = true
                 // Not somebody with two legs.
                 for h in Hull.allCases { for b in 0..<2 { c.joints[name(h, w, b)] = SIMD3(0, 255, 0) } }; return c } } }
     static let boats = [Boat(kind: .fishingBoat, long: 44, wide: 18), Boat(kind: .tradeBoat, long: 76, wide: 26), Boat(kind: .ferryBoat, long: 68, wide: 26)]

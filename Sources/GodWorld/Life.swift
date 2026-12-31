@@ -21,7 +21,7 @@ public final class LifeDomain: Domain {
         for t in r.tidings { hear(t, r) }
         if r.steps % 30 == 0 { count(r) }; if r.steps % 900 == 7 { survey(r); tidy(r) }
         let slot = Int(r.steps % 30), half = r.steps / 30 % 2; for id in r.rota[slot] where UInt64(id.index / 30) % 2 == half { feel(id, r) }
-        if r.steps % 6 == 0 { walk(r) }; if r.steps % 5 == 0 { stir(r) }; landmarks(r); reefs(r)
+        if r.steps % 6 == 0 { walk(r) }; command(r); if r.steps % 5 == 0 { stir(r) }; landmarks(r); reefs(r)
         let m = Int(r.time / Realm.month); if m != month { month = m; arrivals(r); omens(r) }
         if !glows.isEmpty { glows.removeAll { $0.1 < r.time } } }
 
@@ -48,10 +48,10 @@ public final class LifeDomain: Domain {
     func finish(_ id: BodyID, _ how: Pursuit = .done) -> Pursuit { aims[id] = nil; return how }
     /// Old quarrels and friendships by name, on top of what the shared words say.
     func liking(_ a: BodyID, _ b: BodyID, _ r: Realm) -> Float { guard let x = r.souls[a], let y = r.souls[b], let c = Creature.of[x.species] else { return 0 }; var n = r.regard(a, b); if x.species == y.species { n = max(n, 0.2) }; if c.friends.contains(y.species) { n += 0.6 }; if c.foes.contains(y.species) { n -= 0.7 }; return n }
-    private func count(_ r: Realm) { census.removeAll(keepingCapacity: true); for (id, s) in r.souls where !r.dead.contains(id) { census[s.species, default: 0] += 1 } }
+    private func count(_ r: Realm) { census.removeAll(keepingCapacity: true); for (id, s) in r.souls where !r.dead.contains(id) { census[s.species, default: 0] += 1; enrol(id, s, r) } }
     /// Where each biome lies: a few hundred tiles of each are enough.
     private func survey(_ r: Realm) { grounds.removeAll(keepingCapacity: true); let n = r.land.tiles.count, by = max(1, n / 8000); for i in stride(from: Int(r.steps % UInt64(by)), to: n, by: by) { let t = r.land[i]; if t.biome != .none, !t.isBuilt { grounds[t.biome, default: []].append(i) } } }
-    private func tidy(_ r: Realm) { func here(_ id: BodyID) -> Bool { r.souls[id] != nil }; aims = aims.filter { here($0.key) }; grudges = grudges.filter { here($0.key) && $0.value.until > r.time }; frights = frights.filter { here($0.key) }; lures = lures.filter { here($0.key) }; ready = ready.filter { $0.value > r.time }; eaten = eaten.filter { here($0.key) }; buried = buried.filter(here); beasts = beasts.filter { here($0.key) }; walks = walks.filter { here($0.key) }; if nectar.count > 2000 { nectar = [:] }
+    private func tidy(_ r: Realm) { func here(_ id: BodyID) -> Bool { r.souls[id] != nil }; aims = aims.filter { here($0.key) }; grudges = grudges.filter { here($0.key) && $0.value.until > r.time }; frights = frights.filter { here($0.key) }; lures = lures.filter { here($0.key) }; ready = ready.filter { $0.value > r.time }; eaten = eaten.filter { here($0.key) }; buried = buried.filter(here); walks = walks.filter { here($0.key) }; if nectar.count > 2000 { nectar = [:] }
         for g in r.groups.keys.sorted() where r.groups[g]!.kind == .family && r.groups[g]!.ended != nil && !r.groups[g]!.isFavourite && herds.contains(g) { r.groups[g] = nil; herds.remove(g) } }
     var herds: Set<Ref> = []
 

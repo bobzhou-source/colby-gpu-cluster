@@ -44,7 +44,7 @@ enum FiguresPeoples {
     private static func costumes(_ p: Folk) -> [CrowdCostume] { Act.allCases.flatMap { act -> [CrowdCostume] in
         let frames = Wear.all.map { w in act.order.map { name(p, w, act, $0) } }; var joints: [ModelID: SIMD3<Float>] = [:]
         for w in Wear.all { for b in 0..<act.frames { joints[name(p, w, act, b)] = act.lies ? SIMD3(-1, 7, 0) : Rig(p, seen(p, w, act), act, b).joints } }
-        return act.postures.map { var c = CrowdCostume(kind: p.kind.rawValue, posture: $0.rawValue, frames: frames, cloth: p.cloth); c.joints = joints; c.blood = p.blood; c.fallen = $0 == .dead; return c } } }
+        return act.postures.map { var c = CrowdCostume(kind: p.kind.rawValue, posture: $0.rawValue, frames: frames, cloth: p.cloth); c.joints = joints; c.blood = p.blood; c.fallen = $0 == .dead; c.ownLegs = true; c.shines = true; return c } } }
 
     // MARK: Modelling
     /// Clothes in the colour of the banner, a second dye that is fur, skin or trousers, and whatever is forged.
@@ -86,14 +86,14 @@ enum FiguresPeoples {
     enum Hand { case plain, wing, flipper, pincer, claw, twig }
     enum Cut { case tunic, robe, vest, kilt, apron, poncho, tails, scarf }
     enum Under { case legs, coil, puddle, stalks, tentacles }
-    struct Folk { var kind: BodyKind, cloth: [SIMD2<UInt32>], blood: UInt32
+    struct Folk: Sendable { var kind: BodyKind, cloth: [SIMD2<UInt32>], blood: UInt32
         /// Hips above the ground, hips to neck, half the width, and front to back.
         var leg: Float = 9, trunk: Float = 9, half: Float = 3, deep: Float = 4, thick: Float = 2, arm: Float = 2, reach: Float = 8
         var foot = Foot.boot, hand = Hand.plain, cut = Cut.tunic, under = Under.legs
         var skin = second, skins: [UInt32] = [], legs: UInt32? = nil, sleeve: UInt32? = nil, belly: UInt32? = nil, trim = cream, styles = 2, stuff = VoxelEngine.Material.matte
         /// Where a crown or helmet sits, from the middle of the neck: its low corner, its length and its width.
         var cap = SIMD4<Float>(-3, 6, 6, 6), ahead: Float = 0
-        var head: (inout Clay, Face) -> Void = { _, _ in }, back: (inout Clay, Rig) -> Void = { _, _ in }
+        var head: @Sendable (inout Clay, Face) -> Void = { _, _ in }, back: @Sendable (inout Clay, Rig) -> Void = { _, _ in }
         init(_ kind: BodyKind, _ coats: [UInt32], _ seconds: [UInt32], blood: UInt32 = 0xB3202C, _ shape: (inout Folk) -> Void) { (self.kind, self.blood) = (kind, blood); cloth = coats.flatMap { c in seconds.map { SIMD2(c, $0) } }; shape(&self) }
         func flesh(_ style: Int) -> UInt32 { skins.isEmpty ? skin : skins[style % skins.count] } }
 
@@ -205,7 +205,7 @@ enum FiguresPeoples {
             if w.dress == .armour { s.put(a.x - 1, side > 0 ? a.y : a.y - 1, top, t + 2, t + 1, t + 1, metal); if to.z < 0 { s.put(end.x - 0, end.y, end.z + 1, t, t, 2, metal) } }
             if i == 1 { grip = end } else { other = end } }
         if r.act == .work { if w.dress == .child { return }; hold(&s, tool: w.tool ?? .hammer, grip, r.beat) } else if r.act.shows, w.weapon != .none { hold(&s, w.weapon, grip, other, r) }
-        else if r.act == .stand, r.beat == 1, w.dress == .child { s.limb([grip.x + 1, grip.y, grip.z], [grip.x + 1, grip.y, r.neck + 10], [1, 1, 1], white); s.put(grip.x - 1, grip.y - 2, r.neck + 10, 5, 5, 6, coat); s.put(grip.x, grip.y - 1, r.neck + 16, 3, 3, 1, coat); s.put(grip.x + 3, grip.y + 2, r.neck + 13, 1, 1, 2, white) } }
+        else if r.act == .stand, r.beat == 1, w.dress == .child { s.limb([grip.x + 1, grip.y, grip.z], [grip.x + 1, grip.y, r.neck + 13], [1, 1, 1], white); s.put(grip.x - 1, grip.y - 2, r.neck + 14, 5, 5, 6, coat); s.put(grip.x, grip.y - 1, r.neck + 20, 3, 3, 1, coat); s.put(grip.x + 3, grip.y + 2, r.neck + 17, 1, 1, 2, white) } }
 
     // MARK: Things in hand
     private static func hold(_ s: inout Clay, _ weapon: Weapon, _ g: SIMD3<Float>, _ other: SIMD3<Float>, _ r: Rig) { let strikes = r.act == .strike, beat = r.beat, l = s.lean; s.lean = 0; defer { s.lean = l }
