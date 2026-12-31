@@ -2,11 +2,17 @@ import Foundation
 import GodWorld
 import Observation
 import simd
+import VoxelEngine
 import WorldSim
 
 /// What of the scene lies under the pointer.
 public struct Spot: Sendable, Equatable { public var ground: SIMD2<Float>, seat: Usher.Seat?, reach: Float
-    public init(ground: SIMD2<Float>, seat: Usher.Seat? = nil, reach: Float = 0.8) { (self.ground, self.seat, self.reach) = (ground, seat, reach) } }
+    public var height: Float
+    var body: CrowdBody?, feet: SIMD3<Float>?
+    public init(ground: SIMD2<Float>, seat: Usher.Seat? = nil, reach: Float = 0, height: Float = 0) {
+        (self.ground, self.seat, self.reach, self.height) = (ground, seat, reach, height)
+    }
+}
 /// How a God Box begins.
 public enum GodStart: Sendable { case city(WorldPlan), world(WorldPlan), kept(KeptWorld, city: Data?, world: Data) }
 
@@ -21,7 +27,8 @@ public enum GodStart: Sendable { case city(WorldPlan), world(WorldPlan), kept(Ke
     public var middle: () -> SIMD2<Float>? = { nil }
     /// Picks up whoever the picture shows here and carries them along; nil puts them down.
     public var carry: (Usher.Seat, CGPoint) -> Void = { _, _ in }, letGo: () -> Void = {}
-    public var readyGrip: () -> Void = {}
+    public var readyGrip: (Usher.Seat, SIMD3<Float>) -> Void = { _, _ in }
+    public var crowd: (((Int, CrowdBody, SIMD3<Float>) -> Void) -> Void)?
     /// The city's own powers, which act on buildings and never pass the desk.
     public var cityPowers: [Power] = [], cityDeed: (String, CGPoint?) -> Void = { _, _ in }, cityState: () -> String? = { nil }
     /// What a saved world needs to put up the same city again.
@@ -65,6 +72,7 @@ public struct Key: Equatable, Sendable { public enum Code: Equatable, Sendable {
     private(set) var pointer: SIMD2<Float>?
     private(set) var pointerAt: CGPoint?
     private(set) var loop: [SIMD2<Float>] = []
+    private(set) var trace: [CGPoint] = []
     private(set) var pull: (from: SIMD2<Float>, to: SIMD2<Float>)?
     private(set) var held: Float = 0
 
@@ -113,7 +121,8 @@ public struct Key: Equatable, Sendable { public enum Code: Equatable, Sendable {
     @ObservationIgnored private var turn = 0
     @ObservationIgnored private var beat = 0
     @ObservationIgnored private var clock = 0.0
-    @ObservationIgnored private var hoverDue = 0.0
+    @ObservationIgnored private var shiftHeld = false
+    @ObservationIgnored private var lastSeat: Usher.Seat?
     @ObservationIgnored private var lastAutosave = 0.0
     @ObservationIgnored private var before = 1.0
     @ObservationIgnored private var flight: Subject?
@@ -181,7 +190,7 @@ public struct Key: Equatable, Sendable { public enum Code: Equatable, Sendable {
     private func drop(keepsPower: Bool) {
         switch gesture { case .carry: host.letGo(); case let .press(_, spot) where spot?.seat != nil: host.letGo(); default: break }
         if power?.id == "hand.magnet", let paint = painting, let power { send(power, paint.spot, at: pointerAt ?? .zero, first: false, last: true) }
-        if !keepsPower { power = nil; if room == .basket { room = nil } }; if first != nil { first = nil; usher.forget() }; painting = nil; pull = nil; loop = []; held = 0; gesture = .none; desk.hover(nil) }
+        if !keepsPower { power = nil; if room == .basket { room = nil } }; if first != nil { first = nil; usher.forget() }; painting = nil; pull = nil; loop = []; trace = []; held = 0; gesture = .none; usher.hover(nil) }
     public func pick(_ t: Tool) { drop(); tool = tool == t ? .hand : t }
     func widen(_ by: Int) { brush.radius = min(Self.widest, max(0, brush.radius + by)) }
     /// Puts what is in the hand into a slot; with an empty hand the slot is cleared.
@@ -199,17 +208,34 @@ public struct Key: Equatable, Sendable { public enum Code: Equatable, Sendable {
 
     // MARK: The pointer
 
-    private func stroke(_ p: Power, _ spot: Spot, first: Bool = true, last: Bool = false) -> Stroke { var s = Stroke(p.id, at: spot.ground, brush: brush, isFirst: first)
+    func stroke(_ p: Power, _ spot: Spot, first: Bool = true, last: Bool = false) -> Stroke { var s = Stroke(p.id, at: spot.ground, brush: brush, isFirst: first)
+        if s.brush.radius == 0 { s.brush.shape = .round }
         s.isLast = last; s.amount = p.takesAmount ? amount : 1; if p.use == .basket { s.value = .fields(baskets[p.id] ?? [:]) }; return s }
     private func send(_ p: Power, _ spot: Spot, at: CGPoint, first: Bool = true, last: Bool = false) {
         if p.id.hasPrefix("city.") { if first { changed = true; host.cityDeed(p.id, at) }; return }
-        life.used += first ? 1 : 0; usher.hand(stroke(p, spot, first: first, last: last), seat: spot.seat, reach: p.use == .brush ? 0 : spot.reach) }
+        life.used += first ? 1 : 0
+        let target = p.aim == .person
+        usher.hand(stroke(p, spot, first: first, last: last), seat: spot.seat, reach: 0, singular: target) }
 
-    public func down(_ at: CGPoint, shift: Bool = false) { let spot = host.spot(at); pointerAt = at; pointer = spot?.ground
+    /// Resolve against the drawn camera now, including a stationary mouse over a moving picture.
+    func pointed(_ at: CGPoint) -> Spot? {
+        guard var spot = host.spot(at) else { return nil }
+        if let crowd = host.crowd, power == nil || power?.aim == .person || power?.use == .pair || power?.id == "hand.flick" {
+            if let hit = Silhouette.pick(spot, crowd) {
+                spot.seat = hit.seat; spot.feet = hit.feet; spot.body = hit.body
+            }
+        }
+        return spot
+    }
+    public func down(_ at: CGPoint, shift: Bool = false) { let spot = pointed(at); pointerAt = at; pointer = spot?.ground; lastSeat = spot?.seat
         if !view.driven.isEmpty { act(.strike); return }
         if room == .basket { say("Choose Paint with it first."); return }
-        if shift && power == nil || tool == .loop { gesture = .loop; loop = spot.map { [$0.ground] } ?? []; return }
-        guard let p = power, let spot else { if spot?.seat != nil { host.readyGrip() }; gesture = .press(at, spot); return }
+        if shift && power == nil || tool == .loop { gesture = .loop; trace = [at]; loop = spot.map { [$0.ground] } ?? []; return }
+        guard let p = power, let spot else {
+            if let spot, let seat = spot.seat { host.readyGrip(seat, spot.feet ?? SIMD3(spot.ground, spot.height)) }
+            gesture = .press(at, spot); return
+        }
+        if p.requiresPerson(second: first != nil), spot.seat == nil, view.chosen.isEmpty { return }
         switch p.use {
         case .pair: gesture = .pair(at)
             if first == nil { first = spot.ground; usher.hand(stroke(p, spot), seat: spot.seat, reach: spot.reach, part: .first) } else { finishPair(p, spot) }
@@ -219,52 +245,64 @@ public struct Key: Equatable, Sendable { public enum Code: Equatable, Sendable {
         case .click: gesture = .paint; painting = (spot, clock, clock + (shift ? 0.1 : 0.45)); send(p, spot, at: at)
         case .instant, .toggle: break } }
     private func finishPair(_ p: Power, _ spot: Spot) { usher.hand(stroke(p, spot, last: true), seat: spot.seat, reach: spot.reach, part: .second); first = nil; life.used += 1 }
-    public func drag(_ at: CGPoint) { pointerAt = at; let spot = host.spot(at); pointer = spot?.ground ?? pointer
+    public func drag(_ at: CGPoint) { pointerAt = at; let spot = pointed(at); pointer = spot?.ground
         switch gesture {
         case let .press(from, was): guard hypot(at.x - from.x, at.y - from.y) > 3 else { return }
             if let seat = was?.seat { gesture = .carry(seat); host.carry(seat, at) } else { gesture = .pan(at); following = false; host.pan(CGSize(width: at.x - from.x, height: at.y - from.y)) }
         case let .pan(from): gesture = .pan(at); host.pan(CGSize(width: at.x - from.x, height: at.y - from.y))
         case let .carry(seat): host.carry(seat, at)
-        case .loop: if let g = spot?.ground, loop.last.map({ simd_distance($0, g) > 0.4 }) ?? true { loop.append(g) }
+        case .loop: if trace.last != at { trace.append(at); if let g = spot?.ground { loop.append(g) } }
         case let .sling(from): if let g = spot?.ground { pull = (from.ground, g) }
         case .paint: guard let p = power, let spot, painting != nil else { return }; painting?.spot = spot
             guard p.use == .brush || p.use == .basket else { return }
-            for q in painter.drag(to: spot.ground, origin: usher.land.origin) { send(p, Spot(ground: q, reach: spot.reach), at: at, first: false) }
+            if p.aim == .person {
+                if p.id == "hand.magnet" || spot.seat != lastSeat && spot.seat != nil { send(p, spot, at: at, first: false) }
+                lastSeat = spot.seat
+            } else {
+                for q in painter.drag(to: spot.ground, origin: usher.land.origin) { send(p, Spot(ground: q), at: at, first: false) }
+            }
         case let .rightPress(from): if hypot(at.x - from.x, at.y - from.y) > 3 { gesture = .rightPan(at); following = false }
         case let .rightPan(from): gesture = .rightPan(at); host.pan(CGSize(width: at.x - from.x, height: at.y - from.y))
         case .pair, .none: break } }
-    public func up(_ at: CGPoint, shift: Bool = false) { defer { gesture = .none; painting = nil; held = 0 }; let spot = host.spot(at)
+    public func up(_ at: CGPoint, shift: Bool = false) { defer { gesture = .none; painting = nil; held = 0 }; let spot = pointed(at)
+        pointerAt = at; pointer = spot?.ground
         switch gesture {
-        case let .press(_, origin): if origin?.seat != nil { host.letGo() }; if let spot { look(there: spot) }
+        case let .press(_, origin): if origin?.seat != nil { host.letGo() }; if let origin { look(there: origin) }
         case .carry: host.letGo()
-        case .loop: finishLoop(adds: shift && tool == .hand)
+        case .loop: if trace.last != at { trace.append(at); if let spot { loop.append(spot.ground) } }; finishLoop(adds: shift && tool == .hand)
         case let .sling(from): if let p = power, let (a, b) = pull { var s = stroke(p, from, last: true); s.pull = a - (spot?.ground ?? b); usher.hand(s, seat: from.seat, reach: from.reach); life.used += 1 }; pull = nil
-        case .paint: if let p = power, let s = painting { if p.use == .hold { var x = stroke(p, s.spot, first: false, last: true); x.held = held; usher.hand(x) } else if p.use == .brush || p.use == .basket { send(p, s.spot, at: at, first: false, last: true) } }
+        case .paint: if let p = power, let s = painting { if p.use == .hold { var x = stroke(p, spot ?? s.spot, first: false, last: true); x.held = held; usher.hand(x) } else if p.use == .brush || p.use == .basket { send(p, spot ?? s.spot, at: at, first: false, last: true) } }
         // Dragged from one to the other in one go.
         case let .pair(from): if let p = power, first != nil, let spot, hypot(at.x - from.x, at.y - from.y) > 12 { finishPair(p, spot) }
         case .rightPress: orders(spot)
         case .pan, .rightPan, .none: break } }
-    public func rightDown(_ at: CGPoint) { if !view.driven.isEmpty { pointer = host.spot(at)?.ground; act(.shoot); return }; gesture = .rightPress(at) }
+    public func rightDown(_ at: CGPoint) { pointerAt = at; pointer = pointed(at)?.ground; if !view.driven.isEmpty { act(.shoot); return }; gesture = .rightPress(at) }
     /// A right click sends the chosen there, or lays down what is in the hand.
     private func orders(_ spot: Spot?) { if power != nil || first != nil { drop(); return }
         guard let spot, isAnybodyChosen else { return }
         changed = true; var s = Stroke("hand.send", at: spot.ground); s.chosen = view.chosen.isEmpty ? chosenBeing.map { [$0] } ?? [] : view.chosen; s.isLast = true; usher.hand(s, seat: spot.seat, reach: spot.reach) }
-    private func finishLoop(adds: Bool) { let line = loop; loop = []
-        guard line.count > 2 else {
+    private func finishLoop(adds: Bool) { let line = loop, path = trace; loop = []; trace = []
+        guard path.count > 2 else {
             if let point = line.first, !view.chosen.isEmpty, tool == .loop { orders(Spot(ground: point)) }
             else if !adds { desk.choose([]) }; return
         }
         if room == .page { close() }
         let old = adds ? view.chosen : [], desk = desk
-        usher.gather(line) { all in desk.choose(old + all.filter { !old.contains($0) }) } }
+        let seats = host.crowd.map { Silhouette.inside(path, host, $0) }
+        usher.gather(line, seats: seats) { all in desk.choose(old + all.filter { !old.contains($0) }) } }
     private func look(there spot: Spot) { let land = usher.land
-        usher.ask(at: spot.ground, seat: spot.seat, reach: spot.reach) { who in Task { @MainActor [weak self] in if let s = who ?? land.index(spot.ground).map(Subject.tile) { self?.open(s) } } } }
-    public func moved(_ at: CGPoint?, shift: Bool = false) { pointerAt = at; guard let at, let spot = host.spot(at) else { pointer = nil; desk.hover(nil); return }
-        pointer = spot.ground; guard clock >= hoverDue || !view.driven.isEmpty else { return }; hoverDue = clock + 0.1
+        usher.ask(at: spot.ground, seat: spot.seat, reach: 0) { who in Task { @MainActor [weak self] in if let s = who ?? land.index(spot.ground).map(Subject.tile) { self?.open(s) } } } }
+    public func moved(_ at: CGPoint?, shift: Bool = false) {
+        shiftHeld = shift; pointerAt = at
+        guard let at, let spot = pointed(at) else { pointer = nil; usher.hover(nil); return }
+        pointer = spot.ground
+        hover(spot)
+    }
+    private func hover(_ spot: Spot) {
         if !view.driven.isEmpty { steer(); return }
         // With an empty hand this asks who or what is there; with Shift, for the group instead of the being.
-        var s = power.map { stroke($0, spot) } ?? Stroke("look", at: spot.ground, value: .switched(shift)); if let first { s.from = usher.land.index(first).map(Subject.tile) }
-        usher.hover(s, seat: spot.seat, reach: spot.reach) }
+        var s = power.map { stroke($0, spot) } ?? Stroke("look", at: spot.ground, value: .switched(shiftHeld)); if let first { s.from = usher.land.index(first).map(Subject.tile) }
+        usher.hover(s, seat: spot.seat) }
     /// Scrolling with a key held: the brush or the clock. False: the scene zooms.
     public func scroll(_ up: Bool, option: Bool, control: Bool) -> Bool { if option { widen(up ? 1 : -1); return true }; if control { hurry(up ? 1 : -1); return true }; return false }
 
@@ -414,7 +452,7 @@ public struct Key: Equatable, Sendable { public enum Code: Equatable, Sendable {
     public func createdWorld() { changed = true }
     private var isUntouched: Bool { !changed && kept == nil && life.used == usedBefore && view.year < 1 && !view.canUndo }
     /// Keeps the world first; whatever comes next waits for that.
-    public func depart(_ next: @escaping () -> Void) { life.minutes += clock / 60; waited -= clock; (clock, lastAutosave, hoverDue) = (0, 0, 0); drop(); keepLife(); if isUntouched && !isSaving { next(); return }; autosave(then: next) }
+    public func depart(_ next: @escaping () -> Void) { life.minutes += clock / 60; waited -= clock; (clock, lastAutosave) = (0, 0); drop(); keepLife(); if isUntouched && !isSaving { next(); return }; autosave(then: next) }
     func reopen(_ w: KeptWorld) { do { let (city, world) = try shelf.open(w); depart { [host] in host.start(.kept(w, city: city, world: world)) } } catch { note = error.localizedDescription } }
     func delete(_ w: KeptWorld) { do { try shelf.delete(w); if kept == w.id { kept = nil } } catch { note = error.localizedDescription }; refreshWorlds() }
     func rename(_ w: KeptWorld, _ name: String) { let n = String(name.trimmingCharacters(in: .whitespacesAndNewlines).prefix(30)); guard !n.isEmpty else { return }; do { try shelf.rename(w, n) } catch { note = error.localizedDescription }; refreshWorlds() }
@@ -430,11 +468,15 @@ public struct Key: Equatable, Sendable { public enum Code: Equatable, Sendable {
 
     /// Twenty times a second while the box is on screen.
     public func tick(_ dt: Double = 0.05) { clock += dt; beat += 1
-        if let p = power, let paint = painting, let at = pointerAt { switch p.use {
+        if let at = pointerAt, let spot = pointed(at) {
+            if pointer != spot.ground { pointer = spot.ground }
+            hover(spot); painting?.spot = spot
+        } else if pointer != nil { pointer = nil; usher.hover(nil) }
+        if let p = power, let paint = painting, let at = pointerAt, pointer != nil { switch p.use {
             case .hold: held = Float(clock - paint.since); if clock >= paint.next { painting?.next = clock + 0.1; var s = stroke(p, paint.spot, first: false); s.held = held; usher.hand(s) }
             // A held click pours; a held brush goes on where it stands.
-            case .click where clock >= paint.next: painting?.next = clock + 0.12; send(p, Spot(ground: paint.spot.ground, seat: nil, reach: 0), at: at, first: false)
-            case .brush where clock >= paint.next, .basket where clock >= paint.next: painting?.next = clock + 0.12; send(p, Spot(ground: paint.spot.ground, reach: paint.spot.reach), at: at, first: false)
+            case .click where clock >= paint.next, .brush where clock >= paint.next, .basket where clock >= paint.next:
+                painting?.next = clock + 0.12; send(p, paint.spot, at: at, first: false)
             default: break } }
         if beat % 4 == 0 { refresh() }
         if isSaving, pending != nil, clock - waited > 6 { trouble("The world did not answer, so it was not saved.") }
@@ -477,4 +519,3 @@ extension Page {
     /// The names of its tabs, in order; a section without one stands under the first.
     var tabs: [String] { var all: [String] = []; for s in sections where !all.contains(s.tab) { all.append(s.tab) }; return all }
 }
-extension Usher { func hover(_ s: Stroke, seat: Seat?, reach: Float) { let desk = desk; ask(at: s.at, seat: seat, reach: reach) { who in var s = s; s.hit = who; desk.hover(s) } } }

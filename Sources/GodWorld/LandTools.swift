@@ -28,12 +28,17 @@ extension LandDomain {
         for k in ["ventsteam", "ventetch", "ventsolder"] { let e = Lore.find(.landmark, k)!; add(k, .nature, "Vents", e.name, e.line, .click) }
         return p }()
 
-    public func wield(_ s: Stroke, _ r: Realm) -> String? { let id = String(s.power.dropFirst(5)), all = r.land.under(s.at, s.brush, salt: r.steps), free = all.filter { !r.land[$0].isBuilt }
+    public func wield(_ s: Stroke, _ r: Realm) -> String? { let id = String(s.power.dropFirst(5))
+        if id.hasPrefix("plant."), let g = Self.plants.first(where: { "\($0.0)" == id.dropFirst(6) })?.0 {
+            let (stage, places) = s.planting(g, on: SpawnGround(r), seed: r.plan.seed)
+            for i in places { r.land.plant(i, g, stage: stage); if g == .wheat { r.land.edit(i) { $0.cover = .field } } }
+            return nil
+        }
+        let all = r.land.under(s.at, s.brush, salt: s.salt), free = all.filter { !r.land[$0].isBuilt }
         if id.hasPrefix("set.") { return set(String(id.dropFirst(4)), s, r) }
         if let x = Self.soils.first(where: { "\($0.0)" == id }) { for i in free { r.land.shape(i, x.0); r.land.edit(i) { t in if t.soil.isSea { t.water = UInt8(-t.floor); t.cover = .none; t.depth = 0 } else { t.water = 0 }; if t.soil == .summit { t.frost = 200 } }; wake(i, r) }; return nil }
         if let x = Self.walls.first(where: { "\($0.0)" == id }) { for i in free where !r.land[i].soil.isSea || x.0 == .wallIce || x.0 == .wallLight { r.land.wall(i, x.0) }; return nil }
         if id.hasPrefix("seed."), let b = Biome.real.first(where: { "\($0)" == id.dropFirst(5) }) { var n = 0; for i in free where r.land[i].soil.isFertile || r.land[i].soil == .sand { r.land.edit(i) { t in if t.soil == .sand { t.soil = .soil }; t.biome = b; t.isTouched = true; t.char = min(t.char, 60); if t.cover == .etched || t.cover == .slag { t.cover = .none } }; n += 1; if r.land[i].growth == .none, r.dice.roll() < 0.25 { sprout(i, r) } }; return n == 0 ? "\(b.info.title) wants soil to hold on to." : nil }
-        if id.hasPrefix("plant."), let g = Self.plants.first(where: { "\($0.0)" == id.dropFirst(6) })?.0 { for i in free where r.land[i].isOpen && r.land[i].soil.isFertile && (s.brush.radius == 0 || r.dice.roll() < (g.isOre || g == .bones ? 0.15 : g == .tree ? 0.3 : 0.5)) { r.land.plant(i, g, stage: g == .tree ? 100 : g.isPlant ? 200 : Tile.fullOre); if g == .wheat { r.land.edit(i) { $0.cover = .field; $0.stage = 100 } } }; return nil }
         if id.hasPrefix("plot.") { return plot(String(id.dropFirst(5)), s, r) }
         switch id {
         case "raise", "lower": for i in free { r.land.lift(i, id == "raise" ? 1 : -1); wake(i, r) }
@@ -64,7 +69,7 @@ extension LandDomain {
         case "ventsteam", "ventetch", "ventsolder": guard let n = found(id, at: s.at, r) else { return "A vent needs free dry ground." }; r.structures[n]!.isGodmade = true
         default: return nil }
         return nil }
-    private func under(_ s: Stroke, _ r: Realm) -> [BodyID] { if !s.chosen.isEmpty { return s.chosen.filter(r.isAlive) }; let tiles = Set(r.land.under(s.at, s.brush, salt: r.steps)); var a: [BodyID] = []; r.people.near(s.at, Float(s.brush.radius) * 1.5 + 1) { b in if !b.isIndoors, r.isAlive(b.id), let i = r.land.index(SIMD2(b.place.x, b.place.y)), tiles.contains(i) { a.append(b.id) }; return true }; return a.isEmpty ? s.beings.filter(r.isAlive) : a }
+    private func under(_ s: Stroke, _ r: Realm) -> [BodyID] { if !s.chosen.isEmpty { return s.chosen.filter(r.isAlive) }; let tiles = Set(r.land.under(s.at, s.brush, salt: s.salt)); var a: [BodyID] = []; r.people.near(s.at, Float(s.brush.radius) * 1.5 + 1) { b in if !b.isIndoors, r.isAlive(b.id), let i = r.land.index(SIMD2(b.place.x, b.place.y)), tiles.contains(i) { a.append(b.id) }; return true }; return a.isEmpty ? s.beings.filter(r.isAlive) : a }
     private func wake(_ i: Int, _ r: Realm) { water.add(i); r.land.around(i) { water.add($0) } }
 
     /// The brush carries what lay under it one place further, and picks up what is there now.

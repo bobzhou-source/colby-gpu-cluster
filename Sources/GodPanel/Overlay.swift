@@ -2,29 +2,178 @@ import GodWorld
 import simd
 import SwiftUI
 
-/// The tiles the brush will touch, as one line around all of them.
-enum Outline {
-    static func brush(_ b: Brush, at p: SIMD2<Float>) -> Path { let r = b.radius, low = floor(p); var edge = Path()
-        func isIn(_ x: Int, _ y: Int) -> Bool { switch b.shape { case .square: max(abs(x), abs(y)) <= r; case .round, .spray: x * x + y * y <= r * r + r / 2; case .diamond: abs(x) + abs(y) <= r } }
-        func at(_ x: Int, _ y: Int) -> CGPoint { CGPoint(x: Double(low.x) + Double(x), y: Double(low.y) + Double(y)) }
-        func line(_ a: CGPoint, _ z: CGPoint) { edge.move(to: a); edge.addLine(to: z) }
-        for y in -r...r { for x in -r...r where isIn(x, y) {
-            if !isIn(x - 1, y) { line(at(x, y), at(x, y + 1)) }; if !isIn(x + 1, y) { line(at(x + 1, y), at(x + 1, y + 1)) }
-            if !isIn(x, y - 1) { line(at(x, y), at(x + 1, y)) }; if !isIn(x, y + 1) { line(at(x, y + 1), at(x + 1, y + 1)) } } }
-        return edge }
+import VoxelEngine
+import WorldSim
+
+/// The same ray is used for the silhouette and for picking, in the figure's own texels.
+@MainActor enum Silhouette {
+    typealias Crowd = ((Int, CrowdBody, SIMD3<Float>) -> Void) -> Void
+    struct Hit { var seat: Usher.Seat, body: CrowdBody, feet: SIMD3<Float> }
+    struct Pose {
+        var key: String, boxes: [Box], way: Int, cloth = SIMD2<UInt32>.zero, metal: UInt32 = 0
+    }
+    struct Sprite { let image: CGImage, offset: CGPoint }
+    private static let poses = Dictionary(Figures.costumes.map { (UInt16($0.kind) << 8 | UInt16($0.posture), $0) }, uniquingKeysWith: { a,_ in a })
+    private static var cache: [String: Sprite] = [:]
+    static func scale(_ b: CrowdBody) -> Float { b.size == 0 ? 1 : Float(b.size) / 32 }
+    static func pose(_ b: CrowdBody) -> Pose? {
+        let code = UInt16(b.kind) << 8 | UInt16(b.posture)
+        guard let c = poses[code] ?? Pictures.costumes[b.kind], !c.frames.isEmpty else { return nil }
+        let build = c.frames[Int(b.look >> 8) % c.frames.count]; guard !build.isEmpty else { return nil }
+        let model = build[Int(b.phase) * build.count >> 8]
+        if Pictures.models[model] == nil, let k = BodyKind(rawValue: b.kind) {
+            Pictures.models.merge(Pictures.boxes(Ghost.clothes(k, look: b.look))) { a,_ in a }
+        }
+        guard let boxes = Pictures.models[model] else { return nil }
+        var cloth = c.cloth.isEmpty ? SIMD2<UInt32>(0x6e7f99, 0x3e4657) : c.cloth[Int(b.look & 255) % c.cloth.count]
+        if b.coat != 0 { cloth.x = b.coat & 0xffffff }
+        let way = ((Int(b.yaw) + 8) >> 4) & 15
+        return Pose(key: "\(model):\(way):\(cloth.x):\(cloth.y):\(b.metal)", boxes: boxes, way: way, cloth: cloth, metal: b.metal)
+    }
+    struct Ray {
+        static let slope: Float = 3.4 / 5.5
+        let co, si: Float, inverse: SIMD3<Float>
+        init(_ way: Int) {
+            let angle = Float(way) * .pi / 8, c = cos(angle), s = sin(angle)
+            co = c; si = s
+            let d = SIMD3((c + s) / (2 * Self.slope), (c - s) / (2 * Self.slope), 1)
+            inverse = SIMD3(abs(d.x) < 1e-6 ? 1e9 : 1/d.x, abs(d.y) < 1e-6 ? 1e9 : 1/d.y, 1)
+        }
+        func origin(_ x: Float, _ y: Float) -> SIMD3<Float> {
+            let a = (y / Self.slope + x) * 0.5, b = a - x
+            return [a*co + b*si, b*co - a*si, 0]
+        }
+        func project(_ p: SIMD3<Float>) -> SIMD2<Float> {
+            let x = p.x*co - p.y*si, y = p.y*co + p.x*si
+            return [x-y, (x+y)*Self.slope - p.z]
+        }
+        func hit(_ b: Box, _ origin: SIMD3<Float>) -> SIMD3<Float>? {
+            let a = (b.low - origin) * inverse, z = (b.high - origin) * inverse, near = simd_max(a,z)
+            return simd_min(a,z).max() <= near.min() ? near : nil
+        }
+    }
+    static func pick(_ spot: Spot, _ crowd: Crowd) -> Hit? {
+        var best = spot.height - 0.02, picked: Hit?
+        crowd { row, b, feet in
+            let size = scale(b), d = SIMD3(spot.ground, spot.height) - feet
+            let x = d.x - d.y, y = (d.x + d.y) * Ray.slope - d.z
+            guard abs(x) <= size * 5, y > -size * 8, y < size * 4, let pose = pose(b) else { return }
+            let ray = Ray(pose.way), at = ray.origin(x * 36 / size, y * 36 / size)
+            for box in pose.boxes {
+                guard let hit = ray.hit(box, at) else { continue }
+                let z = feet.z + hit.min() * size / 36
+                if z > best { best = z; picked = Hit(seat: .init(row: row, generation: b.generation), body: b, feet: feet) }
+            }
+        }
+        return picked
+    }
+    static func inside(_ points: [CGPoint], _ host: GodHost, _ crowd: Crowd) -> [Usher.Seat] {
+        let polygon = CGMutablePath(); polygon.addLines(between: points); polygon.closeSubpath()
+        let bounds = polygon.boundingBox.insetBy(dx: -2, dy: -2)
+        guard let a = host.project(.zero), let b = host.project([1,0,0]) else { return [] }
+        let unit = abs(a.x-b.x) / 36
+        var seats: [Usher.Seat] = []
+        crowd { row, body, feet in
+            let scale = unit * CGFloat(scale(body))
+            guard let p = host.project(feet), bounds.insetBy(dx: -180*scale, dy: -288*scale).contains(p), let model = pose(body) else { return }
+            let ray = Ray(model.way)
+            for box in model.boxes {
+                let d = ray.project((box.low + box.high) * 0.5)
+                let q = CGPoint(x: p.x + CGFloat(d.x)*scale, y: p.y + CGFloat(d.y)*scale)
+                if bounds.contains(q), polygon.contains(q) { seats.append(.init(row: row, generation: body.generation)); break }
+            }
+        }
+        return seats
+    }
+    static func sprite(_ g: Ghost) -> Sprite? {
+        let way = Int((g.yaw * 8 / .pi).rounded()) & 15
+        if let k = g.kind { return pose(CrowdBody(yaw: UInt8(way * 16), kind: k.rawValue, look: g.look)).flatMap { sprite($0) } }
+        let key = g.key + ":\(way)"
+        if let image = cache[key] { return image }
+        return sprite(Pose(key: key, boxes: g.boxes(), way: way))
+    }
+    static func sprite(_ pose: Pose) -> Sprite? {
+        if let image = cache[pose.key] { return image }
+        guard !pose.boxes.isEmpty else { return nil }
+        let ray = Ray(pose.way)
+        func bounds(_ b: Box) -> (SIMD2<Float>, SIMD2<Float>) {
+            let m = ray.project((b.low + b.high) / 2), half = (b.high - b.low) / 2
+            let u = abs(ray.co - ray.si), v = abs(ray.co + ray.si)
+            let r = SIMD2(half.x*u + half.y*v, (half.x*v + half.y*u)*Ray.slope + half.z)
+            return (floor(m - r), ceil(m + r))
+        }
+        var lo = SIMD2<Float>.zero, hi = lo
+        for b in pose.boxes { let (a,z) = bounds(b); lo = simd_min(lo,a); hi = simd_max(hi,z) }
+        let w = Int(hi.x-lo.x), h = Int(hi.y-lo.y)
+        var pixels = [UInt32](repeating: 0, count: w*h), depth = [Float](repeating: -.infinity, count: w*h)
+        for b in pose.boxes {
+            let (a,z) = bounds(b)
+            var rgb = b.color
+            switch rgb {
+            case CrowdCostume.coat: rgb = pose.cloth.x
+            case CrowdCostume.trousers: rgb = pose.cloth.y
+            case CrowdCostume.metal: rgb = pose.metal == 0 ? 0x9ca8b8 : pose.metal
+            default: break
+            }
+            let top = rgb | 0xff000000, light = top - ((rgb >> 3) & 0x1f1f1f), dark = top - ((rgb >> 2) & 0x3f3f3f)
+            for y in Int(a.y-lo.y)..<Int(z.y-lo.y) {
+                for x in Int(a.x-lo.x)..<Int(z.x-lo.x) {
+                    let i = y*w + x, origin = ray.origin(Float(x) + lo.x + 0.5, Float(y) + lo.y + 0.5)
+                    guard let hit = ray.hit(b, origin), hit.min() > depth[i] else { continue }
+                    depth[i] = hit.min(); pixels[i] = hit.z == depth[i] ? top : hit.y == depth[i] ? light : dark
+                }
+            }
+        }
+        guard let image = Pictures.image(pixels,w) else { return nil }
+        let result = Sprite(image: image, offset: CGPoint(x: CGFloat(lo.x), y: CGFloat(lo.y)))
+        if cache.count >= 384 { cache.removeAll(keepingCapacity: true) }
+        cache[pose.key] = result
+        return result
+    }
 }
 
-/// Everything drawn over the picture of the world itself: marks, the brush, the loop and the pull. Borders are the engine's veil.
+struct AimFrame {
+    var at: CGPoint, spot: Spot, world: AimWorld, style: AimStyle, footprint = Footprint()
+    var label: String?, target: Silhouette.Sprite?, origin: SIMD3<Float>?, small = false
+}
+extension GodSession {
+    func aimFrame() -> AimFrame? {
+        guard let at = pointerAt, view.driven.isEmpty, trace.isEmpty, let spot = pointed(at) else { return nil }
+        let world = desk.aim, style = power?.aim ?? .none
+        var frame = AimFrame(at: at, spot: spot, world: world, style: style)
+        if power == nil || (power?.requiresPerson(second: first != nil) == true && pull == nil) {
+            if let seat = spot.seat, let b = spot.body, let pose = Silhouette.pose(b) {
+                frame.target = Silhouette.sprite(pose)
+                frame.label = world.name(row: seat.row, generation: seat.generation) ?? BodyKind(rawValue: b.kind).map { String(describing: $0).capitalized }
+            } else if power != nil { frame.label = "Point at somebody" }
+        }
+        if let power, style != .person {
+            var s = stroke(power, spot); s.held = held
+            if let (from,_) = pull { s.at = from; s.pull = from - spot.ground; frame.origin = world.point(from) }
+            if let first { frame.origin = world.point(first) }
+            if !power.requiresPerson(second: first != nil) || pull != nil || spot.seat != nil {
+                frame.footprint = world.preview(s, style: style)
+            }
+            frame.small = style == .paint && brush.radius == 0
+            if let why = frame.footprint.why { frame.label = why }
+            else if frame.footprint.number > 12 { frame.label = "×\(frame.footprint.number)" }
+        }
+        return frame
+    }
+}
+
+/// The canvas samples the last drawn camera every display frame. Motion is not a Desk message or an animated state transition.
 public struct GodOverlay: View { let session: GodSession, theme: GodTheme
     public init(_ s: GodSession, theme: GodTheme) { (session, self.theme) = (s, theme) }
-    private var isNeeded: Bool { !session.view.marks.isEmpty || session.pointer != nil || !session.loop.isEmpty || !session.view.chosen.isEmpty }
+
+    private var isNeeded: Bool { !session.view.marks.isEmpty || session.pointerAt != nil || !session.trace.isEmpty || !session.view.chosen.isEmpty }
     public var body: some View {
-        TimelineView(.animation(minimumInterval: 1 / 30, paused: !isNeeded)) { _ in Canvas { c, size in draw(&c, size) } }
+        TimelineView(.animation(paused: !isNeeded)) { _ in
+            let frame = session.aimFrame()
+            Canvas { c, size in draw(&c, size, frame) }
+        }.transaction { $0.disablesAnimations = true; $0.animation = nil }
             .allowsHitTesting(false).accessibilityHidden(true) }
-    private func draw(_ c: inout GraphicsContext, _ size: CGSize) { let host = session.host
-        guard let o = host.project(.zero), let x = host.project(SIMD3(1, 0, 0)), let y = host.project(SIMD3(0, 1, 0)) else { return }
-        // The view has no perspective, so three points tell where every tile lies.
-        let flat = CGAffineTransform(a: x.x - o.x, b: x.y - o.y, c: y.x - o.x, d: y.y - o.y, tx: o.x, ty: o.y)
+    func draw(_ c: inout GraphicsContext, _ size: CGSize, _ frame: AimFrame?) { let host = session.host
         let brass = Color(rgb: 0xF3CF55)
         for place in session.view.chosenPlaces {
             guard let p = host.project(place) else { continue }
@@ -32,12 +181,8 @@ public struct GodOverlay: View { let session: GodSession, theme: GodTheme
             c.stroke(ring, with: .color(.black.opacity(0.6)), lineWidth: 3)
             c.stroke(ring, with: .color(brass), lineWidth: 1.5)
         }
-        if let p = session.pointer, let power = session.power, session.view.driven.isEmpty { switch power.use {
-            case .brush, .basket, .hold: let ring = Outline.brush(session.brush, at: p).applying(flat); c.stroke(ring, with: .color(.black.opacity(0.45)), lineWidth: 3); c.stroke(ring, with: .color(brass), lineWidth: 1.5)
-            default: let ring = Outline.brush(power.id == "hand.copy" ? session.brush : Brush(radius: 0), at: p).applying(flat); c.stroke(ring, with: .color(.black.opacity(0.45)), lineWidth: 3); c.stroke(ring, with: .color(brass), lineWidth: 1.5) } }
-        if let a = session.first, let b = session.pointer { line(&c, [a, b], flat, brass, isDashed: true) }
-        if session.loop.count > 1 { line(&c, session.loop + [session.loop[0]], flat, brass, isDashed: true) }
-        if let (a, b) = session.pull { line(&c, [a, b], flat, brass); line(&c, [a, a + (a - b)], flat, Color(rgb: 0xF4F1E6), isDashed: true) }
+        if let frame { Self.drawAim(frame, &c, size, host) }
+        if session.trace.count > 1 { var path = Path(); path.addLines(session.trace); path.closeSubpath(); c.stroke(path, with: .color(brass), style: .init(lineWidth: 1.5, dash: [6,5])) }
         if session.held > 0, let p = session.pointerAt { let r = CGRect(x: p.x - 16, y: p.y - 16, width: 32, height: 32); c.stroke(Path(ellipseIn: r), with: .color(.black.opacity(0.4)), lineWidth: 5); c.stroke(Path { $0.addArc(center: p, radius: 16, startAngle: .degrees(-90), endAngle: .degrees(-90 + Double(min(1, session.held / 4)) * 360), clockwise: false) }, with: .color(brass), lineWidth: 3) }
         let around = CGRect(origin: .zero, size: size).insetBy(dx: -40, dy: -40)
         for m in session.view.marks where session.displays(m) { guard let p = host.project(m.at), around.contains(p) else { continue }
@@ -47,7 +192,76 @@ public struct GodOverlay: View { let session: GodSession, theme: GodTheme
             if words != nil { let plate = CGRect(x: x - 5, y: p.y - 10, width: whole + 10, height: max(20, w.height + 4)); c.fill(Path(roundedRect: plate, cornerRadius: 5), with: .color(.black.opacity(0.62))); c.fill(Path(CGRect(x: plate.minX + 5, y: plate.maxY - 2, width: plate.width - 10, height: 2)), with: .color(Color(rgb: m.colour))) }
             if let icon { c.withCGContext { g in g.interpolationQuality = .none; g.saveGState(); g.translateBy(x: x, y: p.y + 8); g.scaleBy(x: 1, y: -1); g.draw(icon, in: CGRect(x: 0, y: 0, width: 16, height: 16)); g.restoreGState() }; x += 19 }
             if let words { c.draw(words, in: CGRect(x: x, y: p.y - 8, width: w.width + 1, height: w.height)) } } }
-    private func line(_ c: inout GraphicsContext, _ p: [SIMD2<Float>], _ t: CGAffineTransform, _ colour: Color, isDashed: Bool = false) { var path = Path(); path.addLines(p.map { CGPoint(x: Double($0.x), y: Double($0.y)).applying(t) }); c.stroke(path, with: .color(.black.opacity(0.4)), style: .init(lineWidth: 4, lineCap: .round, lineJoin: .round)); c.stroke(path, with: .color(colour), style: .init(lineWidth: 2, lineCap: .round, lineJoin: .round, dash: isDashed ? [6, 5] : [])) }
+    static func drawAim(_ f: AimFrame, _ c: inout GraphicsContext, _ size: CGSize, _ host: GodHost) {
+        guard let o = host.project(.zero), let x = host.project([1,0,0]), let y = host.project([0,1,0]), let z = host.project([0,0,1]) else { return }
+        let unit = abs(x.x - o.x), ax = x.x-o.x, ay = x.y-o.y, bx = y.x-o.x, by = y.y-o.y, up = z.y-o.y
+        func project(_ p: SIMD3<Float>) -> CGPoint {
+            CGPoint(x: o.x + CGFloat(p.x)*ax + CGFloat(p.y)*bx, y: o.y + CGFloat(p.x)*ay + CGFloat(p.y)*by + CGFloat(p.z)*up)
+        }
+        let plan = f.footprint, coral = Color(rgb: 0xff6857), white = Color.white, mint = Color(rgb: 0xadffda)
+        func spot(_ p: CGPoint, _ color: Color) {
+            let r = Path(ellipseIn: CGRect(x: p.x-3.5, y: p.y-3.5, width: 7, height: 7))
+            c.fill(r, with: .color(color)); c.stroke(r, with: .color(.black.opacity(0.65)), lineWidth: 1)
+        }
+        if let origin = f.origin {
+            var path = Path(); path.move(to: project(origin)); path.addLine(to: f.at)
+            if let end = plan.impacts.first { path.addLine(to: project(end.0)) }
+            c.stroke(path, with: .color(white), style: .init(lineWidth: 1.25, dash: [5,4]))
+        }
+        if f.small, let first = plan.cells.first { spot(f.at, Color(rgb: first.1)) }
+        else if !plan.cells.isEmpty {
+            let indices = Set(plan.cells.map(\.0)), land = f.world.land, w = land.width
+            var edge = Path(), fill = Path()
+            for (i, rgb) in plan.cells {
+                let p = land.middle(i) - 0.5, h = f.world.heights(i)
+                let a = project(SIMD3(p,h.x)), b = project(SIMD3(p.x+1,p.y,h.y)), d = project(SIMD3(p.x,p.y+1,h.z)), e = project(SIMD3(p+1,h.w))
+                func line(_ p: CGPoint, _ q: CGPoint) { edge.move(to: p); edge.addLine(to: q) }
+                if !indices.contains(i-w) { line(a,b) }; if !indices.contains(i+w) { line(d,e) }
+                if i % w == 0 || !indices.contains(i-1) { line(a,d) }; if i % w == w-1 || !indices.contains(i+1) { line(b,e) }
+                fill.move(to: a); fill.addLine(to: b); fill.addLine(to: e); fill.addLine(to: d); fill.closeSubpath()
+                if f.style == .ghost { c.fill(fill, with: .color(Color(rgb: rgb).opacity(0.65))); fill = Path() }
+            }
+            if let tint = plan.cells.first?.1 { c.fill(fill, with: .color(Color(rgb: tint).opacity(0.27))) }
+            c.stroke(edge, with: .color(white.opacity(0.94)), lineWidth: 1.2)
+        }
+        for (place,radius) in plan.impacts {
+            let p = project(place), rx = CGFloat(radius)*hypot(ax,bx), ry = CGFloat(radius)*hypot(ay,by)
+            if radius > 0 {
+                let ring = Path(ellipseIn: CGRect(x: p.x-rx, y: p.y-ry, width: 2*rx, height: 2*ry))
+                c.fill(ring, with: .color(coral.opacity(0.09))); c.stroke(ring, with: .color(white), lineWidth: 1.25)
+            }
+            spot(p, coral)
+        }
+        var top = f.at
+        func drawSprite(_ image: Silhouette.Sprite, at feet: SIMD3<Float>, scale: Float, target: Bool, blocked: Bool) {
+            let p = project(feet), s = unit * CGFloat(scale) / 36
+            let rect = CGRect(x: p.x + s*image.offset.x, y: p.y + s*image.offset.y, width: s*CGFloat(image.image.width), height: s*CGFloat(image.image.height))
+            if rect.minY < top.y { top = CGPoint(x: rect.midX, y: rect.minY) }
+            c.withCGContext { g in
+                g.saveGState(); defer { g.restoreGState() }
+                g.interpolationQuality = .none; g.translateBy(x: rect.minX, y: rect.maxY); g.scaleBy(x: 1, y: -1)
+                let bounds = CGRect(origin: .zero, size: rect.size)
+                func tint(_ r: CGRect) { g.saveGState(); g.clip(to: r, mask: image.image); g.fill(r); g.restoreGState() }
+                if target {
+                    g.beginTransparencyLayer(auxiliaryInfo: nil)
+                    g.setFillColor(red: 0.77, green: 1, blue: 0.86, alpha: 1)
+                    for i in 0..<8 { let a = CGFloat(i) * .pi / 4; tint(bounds.offsetBy(dx: 2*cos(a), dy: 2*sin(a))) }
+                    g.setBlendMode(.clear); tint(bounds); g.endTransparencyLayer()
+                } else {
+                    g.setAlpha(0.66); g.draw(image.image, in: bounds)
+                    if blocked { g.setFillColor(red: 1, green: 0.09, blue: 0.05, alpha: 1); tint(bounds) }
+                }
+            }
+        }
+        for g in plan.ghosts { if let image = Silhouette.sprite(g) { drawSprite(image, at: g.place, scale: g.size, target: false, blocked: g.failure != nil) } }
+        if let image = f.target, let feet = f.spot.feet, let body = f.spot.body { drawSprite(image, at: feet, scale: Silhouette.scale(body), target: true, blocked: false) }
+        if let label = f.label {
+            let text = c.resolve(Text(label).font(.system(size: 12, weight: .semibold)).foregroundStyle(plan.why == nil ? mint : coral))
+            let w = text.measure(in: CGSize(width: size.width, height: 20)).width + 16
+            let rect = CGRect(x: max(3, min(size.width-w-3, top.x-w/2)), y: max(3, top.y-31), width: w, height: 22)
+            c.fill(Path(roundedRect: rect, cornerRadius: 6), with: .color(.black.opacity(0.82))); c.draw(text, at: CGPoint(x: rect.midX, y: rect.midY))
+        }
+    }
     private func arrow(_ c: inout GraphicsContext, _ a: CGPoint, _ b: CGPoint, _ colour: Color) { let d = CGVector(dx: b.x - a.x, dy: b.y - a.y), n = hypot(d.dx, d.dy); guard n > 8 else { return }; let u = CGVector(dx: d.dx / n, dy: d.dy / n)
         var p = Path(); p.move(to: a); p.addLine(to: b); p.move(to: CGPoint(x: b.x - u.dx * 8 - u.dy * 5, y: b.y - u.dy * 8 + u.dx * 5)); p.addLine(to: b); p.addLine(to: CGPoint(x: b.x - u.dx * 8 + u.dy * 5, y: b.y - u.dy * 8 - u.dx * 5)); c.stroke(p, with: .color(.black.opacity(0.35)), lineWidth: 4); c.stroke(p, with: .color(colour), lineWidth: 2) }
 }

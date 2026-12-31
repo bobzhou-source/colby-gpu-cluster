@@ -127,7 +127,7 @@ extension LifeDomain {
                 if r.create(c.s.id, at: at, shape: { $0.sex = $0.sex == .none ? .none : k % 2 == 0 ? .female : .male }) != nil { n += 1 }
             }
             return n == 0 ? "No room to stand." : "\(c.e.name), \(n) of them."
-        case "life.coral": var n = 0; for i in r.land.under(s.at, s.brush, salt: r.steps) where (r.land[i].soil == .shallows || r.land[i].soil == .ocean) && !r.land[i].isBuilt && r.land[i].growth != .coral { r.land.edit(i) { $0.growth = .coral; $0.stage = 40 }; n += 1 }; return n == 0 && s.isFirst ? "Coral wants shallow water." : nil
+        case "life.coral": var n = 0; for i in r.land.under(s.at, s.brush, salt: s.salt) where (r.land[i].soil == .shallows || r.land[i].soil == .ocean) && !r.land[i].isBuilt && r.land[i].growth != .coral { r.land.edit(i) { $0.growth = .coral; $0.stage = 40 }; n += 1 }; return n == 0 && s.isFirst ? "Coral wants shallow water." : nil
         default: return nil } }
     public func foretell(_ s: Stroke, _ r: Realm) -> String? { guard let i = r.land.index(s.at) else { return nil }; if s.power.hasPrefix("life.place."), isWet(r.land[i]) || r.land[i].isBarred { return "no room here" }; if s.power == "life.stock" { return Creature.wild[r.land[i].biome].map { "\($0.count) kinds belong here" } ?? "nothing wild belongs here" }; if s.power == "life.rise", let id = s.beings.first, let k = r.souls[id] { return Lore.species[k.species]?.uplifted.flatMap { Creature.of[$0]?.e.name }.map { "may join the \($0)" } ?? "a strange body" }; return nil }
 

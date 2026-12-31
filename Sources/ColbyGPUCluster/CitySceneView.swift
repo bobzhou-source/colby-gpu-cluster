@@ -840,7 +840,7 @@ private struct CitySceneWorld: View { let store: ClusterStore, palette: AppPalet
         lazy var feeder = EngineFeeder()
         var drag: CGSize?, magnification: CGFloat?
         /// Who was last under the pointer of a God Box, and who is held up.
-        var seen: (row: Int, generation: UInt8, position: SIMD3<Float>)?, grip: (row: Int, generation: UInt8, position: SIMD3<Float>)?
+        var grip: (row: Int, generation: UInt8, position: SIMD3<Float>)?
         var panQuiet: UInt8?
         override var isBusy: Bool { target != nil || drag != nil || magnification != nil || wheelQuiet != nil }
         // Quiet *presentations*, not elapsed milliseconds. A busy compositor
@@ -1053,15 +1053,19 @@ private struct CitySceneWorld: View { let store: ClusterStore, palette: AppPalet
     /// Lends the God Box this view: its camera, its picture and its window.
     private func equip() { guard let box, let session = box.session, let land = box.ground else { return }
         var h = GodHost(); h.cityPowers = session.host.cityPowers
-        h.spot = { p in hover.point = p; navigation.seen = navigation.surface?.person(at: p, in: listener); let g = ground(at: p)
-            guard land.bounds.contains(g) else { return nil }
-            return Spot(ground: .init(Float(g.x), Float(g.y)), seat: navigation.seen.map { .init(row: $0.row, generation: $0.generation) }, reach: Float((1.5 / listener.scale).clamped(to: 0.4...3))) }
-        h.project = { p in listener.apply(IsoProjection.project(CGFloat(p.x), CGFloat(p.y), CGFloat(p.z))) }
+        // The camera of the last picture, not the destination of a pan or a zoom still in flight.
+        let surface = { navigation.surface as? EngineCity.Surface }
+        h.spot = { p in
+            guard let g = surface()?.painted(at: p), land.bounds.contains(CGPoint(x: CGFloat(g.x), y: CGFloat(g.y))) else { return nil }
+            return Spot(ground: [g.x, g.y], reach: 0, height: g.z)
+        }
+        h.project = { p in surface()?.paintedCamera?.apply(IsoProjection.project(p)) }
+        h.crowd = { visit in surface()?.visitPicture(visit) }
         h.pan = { by in cameraFlight = nil; if navigation.drag == nil { navigation.drag = .zero }; navigation.panQuiet = 0; pan(by: by) }
         h.zoom = { zoomFromControl(by: $0) }
         h.fly = { visit(CGPoint(x: CGFloat($0.x), y: CGFloat($0.y)), height: 0) }
         h.middle = { let q = IsoProjection.unproject(listener.invert(CGPoint(x: viewportSize.width / 2, y: viewportSize.height / 2))); return .init(Float(q.x), Float(q.y)) }
-        h.readyGrip = { navigation.grip = navigation.seen }
+        h.readyGrip = { seat, place in navigation.grip = (seat.row, seat.generation, place) }
         h.carry = { seat, p in if let grip = navigation.grip, grip.row == seat.row, grip.generation == seat.generation { hover.point = nil; carry(grip, to: p) } }
         h.letGo = { navigation.grip = nil; feeder.life.hold(nil) }
         h.cityDeed = { id, p in if let power = CityPower.named(id) { cast(power, at: p) } }
@@ -1696,8 +1700,6 @@ extension EngineScene {
     func advance(_ next: CityScenePublication, selection: UUID, refresh: SnapshotRefreshState?) -> Bool
     /// What is painted at a point on screen, and the id of the thing it belongs to.
     func pick(_ location: CGPoint, in view: CityCamera) -> (target: CityHitTarget, id: String)?
-    /// Whoever is there, if people can be told apart.
-    func person(at location: CGPoint, in view: CityCamera) -> (row: Int, generation: UInt8, position: SIMD3<Float>)?
     /// The spot in the world that is painted there.
     func ground(at location: CGPoint, in view: CityCamera) -> CGPoint?
 }
@@ -1783,10 +1785,18 @@ private struct EngineCity: NSViewRepresentable {
                 feeder?.touch(hit.tag, at: hit.position)
                 return feeder?.target(hit.tag).map { ($0, String(hit.tag)) } }
         }
-        func person(at location: CGPoint, in view: CityCamera) -> (row: Int, generation: UInt8, position: SIMD3<Float>)? {
-            guard var scene, let stage else { return nil }
-            scene.camera = view
-            return scene.closeUp == nil ? nil : (stage.world as? EngineRenderer)?.pickCrowd(location, camera: scene.lens) }
+        private(set) var paintedCamera: CityCamera?
+        private var paintedTime = 0.0
+        func painted(at location: CGPoint) -> SIMD3<Float>? {
+            guard var scene, let paintedCamera, let stage else { return nil }
+            scene.camera = paintedCamera
+            if let hit = stage.world.query.pick(location, camera: scene.lens) { return hit.position }
+            let p = IsoProjection.unproject(paintedCamera.invert(location))
+            return [Float(p.x), Float(p.y), 0]
+        }
+        func visitPicture(_ visit: (Int, CrowdBody, SIMD3<Float>) -> Void) {
+            (stage?.world as? EngineRenderer)?.crowd.visitPicture(at: paintedTime, visit)
+        }
         func ground(at location: CGPoint, in view: CityCamera) -> CGPoint? {
             guard var scene, let stage else { return nil }
             scene.camera = view
@@ -1858,7 +1868,10 @@ private struct EngineCity: NSViewRepresentable {
             if !revealed, stage.populated, report.unfinished < 0.005 && stage.isInked || start - opened > Self.patience { log?.opening(since: opened, unfinished: report.unfinished); reveal(); moving = tick + 0.05 }
             // Movers glide to their next place by themselves, so they need display rate until they are there.
             if report.refining || report.moving { moving = tick + 0.05 }
-            if let drawable { commands.present(drawable) }
+            if let drawable {
+                if feeder?.figures == true { (paintedCamera, paintedTime) = (scene.camera, tick) }
+                commands.present(drawable)
+            }
             inFlight += 1
             let cpu = (CACurrentMediaTime() - start) * 1000
             (costs.draw, costs.world, costs.phases) = (cpu, report.cpuMilliseconds, report.phases)

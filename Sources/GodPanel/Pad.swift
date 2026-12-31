@@ -37,10 +37,12 @@ public struct GodPad: NSViewRepresentable { let session: GodSession
         public override func rightMouseUp(with e: NSEvent) { session?.up(at(e)) }
         /// The pointer is over the land and not over a window that lies on it.
         private func isOpen(_ e: NSEvent) -> Bool { guard let c = window?.contentView else { return false }; return c.hitTest(c.superview?.convert(e.locationInWindow, from: nil) ?? e.locationInWindow) === self }
+        public override func mouseEntered(with e: NSEvent) { mouseMoved(with: e) }
         public override func mouseMoved(with e: NSEvent) { session?.moved(isOpen(e) ? at(e) : nil, shift: e.modifierFlags.contains(.shift)) }
         public override func mouseExited(with e: NSEvent) { session?.moved(nil) }
-        public override func magnify(with e: NSEvent) { zoom(1 + e.magnification, at(e)) }
+        public override func magnify(with e: NSEvent) { session?.moved(at(e)); zoom(1 + e.magnification, at(e)) }
         public override func scrollWheel(with e: NSEvent) { let f = e.modifierFlags, dy = e.scrollingDeltaY
+            session?.moved(at(e), shift: f.contains(.shift))
             if f.contains(.option) || f.contains(.control) { hasTurned += dy; let notch = e.hasPreciseScrollingDeltas ? 12.0 : 1; if abs(hasTurned) >= notch { _ = session?.scroll(hasTurned > 0, option: f.contains(.option), control: f.contains(.control)); hasTurned = 0 }; return }
             zoom(exp(dy * (e.hasPreciseScrollingDeltas ? 0.004 : 0.08)), at(e)) }
         public override func flagsChanged(with e: NSEvent) { if let session, let w = window { if e.keyCode == 56 || e.keyCode == 60, e.modifierFlags.contains(.shift), !session.view.driven.isEmpty { session.act(.dash) }; session.moved(convert(w.mouseLocationOutsideOfEventStream, from: nil), shift: e.modifierFlags.contains(.shift)) } }
