@@ -36,7 +36,7 @@ extension StatesDomain {
         case "ascend": if s[.clan] == 0 { return no("Has no family to bring") }; if r.groups[s[.clan]]!.traits.contains("ascended") { return no("Is the next version already") }; if !forced, all(.kingdom).count < 2 || ranking(r).first != k { return no("Only the first of kings may try") }; return yes(.group(s[.clan]))
         default: return yes() } }
     /// Everything this one could plot, and why not the rest.
-    public func schemes(for id: BodyID, _ r: Realm) -> [(id: String, name: String, line: String, why: String?)] { Schemes.plans.map { p in let e = lore("plot." + p.id)!; return (p.id, e.name, e.line, fits(p, id, r).why) } }
+    public func schemes(for id: BodyID, _ r: Realm) -> [(id: String, name: String, line: String, why: String?)] { Schemes.plans.map { p in let e = lore("plot." + p.id)!; return (p.id, e.name, e.line, fits(p, id, forced: true, r).why) } }
 
     /// A ruler has an idea, by temper.
     func scheme(by id: BodyID, _ r: Realm) { guard let s = r.souls[id], s[.plot] == 0, s.isGrown else { return }; let t = temper(id, r), k = s[.kingdom]; var all: [(Plan, Subject?, Float)] = []; for p in Schemes.plans { let f = fits(p, id, r); if f.why == nil { var w = p.weight
