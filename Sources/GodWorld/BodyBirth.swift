@@ -28,7 +28,10 @@ extension BodyDomain {
         switch k.birth { case .live: t.formUnion(["pairs", "carries", k.isSapient ? "carry3" : k.rank < 3 ? "carry1" : "carry2"]); case .eggs: t.formUnion(["pairs", "lays", k.habitat == .water ? "eggroe" : BodyMakes.eggs[Int(Dice.hash(r.plan.seed, UInt64(k.kind.rawValue)) % UInt64(BodyMakes.eggs.count))].id]); case .spores: t.insert("spores"); case .budding: t.insert("budding"); case .division: t.insert("division"); case .made, .none: break }
         if k.habitat == .water { t.insert("aquatic") }; if let h = BodyMakes.homely.first(where: { $0.biome == ground || k.biomes == [$0.biome] }) { t.insert(h.id) }
         if k.isSapient || r.dice.roll() < 0.35, let c = r.dice.pick(BodyMakes.coats.filter { $0.biome == ground }) { t.insert(c.id) }
-        if r.isLaw("body.oddmakes") { for _ in 0..<2 { if let e = r.dice.pick(Lore.all(.make).filter { e in ["Strange body", "Talents", "Trouble", "Ways", "Ground", "How it is born"].contains(e.group) }) { add(e.id, to: &t) } } }
+        if r.isLaw("body.oddmakes") {
+            let options = Lore.all(.make).filter { ["Strange body", "Talents", "Trouble", "Ways", "Ground", "How it is born"].contains($0.group) }
+            for _ in 0..<2 { if let e = r.dice.pick(options), Float(e.rarity.rawValue) <= r.dice.roll() * 4 { add(e.id, to: &t) } }
+        }
         for c in k.customs[.make] ?? [] { add(c, to: &t) }; return t }
     private static func add(_ id: String, to t: inout Set<String>) { t.subtract(Lore.find(.make, id)?.against ?? []); t.insert(id) }
 
