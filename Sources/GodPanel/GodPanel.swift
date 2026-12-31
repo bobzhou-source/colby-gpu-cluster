@@ -41,13 +41,19 @@ public struct GodPanel: View { @Bindable var session: GodSession; let theme: God
                         .frame(maxWidth: .infinity).background(theme.surface).overlay(alignment: .top) { Rectangle().fill(theme.line).frame(height: 1) }
                 }
             }
+        }.overlay(alignment: .bottom) {
+            if let family = session.choosing {
+                let keep: CGFloat = isLarge ? 168 : 120
+                FamilyPicker(session: session, family: family, available: CGSize(width: size.width, height: size.height - keep))
+                    .padding(.bottom, keep).id(family.id)
+            }
         }
     }
     private func window(_ r: GodSession.Room) -> some View { VStack(spacing: 0) {
         if r != .page {
             HStack(spacing: 8) {
                 if r == .basket, let p = session.power { PowerPicture(p, size: 20) }
-                else { PixelIcon(rows: r == .start ? Art.tab(.world) : Art.room(r), size: 22) }
+                else { PixelIcon(rows: r == .start ? Art.tab(.world) : Art.room(r), size: 24) }
                 Text(r == .basket ? session.power?.name ?? r.title : r.title).font(.head).foregroundStyle(theme.ink)
                 Spacer()
                 if r == .basket { Button("Paint with it") { session.shut() }.buttonStyle(.desk(isOn: true)) }
@@ -63,7 +69,14 @@ struct ClockPlate: View { let session: GodSession; @Environment(\.god) private v
     var body: some View { let v = session.view; VStack(alignment: .leading, spacing: 0) {
             Button { session.toggle(.ages) } label: { HStack(spacing: 5) { Image(systemName: v.isBloodMoon ? "moon.fill" : v.age != .blackout && v.hour >= 6 && v.hour < 20 ? "sun.max" : v.isFullMoon ? "moon.circle" : "moon").foregroundStyle(god.brass); Text("Year \(Int(v.year))").fontWeight(.semibold).foregroundStyle(god.ink); Text(Self.time(v.hour)).foregroundStyle(god.soft); Text(v.age.title).foregroundStyle(god.soft) }.font(.plain).monospacedDigit().lineLimit(1).minimumScaleFactor(0.85).padding(.horizontal, 8).frame(height: 28).contentShape(.rect) }.buttonStyle(.plain).help("Ages")
             HStack(spacing: 0) { SignButton(session.speed == 0 ? "play.fill" : "pause.fill", session.speed == 0 ? "Play (Space)" : "Pause (Space)", isOn: session.speed == 0) { session.pause() }
-                ForEach(GodSession.speeds, id: \.self) { s in Button { session.setSpeed(s) } label: { Text(s == 0.5 ? "½×" : "\(Int(s))×").font(.plain).monospacedDigit().foregroundStyle(session.speed == s ? god.brass : god.soft).frame(width: 30, height: 28).background(session.speed == s ? god.brass.opacity(0.16) : .clear, in: .rect(cornerRadius: 6)).contentShape(.rect) }.buttonStyle(.plain).accessibilityLabel("\(s.formatted()) times as fast").accessibilityAddTraits(session.speed == s ? .isSelected : []) } }.padding(.horizontal, 4).padding(.bottom, 4) } } }
+                let i = session.speedIndex, speeds = GodSession.speeds
+                Stepper(value: Binding { i } set: { session.setSpeed(speeds[$0]) }, in: 0...(speeds.count - 1)) {
+                    Text(speeds[i] == 0.5 ? "½×" : "\(Int(speeds[i]))×").font(.plain).foregroundStyle(god.brass).frame(width: 34)
+                }.fixedSize().accessibilityLabel("Speed").accessibilityValue("\(speeds[i].formatted()) times as fast").help("Change speed (, and .)")
+            }.padding(.horizontal, 4).padding(.bottom, 4)
+        }
+    }
+}
 struct ToolPlate: View { let session: GodSession
     @Environment(\.godViewMenu) private var viewMenu
     var body: some View { HStack(spacing: 0) {
@@ -91,14 +104,67 @@ struct ZoomPlate: View { let session: GodSession
 }
 struct MapPlate: View { let session: GodSession, width: CGFloat; @Environment(\.god) private var god
     static let marks: [(Mark.Kind, String)] = [(.name, "Names"), (.king, "Kings"), (.leader, "Leaders"), (.army, "Armies"), (.battle, "Battles"), (.boat, "Boats"), (.plot, "Plots"), (.favourite, "Favourites"), (.mood, "Moods"), (.task, "What they do"), (.speech, "Talk"), (.coin, "Trade"), (.arrow, "Where they go"), (.species, "Species"), (.status, "Conditions"), (.capture, "Captures"), (.love, "Love"), (.family, "Families"), (.fight, "Fights")]
-    var body: some View { VStack(spacing: 6) { MapView(session: session, width: width); HStack(spacing: 6) { ChoiceMenu(name: "Colours", all: GodSession.colours.map { ($0.rawValue, $0 == .none ? "Plain" : $0.rawValue) }, now: session.layer.rawValue) { session.show(Layer(rawValue: $0)!) }; Spacer(minLength: 0)
-            Menu {
-                ForEach(Self.marks, id: \.0) { k, n in Toggle(n, isOn: Binding { session.marksShown.contains(k) } set: { session.setMark(k, $0) }) }
-                if let p = session.power(named: "tales.unknown") {
-                    Divider()
-                    Toggle(p.name, isOn: Binding { session.isOn(p) } set: { _ in session.take(p) }).help(p.hint)
+    static let groups: [(title: String, icon: String, layers: [Layer], marks: [Mark.Kind])] = [
+        ("Land", "mountain.2", [.none, .biomes, .warmth, .sickness], [.name, .boat, .coin, .arrow]),
+        ("People", "person.2", [.crowds, .families, .cultures, .religions, .languages], [.mood, .task, .speech, .species, .status]),
+        ("Realms", "crown", [.kingdoms, .villages, .alliances, .clans], [.king, .leader, .plot, .capture]),
+        ("Conflict", "shield", [.armies, .wars, .plots], [.army, .battle, .fight]),
+        ("Mine", "star", [.favourites, .beings, .makes], [.favourite, .love, .family])
+    ]
+    @State private var testingMarks = false
+    @State private var expanded: Int?
+    private var active: Int { Self.groups.firstIndex { $0.layers.contains(session.layer) } ?? 0 }
+    private func name(_ layer: Layer) -> String { layer == .none ? "Plain" : layer.rawValue }
+    var body: some View {
+        VStack(spacing: 4) {
+            MapView(session: session, width: width)
+                .overlay(alignment: .topLeading) {
+                    Text(name(session.layer)).font(.small.weight(.semibold)).padding(4)
+                        .background(god.surface.opacity(0.9), in: .rect(cornerRadius: 4)).allowsHitTesting(false)
                 }
-            } label: { Text("Marks").font(.plain).foregroundStyle(god.ink).padding(.horizontal, 10).frame(minHeight: 28).background(god.raised.opacity(0.7), in: .rect(cornerRadius: 6)).overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(god.line)) }.menuStyle(.button).buttonStyle(.plain).menuIndicator(.hidden).fixedSize() }.frame(width: width) }.padding(8) } }
+                .overlay(alignment: .bottomTrailing) {
+                    Button(testingMarks ? "Layers" : "Marks") { testingMarks.toggle(); expanded = nil }
+                        .buttonStyle(.desk(isOn: testingMarks)).deskID("Map mode")
+                }
+            HStack(spacing: 2) {
+                ForEach(Self.groups.indices, id: \.self) { i in
+                    let group = Self.groups[i], on = expanded == i || (expanded == nil && !testingMarks && active == i)
+                    Button { expanded = expanded == i ? nil : i } label: {
+                        Image(systemName: group.icon).font(.system(size: 14)).foregroundStyle(on ? god.brass : god.ink)
+                            .frame(maxWidth: .infinity, minHeight: 28)
+                            .background(on ? god.brass.opacity(0.18) : god.raised, in: .rect(cornerRadius: 5)).contentShape(.rect)
+                    }.buttonStyle(.plain).accessibilityLabel(group.title).help(group.title).deskID("map.\(group.title)")
+                        .accessibilityAddTraits(on ? .isSelected : [])
+                }
+            }
+            if let expanded {
+                let group = Self.groups[expanded]
+                Flow(gap: 3) {
+                    if testingMarks {
+                        ForEach(group.marks, id: \.self) { k in
+                            let on = session.marksShown.contains(k)
+                            option(Self.marks.first { $0.0 == k }!.1, on) { session.setMark(k, !on) }
+                        }
+                        if expanded == 4, let p = session.power(named: "tales.unknown") {
+                            option(p.name, session.isOn(p)) { session.take(p) }
+                        }
+                    } else {
+                        ForEach(group.layers, id: \.self) { l in
+                            option(name(l), l == session.layer) { session.show(l); self.expanded = nil }
+                        }
+                    }
+                }
+            }
+        }.frame(width: width).padding(8)
+    }
+    private func option(_ title: String, _ on: Bool, _ deed: @escaping () -> Void) -> some View {
+        Button(action: deed) {
+            Text(title).font(.small).foregroundStyle(on ? god.brass : god.ink)
+                .padding(.horizontal, 6).frame(minHeight: 24)
+                .background(on ? god.brass.opacity(0.18) : god.raised, in: .rect(cornerRadius: 5)).contentShape(.rect)
+        }.buttonStyle(.plain).deskID("map.\(title)").accessibilityAddTraits(on ? .isSelected : [])
+    }
+}
 struct DrivePlate: View { let session: GodSession; @Environment(\.god) private var god
     var body: some View { VStack(spacing: 8) { Text(session.view.driven.count == 1 ? "You are walking in somebody's shoes." : "You lead \(session.view.driven.count) of them.").font(.plain).foregroundStyle(god.ink); Flow { ForEach([("Strike", Drive.Deed.strike), ("Shoot", .shoot), ("Jump", .jump), ("Dash", .dash), ("Spring back", .back), ("Talk", .talk), ("Take", .take), ("Shout", .shout), ("Spell", .spell)], id: \.0) { n, d in Button(n) { session.act(d) }.buttonStyle(.desk) }; if let id = session.view.driven.first { Button("Inspect") { session.open(.being(id), tab: "Who") }.buttonStyle(.desk) }; Button("Leave them") { session.act(.leave) }.buttonStyle(.desk(isOn: true)) } } } }
 
@@ -121,38 +187,31 @@ struct PowerDesk: View {
             if let who = session.selected { being(who) }
             else if !session.browsing && session.power == nil && !session.view.chosen.isEmpty { chosen }
             else {
-                if session.room == nil {
+                if session.room == nil && session.choosing == nil {
+                    if !session.isSearching && (!session.recent.isEmpty || !session.slots.isEmpty || session.tab != nil) {
+                        QuickTools(session: session, over: $over)
+                    }
+                    if session.power != nil || hovering != nil || feedback != nil {
                     HStack(spacing: 6) {
-                        if let family = session.choosing {
-                            Text(family.name).fontWeight(.semibold)
-                            variants(family)
-                            SignButton("xmark", "Cancel") { _ = session.back() }
-                        } else if let p = session.power { hand(p) }
+                        if let p = session.power { hand(p) }
                         else if let q = hovering {
                             let f = session.isSearching ? nil : session.family(of: q)
-                            PowerPicture(q, size: 22)
+                            PowerPicture(q, size: 24)
                             Text(f?.name ?? q.name).fontWeight(.semibold).fixedSize()
                             Text(f?.line ?? q.hint).foregroundStyle(god.soft).lineLimit(1)
                         } else if let text = feedback { Text(text).lineLimit(1) }
-                        else if session.needsGuide { Text("Pick something below, then click the land.") }
-                        else if session.isSearching && session.query.isEmpty && !session.catalogue { Text("Recent") }
-                    }.frame(maxWidth: .infinity, minHeight: isLarge ? 40 : 34, alignment: .leading)
+                    }.frame(maxWidth: .infinity, minHeight: isLarge ? 40 : 32, alignment: .leading)
                     .padding(.horizontal, 10).background(god.brass.opacity(session.power == nil ? 0 : 0.08))
+                    }
                 }
                 if session.isSearching { search }
                 else if let t = session.tab {
-                    let group = session.filters[t], names = session.groupNames(t)
-                    if !names.isEmpty {
-                        FilterRow(names: names, selection: $session.filters[t]).id(t)
-                            .environment(\.wideDesk, false).padding(.horizontal, 10).padding(.bottom, 3)
-                    }
-                    pages(session.strip(t).map(session.variant), compact: !names.isEmpty, group: group) { session.filters[t] = nil }
-                        .id([t.rawValue, group ?? ""])
+                    pages(session.strip(t).map(session.variant), group: nil) { session.search() }.id(t)
                 }
             }
             HStack(spacing: 0) {
                 ForEach(session.tabs, id: \.self) { t in
-                    tab(t.rawValue, Art.tab(t), isOn: session.tab == t && !session.isSearching) { session.browse(t) }
+                    tab(t == .chosen ? "Hand" : t.rawValue, Art.tab(t), isOn: session.tab == t && !session.isSearching) { session.browse(t) }
                 }
                 tab("Search", ["..GGG...", ".GcccG..", "GcwcccG.", "GcccccG.", "GcccccG.", ".GcccG..", "..GGGnn.", ".....nnn"], isOn: session.isSearching) {
                     if session.isSearching { session.isSearching = false } else { session.search() }
@@ -163,7 +222,7 @@ struct PowerDesk: View {
     private func tab(_ n: String, _ art: [String], isOn: Bool, _ deed: @escaping () -> Void) -> some View {
         Button(action: deed) {
             VStack(spacing: 1) {
-                PixelIcon(rows: art, size: isLarge ? 24 : 18)
+                PixelIcon(rows: art, size: 24)
                 Text(n).font(.small).foregroundStyle(isOn ? god.brass : god.ink).lineLimit(1)
             }.frame(maxWidth: .infinity, minHeight: isLarge ? 44 : 34)
                 .background(isOn ? god.brass.opacity(0.16) : .clear, in: .rect(cornerRadius: 7)).contentShape(.rect)
@@ -184,16 +243,23 @@ struct PowerDesk: View {
                         _ = session.key(Key(key.key == .leftArrow || key.key == .upArrow ? .left : .right, control: true))
                         return .handled
                     }
-                FilterRow(names: names, selection: $session.searchTab, counts: counts)
-                    .environment(\.wideDesk, false)
-                    .onChange(of: names) { _, tabs in if let t = session.searchTab, !tabs.contains(t) { session.searchTab = nil } }
+                ViewThatFits(in: .horizontal) {
+                    HStack(spacing: 4) {
+                        ForEach(["All"] + names, id: \.self) { n in
+                            let on = n == (session.searchTab ?? "All")
+                            Button("\(n) \(counts[n] ?? 0)") { session.searchTab = on || n == "All" ? nil : n }
+                                .buttonStyle(.desk(isOn: on)).fixedSize().deskID("filter.\(n)")
+                        }
+                    }.fixedSize()
+                    ChoiceMenu(name: "Filter powers", all: (["All"] + names).map { ($0, "\($0) · \(counts[$0] ?? 0)") }, now: session.searchTab ?? "All") { session.searchTab = $0 == "All" ? nil : $0 }
+                }.onChange(of: names) { _, tabs in if let t = session.searchTab, !tabs.contains(t) { session.searchTab = nil } }
             }.padding(.horizontal, 10).padding(.bottom, 3)
-            pages(session.matching(hits), compact: true, group: session.searchTab, reset: session.showCatalogue)
+            pages(session.matching(hits), group: session.searchTab, reset: session.showCatalogue)
                 .id([session.query, session.searchTab ?? ""])
         }
     }
-    private func pages(_ powers: [Power], compact: Bool, group: String?, reset: @escaping () -> Void) -> some View {
-        let height: CGFloat = isLarge ? 58 : compact ? 34 : 46
+    private func pages(_ powers: [Power], group: String?, reset: @escaping () -> Void) -> some View {
+        let height: CGFloat = isLarge ? 54 : 34
         return Group {
             if powers.isEmpty {
                 NoMatches(kind: session.isSearching && session.query.isEmpty ? "recent powers" : "powers", filter: group,
@@ -207,8 +273,8 @@ struct PowerDesk: View {
     private var chosen: some View {
         HStack(spacing: 6) {
             Text("\(session.view.chosen.count) chosen").fontWeight(.semibold)
-            Text("Right-click to send them.").font(.small).foregroundStyle(god.soft)
             Spacer()
+            if let send = session.power(named: "hand.send") { Button("Send") { session.take(send) }.buttonStyle(.desk) }
             Button("Step in") { session.possess() }.buttonStyle(.desk)
             Button("Let go") { session.letGo() }.buttonStyle(.desk)
         }.padding(.horizontal, 12).padding(.vertical, 6)
@@ -240,10 +306,13 @@ struct PowerDesk: View {
         }.buttonStyle(.plain).deskID("action.\(name)").accessibilityAddTraits(active ? .isSelected : [])
     }
     @ViewBuilder private func hand(_ p: Power) -> some View {
-        PowerPicture(p, size: 22)
+        PowerPicture(p, size: 24)
         Text(Families.short(p)).fontWeight(.semibold).lineLimit(1).help(p.name + " · " + Self.how(p.use))
         if let f = session.family(of: p), !f.single {
-            variants(f)
+            if f.isCreature || f.members.count > 5 || (!isLarge && f.members.count > 4) {
+                Button("Choices") { session.showGrid(f) }.buttonStyle(.desk).fixedSize().deskID("Choices")
+            } else { variants(f) }
+            Spacer(minLength: 0)
         } else {
             Text(hovering.map { $0.name + " · " + $0.hint } ?? feedback ?? Self.how(p.use))
                 .foregroundStyle(god.soft).lineLimit(1).frame(maxWidth: .infinity, alignment: .leading)
@@ -255,50 +324,29 @@ struct PowerDesk: View {
                 if let i = Int($0) { session.selectSetup(i) }
             }.frame(maxWidth: 95)
         }
-        if [.brush, .basket, .hold].contains(p.use) || p.id == "hand.copy" { brush(p) }
-        if p.takesAmount {
-            ChoiceMenu(name: "Amount", all: ["1", "10", "100"].map { ($0, "×\($0)") }, now: String(session.amount)) { session.amount = Int($0) ?? 1 }.fixedSize()
+        let settings = ToolSettings(p, count: session.amount)
+        if let footprint = settings.footprint { BrushControl(session: session, footprint: footprint) }
+        if settings.count {
+            Stepper(value: $session.amount, in: 1...200) { Text("×\(session.amount)").frame(minWidth: 32) }
+                .fixedSize().accessibilityLabel("Count").accessibilityValue(String(session.amount))
         }
-        Button("Change") { session.change() }.buttonStyle(.desk).fixedSize().deskID("Change")
+        if session.canChange { Button("Change") { session.change() }.buttonStyle(.desk).fixedSize().deskID("Change") }
         SignButton("xmark", "Put away (Esc)") { session.drop() }
     }
     private func variants(_ f: PowerFamily) -> some View {
-        ScrollViewReader { reader in
-            ScrollView(.horizontal) {
-                HStack(spacing: 3) {
-                    ForEach(session.members(f)) { q in
+        HStack(spacing: 3) {
+            if f.id == "hand.magnet" { SignButton("hand.raised", "Empty hand") { session.drop() } }
+            ForEach(session.members(f)) { q in
                         let on = session.isOn(q)
                         Button { if !on || q.use == .toggle { session.take(q) } } label: {
-                            PowerPicture(q, size: 22).frame(width: 28, height: 28)
+                            PowerPicture(q, size: 24).frame(width: 28, height: 28)
                                 .background(on ? god.brass.opacity(0.18) : god.raised, in: .rect(cornerRadius: 5))
                                 .overlay(RoundedRectangle(cornerRadius: 5).strokeBorder(on ? god.brass : .clear))
                                 .contentShape(.rect)
                         }.buttonStyle(.plain).accessibilityLabel(q.name).help(q.name + " · " + q.hint)
-                            .accessibilityAddTraits(on ? .isSelected : []).deskID("variant.\(q.id)").id(q.id)
-                    }
-                }
-            }.scrollIndicators(.hidden)
-            .onChange(of: session.power?.id, initial: true) { _, id in if let id { reader.scrollTo(id, anchor: .center) } }
-        }.frame(minWidth: 62, maxWidth: .infinity).frame(height: 28)
-    }
-    private func brush(_ p: Power) -> some View {
-        HStack(spacing: 0) {
-            SignButton("minus", "Narrower brush") { session.widen(-1) }
-            Text("\(session.brush.radius * 2 + 1)").frame(width: 18).accessibilityLabel("Brush \(session.brush.radius * 2 + 1) wide")
-            SignButton("plus", "Wider brush") { session.widen(1) }
-            if p.id != "hand.copy" {
-                Menu {
-                    ForEach(Brush.Shape.allCases, id: \.self) { s in
-                        Button { session.brush.shape = s } label: { Label(s.rawValue.capitalized, systemImage: Self.sign(s)) }
-                    }
-                } label: { Image(systemName: Self.sign(session.brush.shape)).frame(width: 28, height: 28) }
-                    .menuStyle(.button).buttonStyle(.plain).menuIndicator(.hidden).fixedSize()
-                    .help("Brush shape: \(session.brush.shape.rawValue)").accessibilityLabel("Brush shape: \(session.brush.shape.rawValue)")
+                            .accessibilityAddTraits(on ? .isSelected : []).deskID("variant.\(q.id)").pinActions(q, session)
             }
         }.fixedSize()
-    }
-    static func sign(_ s: Brush.Shape) -> String {
-        switch s { case .round: "circle"; case .square: "square"; case .diamond: "diamond"; case .spray: "aqi.medium" }
     }
     static func how(_ u: Power.Use) -> String {
         switch u { case .brush, .basket: "Hold and drag to paint"; case .click: "Click the land or hold to pour"; case .pair: "Click one, then the other"; case .hold: "Hold to let it grow"; case .sling: "Pull back and let go"; case .instant, .toggle: "" }
@@ -309,23 +357,15 @@ private struct PowerPages: View {
     let session: GodSession, items: [Power], height: CGFloat
     private let columns = 8
     @Binding var over: Power?
-    @State private var page: Int? = 0
+    @State private var page = 0
     @Environment(\.god) private var god
     private var perPage: Int { columns * 2 }
     var body: some View {
-        let count = (items.count + perPage - 1) / perPage, now = page ?? 0
+        let count = (items.count + perPage - 1) / perPage, now = min(page, max(count - 1, 0))
         HStack(spacing: 6) {
-            ScrollView {
-                LazyVStack(spacing: 0) {
-                    ForEach(0..<count, id: \.self) { i in
-                        LazyVGrid(columns: .init(repeating: GridItem(.flexible(), spacing: 4), count: columns), spacing: 4) {
-                            ForEach((i * perPage)..<min(items.count, (i + 1) * perPage), id: \.self) { j in
-                                cell(items[j])
-                            }
-                        }.frame(height: height * 2 + 4, alignment: .top).id(i)
-                    }
-                }.scrollTargetLayout()
-            }.scrollIndicators(.hidden).scrollTargetBehavior(.paging).scrollPosition(id: $page, anchor: .top)
+            LazyVGrid(columns: .init(repeating: GridItem(.flexible(), spacing: 4), count: columns), spacing: 4) {
+                ForEach(items.dropFirst(now * perPage).prefix(perPage)) { q in cell(q) }
+            }.frame(height: height * 2 + 4, alignment: .top)
             if count > 1 {
                 VStack(spacing: 0) {
                     SignButton("chevron.up", "Previous powers") { page = now - 1 }.disabled(now == 0)
@@ -356,6 +396,6 @@ private struct PowerPages: View {
         }.buttonStyle(.plain).help(name + " · " + hint).accessibilityLabel(name).accessibilityHint(hint)
             .accessibilityAddTraits(active ? .isSelected : []).deskID("power.\(q.id)")
             .onHover { over = $0 ? q : over?.id == q.id ? nil : over }
-            .contextMenu { ForEach([1, 2, 3, 4, 5, 6, 7, 8, 9, 0], id: \.self) { n in Button("Put into slot \(n)") { session.keep(n, q) } } }
+            .pinActions(q, session)
     }
 }

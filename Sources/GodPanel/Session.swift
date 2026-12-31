@@ -54,8 +54,24 @@ public struct Key: Equatable, Sendable { public enum Code: Equatable, Sendable {
     // In the hand.
     public private(set) var power: Power?
     public private(set) var tool = Tool.hand
-    public var brush = Brush() { didSet { store?.set([brush.radius, Brush.Shape.allCases.firstIndex(of: brush.shape)!], forKey: "godBox.brush") } }
-    public var amount = 1
+    public var brush = Brush() { didSet { if oldValue != brush { saveTool() } } }
+    public var amount = 1 { didSet { if oldValue != amount { saveTool() } } }
+    @ObservationIgnored private var settings: [String: [Int]] = [:]
+    @ObservationIgnored private var restoring = false
+    private func saveTool() {
+        guard !restoring, let p = power else { return }
+        let id = family(of: p)?.id ?? p.id
+        settings[id] = [brush.radius, Brush.Shape.allCases.firstIndex(of: brush.shape)!, amount]
+        store?.set(settings, forKey: "godBox.settings")
+    }
+    private func restoreTool(_ p: Power) {
+        restoring = true; defer { restoring = false }
+        let saved = settings[family(of: p)?.id ?? p.id]
+        if let b = saved, b.count == 3, Brush.Shape.allCases.indices.contains(b[1]) {
+            brush = Brush(radius: min(Self.widest, max(0, b[0])), shape: Brush.Shape.allCases[b[1]])
+            amount = min(200, max(1, b[2]))
+        } else { brush = Brush(); amount = 1 }
+    }
     /// What every basket was filled with, by power.
     private(set) var baskets: [String: [String: Value]] = [:]
     /// The first of two was picked, and where.
@@ -72,11 +88,37 @@ public struct Key: Equatable, Sendable { public enum Code: Equatable, Sendable {
     // Open.
     public var tab: PowerTab? { didSet { if tab != nil { isSearching = false }; if tab != oldValue { candidate = nil; choosing = nil } } }
     private(set) var candidate: Power?
-    var filters: [PowerTab: String] = [:] { didSet { candidate = nil } }
-    /// Which member of a family the button stands for, remembered while the world is open.
     private(set) var variants: [String: String] = [:]
-    /// An instant family waiting for the player to say which of its members.
-    private(set) var choosing: PowerFamily?
+    private(set) var choosing: PowerFamily? { didSet { typed = ""; gridChoice = choosing.map(variant) } }
+    static let gridColumns = 10
+    private(set) var gridChoice: Power?
+    private(set) var typed = ""
+    var gridName: String { gridChoice?.name ?? "No match" }
+    func showGrid(_ f: PowerFamily) { choosing = choosing?.id == f.id ? nil : f }
+    func pointTo(_ p: Power) { gridChoice = p; typed = "" }
+    func choose(_ p: Power) {
+        if power?.id == p.id { choosing = nil } else { take(p) }
+    }
+    private func gridKey(_ k: Key.Code, in f: PowerFamily) -> Bool {
+        let total = f.members.count, current = gridChoice.flatMap { f.members.firstIndex(of: $0.id) } ?? 0
+        switch k {
+        case .left, .right, .up, .down:
+            let by = k == .left ? -1 : k == .right ? 1 : k == .up ? -Self.gridColumns : Self.gridColumns
+            let i = (current + by % total + total) % total
+            if let p = power(named: f.members[i]) { pointTo(p) }
+            return true
+        case .enter: if let p = gridChoice { choose(p) }; return true
+        case .escape: choosing = nil; return true
+        case .char("/"): search(); return true
+        case .delete: if !typed.isEmpty { typed.removeLast() }
+        case .space: typed.append(" ")
+        case let .char(c): if typed.count < 32 { typed.append(c) }
+        default: return false
+        }
+        let all = members(f)
+        gridChoice = typed.isEmpty ? variant(f) : all.first { $0.name.range(of: typed, options: [.anchored, .caseInsensitive, .diacriticInsensitive]) != nil } ?? all.first { $0.name.localizedStandardContains(typed) }
+        return true
+    }
     var query = "" { didSet { if oldValue != query { catalogue = false; candidate = nil } } }
     var catalogue = false
     var searchTab: String? { didSet { candidate = nil } }
@@ -84,13 +126,13 @@ public struct Key: Equatable, Sendable { public enum Code: Equatable, Sendable {
     var browsing: Bool { tab != nil || isSearching }
     private var searchOrigin: (String, String?, Bool)?
     private(set) var sourceSetup: Int?
+    var canChange: Bool { searchOrigin != nil || tab == nil || power.flatMap(family(of:))?.tab != tab }
     func change() {
         guard let power else { return }
         if let (text, filter, all) = searchOrigin {
             search(); query = text; searchTab = filter; catalogue = all
         } else {
             tab = family(of: power)?.tab ?? power.tab
-            if let tab, let f = family(of: power), let group = filters[tab], groupName(f) != group { filters[tab] = nil }
         }
         candidate = power
     }
@@ -98,7 +140,6 @@ public struct Key: Equatable, Sendable { public enum Code: Equatable, Sendable {
         if room != nil { close() }
         tab = tab == next ? nil : next
     }
-    private(set) var needsGuide = true
     func chooseResult() { if let p = candidate ?? results.first { take(p) } }
     func showCatalogue() { query = ""; searchTab = nil; catalogue = true; candidate = nil }
     private func selectPower(_ by: Int) {
@@ -132,7 +173,7 @@ public struct Key: Equatable, Sendable { public enum Code: Equatable, Sendable {
     private(set) var worlds: [KeptWorld] = []
     private(set) var isSaving = false
     var note: String?
-    var life = Lifetime() { didSet { if life.used > oldValue.used { usedPower() } } }
+    var life = Lifetime()
 
     @ObservationIgnored private var painter = Painter()
     @ObservationIgnored private var gesture = Gesture.none
@@ -146,9 +187,7 @@ public struct Key: Equatable, Sendable { public enum Code: Equatable, Sendable {
     @ObservationIgnored private var before = 1.0
     @ObservationIgnored private var flight: Subject?
     @ObservationIgnored private var lastAim = SIMD2<Float>.zero
-    @ObservationIgnored private var changed = false {
-        didSet { if changed, needsGuide, power?.id.hasPrefix("city.") == true { usedPower() } }
-    }
+    @ObservationIgnored private var changed = false
     @ObservationIgnored private var pending: (KeptWorld, isAuto: Bool)?
     @ObservationIgnored private var saveAgain = false
     @ObservationIgnored private var after: (() -> Void)?
@@ -164,11 +203,11 @@ public struct Key: Equatable, Sendable { public enum Code: Equatable, Sendable {
         (self.desk, self.host, self.shelf, self.store, self.kept) = (desk, host, shelf, store, kept); usher = Usher(desk: desk); self.powers = powers + host.cityPowers
         recent = store?.stringArray(forKey: "godBox.recent") ?? []
         for (k, v) in store?.dictionary(forKey: "godBox.slots") as? [String: String] ?? [:] { if let n = Int(k) { slots[n] = v } }
-        if let b = store?.array(forKey: "godBox.brush") as? [Int], b.count == 2, Brush.Shape.allCases.indices.contains(b[1]) { brush = Brush(radius: min(Self.widest, max(0, b[0])), shape: Brush.Shape.allCases[b[1]]) }
+        settings = store?.dictionary(forKey: "godBox.settings") as? [String: [Int]] ?? [:]
+        variants = store?.dictionary(forKey: "godBox.variants") as? [String: String] ?? [:]
         if let m = store?.stringArray(forKey: "godBox.marks") { marksShown = Set(m.compactMap(Mark.Kind.init)) }
         life = store?.data(forKey: "godBox.life").flatMap { try? JSONDecoder().decode(Lifetime.self, from: $0) } ?? Lifetime()
         usedBefore = life.used
-        needsGuide = life.used == 0 && store?.bool(forKey: "godBox.usedPower") != true
         if kept != nil { refreshWorlds() }
     }
     static let widest = 15
@@ -194,23 +233,13 @@ public struct Key: Equatable, Sendable { public enum Code: Equatable, Sendable {
         return page.subtitle
     }
     /// A family's own picture and name: whichever of its members was last used.
-    func variant(_ f: PowerFamily) -> Power { byID[variants[f.id] ?? f.members[0]]! }
+    func variant(_ f: PowerFamily) -> Power {
+        if let id = variants[f.id], f.members.contains(id), let p = byID[id] { return p }
+        return byID[f.members[0]]!
+    }
     func members(_ f: PowerFamily) -> [Power] { f.members.compactMap(power(named:)) }
     func family(of p: Power) -> PowerFamily? { Families.family(of: p.id, in: families) }
-    /// The headline a family stands under; only the crowded tabs show them as chips.
-    func groupName(_ f: PowerFamily) -> String { power(named: f.members[0])?.group ?? f.name }
-    func strip(_ t: PowerTab) -> [PowerFamily] {
-        let group = filters[t]
-        return families.filter { $0.tab == t && (group == nil || groupName($0) == group) }
-    }
-    /// Chips appear where one screenful of buttons is not enough.
-    func groupNames(_ t: PowerTab) -> [String] {
-        guard t == .life else { return [] }
-        let all = families.filter { $0.tab == t }
-        guard all.count > 16 else { return [] }
-        let names = Set(all.map(groupName))
-        return Families.chips.filter(names.contains) + names.subtracting(Families.chips).sorted()
-    }
+    func strip(_ t: PowerTab) -> [PowerFamily] { families.filter { $0.tab == t } }
     var hits: [Power] { catalogue ? powers : found(query) }
     var results: [Power] { matching(hits) }
     func matching(_ hits: [Power]) -> [Power] {
@@ -226,7 +255,8 @@ public struct Key: Equatable, Sendable { public enum Code: Equatable, Sendable {
     /// One click on a family: the member last used, or a choice when nothing can be done without one.
     func take(_ f: PowerFamily) {
         let p = variant(f)
-        if !f.single, p.use == .instant || p.use == .toggle { choosing = choosing?.id == f.id ? nil : f; return }
+        if !f.single, f.isCreature || f.members.count > 5 || p.use == .instant || p.use == .toggle { showGrid(f); return }
+        choosing = nil
         if power?.id == p.id { drop() } else { take(p) }
     }
     func selectSetup(_ i: Int) {
@@ -235,19 +265,22 @@ public struct Key: Equatable, Sendable { public enum Code: Equatable, Sendable {
     }
     /// Takes a power into the hand, or does it at once.
     public func take(_ p: Power) {
-        if let f = family(of: p) { variants[f.id] = p.id }
+        if let f = family(of: p), !f.single, variants[f.id] != p.id {
+            variants[f.id] = p.id; store?.set(variants, forKey: "godBox.variants")
+        }
         choosing = nil
         if p.use != .instant && p.use != .toggle {
             searchOrigin = isSearching ? (query, searchTab, catalogue) : nil
         }
         remember(p); tool = .hand; drop(keepsPower: true)
+        let fromSearch = isSearching
         isSearching = false
         if room == .basket { room = nil }
         switch p.use {
         case .instant: use(p)
         case .toggle: use(p); if lasting.remove(p.id) == nil { lasting.insert(p.id) }
-        case .basket: power = p; visit(.basket)
-        default: power = power?.id == p.id ? nil : p; if room == .basket { room = nil } }
+        case .basket: power = p; restoreTool(p); visit(.basket)
+        default: power = !fromSearch && power?.id == p.id ? nil : p; if power != nil { restoreTool(p) } }
         if power != nil, searchOrigin != nil, room == nil { tab = family(of: p)?.tab ?? p.tab }
     }
     /// Everything the strip offers about one being, as the power it really is.
@@ -267,10 +300,7 @@ public struct Key: Equatable, Sendable { public enum Code: Equatable, Sendable {
         if p.id == "sky.hold" { return view.ages.isHeld }
         if p.id.hasPrefix("tales.") { return view.switches.contains(String(p.id.dropFirst(6))) }
         return p.use == .toggle ? view.laws[p.id] ?? lasting.contains(p.id) : power?.id == p.id || host.cityPowers.contains(p) && host.cityState() == p.id }
-    private func usedPower() {
-        if needsGuide { needsGuide = false; store?.set(true, forKey: "godBox.usedPower") }
-    }
-    private func use(_ p: Power) { usedPower(); if p.id.hasPrefix("city.") { changed = true; host.cityDeed(p.id, nil); return }
+    private func use(_ p: Power) { if p.id.hasPrefix("city.") { changed = true; host.cityDeed(p.id, nil); return }
         var s = Stroke(p.id, at: pointer ?? host.middle() ?? middle, brush: brush); s.isLast = true; s.amount = p.takesAmount ? amount : 1; s.hit = subject; s.value = p.use == .toggle ? .switched(!isOn(p)) : nil; desk.wield(s); life.used += 1 }
     private var middle: SIMD2<Float> { usher.land.origin + SIMD2(Float(usher.land.width), Float(usher.land.depth)) / 2 }
     private func remember(_ p: Power) { recent.removeAll { $0 == p.id }; recent.insert(p.id, at: 0); recent = Array(recent.prefix(12)); store?.set(recent, forKey: "godBox.recent") }
@@ -283,7 +313,14 @@ public struct Key: Equatable, Sendable { public enum Code: Equatable, Sendable {
     public func pick(_ t: Tool) { drop(); tool = tool == t ? .hand : t }
     func widen(_ by: Int) { brush.radius = min(Self.widest, max(0, brush.radius + by)) }
     /// Puts what is in the hand into a slot; with an empty hand the slot is cleared.
-    func keep(_ n: Int, _ p: Power? = nil) { let power = p ?? power; slots[n] = power?.id; store?.set(Dictionary(uniqueKeysWithValues: slots.map { ("\($0.key)", $0.value) }), forKey: "godBox.slots"); say(power.map { "\($0.name) is in slot \(n)." } ?? "Slot \(n) is empty.") }
+    static let pinOrder = [1, 2, 3, 4, 5, 6, 7, 8, 9, 0]
+    func keep(_ n: Int, _ p: Power? = nil) {
+        guard let p = p ?? power else { unpin(n); return }
+        if let old = slots.first(where: { $0.value == p.id })?.key { slots[old] = slots[n] }
+        slots[n] = p.id; savePins(); say("\(p.name) is in slot \(n).")
+    }
+    func unpin(_ n: Int) { slots[n] = nil; savePins(); say("Slot \(n) is empty.") }
+    private func savePins() { store?.set(Dictionary(uniqueKeysWithValues: slots.map { ("\($0.key)", $0.value) }), forKey: "godBox.slots") }
     public func say(_ text: String) { said = text; saidAt = .now }
 
     // MARK: Baskets
@@ -370,6 +407,7 @@ public struct Key: Equatable, Sendable { public enum Code: Equatable, Sendable {
 
     public func key(_ k: Key, isDown: Bool = true) -> Bool {
         if isDown, k.code == .escape, isHidden || room != nil { return back() }
+        if isDown, let choosing, !k.command, !k.control, gridKey(k.code, in: choosing) { return true }
         if !view.driven.isEmpty, !k.command, driveKey(k, isDown) { return true }
         guard isDown else { return false }
         switch k.code {
@@ -507,7 +545,8 @@ public struct Key: Equatable, Sendable { public enum Code: Equatable, Sendable {
     private(set) var speed = 1.0
     public func pause() { setSpeed(speed > 0 ? 0 : before) }
     func setSpeed(_ x: Double) { if speed > 0 { before = speed }; speed = x; if x > 0 { before = x }; desk.setHaste(x) }
-    private func hurry(_ by: Int) { let i = Self.speeds.firstIndex(of: speed > 0 ? speed : before) ?? 1; setSpeed(Self.speeds[min(Self.speeds.count - 1, max(0, i + by))]) }
+    var speedIndex: Int { Self.speeds.firstIndex(of: speed > 0 ? speed : before) ?? 1 }
+    private func hurry(_ by: Int) { setSpeed(Self.speeds[min(Self.speeds.count - 1, max(0, speedIndex + by))]) }
     func setLaw(_ id: String, _ on: Bool) { changed = true; desk.setLaw(id, on); view.laws[id] = on }
     func setAges(_ c: AgeClock) { changed = true; desk.setAges(c); view.ages = c }
     func beginAge(_ c: AgeClock, at i: Int) { var c = c; c.now = i; c.left = 20; setAges(c); desk.setAge(c.slots[i]) }

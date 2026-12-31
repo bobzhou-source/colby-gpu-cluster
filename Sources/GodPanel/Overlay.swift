@@ -59,16 +59,18 @@ struct MapView: View { let session: GodSession, width: CGFloat; @Environment(\.g
     private var flat: CGAffineTransform { let v = session.view, w = max(1, CGFloat(v.width)), d = max(1, CGFloat(v.ground.isEmpty ? v.zones.count : v.ground.count) / w), k = width / (w + d), l = height / (w + d); return CGAffineTransform(a: k, b: l, c: -k, d: l, tx: d * k, ty: 0) }
     var body: some View {
         Canvas { c, _ in
-            guard let picture else { return }
+            guard let picture = picture ?? draw() else { return }
             c.withCGContext { g in g.saveGState(); g.concatenate(flat); g.interpolationQuality = .none; g.translateBy(x: 0, y: CGFloat(picture.height)); g.scaleBy(x: 1, y: -1); g.draw(picture, in: CGRect(x: 0, y: 0, width: picture.width, height: picture.height)); g.restoreGState() }
             let o = session.view.origin
             for p in session.usher.dots(true) { let q = CGPoint(x: Double(p.x - o.x), y: Double(p.y - o.y)).applying(flat); c.fill(Path(CGRect(x: q.x - 0.75, y: q.y - 0.75, width: 1.5, height: 1.5)), with: .color(.white)) }
             if let m = session.host.middle() { let q = CGPoint(x: Double(m.x - o.x), y: Double(m.y - o.y)).applying(flat), r = CGRect(x: q.x - 11, y: q.y - 7, width: 22, height: 14); c.stroke(Path(r), with: .color(.black.opacity(0.5)), lineWidth: 3); c.stroke(Path(r), with: .color(Color(rgb: 0xF3CF55)), lineWidth: 1.5) } }
             .frame(width: width, height: height).contentShape(.rect)
             .gesture(DragGesture(minimumDistance: 0).onChanged { g in let p = g.location.applying(flat.inverted()), v = session.view; guard p.x >= 0, p.y >= 0, p.x < CGFloat(v.width), p.y < CGFloat(session.usher.land.depth) else { return }; session.go(to: v.origin + SIMD2(Float(p.x), Float(p.y))) })
-            .onChange(of: session.view.ground, initial: true) { draw() }.onChange(of: session.view.zones) { draw() }
+            .onChange(of: session.view.ground, initial: true) { picture = draw() }
+            .onChange(of: session.view.zones) { if session.layer != .none { picture = draw() } }
+            .onChange(of: session.layer) { picture = draw() }
             .onDisappear { _ = session.usher.dots(false) }
             .accessibilityElement().accessibilityLabel("Map of the whole land") }
-    private func draw() { let v = session.view; var p = v.ground.map { $0 | 0xFF00_0000 }
+    private func draw() -> CGImage? { let v = session.view; var p = v.ground.map { $0 | 0xFF00_0000 }
         if session.layer != .none, p.count == v.zones.count { for i in p.indices where v.zones[i] != 0 { let a = p[i], b = v.zones[i]; p[i] = 0xFF00_0000 | (a >> 2 & 0x3F3F3F) + (b >> 1 & 0x7F7F7F) + (b >> 2 & 0x3F3F3F) } }
-        picture = Pictures.image(p, v.width) } }
+        return Pictures.image(p, v.width) } }

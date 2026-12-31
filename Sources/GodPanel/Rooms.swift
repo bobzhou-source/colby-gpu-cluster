@@ -228,14 +228,24 @@ struct ShelfRoom: View { let session: GodSession, isStart: Bool; @State private 
 struct MakerRoom: View { let session: GodSession; @State private var plan = MakerRoom.fresh(); @State private var map: [UInt32] = []; @State private var shapes: [WorldPlan.Shape: [UInt32]] = [:]; @State private var showsMore = false; @Environment(\.god) private var god
     static let amounts = [("water", "Water"), ("mountains", "Mountains"), ("forest", "Forest"), ("wildlife", "Wildlife"), ("ores", "Ores"), ("roughness", "Roughness"), ("warmth", "Warmth"), ("ruins", "Ruins")], switches = [("animals", "Animals", true), ("plants", "Plants", true), ("ores", "Ores", true), ("rivers", "Rivers", true), ("peoples", "Peoples from the start", false), ("monsters", "Monsters from the start", false)]
     static let names = ["Humble Hollow", "Little Overflow", "Kettle Reach", "Solder Bay", "Mosswick", "Upper Static", "Lantern Flats", "Quiet Fan", "Copper Yawn", "Byte Meadow", "Tin Harbour", "Old Uptime"]
+    static let sizes = [(64, "Pocket"), (80, "Small"), (96, "Cosy"), (128, "Medium"), (160, "Broad"), (192, "Large"), (224, "Vast"), (256, "Huge")]
     static func fresh() -> WorldPlan { var p = WorldPlan(); p.seed = UInt64.random(in: 1...999_999); p.name = names.randomElement()!; return p }
     var body: some View { VStack(spacing: 0) { ScrollView { VStack(alignment: .leading, spacing: 14) {
             HStack(alignment: .center, spacing: 14) { Globe(map: map, width: 64, size: 128); VStack(alignment: .leading, spacing: 8) { labelled("Name") { EntryField("Name", plan.name, limit: 30) { plan.name = $0.isEmpty ? "New world" : $0 } }; labelled("Seed") { HStack(spacing: 4) { EntryField("Seed", String(plan.seed), limit: 12) { t in plan.seed = UInt64(t) ?? t.unicodeScalars.reduce(5381) { $0 &* 33 &+ UInt64($1.value) } % 1_000_000 }; SignButton("dice", "Another seed") { plan.seed = .random(in: 1...999_999) } } } } }
             labelled("Shape") { LazyVGrid(columns: [GridItem(.adaptive(minimum: 78), spacing: 6)], spacing: 6) { ForEach(WorldPlan.Shape.allCases, id: \.self) { s in shape(s) } } }
-            if plan.shape != .city { labelled("Size") { Flow(gap: 4) { ForEach([(64, "Pocket"), (80, "Small"), (96, "Cosy"), (128, "Medium"), (160, "Broad"), (192, "Large"), (224, "Vast"), (256, "Huge")], id: \.0) { n, t in Button(t) { plan.side = n }.buttonStyle(.desk(isOn: plan.side == n)) } } }
-                LazyVGrid(columns: [GridItem(.adaptive(minimum: 170), spacing: 16)], spacing: 8) { ForEach(Self.amounts, id: \.0) { k, n in amount(k, n) } }
-                VStack(spacing: 2) { ForEach(Self.switches, id: \.0) { k, n, d in flip(k, n, d) } }
-                if !Realm.knobs.isEmpty || !Realm.switches.isEmpty { Button(showsMore ? "Fewer settings" : "More settings") { showsMore.toggle() }.buttonStyle(.desk); if showsMore { ForEach(Realm.knobs, id: \.key) { amount($0.key, $0.name) }; VStack(spacing: 2) { ForEach(Realm.switches, id: \.key) { flip($0.key, $0.name, false) } } } } }
+            if plan.shape != .city {
+                let index = Self.sizes.firstIndex { $0.0 == plan.side } ?? 3
+                SlideRow("Size", Double(index), 0...Double(Self.sizes.count - 1), shows: { value in
+                    let (side, name) = Self.sizes[Int(value.rounded())]; return "\(name) · \(side)×\(side)"
+                }) { plan.side = Self.sizes[Int($0.rounded())].0 }
+                LazyVGrid(columns: [GridItem(.adaptive(minimum: 170), spacing: 16)], spacing: 8) { ForEach(Self.amounts.prefix(4), id: \.0) { k, n in amount(k, n) } }
+                DisclosureGroup("More", isExpanded: $showsMore) {
+                    LazyVGrid(columns: [GridItem(.adaptive(minimum: 170), spacing: 16)], spacing: 8) { ForEach(Self.amounts.dropFirst(4), id: \.0) { k, n in amount(k, n) } }
+                    ForEach(Self.switches, id: \.0) { k, n, d in flip(k, n, d) }
+                    ForEach(Realm.knobs, id: \.key) { amount($0.key, $0.name) }
+                    ForEach(Realm.switches, id: \.key) { flip($0.key, $0.name, false) }
+                }
+            }
             else { Text("The live city as it stands now, with open country around it.").font(.plain).foregroundStyle(god.soft) } }.padding(12) }
         HStack { Text(session.isSaving ? "Keeping the old world first" : "The world you are in is kept first.").font(.small).foregroundStyle(god.soft); Spacer(); Button("Make this world") { session.make(plan) }.buttonStyle(.desk(isOn: true)).disabled(session.isSaving) }.padding(12).background(god.surface).overlay(alignment: .top) { Rectangle().fill(god.line).frame(height: 1) } }
         .task(id: plan) { let p = plan; try? await Task.sleep(for: .milliseconds(120)); guard !Task.isCancelled else { return }; let m = await Task.detached { Realm.sketch(p, side: 64) }.value; if !Task.isCancelled { map = m } }
@@ -248,9 +258,9 @@ struct MakerRoom: View { let session: GodSession; @State private var plan = Make
 
 struct KeysRoom: View { @Environment(\.god) private var god
     static let all: [(String, [(String, String)])] = [
-        ("Mouse", [("Click", "Look at somebody or something"), ("Drag the ground", "Move the view"), ("Drag a body", "Pick them up"), ("Shift-drag", "Draw a loop around many"), ("Right-click", "Send the chosen there, or put the power away"), ("Hold", "Go on pouring"), ("Option-scroll", "Wider or narrower brush"), ("Control-scroll", "Faster or slower time")]),
+        ("Mouse", [("Click", "Look at somebody or use the power in hand"), ("Right-click", "Inspect, even with a power in hand"), ("Pinch or wheel", "Zoom"), ("Two fingers", "Pan, or Shift-scroll with a mouse"), ("Drag the ground", "Move the view"), ("Drag a body", "Pick them up"), ("Shift-drag", "Draw a loop around many"), ("Send", "Click where the chosen should go"), ("Hold", "Go on pouring"), ("Brush picture", "Drag sideways or scroll here to resize. Click for settings."), ("Pin", "Drag a power to a number, or right-click its picture.")]),
         ("Time and view", [("Space", "Play or pause"), (", and .", "Slower, faster"), ("W A S D, arrows", "Move the view"), ("+ and -", "Zoom in or out"), ("H", "Hide the desk"), ("M", "Map"), ("Z and X", "Turn through the map's colours"), ("Esc", "One step back")]),
         ("Powers", [("Control-arrows", "Choose a power; Return to take it"), ("Delete", "Life eraser, then demolition"), ("Option-Return", "Move the game to its own window"), ("C", "List for this map layer"), ("`", "Advanced"), ("1 to 9, 0", "Take what is in that slot"), ("Control-1", "Put the power in hand into slot 1"), ("/", "Search"), ("[ and ]", "Brush size"), ("Tab", "Next drawer, or next of the chosen"), ("U, Command-Z", "Undo"), ("B", "Choose many")]),
         ("Windows", [("Left, right", "The next one of its kind"), ("Up, down", "Next tab"), ("Delete", "The page before"), ("L", "Laws"), ("J", "Chronicle"), ("F", "Follow"), ("G", "Step into their shoes"), ("Command-S", "Save"), ("?", "This list")]),
-        ("In somebody's shoes", [("W A S D, arrows", "Walk"), ("Click", "Strike"), ("Right-click", "Shoot or throw"), ("Space", "Jump"), ("Shift", "Dash"), ("C", "Spring back"), ("T", "Talk"), ("E", "Take"), ("Q", "Shout"), ("R", "Spell"), ("Esc", "Leave them to it")])]
+        ("In somebody's shoes", [("W A S D, arrows", "Walk"), ("Click", "Strike"), ("V", "Shoot or throw"), ("Space", "Jump"), ("Shift", "Dash"), ("C", "Spring back"), ("T", "Talk"), ("E", "Take"), ("Q", "Shout"), ("R", "Spell"), ("Esc", "Leave them to it")])]
     var body: some View { ScrollView { VStack(alignment: .leading, spacing: 14) { ForEach(Self.all, id: \.0) { t, rows in VStack(alignment: .leading, spacing: 4) { Text(t).font(.plain.weight(.semibold)).foregroundStyle(god.ink); ForEach(rows, id: \.0) { k, w in HStack(alignment: .firstTextBaseline, spacing: 10) { Text(k).foregroundStyle(god.brass).frame(width: 126, alignment: .leading); Text(w).foregroundStyle(god.ink).fixedSize(horizontal: false, vertical: true); Spacer(minLength: 0) }.font(.plain) } } } }.padding(12) } } }

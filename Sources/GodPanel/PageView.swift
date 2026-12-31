@@ -92,9 +92,30 @@ struct PageBody: View { let page: Page, tab: String, pick: (String) -> Void, ope
             if let c = reading { HStack(alignment: .firstTextBaseline, spacing: 6) { Text(c.name).fontWeight(.semibold).foregroundStyle(god.ink); Text(c.line).foregroundStyle(god.soft).lineLimit(2); Spacer(minLength: 0) }.font(.plain).padding(.horizontal, 12).padding(.vertical, 7).background(god.raised) } } }
     @ViewBuilder private func section(_ s: Page.Section) -> some View { VStack(alignment: .leading, spacing: 6) { if !s.title.isEmpty { Text(s.title).font(.plain.weight(.semibold)).foregroundStyle(god.ink).accessibilityAddTraits(.isHeader) }
         ForEach(Array(s.blocks.enumerated()), id: \.offset) { _, b in switch b {
-            case let .lines(l): VStack(alignment: .leading, spacing: 5) { ForEach(Array(l.enumerated()), id: \.offset) { _, x in LineView(line: x, open: open, use: use) } }
+            case let .lines(l): EditorLines(lines: l, open: open, use: use)
             case let .board(cells, across, power): BoardView(cells: cells, across: across, reading: $reading) { i, c in if let power { use(power, .cell(i, c.id)) } }
             case let .graph(g): GraphView(g) } } } }
+}
+/// Keep the everyday sliders together. Extra bookkeeping belongs below the main controls.
+private struct EditorLines: View {
+    let lines: [Page.Line], open: (Subject) -> Void, use: (String, Value?) -> Void
+    @State private var more = false
+    private static let secondary: Set<String> = ["hand.be.money", "hand.be.loot", "hand.be.renown", "hand.be.kills", "hand.be.generation", "hand.be.food", "hand.be.egg", "hand.be.office", "hand.thing.awake", "hand.thing.favourite", "money", "egg", "look", "favourite"]
+    private static let bodyKeys: Set<String> = ["hand.be.age", "hand.be.level", "hand.be.size", "age", "level", "size", "mood"]
+    var body: some View {
+        let grouped = lines.contains { Self.secondary.contains($0.power ?? "") }
+        VStack(alignment: .leading, spacing: 5) {
+            if grouped {
+                rows(lines.filter { !Self.secondary.contains($0.power ?? "") && !Self.bodyKeys.contains($0.power ?? "") })
+                let body = lines.filter { Self.bodyKeys.contains($0.power ?? "") }
+                if !body.isEmpty { Text("Body").font(.plain.weight(.semibold)).padding(.top, 5); rows(body) }
+                DisclosureGroup("More", isExpanded: $more) { rows(lines.filter { Self.secondary.contains($0.power ?? "") }) }.padding(.vertical, 5)
+            } else { rows(lines) }
+        }
+    }
+    private func rows(_ rows: [Page.Line]) -> some View {
+        ForEach(Array(rows.enumerated()), id: \.offset) { _, x in LineView(line: x, open: open, use: use) }
+    }
 }
 struct BoardView: View { let cells: [Page.Cell], across: Int; @Binding var reading: Page.Cell?; let pick: (Int, Page.Cell) -> Void; @Environment(\.god) private var god
     var body: some View { let isRoomy = across <= 5
