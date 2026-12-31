@@ -31,6 +31,8 @@ public struct Tuning: Sendable, Equatable { public var pace: Float = 1, strength
     public var reach: Float = 1, shot: Shot?
     /// Laid over its colours, 0xRRGGBB, and how much of it, 0...1; and light of its own.
     public var tint: UInt32 = 0xFFFFFF, tinted: Float = 0, glow: Float = 0
+    /// What it wears and what is forged on it, 0xRRGGBB; 0 leaves both to its cloth. And what its hands are at while nothing else is going on: working or seated in place, carrying under way.
+    public var coat: UInt32 = 0, metal: UInt32 = 0, manner: Posture?
     /// Leaves the ground.
     public var hover: Float = 0
     public init(pace: Float = 1, strength: Float = 1, armour: Float = 1, isShielded: Bool = false, size: Float = 1) { (self.pace, self.strength, self.armour, self.isShielded, self.size) = (pace, strength, armour, isShielded, size) } }

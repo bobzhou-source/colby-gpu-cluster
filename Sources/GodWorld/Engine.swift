@@ -40,7 +40,7 @@ extension Realm {
         tune(id, b); return b }
     /// How the numbers show in the body. Parts may colour it further through `tints`.
     private func tune(_ id: BodyID, _ b: Build) { var t = Tuning(pace: b.stats[.pace], strength: b.stats[.damage] / 10, armour: 1 + b.stats[.armour] / 50, isShielded: has(status: "shielded", id), size: b.stats[.size]); t.reach = b.stats[.reach]
-        for p in parts { p.dress(id, &t, self) }; people.tune(id, t) }
+        for p in parts { p.dress(id, &t, self) }; Figures.dress(id, &t, self); people.tune(id, t) }
 
     // MARK: A step
     func live(_ dt: Double) { clock(dt); adopt(); hear(); react(); pulse(); think() }
