@@ -149,7 +149,7 @@ public struct Thought: Sendable, Codable, Equatable { public var text: String, c
 /// What one being is beyond its body. Everyone out in the open has one: city people, animals and monsters.
 public struct Soul: Sendable, Codable {
     public var name = "", species = "human", sex = Sex.none
-    /// What it was before it was turned, and when it turns back, in seconds of `Realm.time`.
+    /// What it was before it was turned, and when it turns back, in calendar units of `Realm.time`.
     public var was: String?, turnsBack: Double?
     /// In years of the realm, see `Realm.year`.
     public var born = 0.0, generation = 0, isEgg = false, isGrown = true
@@ -163,7 +163,7 @@ public struct Soul: Sendable, Codable {
     /// Diplomacy, warfare, stewardship and wits learned in life, see `BodyDomain.teach`.
     public var skills = SIMD4<Float>.zero
     public var traits: Set<TraitID> = [], items: [Item.Slot: Ref] = [:], spells: Set<String> = []
-    /// Until which second of `Realm.time`.
+    /// Until which instant of `Realm.time`.
     public var statuses: [StatusID: Double] = [:]
     /// By `GroupKind`; use the subscript to read and `Realm.join` to change.
     var groups = SIMD16<UInt32>.zero
@@ -336,11 +336,11 @@ public protocol Domain: AnyObject {
     init()
     /// Once, when there are people and ground.
     func begin(_ r: Realm)
-    /// Thirty times a second of the city's time. Spread heavy work: all parts together have a goal of 4 ms on an M1 with 5,000 souls and 40,000 tiles.
+    /// Thirty times per unit of the realm calendar. Spread heavy work: all parts together have a goal of 4 ms on an M1 with 5,000 souls and 40,000 tiles.
     func step(_ r: Realm)
     /// One stroke of one of its powers. The answer is what the god reads; nil: say nothing.
     func wield(_ s: Stroke, _ r: Realm) -> String?
-    /// Somebody follows one of its urges: called about three times a second until it is not `going`.
+    /// Somebody follows one of its urges: three times per calendar unit, or per physical second in combat.
     func pursue(_ urge: UrgeID, _ id: BodyID, _ r: Realm) -> Pursuit
     /// Colours, light, shots and size it adds to somebody's looks, whenever its numbers are renewed.
     func dress(_ id: BodyID, _ t: inout Tuning, _ r: Realm)

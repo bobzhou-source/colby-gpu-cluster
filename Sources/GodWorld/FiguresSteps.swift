@@ -17,11 +17,14 @@ struct FootPose {
 /// above the hip. One half-round takes a shoe from touchdown to toe-off.
 struct FootCycle {
     let keys: [FootPose], reach: Int, running: Bool
+    /// A dragon in flight keeps its legs tucked up in every drawing.
+    let grounded: Bool
     private let ahead: [Bool]
     var count: Int { reach == 0 ? keys.count : 4 * reach }
     init(_ poses: [FootPose], running: Bool) {
         keys = poses; self.running = running
-        guard poses.count == 4, !poses[0].legs.isEmpty else { reach = 0; ahead = []; return }
+        grounded = poses.contains { p in p.legs.indices.contains { p.sole($0).y == 0 } }
+        guard poses.count == 4, grounded else { reach = 0; ahead = []; return }
         var spans = [Float](), leads = [Bool]()
         for i in poses[0].legs.indices {
             let x = poses.map { $0.sole(i).x }

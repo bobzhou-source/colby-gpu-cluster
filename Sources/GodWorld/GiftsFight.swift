@@ -5,6 +5,17 @@ import WorldSim
 
 /// What somebody can do besides hitting. A learned move is a trait of the same name; things and kinds lend theirs by naming "move.x".
 enum Moves {
+    /// These pursuits deliver blows, rather than simply ordering a journey.
+    static func inCombat(_ urge: UrgeID, _ id: BodyID, _ r: Realm) -> Bool {
+        switch urge {
+        case "body.hitback", "body.fight", "body.tantrum", "states.fight", "towns.hunter",
+             "life.defend", "life.guard", "life.hunt", "life.mad", "life.feud", "life.raid",
+             "horror.moon", "horror.prowl", "horror.hunt", "horror.frenzy", "horror.stalk": true
+        case "hand.heed": r.part(HandDomain.self).tasks[id]?.kind == .attack
+        default: false
+        }
+    }
+
     private static func move(_ id: String, _ name: String, _ line: String, _ after: [Rule.Then], _ shape: (inout Entry) -> Void = { _ in }) -> Entry { Entry(.move, id, name, line) { $0.ending = after; shape(&$0); $0.affectedBy += ["status.winded", "status.slowed", "status.stunned"] } }
     static let trained = ["backstep", "block", "dash", "deflect", "dodge"]
     static let all: [Entry] = [

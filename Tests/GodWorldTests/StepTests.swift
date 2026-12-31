@@ -33,7 +33,7 @@ final class StepTests: XCTestCase {
                     for (beat, key) in gait.keys.enumerated() { XCTAssertEqual(key.boxes.map(\.low.z).min()! == 0, beat == 0, label) }
                     continue
                 }
-                guard !gait.keys[0].legs.isEmpty else { XCTAssertEqual(length, 0, label); continue }
+                guard !gait.keys[0].legs.isEmpty, gait.grounded else { XCTAssertEqual(length, 0, label); continue }
                 walkers.insert(k)
                 XCTAssertGreaterThan(length, 0, label); guard length > 0 else { continue }
                 XCTAssertEqual(ids.count, gait.count, label)
@@ -126,10 +126,10 @@ final class StepTests: XCTestCase {
                 rect(origin, floor - 22, CGFloat(width - 1), CGFloat(height - 1), 0xE7F0E8)
                 rect(origin, floor - 2, CGFloat(width - 1), 2, 0x536F62)
                 for x in -40...40 { let at = start + CGFloat(x) * unit; if at > origin && at < origin + CGFloat(width) { rect(at, floor - 8, 1, 6, 0x759789) } }
+                // Where each sole is planted on the ground, whatever the body does above it.
                 for i in f.legs.indices {
-                    let p = gait.pose(i < gait.keys[0].legs.count && gait.pose(0).sole(i).x > gait.pose(gait.count / 2).sole(i).x ? 0 : gait.count / 2).sole(i)
-                    let first = gait.pose(0).sole(i).x > gait.pose(gait.count / 2).sole(i).x
-                    let at = start + CGFloat(p.x + Float(first ? 0 : gait.count / 2)) * unit
+                    let first = gait.pose(0).sole(i).x > gait.pose(gait.count / 2).sole(i).x, planted = first ? 0 : gait.count / 2
+                    let at = start + CGFloat(gait.pose(planted).sole(i).x + Float(planted)) * unit
                     rect(at - 1, floor - 17, 2, 15, first ? 0xDE5026 : 0x007A9B)
                 }
                 for b in f.boxes.sorted(by: { $0.low.y > $1.low.y }) {

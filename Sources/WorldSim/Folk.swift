@@ -134,7 +134,7 @@ final class Folk {
             // Left to itself: a few steps about the place, and mostly none.
             let beat = f.step &+ UInt64(g &* 7919) &+ UInt64(i &* 61), k = beat >> 7, r = f.keyed.bits(i, g, k, .linger)
             if r % 100 < 38 { let a = Keyed.unit(r >> 8) * 2 * .pi, q = e.pointee.home + SIMD2(cos(a), sin(a)) * (0.6 + 2.4 * Keyed.unit(r >> 30)), d = q - p
-                if simd_length_squared(d) < 36 { if simd_length(d) > 0.3 { way = simd_normalize(d); speed = walk * 0.7 } } else { e.pointee.home = p } }
+                if simd_length_squared(d) < 36 { if simd_length(d) > 0.3 { way = simd_normalize(d); speed = walk } } else { e.pointee.home = p } }
         case .stay?: break
         case .sleep?: posture = .sleeping; e.pointee.hover = 0
         case let .steer(v)?: let l = simd_length(v); if l > 1e-3 { way = v / l; speed = min(l, run) }

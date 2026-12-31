@@ -21,7 +21,7 @@ extension LifeDomain {
             let mode = b.mode
             defer { if r.souls[id] != nil { beasts[id] = b; if mode != b.mode { r.renew(id) } } }
             if r.held.contains(id) || r.has(status: "ordered", id) || r.has(status: "follower", id) { continue }
-            if r.driven.contains(id) { if s.species == "wyrm" || s.species == "greatWyrm" { b.runs = 0; b.village = 0; b.prey = nil }; b.wasDriven = true; b.mode = .roam; if r.time >= b.next { b.next = r.time + 0.5; crush(id, p, 2.2, 30, 0.08, r); if s.species == "giantCrab" { scorch(p, 2, 60, r) } }; continue }
+            if r.driven.contains(id) { if s.species == "wyrm" || s.species == "greatWyrm" { b.runs = 0; b.village = 0; b.prey = nil }; b.wasDriven = true; b.mode = .roam; if r.time >= b.next { b.next = r.time + Realm.duration(0.5); crush(id, p, 2.2, 30, 0.08, r); if s.species == "giantCrab" { scorch(p, 2, 60, r) } }; continue }
             switch s.species { case "kaiju": kaiju(id, p, &b, r); case "golem": golem(id, p, &b, r); case "wyrm", "greatWyrm": dragon(id, s.species, p, &b, r); case "saucer": saucer(id, p, &b, r); case "giantCrab": crab(id, p, &b, r); case "giftbot": sledge(id, p, &b, r); case "deepOne": deep(id, p, &b, r); case "yellowKing": king(id, p, &b, r); default: break }
         } }
     /// Off, at the wish of whoever holds the reins.
@@ -51,7 +51,7 @@ extension LifeDomain {
     // MARK: Kaiju
 
     /// After warmth, of which it finds most where people are.
-    private func kaiju(_ id: BodyID, _ p: SIMD2<Float>, _ b: inout Beast, _ r: Realm) { if r.time >= b.next { b.next = r.time + 0.5; if !b.isAsleep { crush(id, p, 2.4, 45, 0.12, r) }; var got: Float = 0
+    private func kaiju(_ id: BodyID, _ p: SIMD2<Float>, _ b: inout Beast, _ r: Realm) { if r.time >= b.next { b.next = r.time + Realm.duration(0.5); if !b.isAsleep { crush(id, p, 2.4, 45, 0.12, r) }; var got: Float = 0
             for i in r.land.under(p, Brush(radius: 2)) { let t = r.land[i]; guard t.heat > 12 || t.fire > 0 || t.cover == .solder else { continue }; got += Float(max(0, t.heat)) / 60 + Float(t.fire) / 80 + (t.cover == .solder ? 1.5 : 0); r.land.edit(i) { $0.heat = min($0.heat, 0); $0.fire = 0; if $0.cover == .solder { $0.cover = .slag } } }
             if got > 0 { b.hoard += got; r.mend(id, got * 4) } }
         switch b.mode {
@@ -66,7 +66,7 @@ extension LifeDomain {
 
     private func mend(_ id: BodyID, _ p: SIMD2<Float>, _ d: Int, _ r: Realm) { for i in r.land.under(p, Brush(radius: d)) where !r.land[i].isBuilt { let t = r.land[i]; let creeps = t.cover == .tangle || t.cover == .slumber || t.cover == .vines || t.cover == .bitrot || t.cover == .etchant; guard creeps || t.fire > 0 || t.char > 0 || t.taint > 0 || t.growth.isPlant || (t.growth == .none && !t.soil.isSea) else { continue }
             r.land.edit(i) { if creeps { $0.cover = .none; $0.depth = 0 }; $0.fire = 0; $0.char = $0.char > 40 ? $0.char - 40 : 0; $0.taint = $0.taint > 40 ? $0.taint - 40 : 0; if $0.growth.isPlant { if $0.stage < 200 { $0.stage = UInt8(min(200, Int($0.stage) + 25)) } } else if $0.growth == .none, !$0.soil.isSea, r.dice.roll() < 0.08 { $0.biome = .mosswood; $0.strain = .mosswood; $0.growth = r.dice.roll() < 0.4 ? .tree : .bush; $0.stage = 20 } } } }
-    private func golem(_ id: BodyID, _ p: SIMD2<Float>, _ b: inout Beast, _ r: Realm) { if r.time >= b.next { b.next = r.time + 1; mend(id, p, b.isAsleep ? 5 : 3, r); var foe: BodyID?; r.people.near(p, 4) { x in if x.id != id, !x.isDead, liking(id, x.id, r) < -0.4 { foe = x.id; return false }; return true }; if let foe { r.harm(foe, 60, .crush, by: id) }
+    private func golem(_ id: BodyID, _ p: SIMD2<Float>, _ b: inout Beast, _ r: Realm) { if r.time >= b.next { b.next = r.time + Realm.duration(1); mend(id, p, b.isAsleep ? 5 : 3, r); var foe: BodyID?; r.people.near(p, 4) { x in if x.id != id, !x.isDead, liking(id, x.id, r) < -0.4 { foe = x.id; return false }; return true }; if let foe { r.harm(foe, 60, .crush, by: id) }
             // Nests that creep are weeds to it.
             for s in r.structures.values.filter({ $0.health > 0 && simd_distance($0.middle, p) < 5 && (Lore.find(.landmark, $0.kind)?.affects.contains("cover." + ($0.kind == "gourd" ? "vines" : $0.kind == "foundry" ? "tracks" : $0.kind)) ?? false) }).sorted(by: { $0.id < $1.id }) { r.batter(s.id, 0.06, by: id) } }
         switch b.mode {
@@ -114,7 +114,7 @@ extension LifeDomain {
     // MARK: Crab, sledge
 
     private func spit(_ id: BodyID, _ to: SIMD2<Float>, _ r: Realm) { guard let me = r.people.being(id) else { return }; for _ in 0..<3 { let q = about(to, 1.4, r), z = r.people.footing(near: q)?.z ?? 0; r.people.shoot(.acid, from: me.place + [0, 0, 2.5], to: SIMD3(q, z), by: id, harm: 0); if let i = r.land.index(q), !r.land[i].isBuilt { r.land.edit(i) { $0.cover = .etchant; $0.depth = 2 } }; var hit: [BodyID] = []; r.people.near(q, 1.1) { b in if b.id != id, !b.isDead { hit.append(b.id) }; return true }; for x in hit { r.harm(x, 35, .etch, by: id) } } }
-    private func crab(_ id: BodyID, _ p: SIMD2<Float>, _ b: inout Beast, _ r: Realm) { if b.wasDriven { r.harm(id, 1e6, .crush); return }; if r.time >= b.next { b.next = r.time + 0.5; crush(id, p, 2.2, 35, 0.08, r); scorch(p, 2, 60, r) }
+    private func crab(_ id: BodyID, _ p: SIMD2<Float>, _ b: inout Beast, _ r: Realm) { if b.wasDriven { r.harm(id, 1e6, .crush); return }; if r.time >= b.next { b.next = r.time + Realm.duration(0.5); crush(id, p, 2.2, 35, 0.08, r); scorch(p, 2, 60, r) }
         if let x = b.prey, r.isAlive(x), let q = r.place(x), r.time < b.until { if r.time >= b.shot { b.shot = r.time + Realm.duration(2); spit(id, q, r) }; _ = move(id, p, q, near: 4, r); return }; b.prey = nil; if r.time - b.since > Realm.year * 3, let i = r.land.index(p), isWet(r.land[i]) { gone(id, &b, "The giant crab went out with the tide.", r); return }
         if r.time > b.until || move(id, p, b.at, r) { b.until = r.time + 10; b.at = tile(near: p, 25, r, tries: 40, beyond: 4) { isWet($0) ? 1 : $0.biome == .abyssShore ? 0.6 : 0 }.map { r.land.middle($0) } ?? away(p, 15, r) } }
     private func drop(_ p: SIMD2<Float>, _ r: Realm) { if let i = r.land.index(p), !r.land[i].soil.isSea, !r.land[i].isBuilt, r.land[i].cover == .none { r.land.edit(i) { $0.cover = .parcel; $0.depth = 1 } } }
@@ -125,7 +125,7 @@ extension LifeDomain {
 
     private func madden(_ id: BodyID, _ p: SIMD2<Float>, _ reach: Float, _ chance: Float, _ r: Realm) { var all: [BodyID] = []; r.people.near(p, reach) { b in if b.id != id, !b.isDead, let s = r.souls[b.id], !isBeast(s), liking(id, b.id, r) < 0.4 { all.append(b.id) }; return true }; for x in all where r.dice.roll() < chance * (r.has(x, "strongminded") ? 0.1 : 1) { r.afflict(x, "mad", for: 25); r.feel(x, for: id, 0.3) } }
     private func deep(_ id: BodyID, _ p: SIMD2<Float>, _ b: inout Beast, _ r: Realm) { if b.mode == .leave { if r.time > b.until || r.land.index(p).map({ r.land[$0].soil == .deep }) ?? true { gone(id, &b, "The Deep One went down again. The wells are quiet.", r) } else { _ = move(id, p, b.at, r) }; return }
-        if r.time >= b.next { b.next = r.time + 2; madden(id, p, 14, 0.15, r); crush(id, p, 3, 40, 0.1, r); for i in r.land.under(p, Brush(radius: 7, shape: .spray), salt: r.steps) where !r.land[i].isBarred { r.land.edit(i) { $0.water = UInt8(min(200, Int($0.water) + 45)); $0.fire = 0; if !$0.soil.isSea, !$0.isBuilt, r.dice.roll() < 0.2 { $0.biome = .abyssShore; $0.growth = .none } } }
+        if r.time >= b.next { b.next = r.time + Realm.duration(2); madden(id, p, 14, 0.15, r); crush(id, p, 3, 40, 0.1, r); for i in r.land.under(p, Brush(radius: 7, shape: .spray), salt: r.steps) where !r.land[i].isBarred { r.land.edit(i) { $0.water = UInt8(min(200, Int($0.water) + 45)); $0.fire = 0; if !$0.soil.isSea, !$0.isBuilt, r.dice.roll() < 0.2 { $0.biome = .abyssShore; $0.growth = .none } } }
             if census["tidespawn"] ?? 0 < 12, r.dice.roll() < 0.4, let x = r.create("tidespawn", at: about(p, 4, r)) { r.tell(Tiding(.hatched, x, by: id, at: p)) }
             // Somebody hears their name from the water.
             if r.dice.roll() < 0.25, let x = nearest(id, 16, r, { _, s in !isBeast(s) }) { lures[x] = p; r.afflict(x, "lured", for: 8); go(x, p, r) }; if let i = r.land.index(p), r.land[i].blood > 0 { r.land.edit(i) { $0.blood = 0 }; b.hoard += 1 } }
@@ -133,7 +133,7 @@ extension LifeDomain {
         if let x = b.prey, r.isAlive(x), let q = r.place(x), simd_distance(p, q) < 8, r.time >= b.shot { b.shot = r.time + Realm.duration(2); r.harm(x, 50, .crush, by: id); return }
         if r.time > b.until || move(id, p, b.at, r) { b.until = r.time + 14; b.at = tile(near: p, 22, r, tries: 40, beyond: 4) { isWet($0) ? 1 + $0[.blood] * 3 : 0 }.map { r.land.middle($0) } ?? p } }
     private func king(_ id: BodyID, _ p: SIMD2<Float>, _ b: inout Beast, _ r: Realm) { if b.mode == .leave { gone(id, &b, "At daybreak the Yellow King had left his seat.", r); return }; if r.isNight { b.runs = 1 } else if b.runs == 1, r.time - b.since > 20 { b.mode = .leave; return } else if r.time - b.since > Realm.year * 3 { b.mode = .leave; return }
-        if r.time >= b.next { b.next = r.time + 2; madden(id, p, 9, 0.2, r); for i in r.land.under(p, Brush(radius: 2, shape: .spray), salt: r.steps) where !r.land[i].isBuilt && !r.land[i].soil.isSea { r.land.edit(i) { $0.biome = .carcosa } }; if census["courtier"] ?? 0 < 6, r.dice.roll() < 0.4 { r.create("courtier", at: about(p, 3, r)) } }
+        if r.time >= b.next { b.next = r.time + Realm.duration(2); madden(id, p, 9, 0.2, r); for i in r.land.under(p, Brush(radius: 2, shape: .spray), salt: r.steps) where !r.land[i].isBuilt && !r.land[i].soil.isSea { r.land.edit(i) { $0.biome = .carcosa } }; if census["courtier"] ?? 0 < 6, r.dice.roll() < 0.4 { r.create("courtier", at: about(p, 3, r)) } }
         // Whoever struck him takes a part in the play.
         if let x = b.prey { b.prey = nil; if r.isAlive(x), let s = r.souls[x], Creature.of[s.species]?.e.tags.contains(.person) ?? false, !r.has(x, "strongminded"), r.dice.roll() < 0.5 { r.turn(x, into: "courtier", by: id); r.record("\(s.name) went for the Yellow King and was given a part.", 0xF3CF55, at: p, in: .horrors, of: .being(x)) } }
         if r.time > b.until || move(id, p, b.at, near: 3, r) { b.until = r.time + 20; b.at = villages(r).min { simd_distance($0.middle, p) < simd_distance($1.middle, p) }.map { simd_distance($0.middle, p) > 5 ? $0.middle : about($0.middle, 9, r) } ?? away(p, 15, r) } }

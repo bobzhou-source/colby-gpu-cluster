@@ -300,20 +300,25 @@ extension Realm {
     private static let pressure = SIMD8<Float>(0.4, 0.4, 0.35, 0.2, 0.85, 0, 0, 0.4)
     private func think() {
         let phase = Int(steps % 30)
-        for slot in stride(from: phase % 10, to: 30, by: 10) {
-            let turn = slot == phase
+        let interval = 10 / Int(Self.framesPerTick)
+        for slot in stride(from: phase % interval, to: 30, by: interval) {
+            let turn = slot == phase, combatOnly = slot % 10 != phase % 10
             for id in rota[slot] {
                 guard !dead.contains(id), (driven.isEmpty || !driven.contains(id)), (held.isEmpty || !held.contains(id)), let s = souls[id], !s.isEgg else { continue }
+                // A blow can fall every third of a physical second. A mind
+                // changes jobs or reconsiders needs only on the calendar beat.
+                if combatOnly && !Moves.inCombat(s.urge, id, self) { continue }
                 let mind = builds[id]
                 let low = s.needs .< Self.pressure
                 let alerted = mind.map { $0.alerted || any(low .& ($0.previousNeeds .>= Self.pressure)) } ?? true
-                mind?.previousNeeds = s.needs
+                if !combatOnly { mind?.previousNeeds = s.needs }
                 if s.urge.isEmpty {
                     if !turn && !alerted { continue }
                 } else {
                     let current = s.urge
                     switch pursue(current, id) {
                     case .going:
+                        if combatOnly { continue }
                         let reconsider = turn && (steps / 30 + UInt64(id.index / 30)) % 3 == 0
                         if alerted || (turn && any(low)) || reconsider {
                             let layer = Lore.urge[current]?.layer
@@ -324,6 +329,7 @@ extension Realm {
                         guard souls[id]?.urge == current else { continue }
                         if souls[id] != nil { souls[id]!.rests[current] = time + Double(Lore.urge[current]?.rest ?? 5) }
                         souls[id]?.urge = ""
+                        if combatOnly { people.order(id, nil); continue }
                     }
                 }
                 if let u = choose(id, above: nil) { begin(u, id) } else { people.order(id, nil) }

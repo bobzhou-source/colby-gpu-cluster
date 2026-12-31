@@ -88,7 +88,7 @@ extension BodyDomain {
         func wander(_ d: Float, about c: SIMD2<Float>) -> Bool { for _ in 0..<4 { let q = c + SIMD2(r.dice.roll() - 0.5, r.dice.roll() - 0.5) * 2 * d; if let i = r.land.index(q), r.land[i].fire == 0, r.people.footing(near: q) != nil { a.goal = q; head(id, q, r); return true } }; return false }
         func meal(_ d: Diet) -> Bool {
             let mine = s[.village], avoid = s[.food] < 0.1 ? nil : more[id]?.avoiding
-            return tile(sight) { t, i in
+            return tile(sight, run: s[.food] < 0.2) { t, i in
                 guard r.land.owner[i] == 0 || r.land.owner[i] == mine || s[.food] < 0.15, !t.isBarred, let food = BodyFoods.bite(t, d) else { return false }
                 return food != avoid
             }
