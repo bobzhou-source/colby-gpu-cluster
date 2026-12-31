@@ -29,7 +29,8 @@ public final class GiftsDomain: Domain {
             case .spell: study(t, r)
             case .aged: if t.word == Age.morning.rawValue, r.isLaw("gifts.morning"), !away.isEmpty { callBack(r) }
             default: break } }
-        let slot = Int(r.steps % 30); for id in r.rota[slot] { tend(id, r) }
+        let slot = Int(r.steps % 30), fire = !r.part(LandDomain.self).fires.list.isEmpty
+        for id in r.rota[slot] { tend(id, r); if fire { watchForFire(id, r) } }
         if slot == 0 { tidy(r, age: true); ill = counting; counting = [:]; shown = showing; showing = []; tellOutbreaks(r); judged = judged.filter { r.time - $0.value < 1 }; jobs = jobs.filter { r.isAlive($0.key) } }
         brawl(r); arrivals(r); if !puffs.isEmpty { puffs.removeAll { $0.1 < r.time } } }
 
@@ -126,8 +127,29 @@ public final class GiftsDomain: Domain {
         r.souls[id]?.urge = "gifts.douse"; r.souls[id]?.task = "Escaping the flames"
         go(id, safe, run: true, r)
     }
+    /// The walking terrain knows about cliffs and water, not this moment's fire.
+    /// Watch the next stride, including a fire that started after a trip began.
+    private func watchForFire(_ id: BodyID, _ r: Realm) {
+        guard r.isAlive(id), let s = r.souls[id], s.statuses["burning"] == nil, !s.traits.contains("fireproof"),
+              s.urge != "gifts.douse", let b = r.people.being(id), !b.isIndoors else { return }
+        let p = SIMD2(b.place.x, b.place.y), step = SIMD2(b.velocity.x, b.velocity.y)
+        guard let i = r.land.index(p) else { return }
+        var fire = i
+        if r.land[i].fire == 0 {
+            guard simd_length_squared(step) > 0.01 else { return }
+            let stride = step / max(1, simd_length(step) / 1.5)
+            if let near = r.land.index(p + stride * 0.5), r.land[near].fire > 0 { fire = near }
+            else if let far = r.land.index(p + stride), r.land[far].fire > 0 { fire = far }
+            else { return }
+        }
+        guard r.has(id, tag: .person) else { return }
+        let source = r.land.middle(fire)
+        r.part(TownsDomain.self).alarm(at: source, r)
+        if s.urge == "towns.quench" && fire != i { r.people.order(id, .stay); return }
+        escapeFire(id, from: source, r)
+    }
     private func cryFire(_ id: BodyID, _ r: Realm) {
-        guard let p = r.place(id), let s = r.souls[id], r.has(id, tag: .person) else { return }
+        guard let p = r.place(id), let s = r.souls[id], r.has(id, tag: .person), !s.traits.contains("fireproof") else { return }
         if r.isLaw("hand.run.towns") { r.part(TownsDomain.self).alarm(at: p, r) }
         if mobile(id, s, r), s.urge != "gifts.douse" || jobs[id]?.who != nil {
             r.cure(id, "asleep"); jobs[id] = nil; r.souls[id]?.urge = "gifts.douse"; r.souls[id]?.task = "Putting out the flames"
@@ -139,7 +161,8 @@ public final class GiftsDomain: Domain {
             if jobs[o]?.who == id && x.urge == "gifts.douse" { found = true }
             guard !found, x.urge != "towns.quench", Lore.urge[x.urge]?.layer != .now, r.regard(o, id) >= 0 else { continue }
             jobs[o] = Job(goal: p, until: r.time + 4, who: id, urge: "gifts.douse"); found = true
-            r.souls[o]?.urge = "gifts.douse"; r.souls[o]?.task = "Helping \(r.say(id)) put out the flames"
+            let name = r.say(id)
+            r.souls[o]?.urge = "gifts.douse"; r.souls[o]?.task = "Helping \(name) put out the flames"
         }
     }
     private func douse(_ id: BodyID, _ s: Soul, _ p: SIMD2<Float>, _ job: Job?, _ r: Realm) -> Pursuit {
