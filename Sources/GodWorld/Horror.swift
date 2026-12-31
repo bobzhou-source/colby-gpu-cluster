@@ -168,14 +168,14 @@ public final class HorrorDomain: Domain {
     /// Asked for whoever lies unburied. Nil: an ordinary dead.
     func claims(_ x: GoreDomain.Remain, _ r: Realm) -> String? { guard let b = x.body, let s = r.souls[b], let i = r.land.index(x.at) else { return nil }; if x.isMonster { return nil }
         if s.lost & Part.head.mark != 0 { return mayRise("headlessRider", r) ? "headlessRider" : nil }
-        if let k = sealed(b, s, at: i, r) { if k == "vampire" { fresh.insert(b); return x.species }; return k }
+        if let k = sealed(s, at: i, r) { if k == "vampire" { fresh.insert(b); return x.species }; return k }
         if s.traits.contains("grimcure"), mayRise("plagueDoctor", r, crowd: 4) { return "plagueDoctor" }
         let far = s.home != 0 ? r.structures[s.home]?.middle : x.village != 0 ? r.groups[x.village]?.middle : nil; if let far, simd_distance(far, x.at) > 35, mayRise("hoppingVampire", r) { return "hoppingVampire" }
         return nil }
     /// Those a grave does not hold for long either: great names in the night garden, and mages with a plan.
-    private func sealed(_ id: BodyID, _ s: Soul, at i: Int, _ r: Realm) -> String? { let isGreat = !s.office.isEmpty || s.renown >= 200 || s.statuses["cursed"] != nil
+    func sealed(_ s: Soul, at i: Int, _ r: Realm) -> String? { let isGreat = !s.office.isEmpty || s.renown >= 200 || s.statuses["cursed"] != nil
         if isGreat, r.land[i].biome == .nightGarden, veins.count < courtSize(r), r.isLaw("horror.visitors") { return "vampire" }
-        if s.level >= 3, r.has(id, tag: .mage) || s.job == "mage", mayRise("lich", r) { return "lich" }; return nil }
+        if s.level >= 3, s.job == "mage" || Lore.find(.species, s.species)?.tags.contains(.mage) == true || s.traits.contains(where: { Lore.find(.trait, $0)?.tags.contains(.mage) == true }), mayRise("lich", r) { return "lich" }; return nil }
     private func origins(_ r: Realm) { guard r.isLaw("horror.visitors") else { return }; let g = r.part(GoreDomain.self); r.part(GoreDomain.self).count(r); let n = r.land.tiles.count
         if r.isNight, mayRise("ghoul", r), let x = g.remains.first(where: { a in a.rot > 0.3 && g.remains.filter { simd_distance($0.at, a.at) < 8 }.count >= 4 }) { for _ in 0..<2 { r.create("ghoul", at: x.at) }; r.record("Something is sorting the dead by size.", 0x9BD45A, at: x.at, in: .horrors) }
         // Some graves only hold until somebody stops looking.
