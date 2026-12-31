@@ -13,6 +13,7 @@ enum BodyMind {
         u("landfall", "Getting out of the water", "This is deeper than it looked.", .now, 2, 3, common: true, [.ground(.water, above: 0.6), .not(.me(.swimming)), .not(.me(.flying))], to: ["urge.body.warm", "urge.body.wash"], from: ["make.finned"])
         u("flee", "Running away", "Remembers an appointment elsewhere.", .now, 1, 4, common: true, [person, .need(.safety, below: 0.35)], to: quarrel, from: ["trait.brave"])
         u("hitback", "Hitting back", "They started it.", .now, 1.4, 3, common: true, [person, grown, .need(.safety, below: 0.85)], to: ["trait.veteran", "trait.limping"] + quarrel)
+        u("provisions", "Fetching a meal", "Carries a share from the village stores to a hungry neighbour, or eats there.", .pressing, 1, 0, [person], to: ["event.ate", "event.gave"], from: ["urge.towns.eat", "status.starving"])
         u("forage", "Looking for food", "Berries do not run away.", .pressing, 1, 4, common: true, [.need(.food, below: 0.35)], to: ["food.berries"])
         u("nibble", "Grazing", "The hedge had it coming.", .pressing, 2, 4, [person, .need(.food, below: 0.4)], to: ["food.herbs", "food.honey"]); u("gnaw", "Gnawing", "Chewing it over, literally.", .pressing, 2, 4, [person, .need(.food, below: 0.4)], to: ["food.wood", "food.stone", "food.copper"])
         u("scavenge", "Eating what fell", "Waste not, want not, look not.", .pressing, 1.5, 6, [person, .need(.food, below: 0.4)], to: ["food.meat", "trait.cannibal"]); u("sip", "Sipping", "You will hardly notice. Hold still.", .pressing, 3, 10, [person, .need(.blood, below: 0.4)], to: ["food.blood", "urge.body.hitback"])
@@ -85,11 +86,18 @@ extension BodyDomain {
         func tile(_ radius: Int, run: Bool = false, _ f: (Tile, Int) -> Bool) -> Bool { guard let i = spot(p, radius, r, f) else { return false }; a.tile = i; a.goal = r.land.middle(i); head(id, a.goal, run: run, r); return true }
         func to(_ o: BodyID?, run: Bool = false) -> Bool { guard let o, let q = r.place(o) else { return false }; a.who = o; a.goal = q; head(id, q, run: run, r); return true }
         func wander(_ d: Float, about c: SIMD2<Float>) -> Bool { for _ in 0..<4 { let q = c + SIMD2(r.dice.roll() - 0.5, r.dice.roll() - 0.5) * 2 * d; if let i = r.land.index(q), r.land[i].fire == 0, r.people.footing(near: q) != nil { a.goal = q; head(id, q, r); return true } }; return false }
-        func meal(_ d: Diet) -> Bool { let mine = s[.village]; return tile(sight) { t, i in (r.land.owner[i] == 0 || r.land.owner[i] == mine || s[.food] < 0.15) && !t.isBarred && BodyFoods.bite(t, d) != nil } }
+        func meal(_ d: Diet) -> Bool {
+            let mine = s[.village], avoid = s[.food] < 0.1 ? nil : more[id]?.avoiding
+            return tile(sight) { t, i in
+                guard r.land.owner[i] == 0 || r.land.owner[i] == mine || s[.food] < 0.15, !t.isBarred, let food = BodyFoods.bite(t, d) else { return false }
+                return food != avoid
+            }
+        }
         switch u {
         case "body.landfall": return tile(12, run: true) { t, _ in t.water < 100 && !t.soil.isSea && !t.isBarred }
         case "body.flee": guard let m = more[id], let foe = m.foe, r.isAlive(foe), let q = r.place(foe), simd_distance(p, q) < 10, !dares(id, foe, r) else { return false }; a.who = foe; r.people.order(id, .flee(SIMD3(q.x, q.y, 0))); return true
-        case "body.hitback": guard let m = more[id], let foe = m.foe, r.isAlive(foe), let q = r.place(foe), simd_distance(p, q) < 7, dares(id, foe, r) else { return false }; a.who = foe; r.people.order(id, .attack(foe)); return true
+        case "body.hitback": guard let m = more[id], let foe = m.foe, r.isAlive(foe), let q = r.place(foe), simd_distance(p, q) < 7, dares(id, foe, r) else { return false }; return to(foe, run: true)
+        case "body.provisions": return true
         case "body.forage": guard r.has(id, tag: .person) || diet != Lore.species[s.species]?.diet else { return false }; return meal(diet)
         case "body.nibble": return meal(diet.intersection([.grass, .leaves, .flowers, .nectar, .fruit, .algae])); case "body.gnaw": return meal(diet.intersection([.wood, .minerals, .earth, .solder])); case "body.plug": return meal([.current])
         case "body.bask": guard diet.contains(.sunlight) || s.traits.contains("sunfed"), r.age != .blackout else { return false }; r.people.order(id, .stay); return true
@@ -103,7 +111,7 @@ extension BodyDomain {
         case "body.sip": guard diet.contains(.blood), !s.traits.contains("vampirism"), let v = who(id, Float(sight), r, { o, x in r.has(o, tag: .living) && x.lover != id ? (r.has(status: "asleep", o) ? 5 : 0) + (r.has(o, tag: .beast) ? 3 : 0) - r.regard(id, o) : nil }) else { return false }; return to(v)
         case "body.sleep", "body.doze", "body.hibernate", "body.nap": if u == "body.hibernate" { guard BodyMakes.slumbers.contains(where: { $0.value.contains(r.age) && r.isMade(id, $0.key) }) else { return false } }; guard r.has(id, tag: .living) || !r.has(id, tag: .machine) else { return false }
             if u != "body.nap", let h = r.structures[s.home], h.health > 0, h.fire == 0, simd_distance(h.middle, p) < 40 { a.goal = h.middle; a.stage = 1; head(id, h.middle, r) } else { r.people.order(id, .sleep) }; return true
-        case "body.fight": guard s.mood < 0.5 || s.traits.contains("bloodthirsty") else { return false }; let f = who(id, Float(sight) * 1.5, r) { o, x in let v = r.regard(id, o); return v < -0.6 && x.isGrown && !r.has(status: "asleep", o) ? -v : nil }; guard let f, s.traits.contains("bloodthirsty") || s.statuses["angry"] != nil || r.dice.roll() < 0.35 - s.mood * 0.3 else { return false }; a.who = f; r.people.order(id, .attack(f)); return true
+        case "body.fight": guard s.mood < 0.5 || s.traits.contains("bloodthirsty") else { return false }; let f = who(id, Float(sight) * 1.5, r) { o, x in let v = min(s.feelings[o] ?? 0, r.regard(id, o)); return v < -0.6 && x.isGrown && !r.has(status: "asleep", o) ? -v : nil }; guard let f, s.traits.contains("bloodthirsty") || s.statuses["angry"] != nil || r.dice.roll() < 0.35 - s.mood * 0.3 else { return false }; return to(f, run: true)
         case "body.court": return court(id, s, p, sight, &a, r)
         case "body.mate": guard let l = s.lover, r.isAlive(l), let x = r.souls[l], !isBusy(l, r) else { return false }; if (s.feelings[l] ?? 0) < -0.2 { part(id, l, r); return false }
             let m = bearer(id, s, l, x, r); guard let m, mayBear(m, r), !r.has(status: "afterglow", m == id ? l : id) else { return false }; return to(l)
@@ -152,7 +160,8 @@ extension BodyDomain {
             if u == "body.tantrum", a.stage >= 2 { muse(id, "tantrum", r); r.people.near(p, 5) { if $0.id != id { muse($0.id, "sawtantrum", r) }; return true }; return .done }
             if isMercy, health < 0.45 { r.people.order(id, .stay); r.souls[id]!.feelings[f] = -0.3; muse(id, "wongrudge", r); muse(f, "lostgrudge", r); r.feel(f, for: id, -0.2); return .done }; if mine < (r.has(id, "brave") ? 0.12 : 0.28) { r.souls[id]![.safety] = 0.1; return .done }
             if a.since != 0, now - a.since < 1 / Double(max(0.3, r.stats(id)[.haste])) { return .going }
-            if isNear(f, 0.8 + 0.5 * r.stats(id)[.reach]) { a.since = now; a.stage += 1; blow(id, f, r); if u == "body.fight", a.stage == 1 { r.record("\(name(id, s)) and \(name(f, x)) settle an old grudge.", 0xE88A3A, at: p, in: .favourites, of: .being(id)) } } else { r.people.order(id, .attack(f)) }; return .going
+            if isNear(f, 0.8 + 0.5 * r.stats(id)[.reach]) { r.people.order(id, .stay); a.since = now; a.stage += 1; blow(id, f, r); if u == "body.fight", a.stage == 1 { r.record("\(name(id, s)) and \(name(f, x)) settle an old grudge.", 0xE88A3A, at: p, in: .favourites, of: .being(id)) } } else if let q = r.place(f) { head(id, q, run: true, r) }; return .going
+        case "body.provisions": return fetch(id, s, p, &a, r)
         case "body.forage", "body.nibble", "body.gnaw", "body.plug": guard isAt(id, a.goal, 1.6, r) else { return .going }; guard stay(1.5) else { return .going }; let d = u == "body.plug" ? Diet.current : r.diet(id); guard let f = BodyFoods.bite(r.land[a.tile], d) else { return .failed }; r.land.edit(a.tile) { BodyFoods.bitten(&$0, d, as: f) }; feast(id, f, Good(rawValue: f) ?? .fruit, r); return .done
         case "body.bask": guard r.people.being(id)?.isIndoors == false else { return .failed }; r.souls[id]![.food] += 0.02; return r.souls[id]![.food] > 0.95 ? .done : now - a.began > 30 ? .done : .going
         case "body.scavenge", "body.desperate": guard let b = a.who, let x = r.souls[b], let q = r.place(b) else { return .failed }
@@ -233,6 +242,76 @@ extension BodyDomain {
     }
     /// Work used to leave a person with no opportunity even to visit the fire.
     /// After work, take the evening off for company. Emergencies take priority.
+    // A shared stock can predate a storehouse or survive its destruction. In
+    // that case the village centre is the distribution point, not a free meal.
+    func provisions(_ id: BodyID, _ s: Soul, _ m: inout More, _ r: Realm) {
+        guard !r.driven.contains(id), s.statuses["burning"] == nil, s.statuses["stunned"] == nil,
+              !s.hushed.contains("body.provisions"), r.laws["hand.run.towns"] != false else { return }
+        let v = s[.village], towns = r.part(TownsDomain.self)
+        if let helper = m.waitingFor {
+            if more[helper]?.feeding == id, r.isAlive(helper), r.souls[helper]?.urge == "body.provisions" { return }
+            m.waitingFor = nil
+        }
+        if s.urge == "body.provisions" { return }
+        if m.feeding == nil, m.ration == nil {
+            guard let g = r.groups[v], g.ended == nil, towns.meal(for: id, s, v, r) != nil else {
+                if s[.food] < 0.2, !s.hushed.contains("body.forage"), (s.rests["body.forage"] ?? 0) <= r.time,
+                   s.urge != "body.forage", s.statuses["asleep"] == nil, Lore.urge[s.urge]?.layer != .now {
+                    r.souls[id]?.urge = "body.forage"; r.souls[id]?.task = "Looking for food"
+                }
+                return
+            }
+            let frail = !s.isGrown || s.statuses["sick"] != nil || s.statuses["poisoned"] != nil ||
+                (r.people.being(id)?.health ?? 1) < 0.45 || r.years - s.born > Double(r.stats(id)[.lifespan]) * 0.8
+            if frail, s[.food] < 0.25 {
+                let helper = who(id, 14, r) { o, x in
+                    guard x[.village] == v, x.isGrown, x[.food] >= 0.4, self.more[o]?.feeding == nil,
+                          !x.hushed.contains("body.provisions"), !self.isBusy(o, x, r), r.has(o, tag: .person) else { return nil }
+                    let kin = s.lover == o || Self.isKin(id, o, r)
+                    guard kin || !x.traits.contains("greedy") else { return nil }
+                    return (kin ? 10 : 0) + (x.traits.contains("kindhearted") ? 4 : 0) + (x.feelings[id] ?? 0)
+                }
+                if let helper {
+                    more[helper, default: More()].feeding = id
+                    towns.leave(helper, r); r.souls[helper]?.urge = "body.provisions"; r.souls[helper]?.task = "Taking soup to a neighbour"
+                    m.waitingFor = helper
+                    return
+                }
+            }
+        }
+        else if let other = m.feeding, more[other]?.waitingFor != id || !r.isAlive(other) { m.feeding = nil; return }
+        guard s.urge != "towns.eat", Lore.urge[s.urge]?.layer != .now else { return }
+        if s.statuses["asleep"] != nil { guard s[.food] < 0.15 else { return }; r.cure(id, "asleep") }
+        towns.leave(id, r)
+        r.souls[id]?.urge = "body.provisions"; r.souls[id]?.task = "Fetching a meal"
+    }
+    private func fetch(_ id: BodyID, _ s: Soul, _ p: SIMD2<Float>, _ a: inout BodyMind.Act, _ r: Realm) -> Pursuit {
+        let towns = r.part(TownsDomain.self), v = s[.village]
+        let target = more[id]?.feeding ?? id
+        guard r.laws["hand.run.towns"] != false, r.isLaw("body.hunger") else { return .failed }
+        guard let x = r.souls[target], r.isAlive(target), x[.food] < 0.5, x[.village] == v, let q = r.place(target) else { more[id]?.feeding = nil; return .failed }
+        if more[id]?.ration == nil {
+            guard let village = r.groups[v], village.ended == nil else { more[id]?.feeding = nil; return .failed }
+            if a.stage == 0 {
+                let stores = (towns.towns[v]?.builds ?? []).filter { ref in
+                    guard let h = r.structures[ref], h.fire == 0, towns.works(ref, r) else { return false }
+                    return h.kind == "store" || h.kind == "hall" || h.kind == "fire" || h.kind == "market" || h.kind == "bakery"
+                }
+                a.goal = towns.nearest(stores, p, r).map { towns.door($0, r) } ?? village.middle; a.stage = 1
+            }
+            guard towns.walk(id, a.goal, within: 1.2, run: x[.food] < 0.2, r) else { return .going }
+            guard let g = towns.meal(for: target, x, v, r), r.take(g, 1, from: v) else { more[id]?.feeding = nil; return .failed }; more[id, default: More()].ration = g
+        }
+        guard target == id || towns.walk(id, q, within: 1.6, run: true, r) else { return .going }
+        guard let food = more[id]?.ration else { return .failed }
+        more[id]?.ration = nil; more[id]?.feeding = nil
+        if target != id {
+            more[target]?.waitingFor = nil; r.tell(Tiding(.gave, target, by: id, at: q, word: food.rawValue))
+            r.cheer(target, 0.1, "Someone brought me supper.")
+        }
+        if x.statuses["poisoned"] != nil, r.take(.herbs, 1, from: v) { r.cure(target, "poisoned"); r.cheer(target, 0.05, "The bitter leaves helped.") }
+        eat(target, food, r); return .done
+    }
     func socialCall(_ id: BodyID, _ s: Soul, _ m: More, _ r: Realm) {
         let angry = s.statuses["angry"] != nil && s.feelings.values.contains { $0 < -0.6 }
         let season = Realm.year / 4, phase = r.time + Double(id.index % 15)

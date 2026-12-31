@@ -19,7 +19,8 @@ public final class BodyDomain: Domain {
     static let skills: [Stat] = [.diplomacy, .warfare, .stewardship, .wits]
     enum Due: String, Codable { case egg, belly, bud, root, marked, swapped }
     /// What this part alone knows of somebody.
-    struct More: Codable { var dirt: Float = 0, birthday = 0, due: Double?, kind = Due.belly, sire: BodyID?, foe: BodyID?, foeUntil = 0.0, isHidden = false, isAsleep = false, grave: SIMD2<Float>?, lastBirth = -1e9; var preference: UInt8?, singleSince: Double? }
+    struct More: Codable { var dirt: Float = 0, birthday = 0, due: Double?, kind = Due.belly, sire: BodyID?, foe: BodyID?, foeUntil = 0.0, isHidden = false, isAsleep = false, grave: SIMD2<Float>?, lastBirth = -1e9; var preference: UInt8?, singleSince: Double?
+        var feeding: BodyID?, waitingFor: BodyID?, ration: Good?, avoiding: String? }
     // Shared by would-be helpers. A newly unhappy person becomes visible at
     // the next census; a candidate is still checked in person before setting out.
     var needsComfort = true
@@ -37,7 +38,7 @@ public final class BodyDomain: Domain {
     public func load(_ d: Data, _ r: Realm) throws { begin(r); more = [:]; acts = [:]; settled = [:]; sights = []; lastTime = r.time
         for (g, x) in r.groups where x.ended == nil { if let m = x.make, !m.genes.isEmpty { settled[g] = (x.traits, m.genes) } }
         muster(r); guard !d.isEmpty else { return }; let k = try PropertyListDecoder().decode(Kept.self, from: d)
-        for (id, m) in zip(k.ids, k.more) { if let now = r.reborn[id] { var m = m; m.sire = m.sire.flatMap { r.reborn[$0] }; m.foe = m.foe.flatMap { r.reborn[$0] }; more[now] = m; if m.isHidden { r.people.hide(now, true) } } } }
+        for (id, m) in zip(k.ids, k.more) { if let now = r.reborn[id] { var m = m; m.sire = m.sire.flatMap { r.reborn[$0] }; m.foe = m.foe.flatMap { r.reborn[$0] }; m.feeding = m.feeding.flatMap { r.reborn[$0] }; m.waitingFor = m.waitingFor.flatMap { r.reborn[$0] }; more[now] = m; if m.isHidden { r.people.hide(now, true) } } } }
 
     public func wield(_ s: Stroke, _ r: Realm) -> String? { nil }
     public func pursue(_ urge: UrgeID, _ id: BodyID, _ r: Realm) -> Pursuit { act(urge, id, r) }
@@ -64,7 +65,7 @@ public final class BodyDomain: Domain {
         let isBorn = Lore.species[s.species].map { $0.birth != .made && $0.birth != .none } ?? false, isPerson = r.has(id, tag: .person), hasHunger = r.isLaw("body.hunger"); var m = more[id] ?? More(birthday: Int(r.years - s.born))
         // Food, blood and current: whoever lives on one of them alone does without the others.
         let drain = asleep ? (r.isMade(id, "dreamsaver") ? 0 : 0.4) : Float(1), was = s.needs
-        if let l = s.lover, !r.isAlive(l) || r.souls[l]?.lover != id { s.lover = nil; r.souls[id]!.lover = nil }
+        if let l = s.lover, !r.isAlive(l) || (r.souls[l]?.lover.map { $0 != id } ?? false) { s.lover = nil; r.souls[id]!.lover = nil }
         if isPerson, s.isGrown {
             if m.preference == nil { m.preference = preference(id) }
             if s.lover != nil || s.statuses["mourning"] != nil { m.singleSince = nil }
@@ -84,6 +85,7 @@ public final class BodyDomain: Domain {
         let nutrition = s.nutrition ?? s[.food]
         r.souls[id]!.nutrition = nutrition + (s[.food] - nutrition) * min(1, b / Float(Realm.year))
         r.souls[id]!.needs = s.needs; r.souls[id]!.mood = s.mood
+        if isPerson, !s.isEgg, hasHunger, s[.food] < 0.35 || m.feeding != nil { provisions(id, s, &m, r) }
         if s[.food] <= 0 || s[.blood] <= 0 || s[.current] <= 0 { if was[Need.food.rawValue] > 0, s[.food] <= 0 { r.tell(Tiding(.starved, id, at: p)); muse(id, "starving", r) }; r.afflict(id, "starving", for: 3); r.harm(id, full / 60 * b, .hunger); guard r.isAlive(id) else { more[id] = m; return } }
         if s[.warmth] <= 0, !r.has(id, "frostproof") { r.harm(id, full / 80 * b, .frost); if r.dice.roll() < 0.05 { muse(id, "cold", r) }; guard r.isAlive(id) else { more[id] = m; return } }
         if s[.sleep] <= 0, !asleep { r.afflict(id, "asleep", for: 8); muse(id, "dropped", r) }
@@ -98,7 +100,7 @@ public final class BodyDomain: Domain {
         if Int(age) > m.birthday { m.birthday = Int(age); if !s.office.isEmpty { learn(id, 8, r); teach(id, .stewardship, r) }; if s.isGrown, isPerson, r.dice.roll() < 0.05 { muse(id, "birthday", r) } }
         if let due = m.due, due <= r.time, s.turnsBack == nil { m.due = nil; let kind = m.kind, sire = m.sire; m.sire = nil; more[id] = m; arrive(id, kind, sire, r); return }
         more[id] = m
-        if isPerson, s.isGrown, !isIn, !asleep { socialCall(id, s, m, r) }
+        if isPerson, s.isGrown, !isIn, !asleep, m.feeding == nil { socialCall(id, s, m, r) }
         if r.isLaw("body.age"), isBorn, !s.traits.contains("immortal"), age > span, r.dice.roll() < Float((0.02 + 2 * (age / max(1, span) - 1)) / 60 * beat) { expire(id, r) } }
     static func grownAt(_ span: Double) -> Double { max(0.5, min(14, span * 0.15)) }
 
@@ -155,9 +157,17 @@ public final class BodyDomain: Domain {
     // MARK: Eating
     /// A meal of a good that somebody has or took.
     public func eat(_ id: BodyID, _ good: Good, _ r: Realm) { feast(id, good.rawValue, good, r) }
-    func feast(_ id: BodyID, _ food: String, _ good: Good, _ r: Realm) { guard let s = r.souls[id] else { return }; let isFavourite = s.favouriteFood == good
+    func feast(_ id: BodyID, _ food: String, _ good: Good, _ r: Realm) { guard let s = r.souls[id] else { return }; let isFavourite = s.favouriteFood == good, alreadyPoisoned = s.statuses["poisoned"] != nil
         r.souls[id]![.food] += BodyFoods.worth(food); if let e = Lore.find(.food, food) { for x in e.rules { r.follow(x, Moment(me: id, other: nil, at: r.place(id), key: e.key)) } }
-        guard r.souls[id] != nil else { return }; r.afflict(id, "justfed", for: 25); r.tell(Tiding(.ate, id, at: r.place(id), word: good.rawValue)); learn(id, 0.1, r); if r.has(id, tag: .person) { muse(id, isFavourite ? "favourite" : "ate", r) } }
+        guard r.souls[id] != nil else { return }
+        if !alreadyPoisoned, r.has(status: "poisoned", id), r.has(id, tag: .person), let p = r.place(id) {
+            more[id, default: More()].avoiding = food
+            r.cheer(id, -0.05, "That made me ill. I will leave it alone.")
+            for (o, _) in r.around(p, 5, most: 12) where o != id && r.has(o, tag: .person) && r.souls[o]?[.village] == s[.village] && !r.has(o, "clumsy") {
+                more[o, default: More()].avoiding = food
+            }
+        }
+        r.afflict(id, "justfed", for: 25); r.tell(Tiding(.ate, id, at: r.place(id), word: good.rawValue)); learn(id, 0.1, r); if r.has(id, tag: .person) { muse(id, isFavourite ? "favourite" : "ate", r) } }
 
     // MARK: Looks
     public func dress(_ id: BodyID, _ t: inout Tuning, _ r: Realm) { guard let s = r.souls[id] else { return }; let make = r.groups[s[.make]]?.traits ?? []
