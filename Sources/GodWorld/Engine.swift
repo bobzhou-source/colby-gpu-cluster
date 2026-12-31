@@ -17,13 +17,15 @@ extension Realm {
     func note(_ key: String) { tally[key, default: 0] += 1 }
     /// Something it is made of changed.
     public func renew(_ id: BodyID) { builds[id] = nil }
-    func build(_ id: BodyID) -> Build? { if let b = builds[id] { return b }; guard let s = souls[id] else { return nil }; let b = Build(); builds[id] = b
-        // Always in the same order: float sums depend on it.
-        var from: [(Entry, Float)] = []; func take(_ k: Entry.Kind, _ n: String, _ much: Float = 1) { if let e = Lore.find(k, n) { from.append((e, much)) } }
+    /// Everything somebody is, bears, wears and belongs to that has a say in its numbers, and how strongly.
+    func sources(_ id: BodyID) -> [(Entry, Float)] { guard let s = souls[id] else { return [] }; var from: [(Entry, Float)] = []; func take(_ k: Entry.Kind, _ n: String, _ much: Float = 1) { if let e = Lore.find(k, n) { from.append((e, much)) } }
         take(.species, s.species); for t in s.traits.sorted() { take(.trait, t) }; for t in s.statuses.keys.sorted() { take(.status, t) }; if !s.job.isEmpty { take(.job, s.job) }; if !s.office.isEmpty { take(.job, s.office) }
         for slot in Item.Slot.allCases { if let i = s.items[slot].flatMap({ items[$0] }), i.wear > 0 { take(.item, i.kind); take(.material, i.material); for q in i.qualities.keys.sorted() { take(.quality, q, Float(i.qualities[q]!)) } } }
-        for k in GroupKind.allCases { if let t = k.traits, let g = groups[s[k]] { for x in g.traits.sorted() { take(t, x) } } }
-        var add = SIMD32<Float>.zero, times = SIMD32<Float>(repeating: 1), likes: [Tag: Float] = [:]
+        for k in GroupKind.allCases { if let t = k.traits, let g = groups[s[k]] { for x in g.traits.sorted() { take(t, x) } } } 
+        return from }
+    func build(_ id: BodyID) -> Build? { if let b = builds[id] { return b }; guard let s = souls[id] else { return nil }; let b = Build(); builds[id] = b
+        // Always in the same order: float sums depend on it.
+        let from = sources(id); var add = SIMD32<Float>.zero, times = SIMD32<Float>(repeating: 1), likes: [Tag: Float] = [:]
         if let m = groups[s[.make]]?.make { for (k, v) in m.add { add[k.rawValue] += v }; for (k, v) in m.times { times[k.rawValue] *= v } }
         for (e, much) in from { for (k, v) in e.add { add[k.rawValue] += v * much }; for (k, v) in e.times { times[k.rawValue] *= much == 1 ? v : 1 + (v - 1) * much }; b.tags.formUnion(e.tags)
             for r in e.rules { if let v = r.when.event { b.on[v, default: []].append((e.key, r)) } else { b.always.append((e.key, r)) } }
@@ -64,7 +66,7 @@ extension Realm {
     func follow(_ r: Rule, _ m: Moment) { for c in r.ifs where !holds(c, m) { return }; note(m.key); for t in r.thens { act(t, m) } }
 
     /// Once a second for each: what it is, where it stands, and what runs out.
-    private func pulse() { let slot = Int(steps % 30); for id in rota[slot] { guard isAlive(id), var s = souls[id] else { continue }
+    private func pulse() { let slot = Int(steps % 30); for id in rota[slot] { guard isAlive(id), !held.contains(id), var s = souls[id] else { continue }
         var over: [StatusID] = []; for (k, until) in s.statuses where until <= time { over.append(k) }
         if !over.isEmpty { for k in over.sorted() { souls[id]?.statuses[k] = nil; renew(id); if let e = Lore.find(.status, k) { let m = Moment(me: id, other: nil, at: place(id), key: e.key); for t in e.ending { act(t, m) } } }; guard isAlive(id) else { continue }; s = souls[id]! }
         if let back = s.turnsBack, back <= time, let was = s.was { turn(id, into: was) }
@@ -95,7 +97,7 @@ extension Realm {
 
     // MARK: Minds
     /// About three times a second for each: go on with what it is at, or choose anew.
-    private func think() { let n = Int(steps % 10); for slot in [n, n + 10, n + 20] { for id in rota[slot] { guard isAlive(id), !driven.contains(id), let s = souls[id], !s.isEgg else { continue }
+    private func think() { let n = Int(steps % 10); for slot in [n, n + 10, n + 20] { for id in rota[slot] { guard isAlive(id), !driven.contains(id), !held.contains(id), let s = souls[id], !s.isEgg else { continue }
         if !s.urge.isEmpty { let part = byPart(s.urge); switch part?.pursue(s.urge, id, self) ?? .failed { case .going: if steps % 30 < 10, let u = choose(id, above: Lore.urge[s.urge]?.layer) { begin(u, id) }; continue
             case .done, .failed: souls[id]?.rests[s.urge] = time + Double(Lore.urge[s.urge]?.rest ?? 5); souls[id]?.urge = "" } }
         if let u = choose(id, above: nil) { begin(u, id) } else { people.order(id, nil) } } } }
