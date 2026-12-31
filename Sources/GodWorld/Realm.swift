@@ -37,6 +37,10 @@ public final class Realm {
     /// Lasting counts of the world, such as "killed by.wolf".
     public var counts: [String: Int] = [:]
 
+    /// What one part asks another without waiting for it to be written: set in `begin` and `load`. A name in the tongue of whoever founds something; a meal of a good, with all it does; whether somebody can think, and so settle and work.
+    public var namer: ((GroupKind, BodyID?) -> String)?, feeder: ((BodyID, Good) -> Void)?, thinker: ((BodyID) -> Bool)?
+    public func christen(_ k: GroupKind, by id: BodyID?) -> String { if let n = namer?(k, id), !n.isEmpty { return n }; let a = ["Lamp", "Copper", "Moss", "Kettle", "Fan", "Bell", "Clover", "Button", "Pepper", "Thimble", "Amber", "Willow"], b = ["wick", "ford", "bury", "gate", "haven", "stead", "row", "bridge", "end", "side"]; return dice.pick(a)! + dice.pick(b)! }
+
     let parts: [any Domain]
     static let kinds: [any Domain.Type] = [LandDomain.self, SkyDomain.self, BodyDomain.self, LifeDomain.self, HorrorDomain.self, GoreDomain.self, TownsDomain.self, StatesDomain.self, RuinDomain.self, GiftsDomain.self, HandDomain.self, TalesDomain.self]
     public static let powers: [Power] = kinds.flatMap { $0.powers }, lawBook: [Law] = kinds.flatMap { $0.laws }
