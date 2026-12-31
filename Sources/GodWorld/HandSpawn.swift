@@ -95,9 +95,9 @@ extension HandDomain {
             let g = r.found(.family, called.isEmpty ? r.christen(.family, by: a) : called, by: a) { $0.isNamedByGod = !called.isEmpty }; r.souls[a]!.lover = b; r.souls[b]!.lover = a; r.feel(a, for: b, 0.8); r.feel(b, for: a, 0.8); var all = [a, b]
             for p in spots(max(0, Int(v?["count"]?.number ?? 3)), s, r) { if let c = bring(species, at: p, nil, r, parents: (a, b)) { all.append(c); r.souls[a]!.children += 1; r.souls[b]!.children += 1; r.feel(a, for: c, 0.7); r.feel(c, for: a, 0.7); r.feel(b, for: c, 0.7) } }
             for id in all { r.join(id, .family, g) }; return "The family \(r.groups[g]!.name) moves in."
-        case "army": let all = crowd(max(1, min(200, Int(v?["count"]?.number ?? 12)))); guard let c = all.first else { return "There is no room here." }; let own = r.owner(at: s.at)
+        case "army": let all = crowd(max(1, min(200, Int(v?["count"]?.number ?? 12)))); guard !all.isEmpty else { return "There is no room here." }; let own = r.owner(at: s.at)
             // Soldiers without a village to come home to go their own ways: in the wild they pitch one.
-            let home = r.groups[own]?.kind == .village ? own : settleHere(all, at: s.at, "", r); guard home != 0 else { return "\(all.count) arrive, but an army needs a village and none can stand here." }; let king = r.groups[home]!.parent
+            let home = r.groups[own]?.kind == .village ? own : settleHere(all, at: s.at, "", r); guard home != 0 else { return "\(all.count) arrive, but an army needs a village and none can stand here." }; let king = r.groups[home]!.parent, c = all.first { r.souls[$0]!.office.isEmpty } ?? all[0]
             let g = r.found(.army, called.isEmpty ? "\(Words.species(species)) company" : called, by: c) { $0.parent = king; $0.seat = home; $0.isNamedByGod = !called.isEmpty }; r.souls[c]!.office = "captain"; let gear = v?["items"]?.picks ?? ["sword"], stuff = v?["material"]?.pick ?? ""
             for id in all { settle(id, .army, g, r); for x in gear { equip(id, x, stuff, r) }; r.renew(id) }
             return "\(r.groups[g]!.name): \(all.count) strong, in the service of \(r.groups[king]?.name ?? r.groups[home]!.name)."
