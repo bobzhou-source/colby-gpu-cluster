@@ -50,9 +50,11 @@ final class TalesTests: XCTestCase {
                 if case let .being(id) = s, r.souls[id] == nil { XCTFail("\(name): \(u.power) lost it"); break } } }; XCTAssertGreaterThan(tried, 300) }
     func testInheritedResistanceCanBeEditedWithoutChangingRecentMeals() throws {
         let t = Trial(), r = t.r
-        let id = try XCTUnwrap(r.create("human", at: [12, 12]) { $0.immunityGene = 0.25; $0.nutrition = 0.5; $0.born = -25 })
+        let id = try XCTUnwrap(r.create("human", at: [12, 12]) { $0.immunityGene = 0.25; $0.nutrition = 0.5; $0.born = -25; $0.traits.insert("immune-coughing") })
         let before = text(r.page(.being(id)))
         XCTAssertTrue(before.contains("Inherited resistance=25%"))
+        let cough = try XCTUnwrap(Illnesses.byStatus["coughing"])
+        XCTAssertTrue(before.contains("Protected against=\(cough.entry.name)"))
         let reasons = r.immunity(id).reasons
         XCTAssertFalse(reasons.isEmpty)
         for (reason, _) in reasons { XCTAssertTrue(before.contains("\(reason)="), reason) }

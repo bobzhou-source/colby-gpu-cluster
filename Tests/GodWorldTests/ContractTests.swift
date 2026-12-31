@@ -23,6 +23,7 @@ final class ContractTests: XCTestCase {
         XCTAssertEqual(b.r.land[70].blood, 0); XCTAssertEqual(b.r.part(GoreDomain.self).smell(70), gore.smell(70))
         let ada = try XCTUnwrap(b.r.souls.first { $0.value.name == "Ada" }), wolf = try XCTUnwrap(b.r.souls.first { $0.value.species == "wolf" })
         XCTAssertEqual(ada.value.immunityGene, 0.75); XCTAssertEqual(ada.value.nutrition, 0.25)
+        XCTAssertEqual(b.r.immunityGene(wolf.key), a.r.immunityGene(w))
         XCTAssertNotEqual(ada.key, h); XCTAssertNotEqual(wolf.key, w); XCTAssertEqual(ada.value.feelings, [wolf.key: -0.7], "a grudge must follow the wolf to its new number"); XCTAssertEqual(b.r.groups[v]?.leader, ada.key); XCTAssertEqual(b.r.members[v], [ada.key]) }
 
     func testTraitsChangeNumbersAndDriveOutTheirOpposite() { let t = Trial(), a = t.r.create("human", at: [9, 9])!, was = t.r.stats(a)[.stewardship]; t.r.gain(a, "generous"); t.r.gain(a, "greedy"); XCTAssertEqual(t.r.stats(a)[.stewardship], was + 2); XCTAssertFalse(t.r.has(a, "generous")); t.r.lose(a, "greedy"); XCTAssertEqual(t.r.stats(a)[.stewardship], was) }

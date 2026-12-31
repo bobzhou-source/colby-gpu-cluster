@@ -97,7 +97,10 @@ public final class Realm {
         // Whoever swims or flies may begin far from any shore.
         guard let s = Lore.species[species], let at = people.footing(near: p) ?? (s.habitat == .land ? nil : land.index(p).map { SIMD3(p, Float(land[$0].rise) * 0.25) }), let id = people.spawn(s.kind, at: at, look: Figures.look(UInt16(truncatingIfNeeded: dice.next()), s.kind)) else { return nil }
         var soul = Soul(species: species); soul.born = years; soul.traits = Set(s.traits); soul.sex = s.birth == .live || s.birth == .eggs ? (dice.roll() < 0.5 ? .female : .male) : .none; shape?(&soul); enrol(id, soul); tell(Tiding(.born, id, at: p)); return id }
-    func enrol(_ id: BodyID, _ soul: Soul) { before?.born.append(id); souls[id] = soul; rota[Int(id.index) % 30].append(id); builds[id] = nil; for k in GroupKind.allCases where soul[k] != 0 { members[soul[k], default: []].append(id) } }
+    func enrol(_ id: BodyID, _ soul: Soul) { before?.born.append(id); souls[id] = soul
+        // A founder’s constitution belongs to it, not the row assigned on reload or undo.
+        if soul.immunityGene == nil { let gene = immunityGene(id); souls[id]!.immunityGene = gene }
+        rota[Int(id.index) % 30].append(id); builds[id] = nil; for k in GroupKind.allCases where soul[k] != 0 { members[soul[k], default: []].append(id) } }
     /// Its body is gone: so is the soul. Groups remain, even without anybody.
     func forget(_ id: BodyID) { guard let s = souls.removeValue(forKey: id) else { return }; lostBodies = true
         for k in GroupKind.allCases where s[k] != 0 { members[s[k]]?.removeAll { $0 == id } }
