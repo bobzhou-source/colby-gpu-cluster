@@ -124,6 +124,7 @@ import XCTest
     }
     private func picture(_ name: String, _ session: GodSession, _ row: CrowdBody, _ place: SIMD3<Float>, _ unit: CGFloat) throws {
         guard let dir = ProcessInfo.processInfo.environment["CGC_STRIP"] else { return }
+        try FileManager.default.createDirectory(atPath: dir, withIntermediateDirectories: true)
         let frame = try XCTUnwrap(session.aimFrame()), host = session.host, feet = try XCTUnwrap(host.project(place))
         let sprite = try XCTUnwrap(Silhouette.pose(row).flatMap { Silhouette.sprite($0) }), s = unit / 36
         let canvas = Canvas { c,size in

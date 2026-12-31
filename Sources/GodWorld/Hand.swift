@@ -128,7 +128,7 @@ public final class HandDomain: Domain {
     public func save(_ r: Realm) throws -> Data {
         var drops = falling.map(\.drop)
         if !hung.isEmpty { drops.append(Drop(load: hung, from: crane, velocity: .zero, time: r.time)) }
-        return try PropertyListEncoder.binary.encode(Saved(tasks: tasks, kept: kept, keptIndex: keptIndex, contents: basket, drops: drops))
+        return try PropertyListEncoder.binary.encode(Saved(tasks: tasks, basket: nil, kept: kept, keptIndex: keptIndex, contents: basket, drops: drops))
     }
     public func load(_ d: Data, _ r: Realm) throws { guard !d.isEmpty else { return }; let s = try PropertyListDecoder().decode(Saved.self, from: d); (kept, keptIndex) = (s.kept, s.keptIndex); tasks = [:]
         basket = (s.contents ?? (s.basket ?? []).map(Cargo.body)).compactMap { $0.reopened(r) }
