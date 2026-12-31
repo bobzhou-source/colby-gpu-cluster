@@ -33,7 +33,7 @@ public final class BodyDomain: Domain {
     public func step(_ r: Realm) { beat = max(0, min(20, (r.time - lastTime) * 30)); lastTime = r.time
         for t in r.tidings { hear(t, r) }
         let n = Int(r.steps % 30); if n == 0 { muster(r) }; for g in r.groups.keys where Int(g) % 30 == n && r.groups[g]?.kind == .make { settle(g, r) }
-        for id in r.rota[n] { pulse(id, r) }
+        for id in r.rota[n] where r.held[id] == nil { pulse(id, r) }
         if n == 7 { more = more.filter { r.souls[$0.key] != nil }; acts = acts.filter { r.souls[$0.key] != nil } } }
     /// How many of each kind there are, once a second; and makes nobody belongs to any more close their book.
     private func muster(_ r: Realm) { var all: [String: Int] = [:]; for (_, s) in r.souls { all[s.species, default: 0] += 1 }; crowd = all

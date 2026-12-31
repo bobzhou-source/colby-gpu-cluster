@@ -31,7 +31,7 @@ final class ContractTests: XCTestCase {
     func testAVillageWithoutPeopleKeepsItsName() { let t = Trial(), a = t.r.create("human", at: [9, 9])!, v = t.r.found(.village, "Rackham", by: a); t.r.join(a, .village, v); t.r.erase(a); XCTAssertEqual(t.r.members[v], []); XCTAssertEqual(t.r.groups[v]?.name, "Rackham") }
 
     func testUndoTakesBackWhatAStrokeMadeAndNothingElse() throws { let t = Trial(), a = t.r.create("human", at: [9, 9])!; let s = Stroke("land.none", at: [9, 9])
-        let b = t.r.beforehand(s), g = t.r.found(.village, "Mistake", by: a); t.r.join(a, .village, g); let sword = t.r.ref(); t.r.items[sword] = Item(id: sword, kind: "sword", slot: .weapon, name: "Oops", material: "slag", holder: .ground(0)); t.r.give(sword, to: a); let c = t.r.ref(); t.r.clouds[c] = Cloud(id: c, kind: "rain", at: .zero, drift: .zero, size: 3, left: 60); t.r.afterwards(b, s)
+        t.r.beforehand(s); let g = t.r.found(.village, "Mistake", by: a); t.r.join(a, .village, g); let sword = t.r.ref(); t.r.items[sword] = Item(id: sword, kind: "sword", slot: .weapon, name: "Oops", material: "slag", holder: .ground(0)); t.r.give(sword, to: a); let c = t.r.ref(); t.r.clouds[c] = Cloud(id: c, kind: "rain", at: .zero, drift: .zero, size: 3, left: 60); t.r.afterwards(s)
         let later = t.r.found(.village, "Its own idea"); _ = t.r.undo()
         XCTAssertNil(t.r.groups[g]); XCTAssertNil(t.r.items[sword]); XCTAssertNil(t.r.clouds[c]); XCTAssertEqual(t.r.souls[a]?[.village], 0); XCTAssertEqual(t.r.souls[a]?.items[.weapon], nil); XCTAssertNotNil(t.r.groups[later], "the world's own village must stay"); XCTAssertNil(t.r.groups[later]?.ended) }
 
