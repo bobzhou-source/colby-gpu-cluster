@@ -1,5 +1,6 @@
 import AppKit
 import AVFoundation
+import GodPanel
 import GodWorld
 import os
 import VoxelEngine
@@ -169,7 +170,7 @@ private func pinned<T>(_ dayFraction: Double, dayOfYear: Double = CityPalette.mi
     }
     /// The public save is a consistent snapshot between beats. Only request one when tracking a town or vessel.
     private struct Subjects: Decodable {
-        let groups: [Ref: GodWorld.Group], membership: [Ref: [BodyID]], structures: [Ref: Structure]
+        let groups: [Ref: GodWorld.Group], membership: [Ref: [BodyID]], structures: [Ref: GodWorld.Structure]
         var village: SIMD2<Float>? {
             groups.values.filter { $0.kind == .village && $0.ended == nil }.max {
                 (membership[$0.id]?.count ?? 0, $0.id) < (membership[$1.id]?.count ?? 0, $1.id)
