@@ -153,7 +153,9 @@ public final class Realm {
         var world: (plan: WorldPlan, laws: [String: Bool], age: Age, ages: AgeClock)?
         var isEmpty: Bool { tiles.isEmpty && owners.isEmpty && souls.isEmpty && groups.isEmpty && items.isEmpty && structures.isEmpty && clouds.isEmpty && born.isEmpty && made.isEmpty && wars == nil && world == nil && skipped == 0 && also.isEmpty }
         /// The earlier of two strokes of one drag knows how it was.
-        mutating func add(_ o: Before) { tiles.merge(o.tiles) { a, _ in a }; owners.merge(o.owners) { a, _ in a }; souls.merge(o.souls) { var x = $0; (x.after, x.fell) = ($1.after, $0.fell || $1.fell); return x }; groups.merge(o.groups) { a, _ in a }; items.merge(o.items) { a, _ in a }; structures.merge(o.structures) { a, _ in a }; clouds.merge(o.clouds) { a, _ in a }; born += o.born; made += o.made; wars = wars ?? o.wars; world = world ?? o.world; skipped += o.skipped; also += o.also } }
+        mutating func add(_ o: Before) { tiles.merge(o.tiles) { a, _ in a }; owners.merge(o.owners) { a, _ in a }; souls.merge(o.souls) { var x = $0; (x.after, x.fell) = ($1.after, $0.fell || $1.fell); return x }; groups.merge(o.groups) { a, _ in a }; items.merge(o.items) { a, _ in a }; structures.merge(o.structures) { a, _ in a }; clouds.merge(o.clouds) { a, _ in a }; born += o.born; made += o.made; wars = wars ?? o.wars; world = world ?? o.world; skipped += o.skipped; also += o.also; tidy() }
+        /// What came with the stroke goes with it: how it was a moment later is of no use.
+        mutating func tidy() { for n in made { groups[n] = nil; items[n] = nil; structures[n] = nil; clouds[n] = nil }; for id in born { souls[id] = nil } } }
     /// Call it before a stroke changes something by hand, so that it can be taken back. The functions above do it themselves; outside a stroke it does nothing.
     public func heed(_ s: Subject) { guard before != nil else { return }; switch s {
         case let .being(id): guard before!.souls[id] == nil, let x = souls[id], let y = people.being(id) else { return }; before!.souls[id] = .init(soul: x, place: y.place, kind: y.kind, look: y.look, health: y.health); for i in x.items.values { heed(.item(i)) }
@@ -168,7 +170,7 @@ public final class Realm {
     /// The calendar goes on, or back, and nobody's clock notices.
     func skip(_ s: Double) { time += s; before?.skipped += s; for id in souls.keys { souls[id]!.statuses = souls[id]!.statuses.mapValues { $0 > 1e9 ? $0 : $0 + s }; souls[id]!.rests = souls[id]!.rests.mapValues { $0 + s }; if let t = souls[id]!.turnsBack { souls[id]!.turnsBack = t + s } } }
     func beforehand(_ s: Stroke) { before = Before(owner: land.owner); land.before = [:]; for id in s.beings { heed(.being(id)) }; for x in [s.hit, s.from] { if let x { heed(x) } } }
-    func afterwards(_ s: Stroke) { guard var b = before else { return }; let owner = b.owner; b.owner = []; before = nil; b.tiles = land.before ?? [:]; land.before = nil
+    func afterwards(_ s: Stroke) { guard var b = before else { return }; let owner = b.owner; b.owner = []; before = nil; b.tidy(); b.tiles = land.before ?? [:]; land.before = nil
         if land.owner != owner { for i in owner.indices where land.owner[i] != owner[i] { b.owners[i] = owner[i] } }
         for id in b.souls.keys { let y = people.being(id); b.souls[id]!.after = y?.health ?? 0; b.souls[id]!.fell = b.souls[id]!.health > 0 && (souls[id] == nil || dead.contains(id)) }
         // A drag is one deed, even if its first touch changed nothing.
