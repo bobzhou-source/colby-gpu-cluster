@@ -80,7 +80,7 @@ extension LandDomain {
             else if t.cover == .etchant { bite(i, t, r); if r.land[i].cover == .etchant { molten.add(i) } } } }
     /// Etchant strips what grows, then the country, gnaws at walls, runs downhill and is used up. Copper holds out longest.
     private func bite(_ i: Int, _ t: Tile, _ r: Realm) { guard r.dice.roll() < (t.biome == .copperleaf ? 0.08 : 0.25) else { return }; let second = t.depth & 0x80, d = t.depth & 0x7F
-        if d > 1 { var low: [Int] = []; r.editNeighbours(i) { j in let u = r.land[j]; if u.cover.isWall { if u.cover != .wallLight, u.cover != .wallGlass { r.land.edit(j) { if $0.depth > 25 { $0.depth -= 25 } else { $0.cover = .none; $0.depth = 0 } } } } else if !u.isBuilt, u.rise <= t.rise, u.cover != .solder, u.cover != .etchant || u.depth & 0x7F < d - 1 { low.append(j) } }
+        if d > 1 { var low: [Int] = []; r.editNeighbours(i) { j in let u = r.land[j]; if u.cover.isWall { if u.cover != .wallLight, u.cover != .wallGlass { r.land.edit(j) { if $0.depth > 25 { $0.depth -= 25 } else { $0.cover = .none; $0.depth = 0 } } } } else if !u.isBuilt, u.rise < t.rise, u.cover != .solder, u.cover != .etchant || u.depth & 0x7F < d - 1 { low.append(j) } }
             if let j = r.dice.pick(low) { pour(.etchant, j, 1, r) }; r.land.edit(i) { $0.depth = (d - 1) | second }; return }
         r.land.edit(i) { t in t.growth = .none; t.stage = 0; if second != 0, t.soil.isFertile { t.biome = .rustland; t.cover = .none } else { t.biome = .none; t.cover = .etched }; t.depth = 0; t.isTouched = true } }
 
