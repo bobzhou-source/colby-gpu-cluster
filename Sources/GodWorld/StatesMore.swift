@@ -5,6 +5,36 @@ import WorldSim
 
 extension StatesDomain {
     // Leave events can follow a second move in the same step. Respect the new appointment.
+    // Related peoples share founding traditions, not a technology lock. Branches inherit their parent's ways instead.
+    private static let traditions: [(culture: [String], clan: String, language: String, faith: String)] = [
+        (["roads"], "goodpress", "openwords", "onetable"),
+        (["packedhomes", "loadtest"], "fightsense", "singsong", "loudfaith"),
+        (["gardens", "deeproots"], "greenblood", "singsong", "spell.seedlings"),
+        (["strictgrid", "lookouts", "armourers"], "ironwill", "neatgrammar", "ashblessed"),
+        (["scattered", "deeproots"], "mendingflesh", "finehand", "spell.grass"),
+        (["oneporteach"], "seablood", "openwords", "deepfaith"),
+        (["honeycomb"], "stonefists", "strictspelling", "orderly"),
+        (["moonsteps"], "sparkblood", "hymnletters", "openeyes"),
+        (["bookworms"], "silverwords", "pageturners", "openeyes"),
+        (["openhouse"], "borngood", "elegantwords", "onetable"),
+        (["earlyboot"], "secondwind", "singsong", "loudfaith"),
+        (["maze"], "goodpress", "finehand", "spell.cure"),
+        (["lookouts"], "weatherproof", "oldrunes", "ashblessed"),
+        (["diamond"], "ironwill", "neatgrammar", "orderly"),
+        (["gossips"], "silverwords", "brightwords", "onetable"),
+        (["broadclaims"], "bigbones", "openwords", "rite.harvest")
+    ]
+    func foundingTraits(_ species: String, _ kind: GroupKind) -> Set<String> {
+        if let defaults = Lore.species[species]?.customs[kind] { return Set(defaults) }
+        let seed = Self.traditions[Naming.people(species).sounds]
+        switch kind {
+        case .culture: return Set(seed.culture)
+        case .clan: return [seed.clan]
+        case .language: return [seed.language]
+        case .religion: return [seed.faith]
+        default: return []
+        }
+    }
     func departed(_ id: BodyID, _ g: Ref, _ r: Realm) {
         guard r.isAlive(id), let s = r.souls[id], let kind = r.groups[g]?.kind, s[kind] != g else { return }
         switch kind {
