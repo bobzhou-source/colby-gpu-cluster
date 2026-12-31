@@ -97,6 +97,38 @@ final class StepTests: XCTestCase {
         XCTAssertGreaterThan(airborne, 0.5); XCTAssertGreaterThan(plants, 3)
     }
 
+    func testTurnInPlaceAndShove() throws {
+        var plan = WorldPlan(); plan.shape = .blank; plan.side = 64
+        let valley = try WholeTests.Valley(plan: plan); defer { withExtendedLifetime(valley) {} }
+        let w = try XCTUnwrap(valley.desk.realm?.people as? CrowdWorld), c = w.store.columns
+        let id = try XCTUnwrap(w.spawn(.civilian, at: .zero, look: 0)), i = Int(id.index)
+        let other = try XCTUnwrap(w.spawn(.civilian, at: [0, 0.7, 0], look: 0)), j = Int(other.index)
+        var t = Tuning(); t.travel = Figures.travel(.civilian, 0); w.tune(id, t); w.tune(other, t)
+        w.order(other, .stay); w.order(id, .follow(other)); c.yaw[i] = 0
+        let start = c.place[i], first = c.stride[i]
+        for _ in 0..<8 { w.step(.init(truth: Truth())) }
+        XCTAssertEqual(c.place[i], start); XCTAssertNotEqual(c.yaw[i], 0)
+        XCTAssertNotEqual(c.stride[i], first, "An in-place turn should take small steps")
+        w.order(id, .stay); c.place[j] = start - SIMD2<Float>(0, 0.1)
+        let rest = c.stride[i]
+        for _ in 0..<5 { w.step(.init(truth: Truth())) }
+        XCTAssertGreaterThan(simd_distance(c.place[i], start), 0.01)
+        XCTAssertEqual(c.stride[i], rest, "A neighbour pushing us must not power a stride")
+    }
+
+    func testLegacySaveKeepsAgeAndHour() throws {
+        let trial = Trial(), r = trial.r; defer { withExtendedLifetime(trial) {} }
+        var old = try PropertyListDecoder().decode(Realm.Saved.self, from: r.saved())
+        old.time = 105; old.clock?.steps = 3150; old.clock?.subframe = nil; old.clock?.sunrise = nil
+        let opened = try WholeTests.Valley(opening: PropertyListEncoder().encode(old))
+        defer { withExtendedLifetime(opened) {} }
+        let restored = try XCTUnwrap(opened.desk.realm)
+        XCTAssertEqual(restored.years, 1.75); XCTAssertEqual(restored.hour, 5, accuracy: 1e-8)
+        XCTAssertEqual(restored.frames, 6300)
+        restored.skip(Realm.year / 4)
+        XCTAssertEqual(restored.hour, 11, accuracy: 1e-8)
+    }
+
     func testTwoClocksAndHalfTickSave() throws {
         let trial = Trial(), r = trial.r
         for _ in 0..<61 { r.advance(1.0 / 30) }

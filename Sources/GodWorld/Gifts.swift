@@ -35,7 +35,7 @@ public final class GiftsDomain: Domain {
         physics(r) }
     func physics(_ r: Realm) { brawl(r); arrivals(r); if !puffs.isEmpty { puffs.removeAll { $0.1 < r.time } } }
 
-    /// Once a second for everybody: breath and sparks come back, and illness goes its way.
+    /// Once per calendar unit: breath and sparks come back, and illness goes its way.
     private func tend(_ id: BodyID, _ r: Realm) { guard r.isAlive(id), let s = r.souls[id] else { return }; let isAsleep = s.statuses["asleep"] != nil
         if s.puff < 1, s.statuses["starving"] == nil { r.souls[id]!.puff = min(1, s.puff + (isAsleep ? 0.12 : 0.04)) }; if s.spark < 1 { r.souls[id]!.spark = min(1, s.spark + (isAsleep ? 0.04 : 0.015) * (s.traits.contains("quickspark") ? 2 : 1)) }
         if s.statuses["burning"] != nil { cryFire(id, r) }

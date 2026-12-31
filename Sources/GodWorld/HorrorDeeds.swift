@@ -2,7 +2,7 @@ import simd
 import VoxelEngine
 import WorldSim
 
-/// What each of them does about it, about three times a second while the urge lasts.
+/// Combat runs three times a second; other pursuits keep calendar time.
 extension HorrorDomain {
     public func pursue(_ urge: UrgeID, _ id: BodyID, _ r: Realm) -> Pursuit { guard let p = r.place(id), r.souls[id] != nil else { return .failed }; switch urge {
         case "horror.stalk": return stalk(id, p, isWild: false, r)
