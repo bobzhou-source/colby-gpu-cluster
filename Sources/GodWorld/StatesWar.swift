@@ -61,7 +61,7 @@ extension StatesDomain {
     func feeling(_ a: Ref, _ b: Ref, _ r: Realm, _ table: Standings? = nil) -> Float {
         if let reasons = r.groups[a]?.regard[b] { return reasons.values.reduce(0, +) }
         let reasons = opinion(of: a, about: b, r, table ?? standings(r))
-        if r.before == nil { r.groups[a]?.regard[b] = Dictionary(reasons.map { ($0.text, $0.weight) }, uniquingKeysWith: +) }
+        if r.before == nil { if r.groups[a] != nil { r.groups[a]!.regard[b] = Dictionary(reasons.map { ($0.text, $0.weight) }, uniquingKeysWith: +) } }
         return reasons.reduce(0) { $0 + $1.weight }
     }
 

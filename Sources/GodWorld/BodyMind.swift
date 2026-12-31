@@ -249,7 +249,7 @@ extension BodyDomain {
             urge = "body.court"
         }
         guard (s.rests[urge] ?? 0) <= r.time, !s.hushed.contains(urge), (r.build(id)?.urges[urge] ?? 0) > 0 else { return }
-        r.souls[id]?.urge = urge; r.souls[id]?.task = Lore.urge[urge]?.name ?? urge
+        r.souls[id]?.urge = urge; if r.souls[id] != nil { r.souls[id]!.task = Lore.urge[urge]?.name ?? urge }
     }
     /// A friend or parent can introduce somebody outside the immediate crowd.
     /// If the village has no match, walk to the next village rather than pairing at a distance.

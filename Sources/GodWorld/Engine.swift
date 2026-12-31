@@ -279,7 +279,7 @@ extension Realm {
                         continue
                     case .done, .failed:
                         guard souls[id]?.urge == current else { continue }
-                        souls[id]?.rests[current] = time + Double(Lore.urge[current]?.rest ?? 5)
+                        if souls[id] != nil { souls[id]!.rests[current] = time + Double(Lore.urge[current]?.rest ?? 5) }
                         souls[id]?.urge = ""
                     }
                 }
