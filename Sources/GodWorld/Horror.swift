@@ -12,7 +12,7 @@ public final class HorrorDomain: Domain {
         Power("horror.moonbite", .life, "Night", "Dog bite", "It was a very large dog. It will show at the next full moon.", .click, icon: ["N......N", "NN....NN", "NNNNNNNN", "NyNNNNyN", "NNNNNNNN", ".NwwwwN.", "..w..w..", "........"]),
         Power("horror.cure", .life, "Night", "Cure of the night", "No more fangs, fur or strange hunger. The hat stays.", .click, icon: ["...yy...", "..yyyy..", ".yy..yy.", "...ww...", "..wggw..", "..wggw..", "..wggw..", "...ww..."]),
         Power("horror.hollow", .ruin, "Night", "Endless hunger", "In the cold, this ends tall and thin. Soup and a fire help.", .click, icon: [".B....B.", ".BB..BB.", "..BBBB..", "..rBBr..", "..BBBB..", "...BB...", "..wwww..", "........"]),
-        Power("horror.reveal", .ruin, "Night", "Bright lantern", "Shows who is not quite who they say. They mind.", .brush, icon: ["...GG...", "..G..G..", ".yyyyyy.", ".yYYYYy.", ".yYYYYy.", ".yYYYYy.", ".yyyyyy.", "..GGGG.."]),
+        Power("horror.reveal", .ruin, "Night", "Bright lantern", "Shows who is not quite who they say. They mind.", .brush, icon: ["...GG...", "..G..G..", ".yyyyyy.", ".ywwwwy.", ".ywwwwy.", ".ywwwwy.", ".yyyyyy.", "..GGGG.."]),
         Power("horror.bloodmoon", .world, "Moon", "Blood moon", "Tonight, red. By day it waits for the evening.", .instant, icon: ["..rrrr..", ".rrrrrr.", "rrrRrrrr", "rrrrrrrr", "rrrrrRrr", "rrRrrrrr", ".rrrrrr.", "..rrrr.."])]
 
     struct Vein: Codable { var sire: BodyID?; var made: Double; var meals: Int = 0 }
