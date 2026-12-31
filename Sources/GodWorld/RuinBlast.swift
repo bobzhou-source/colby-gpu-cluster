@@ -55,7 +55,7 @@ extension RuinDomain {
         for c in r.clouds.values.sorted(by: { $0.id < $1.id }) { let d = SIMD2(c.at.x, c.at.y) - p, l = simd_length(d); if l > 0.1, l < b.radius * 2 { r.clouds[c.id]!.drift += d / l * b.push * 0.1 } }
         if b.strength >= 3 { kept.whirls.removeAll { simd_distance($0.at, p) < b.radius } }
         // Everything nearby that can go off does, the nearest first.
-        for i in tiles where r.land[i].cover.isCharge { kept.due.append(Due(tile: i, at: r.time + 0.05 + Double(simd_distance(r.land.middle(i), p)) * 0.05)) }
+        for i in tiles where r.land[i].cover.isCharge { kept.due.append(Due(tile: i, at: r.time + Realm.duration(0.05 + Double(simd_distance(r.land.middle(i), p)) * 0.05))) }
         if !bare(r) { ground(b, e, p, tiles, share, r) } else if let e { r.note(e.key) }
         let tint: UInt32 = b.id == "bath" ? 0x5FC9D6 : e0 ? 0xF4F1E6 : 0; flash(SIMD3(p, z + 0.3), b.radius, tint, b.id == "bath" ? .spray : e0 ? .glow : .fire); flash(SIMD3(p, z), b.radius * 1.3, 0, .dust, lasts: 1.8); if b.force.contains(.waste) { flash(SIMD3(p, z + b.radius * 0.6), b.radius, 0xE88A3A, .smoke, lasts: 5) }
         // The city's own houses stand on ground of theirs: they catch fire.
@@ -106,7 +106,7 @@ extension RuinDomain {
         r.souls[x.id]?.money += 15; r.cheer(x.id, 0.4, "A present. For me. From above."); r.act(.drop(.sweets, 3), Moment(me: x.id, other: nil, at: p, key: "power.sleigh")); r.act(.drop(.cloth, 1), Moment(me: x.id, other: nil, at: p, key: "power.sleigh")); r.tell(Tiding(.gave, x.id, at: p)) }
 
     // MARK: Lying in wait
-    func light(_ i: Int, after s: Double, _ r: Realm) { kept.due.append(Due(tile: i, at: r.time + s)) }
+    func light(_ i: Int, after s: Double, _ r: Realm) { kept.due.append(Due(tile: i, at: r.time + Realm.duration(s))) }
     /// A charge looks about itself once a second.
     func watch(_ i: Int, _ t: Tile, _ r: Realm) { if t.fire > 12 || t.heat >= 60 { light(i, after: 0, r); return }
         switch t.cover { case .bath: if t.water > 20 { light(i, after: 0, r) }

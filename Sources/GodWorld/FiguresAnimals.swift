@@ -5,7 +5,7 @@ import WorldSim
 /// The animals of the God Box, `BodyKind` 32 to 69. Texels, 36 to a world unit, where a townsperson stands 24 tall; all face +x with the feet at 0.
 /// Coats are dyes on the two key colours, so a herd costs no more models than one animal.
 enum FiguresAnimals {
-    static let models = made.models, costumes = made.costumes, all = beasts + smallfolk + birds + shelled + winged + swimmers
+    static let models = made.models, costumes = made.costumes, steps = made.steps, all = beasts + smallfolk + birds + shelled + winged + swimmers
     static let stages = Dictionary(uniqueKeysWithValues: all.map { ($0.kind, $0.builds) })
     /// Who has a way of sitting; the others rest on their feet.
     private static let sitters = Set(beasts.map(\.kind) + [.rat, .monkey])
@@ -20,14 +20,32 @@ enum FiguresAnimals {
     /// `baby`: how much of its size a young one has, and how much of its head. `small`: a young one that is another thing altogether.
     struct Animal: Sendable { var kind: BodyKind, cloth: [SIMD2<UInt32>], builds = 1, lacks: Set<Act> = [.swim], falls = Fall.side, blood: UInt32? = nil, baby: SIMD2<Float> = [0.6, 0.85], small: (@Sendable (inout Clay, Act, Int) -> Void)? = nil, shape: @Sendable (inout Clay, Act, Int, Int) -> Void }
 
-    private static let made: (models: [SceneChange], costumes: [CrowdCostume]) = { var models: [SceneChange] = [], costumes: [CrowdCostume] = []
+    static func cycle(_ a: Animal, _ act: Act, _ n: Int) -> FootCycle {
+        let young = n >= a.builds, build = n % a.builds
+        let poses = (0..<act.frames).map { beat -> FootPose in
+            var c = Clay(); c.young = young
+            if young, let small = a.small { small(&c, act, beat) }
+            else { a.shape(&c, act, beat, build); if young { c.shrink(a.baby) } }
+            if act == .rest, beat == 1 { c.breathe() }; if c.sunk { c.ripple(beat) }; if act != .dead { c.ground() }
+            if act == .dead { a.falls == .side ? c.lay() : c.flip() }
+            let moves = act == .walk || act == .run
+            if moves && Figures.hops(a.kind, young: young) { Figures.leap(&c.boxes, beat) }
+            return FootPose(boxes: c.boxes, legs: moves && a.kind != .rabbit ? c.legs : [])
+        }
+        return FootCycle(poses, running: act == .run)
+    }
+    private static let made: (models: [SceneChange], costumes: [CrowdCostume], steps: [BodyKind: [SIMD2<Float>]]) = {
+        var models: [SceneChange] = [], costumes: [CrowdCostume] = [], steps: [BodyKind: [SIMD2<Float>]] = [:]
         let eggs = (0..<4).map { n -> ModelID in var c = Clay(); egg(&c, n); models.append(.define("realm.animals.egg\(n)", c.boxes)); return "realm.animals.egg\(n)" }
         for a in all {
+            var lengths = [SIMD2<Float>](repeating: .zero, count: 3 * a.builds)
             // Grown, then young, then in the egg: see `Figures.look`.
             func frames(_ act: Act) -> [[ModelID]] { (0..<a.builds * 2).map { n in let build = n % a.builds, young = n >= a.builds
-                let ids = (0..<act.frames).map { beat -> ModelID in let id = "realm.animals.\(a.kind).\(build)\(young ? "y" : "").\(act.rawValue)\(beat)"; var c = Clay(); c.young = young
-                    if young, let small = a.small { small(&c, act, beat) } else { a.shape(&c, act, beat, build); if young { c.shrink(a.baby) } }; if act == .rest, beat == 1 { c.breathe() }; if c.sunk { c.ripple(beat) }; if act != .dead { c.ground() }
-                    if act == .dead { a.falls == .side ? c.lay() : c.flip() }; models.append(.define(id, c.boxes)); return id }
+                let cycle = cycle(a, act, n)
+                if act == .walk { lengths[n].x = cycle.measured() }; if act == .run { lengths[n].y = cycle.measured() }
+                let ids = (0..<cycle.count).map { frame -> ModelID in
+                    let id = "realm.animals.\(a.kind).\(build)\(young ? "y" : "").\(act.rawValue)\(frame)"
+                    models.append(.define(id, cycle.pose(frame).boxes)); return id }
                 // Mostly still, now and then a glance or a twitch.
                 return act == .stand ? [ids[0], ids[0], ids[0], ids[1], ids[0], ids[1], ids[0], ids[0]] : ids }
                 + .init(repeating: act == .dead ? [eggs[3]] : [eggs[0], eggs[0], eggs[1], eggs[0], eggs[2], eggs[0]], count: a.builds) }
@@ -35,12 +53,15 @@ enum FiguresAnimals {
                 for p in act.postures where p != .wading || act == .swim || a.lacks.contains(.swim) { var c = CrowdCostume(kind: a.kind.rawValue, posture: p.rawValue, frames: f, cloth: a.cloth); c.fallen = p == .dead; c.shines = true; c.ownLegs = true; if let b = a.blood { c.blood = b }
                     // A belt at 0 keeps the engine from giving it a person's two legs.
                     for id in Set(f.joined()) { c.joints[id] = SIMD3(0, 255, 0) }; costumes.append(c) } }
-            if a.lacks.contains(.run) { let walk = costumes.last { $0.kind == a.kind.rawValue && $0.posture == Posture.walking.rawValue }!; for p in Act.run.postures { var c = walk; c.posture = p.rawValue; costumes.append(c) } } }
-        return (models, costumes) }()
+            if a.lacks.contains(.run) { let walk = costumes.last { $0.kind == a.kind.rawValue && $0.posture == Posture.walking.rawValue }!; for p in Act.run.postures { var c = walk; c.posture = p.rawValue; costumes.append(c) }
+                for i in lengths.indices { lengths[i].y = lengths[i].x } }
+            steps[a.kind] = lengths }
+        return (models, costumes, steps) }()
 
     // MARK: Modelling
     static let coat = CrowdCostume.coat, second = CrowdCostume.trousers, ink: UInt32 = 0x231F2B, cream: UInt32 = 0xF7ECD2, pink: UInt32 = 0xEC9A94, bone: UInt32 = 0xEBDFC0, foam: UInt32 = 0xD8F4F2
-    struct Clay { var boxes: [Box] = [], young = false, sunk = false
+    struct Clay { var legs: [Range<Int>] = []
+        var boxes: [Box] = [], young = false, sunk = false
         /// Where the head begins, at the back and below: what lies beyond belongs to it.
         var skull: SIMD2<Float>?
         /// A small body under a large head.
@@ -88,7 +109,9 @@ enum FiguresAnimals {
 
     /// A ball of down on two sticks.
     private static func chick(_ s: inout Clay, _ act: Act, _ beat: Int, down: UInt32, cap: UInt32, beak: UInt32) { let moves = act == .walk || act == .run, floats = act == .swim, sits = act == .rest || floats, z: Float = sits ? 0 : 2 + (moves ? Float(beat & 1) : 0), w = moves ? wave(beat) : 0
-        if !sits { s.put(-1 + w, -2, moves && beat == 3 ? 1 : 0, 2, 1, 2, beak); s.put(-1 - w, 1, moves && beat == 1 ? 1 : 0, 2, 1, 2, beak) }
+        if !sits { for side: Float in [-1, 1] { let start = s.boxes.count
+            s.put(-1 - side * w, side < 0 ? -2 : 1, moves && beat == (side < 0 ? 3 : 1) ? 1 : 0, 2, 1, 2, beak)
+            s.legs.append(start..<s.boxes.count) } }
         s.mid(-3, z, 6, 4, 4, down); s.mid(-2, z, 4, 6, 3, down); s.mid(-4, z + 2, 1, 2, 1, down); let flap = act == .run || act == .strike || act == .stand && beat == 1; s.pair(-2, 3, z + (flap ? 2 : 1), 3, flap ? 2 : 1, flap ? 1 : 2, cap)
         let h: SIMD2<Float> = act == .eat ? [2, Float(beat)] : act == .strike && beat == 1 ? [3, z + 2] : act == .rest ? [0, 2] : [0, z + 4]
         s.mid(h.x, h.y, 4, 4, 4, down); s.mid(h.x, h.y + 3, 3, 4, 1, cap); s.mid(h.x + 4, h.y + 1, 1, 2, 1, beak); if act != .rest { s.pair(h.x + 3, 1, h.y + 2, 1, 1, 1, ink) }; if floats { s.float(1) } }
@@ -125,7 +148,7 @@ enum FiguresAnimals {
             let z = high + bob, x0 = back + lean, x1 = front + lean, t = leg.y
             if still { s.pair(x1 - 2, half - t, 0, 4, t, 1, foot); s.pair(x0 + 1, half - t + 1, 0, 4, t, 2, fur)
             } else if upright { s.pair(x1 - t - 1, half - t, 0, t, t, z + 1, fur); s.pair(x1 - t - 1, half - t, 0, t + 1, t, 1, foot); s.pair(x0 + 1, half - max(1, t - 1), 0, 5, t, 2, fur); s.pair(x0 + 5, half - max(1, t - 1), 0, 2, t, 1, foot)
-            } else { for (i, at) in [(x1 - t - 1, -half), (x1 - t - 1, half - t), (x0 + 1, -half), (x0 + 1, half - t)].enumerated() { let low = lift[i], dx = swing[i]
+            } else { for (i, at) in [(x1 - t - 1, -half), (x1 - t - 1, half - t), (x0 + 1, -half), (x0 + 1, half - t)].enumerated() { let start = s.boxes.count; defer { s.legs.append(start..<s.boxes.count) }; let low = lift[i], dx = swing[i]
                 if leg.x >= 4 { let n = leg.x >= 6 ? 4 : 2, high = z + 2 - low; for k in 0..<n { let a = low + (high * Float(k) / Float(n)).rounded(), b = low + (high * Float(k + 1) / Float(n)).rounded(); s.put(at.0 + (dx * (1 - Float(k) / Float(n))).rounded(), at.1, a, t, t, b - a, fur) } } else { s.put(at.0 + dx, at.1, low, t, t, z - low + 1, fur) }
                 s.put(at.0 + dx, at.1, low, t, t, leg.x >= 6 ? 2 : 1, foot) } }
             // On its haunches the back climbs from the ground to the shoulders.
@@ -245,7 +268,7 @@ enum FiguresAnimals {
             if act == .stand && beat == 1 { s.mid(4, z, 2, 4, 1.5, cream) }; if (act == .strike || act == .eat) && beat == 1 { s.put(4, -1, z + 1, 8, 2, 1, 0xE36F7A); s.put(11, -1, z + 1, 2, 2, 2, 0xE36F7A) }; if act == .swim { s.float(1) } },
         .init(kind: .crocodile, cloth: [[0x5C7F45, 0x38543A], [0x7C7A4E, 0x4C4A38], [0x4B7A78, 0x2C4F56]], lacks: [.run]) { s, act, beat, _ in
             let w = act == .walk || act == .swim ? wave(beat) : 0, z: Float = act == .rest ? 0 : 2, gape: Float = act == .strike ? (beat == 0 ? 4 : 0) : act == .eat ? Float(beat) * 2 : act == .rest ? 2 : 0, dash: Float = act == .strike && beat == 1 ? 3 : 0
-            for (i, at) in [(4, -5), (4, 3), (-6, -5), (-6, 3)].enumerated() as EnumeratedSequence<[(Float, Float)]> { let d = act == .walk ? (i == 0 || i == 3 ? w : -w) * 2 : 0; s.put(at.0 + dash, at.1, z == 0 ? 0 : 1, 3, 2, 2, coat); s.put(at.0 + d + dash, at.1 - (at.1 < 0 ? 1 : 0), 0, 4, 3, 1, coat) }
+            for (i, at) in [(4, -5), (4, 3), (-6, -5), (-6, 3)].enumerated() as EnumeratedSequence<[(Float, Float)]> { let start = s.boxes.count; defer { s.legs.append(start..<s.boxes.count) }; let d = act == .walk ? (i == 0 || i == 3 ? w : -w) * 2 : 0; s.put(at.0 + dash, at.1, z == 0 ? 0 : 1, 3, 2, 2, coat); s.put(at.0 + d + dash, at.1 - (at.1 < 0 ? 1 : 0), 0, 4, 3, 1, coat) }
             s.mid(-8 + dash, z, 17, 8, 3, coat); s.mid(-8 + dash, z, 17, 8, 1, cream); s.mid(-7 + dash, z + 3, 15, 6, 1, coat)
             s.put(-14 + dash, -2 + w, z, 6, 4, 2, coat); s.put(-20 + dash, -1 + w * 2, z, 6, 2, 1, coat); for i in 0..<9 { let x = 6 - Float(i) * 3; if x > -9 { s.pair(x + dash, 1, z + 4, 2, 1, 1, second) } else { s.put(x + dash, -1 + w * (x < -14 ? 2 : 1), z + (x < -14 ? 1 : 2), 2, 2, 1, second) } }
             let h = 9 + dash; s.skull = [h, z]; s.mid(h, z, 5, 6, 3, coat); s.pair(h + 2, 1, z + 3, 2, 2, 2, coat); s.pair(h + 3, 2, z + 4, 1, 1, 1, act == .dead ? ink : 0xF6D34A, glow: act == .dead ? 0 : 80); s.mid(h + 5, z, 8, 4, 1, coat); s.mid(h + 5, z, 7, 2, 1, cream)
@@ -264,7 +287,7 @@ enum FiguresAnimals {
     private static func monkey(_ s: inout Clay, _ act: Act, _ beat: Float, _ w: Float) { let fur = coat, vest = second, skin: UInt32 = 0xE7B98E
         func head(_ x: Float, _ z: Float) { s.skull = [x, z]; s.mid(x, z, 5, 6, 5, fur); s.mid(x + 4, z, 2, 4, 3, skin); s.mid(x + 4, z + 3, 1, 6, 1, skin); if act != .rest { s.pair(x + 4, 1, z + 3, 1, 1, 1, ink) }; s.pair(x + 1, 3, z + 2, 1, 1, 2, skin); s.mid(x + 1, z + 5, 3, 2, 1, fur) }
         func tail(_ x: Float, _ z: Float) { s.rope([x, -1, z], [x - 4, -1, z + 1], [2, 1, 1], fur); s.rope([x - 5, -1, z + 1], [x - 5, -1, z + 7], [1, 1, 2], fur); s.put(x - 4, -1, z + 8, 3, 1, 1, fur); s.put(x - 2, -1, z + 6, 1, 1, 2, fur) }
-        if act == .walk || act == .run { let r: Float = act == .run ? 3 : 2, hop = act == .run && beat == 2 ? 2 : Float(Int(beat) & 1), z = 5 + hop; for (x, y, k) in [(4, -3, 1), (4, 1, -1), (-5, -3, -1), (-5, 1, 1)] as [(Float, Float, Float)] { let d = act == .run ? (x > 0 ? w : -w) * r : k * w * r, l: Float = act == .run ? hop : (k * [0, 1, 0, -1][Int(beat)] < 0 ? 1 : 0); s.put(x + (d / 2).rounded(), y, 3, 2, 2, z - 1, fur); s.put(x + d, y, l, 2, 2, 3, fur); s.put(x + d, y, l, 3, 2, 1, skin) }
+        if act == .walk || act == .run { let r: Float = act == .run ? 3 : 2, hop = act == .run && beat == 2 ? 2 : Float(Int(beat) & 1), z = 5 + hop; for (x, y, k) in [(4, -3, 1), (4, 1, -1), (-5, -3, -1), (-5, 1, 1)] as [(Float, Float, Float)] { let start = s.boxes.count; defer { s.legs.append(start..<s.boxes.count) }; let d = act == .run ? (x > 0 ? w : -w) * r : k * w * r, l: Float = act == .run ? hop : (k * [0, 1, 0, -1][Int(beat)] < 0 ? 1 : 0); s.put(x + (d / 2).rounded(), y, 3, 2, 2, z - 1, fur); s.put(x + d, y, l, 2, 2, 3, fur); s.put(x + d, y, l, 3, 2, 1, skin) }
             s.mid(-6, z, 7, 4, 4, fur); s.mid(-2, z, 7, 6, 5, vest); s.mid(3, z, 2, 2, 5, skin); tail(-7, z + 2); head(5, z + 3); return }
         let up: Float = act == .rest || act == .sit ? 0 : 3, z = up; if up > 0 { s.pair(-2, 1, 0, 2, 2, 4, fur); s.pair(-2, 1, 0, 4, 2, 1, skin) } else { s.pair(0, 1, 0, 5, 2, 2, fur); s.pair(4, 1, 0, 2, 2, 2, skin) }
         s.mid(-3, z, 5, 6, 7, vest); s.mid(1, z + 1, 1.5, 2, 6, skin); s.mid(-3, z, 5, 6, 1, fur); tail(-4, z); head(-2, z + 7)
@@ -280,7 +303,8 @@ enum FiguresAnimals {
     private static let birds: [Animal] = [
         .init(kind: .hen, cloth: [[0xF5F0E4, 0xD8C9AE], [0xB5622F, 0x6E3426], [0x3A3742, 0x4E7F78], [0xE6B25A, 0xA8642F]], builds: 2, small: { chick(&$0, $1, $2, down: 0xFFD95A, cap: 0xF4C23E, beak: 0xEE8A3A) }) { s, act, beat, cock in
             let w = act == .walk || act == .run ? wave(beat) * 2 : 0, z: Float = act == .rest ? 0 : 3, bob = act == .walk || act == .run ? Float(beat & 1) : 0, yellow: UInt32 = 0xF0A93A
-            if z > 0 { s.put(-1 + w, -2, w < 0 ? 0 : beat == 3 ? 1 : 0, 1, 1, 4, yellow); s.put(-1 - w, 1, beat == 1 && w == 0 && act != .stand ? 1 : 0, 1, 1, 4, yellow); s.put(-1 + w, -2, 0, 3, 1, 1, yellow); s.put(-1 - w, 1, 0, 3, 1, 1, yellow) }
+            if z > 0 { for side: Float in [-1, 1] { let start = s.boxes.count, x = -1 - side * w, y: Float = side < 0 ? -2 : 1
+                s.put(x, y, 0, 1, 1, 4, yellow); s.put(x, y, 0, 3, 1, 1, yellow); s.legs.append(start..<s.boxes.count) } }
             s.mid(-4, z, 8, 6, 4, coat); s.mid(-3, z + 4, 5, 4, 1, coat); s.mid(3, z + 1, 2, 4, 4, coat); let flaps = act == .run || act == .strike && beat == 0
             if flaps { s.pair(-2, 3, z + 3 + Float(beat & 1), 4, 3, 1, second) } else { s.pair(-3, 3, z + 1, 5, 1, 2, second) }
             if cock == 1 { s.mid(-6, z + 3, 3, 4, 3, second); s.mid(-7, z + 5, 2, 2, 4, second); s.mid(-8, z + 7, 2, 2, 1, 0x3E9BB5) } else { s.mid(-6, z + 3, 3, 4, 2, coat); s.mid(-6, z + 5, 2, 2, 1, second) }
@@ -289,12 +313,13 @@ enum FiguresAnimals {
         // Slides when late. The scarf is its own.
         .init(kind: .penguin, cloth: [[0x2D3550, 0xD8463F], [0x3B3F4C, 0xF0B93A], [0x44607E, 0x5AA65A], [0x2D3550, 0x8A4FB0]], lacks: [], small: { chick(&$0, $1, $2, down: 0xAEB4C2, cap: 0x4A4C5C, beak: 0x3A3642) }) { s, act, beat, _ in let white: UInt32 = 0xF6F4EC, beak: UInt32 = 0xF2992E
             if act == .run || act == .rest || act == .swim { let flap = act == .rest ? 0 : Float(beat & 1); s.mid(-6, 0, 11, 6, 4, coat); s.mid(-5, 0, 11, 6, 1, white); s.mid(-5, 4, 8, 4, 1, coat); s.mid(4, 1, 1, 7, 3, second); s.mid(5, 1, 4, 4, 4, coat); s.mid(7, 1, 2, 4, 2, white); s.mid(9, 2, 2, 2, 1, beak); s.pair(8, 1, 3, 1, 1, 1, ink); s.pair(-2 - flap * 2, 3, 1 + flap, 4, 3, 1, coat); s.pair(-8, 1, 0, 2, 2, 1, beak); if act == .swim { s.float(1) }; return }
-            let t = act == .walk ? wave(beat) : 0, lean: Float = act == .strike || act == .eat ? Float(beat) * 2 : 0; s.put(-1 + t, -3, beat == 3 && act == .walk ? 1 : 0, 4, 2, 1, beak); s.put(-1 - t, 1, beat == 1 && act == .walk ? 1 : 0, 4, 2, 1, beak)
+            let t = act == .walk ? wave(beat) : 0, lean: Float = act == .strike || act == .eat ? Float(beat) * 2 : 0
+            for q: Float in [-1, 1] { let start = s.boxes.count; s.put(-1 - q * t, q < 0 ? -3 : 1, 0, 4, 2, 1, beak); s.legs.append(start..<s.boxes.count) }
             s.mid(-3, 1, 6, 6, 8, coat); s.mid(2, 1, 2, 4, 7, white); s.put(-2 + lean, -2 + t, 9, 5, 4, 5, coat); s.put(1 + lean, -2 + t, 9, 2, 4, 3, white); s.put(3 + lean, -1 + t, 11, 2, 2, 1, beak); s.put(2 + lean, -2 + t, 12, 1, 1, 1, ink); s.put(2 + lean, 1 + t, 12, 1, 1, 1, ink)
             s.mid(-3, 8, 7, 8, 1, second); s.put(3, 1, 4, 1.5, 2, 4, second); let out = act == .stand && beat == 1 || act == .strike; s.pair(-2, out ? 4 : 3, out ? 5 : 3, 3, out ? 3 : 1, out ? 1 : 5, coat) },
         .init(kind: .ostrich, cloth: [[0x2F2C38, 0xF4F0E6], [0x7A6656, 0xE6D8C0], [0x4A4F63, 0xF3C6CF]]) { s, act, beat, _ in let skin: UInt32 = 0xE5A58C, moves = act == .walk || act == .run
             let r: Float = act == .run ? 4 : 2, w = moves ? wave(beat) * r : 0, sit = act == .rest, z: Float = sit ? 0 : 10 + (moves ? Float(beat & 1) : 0)
-            if !sit { for (y, d, l) in [(-2, w, moves && beat == 3 ? 2 : 0), (1, -w, moves && beat == 1 ? 2 : 0)] as [(Float, Float, Float)] { s.put((d / 2).rounded() - 1, y, 5, 1, 1, z - 4, skin); s.put(min(d, (d / 2).rounded()) - 1, y, max(l, 4), abs(d - (d / 2).rounded()) + 1, 1, 1, skin); s.put(d - 1, y, l, 1, 1, 5, skin); s.put(d - 1, y, l, 3, 1, 1, 0x8C6A60) } }
+            if !sit { for (y, d, l) in [(-2, w, moves && beat == 3 ? 2 : 0), (1, -w, moves && beat == 1 ? 2 : 0)] as [(Float, Float, Float)] { let start = s.boxes.count; defer { s.legs.append(start..<s.boxes.count) }; s.put((d / 2).rounded() - 1, y, 5, 1, 1, z - 4, skin); s.put(min(d, (d / 2).rounded()) - 1, y, max(l, 4), abs(d - (d / 2).rounded()) + 1, 1, 1, skin); s.put(d - 1, y, l, 1, 1, 5, skin); s.put(d - 1, y, l, 3, 1, 1, 0x8C6A60) } }
             s.mid(-6, z, 11, 8, 6, coat); s.mid(-5, z + 6, 9, 6, 1, coat); s.mid(-9, z + 3, 4, 6, 4, second); let flap = act == .run || act == .strike; s.pair(-4, 4, z + (flap ? 3 : 1), 7, flap ? 3 : 1, flap ? 1 : 4, second)
             var h = SIMD2<Float>(7, z + 15); if act == .eat { h = [10, Float(beat)] } else if act == .strike { h = beat == 0 ? [5, z + 16] : [12, z + 8] } else if act == .run { h = [9, z + 12] } else if sit { h = [6, 9] } else if beat == 1 { h.x += 1 }
             s.skull = h; s.rope([3, -1, z + 4], [h.x, -1, h.y], [2, 2, 2], skin); s.mid(h.x, h.y, 4, 4, 3, skin); s.mid(h.x, h.y + 3, 2, 2, 1, coat); s.mid(h.x + 4, h.y, 2, 2, 1, 0xF2992E); s.pair(h.x + 2, 1, h.y + 1, 1, 1, 1, ink) },
@@ -309,27 +334,33 @@ enum FiguresAnimals {
     // MARK: Shells and many legs
     private static let shelled: [Animal] = [
         .init(kind: .crab, cloth: [[0xE0533A, 0xF6B08A], [0x3F8FB0, 0xBFE4E6], [0xE8A23C, 0xFBE3A6], [0x7A4FA0, 0xE3B4DC]], lacks: [.run, .swim], falls: .back, blood: 0x5F9FC9) { s, act, beat, _ in let w = act == .walk ? beat : 0, z: Float = act == .rest ? 0 : 2
-            for i in 0..<3 { let k = Float((i + w) & 1), x = Float(i) * 2 - 3; s.pair(x, 5, z == 0 ? 0 : 1 + k, 1, 2, 1, coat); s.pair(x + (w == 0 ? 0 : k), 7, 0, 1, 1, z == 0 ? 1 : 2, coat) }
+            for i in 0..<3 { let k = Float((i + w) & 1), x = Float(i) * 2 - 3; s.pair(x, 5, z == 0 ? 0 : 1 + k, 1, 2, 1, coat)
+                for side: Float in [-1, 1] { let start = s.boxes.count, dx = act == .walk ? wave(beat) * side * (i & 1 == 0 ? 1 : -1) : 0
+                    s.put(x + dx, side < 0 ? -8 : 7, 0, 1, 1, z == 0 ? 1 : 2, coat); s.legs.append(start..<s.boxes.count) } }
             s.mid(-4, z, 6, 10, 3, coat); s.mid(-3, z + 3, 4, 8, 1, coat); s.mid(-4, z, 6, 10, 1, second); s.pair(-1, 2, z + 3.5, 1, 1, 1, second); s.pair(1, 2, z + 3, 1, 1, 3, coat); s.pair(1, 2, z + 5, 1, 1, 2, ink)
             let up: Float = act == .strike ? (beat == 0 ? 4 : -1) : act == .stand && beat == 1 ? 2 : act == .eat ? Float(beat) : 0, out: Float = act == .strike && beat == 1 ? 3 : 0
             // One claw is always the big one.
             s.put(2, 4, z, 4 + out, 1, 2, coat); s.put(5 + out, 3, z + up, 3, 6, 4, coat); s.put(8 + out, 3, z + up, 3, 2, 3, coat); s.put(8 + out, 7, z + up, 3, 2, 4, coat); s.put(10 + out, 3, z + up, 1, 2, 3, second); s.put(10 + out, 7, z + up, 1, 2, 4, second)
             s.put(2, -5, z, 4, 1, 2, coat); s.put(5, -7, z + 1, 2, 4, 3, coat); s.put(7, -7, z + 1, 2, 1, 3, coat); s.put(7, -4, z + 1, 2, 1, 3, coat); s.put(8, -7, z + 1, 1, 1, 3, second); s.put(8, -4, z + 1, 1, 1, 3, second) },
         .init(kind: .scorpion, cloth: [[0xC08B3C, 0x7A4A2A], [0x3A3444, 0x6E4F8E], [0xB04A32, 0x5E2430]], lacks: [.run, .swim], falls: .back, blood: 0x5F9FC9) { s, act, beat, _ in let w = act == .walk ? beat : 0, z: Float = act == .rest ? 0 : 1
-            for i in 0..<4 { let k = Float((i + w) & 1), x = Float(i) * 2 - 4; s.pair(x, 3, z + (z > 0 ? k : 0), 1, 2, 1, coat); s.pair(x + (w == 0 ? 0 : k), 5, 0, 1, 2, z + 1, coat) }
+            for i in 0..<4 { let k = Float((i + w) & 1), x = Float(i) * 2 - 4; s.pair(x, 3, z + (z > 0 ? k : 0), 1, 2, 1, coat)
+                for side: Float in [-1, 1] { let start = s.boxes.count, dx = act == .walk ? wave(beat) * side * (i & 1 == 0 ? 1 : -1) : 0
+                    s.put(x + dx, side < 0 ? -7 : 5, 0, 1, 2, z + 1, coat); s.legs.append(start..<s.boxes.count) } }
             s.mid(-5, z, 10, 6, 3, coat); for i in 0..<3 { s.mid(-4 + Float(i) * 3, z, 1, 6, 3.5, second) }; s.pair(4, 1, z + 2, 1.5, 1, 1, ink); let hit = act == .strike && beat == 1
             let path: [SIMD3<Float>] = act == .rest || act == .dead ? [[-7, -1, 0], [-9, 0, 0], [-10, 2, 0], [-9, 4, 0], [-7, 5, 0]] : hit ? [[-7, -1, 3], [-7, -1, 6], [-5, -1, 9], [-1, -1, 10], [3, -1, 9]] : [[-7, -1, 2], [-9, -1, 5], [-9, -1, 8], [-7, -1, 11], [-4, -1, 12]]
             for (i, p) in path.enumerated() { s.put(p.x, p.y, p.z, 3, 2, 3, i & 1 == 0 ? coat : second) }; let e = path[4]; s.put(e.x + 3, e.y, max(0, e.z - 1), hit ? 4 : 1, 2, 2, 0x8BE36B, glow: 150)
             let snap: Float = act == .eat || act == .stand ? Float(beat) : hit ? 2 : 0; s.pair(5, 3, z, 3, 1, 2, coat); s.pair(7 + snap, 3, z, 4, 3, 2, coat); s.pair(11 + snap, 3, z, 2, 1, 2, second); s.pair(11 + snap, 5, z, 2, 1, 2, second) },
         // Old ones have a garden growing on them, and a lamp for whoever tends it.
         .init(kind: .turtle, cloth: [[0x7FA45A, 0x5F4A38], [0xB39A5C, 0x44603E], [0x6B9A9C, 0x3F4A66]], builds: 2, lacks: [.run], falls: .back) { s, act, beat, old in let w = act == .walk ? wave(beat) : 0, hides = act == .rest, z: Float = hides ? 0 : 2
-            if act == .swim { let f = wave(beat); s.pair(3 + f, 5, 1, 3, 5, 1, coat); s.pair(-6, 4, 1, 3, 3, 1, coat) } else if !hides { for (x, y, k) in [(4, -5, 1), (4, 3, -1), (-6, -5, -1), (-6, 3, 1)] as [(Float, Float, Float)] { s.put(x + k * w, y, k * [0, 1, 0, -1][act == .walk ? beat : 0] > 0 ? 1 : 0, 3, 2, 3, coat) } }
+            if act == .swim { let f = wave(beat); s.pair(3 + f, 5, 1, 3, 5, 1, coat); s.pair(-6, 4, 1, 3, 3, 1, coat) } else if !hides { for (x, y, k) in [(4, -5, 1), (4, 3, -1), (-6, -5, -1), (-6, 3, 1)] as [(Float, Float, Float)] { let start = s.boxes.count; defer { s.legs.append(start..<s.boxes.count) }; s.put(x + k * w, y, k * [0, 1, 0, -1][act == .walk ? beat : 0] > 0 ? 1 : 0, 3, 2, 3, coat) } }
             s.mid(-6, z, 12, 10, 2, cream); s.mid(-6, z + 1, 12, 10, 2, second); s.mid(-5, z + 3, 10, 8, 2, second); s.mid(-3, z + 5, 6, 6, 1, second); for (x, y) in [(-4, 1), (-1, 1), (2, 1)] as [(Float, Float)] { s.pair(x, y, z + (x == 2 ? 4.5 : 5.5), 2, 2, 1, coat) }; s.pair(-4, 4, z + 3, 2, 1, 1, coat); s.pair(1, 4, z + 3, 2, 1, 1, coat)
             if old == 1, !s.young { s.put(-3, -3, z + 6, 5, 4, 1, 0x5FA04A, .foliage); s.put(-3, 0, z + 6, 3, 3, 2, 0x7DBB57, .foliage); s.put(0, -3, z + 7, 1, 1, 3, 0x8A5A3C, .wood); s.put(-1, -4, z + 10, 3, 3, 2, 0x4E9A45, .foliage); if act != .dead { s.put(2, 1, z + 5, 1, 1, 3, 0x5B5266); s.put(2, 1, z + 8, 1, 1, 1, 0xFFDF7A, glow: 220) } }
             if hides { s.mid(5, 1, 2, 4, 2, coat); return }; s.mid(-8, z, 2, 2, 1, coat); let out: Float = act == .strike ? (beat == 1 ? 4 : 0) : act == .stand ? Float(beat) : 1, hz: Float = act == .eat ? Float(beat) : z + 1; s.mid(5, max(0, hz - (act == .eat ? 0 : 1)), 2 + out, 2, 2, coat); s.skull = [6 + out, hz]; s.mid(6 + out, hz, 4, 4, 3, coat); s.pair(9 + out, 1, hz + 1, 1, 1, 1, ink); if act == .swim { s.float(1) } },
         // Its wing cases are two halves of a green board, and the lamps still work.
         .init(kind: .beetle, cloth: [[0x2F8F6B, 0xF0B93A], [0x3E5FBF, 0xBFE4E6], [0xB0303A, 0xF6C08A], [0x6A3F9A, 0x8BE3C0]], lacks: [.run, .swim], falls: .back, blood: 0x9BD45A, small: { grub(&$0, $1, $2, 0xF1E3C4, 0xE2CDA4, horn: 0x8A4A2C) }) { s, act, beat, _ in let w = act == .walk ? beat : 0, z: Float = act == .rest ? 0 : 1, dark: UInt32 = 0x2B2833
-            for i in 0..<3 { let k = Float((i + w) & 1), x = Float(i) * 3 - 4; s.pair(x, 4, z, 1, 2, 1, dark); s.pair(x + (w == 0 ? 0 : k), 5, 0, 1, 2, 1 + z, dark) }
+            for i in 0..<3 { let k = Float((i + w) & 1), x = Float(i) * 3 - 4; s.pair(x, 4, z, 1, 2, 1, dark)
+                for side: Float in [-1, 1] { let start = s.boxes.count, dx = act == .walk ? wave(beat) * side * (i & 1 == 0 ? 1 : -1) : 0
+                    s.put(x + dx, side < 0 ? -7 : 5, 0, 1, 2, 1 + z, dark); s.legs.append(start..<s.boxes.count) } }
             s.mid(-6, z, 9, 8, 2, dark); s.mid(-5, z, 7, 6, 1, second); s.mid(-6, z + 1, 8, 8, 3, coat); s.mid(-5, z + 4, 6, 6, 1, coat); s.mid(-6, z + 1, 8, 1, 4.5, dark); s.pair(-4, 2, z + 4, 3, 1, 1.5, second); s.pair(-2, 1, z + 4, 1, 2, 1.5, second); if act != .dead { s.put(-5, 2, z + 4, 1, 1, 1, 0x9BFF8A, glow: act == .stand && beat == 1 ? 60 : 220); s.put(0, -3, z + 4, 1, 1, 1, 0xFF8A6A, glow: act == .stand && beat == 1 ? 220 : 60) }
             let h: Float = act == .strike ? (beat == 1 ? 2 : -1) : 0, u: Float = act == .strike && beat == 1 ? 2 : act == .eat ? -Float(1 - beat) : 0; s.mid(2, z, 2, 6, 3, dark); s.mid(4 + h, z, 2, 4, 2, dark); s.pair(5 + h, 1, z + 1, 1, 1, 1, 0xF1EDE0); s.mid(5 + h, z + 2 + u, 3, 2, 1, dark); s.mid(8 + h, z + 2 + u, 1, 2, 3, dark) },
         .init(kind: .grasshopper, cloth: [[0x8CC34B, 0xD9E88A], [0xC9A24A, 0xF0DDA0], [0x4FA88A, 0xE8A23C]], lacks: [.swim], blood: 0x9BD45A) { s, act, beat, _ in let up: Float = act == .run ? [0, 8, 12, 5][beat] : act == .walk ? [0, 2, 3, 1][beat] : 0, z = up + (act == .rest ? 0 : 2), flies = up > 4

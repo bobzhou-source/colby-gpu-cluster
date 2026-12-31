@@ -182,7 +182,7 @@ extension Realm {
     private func adopt() { let n = people.rows; guard n > 0 else { return }; for row in stride(from: Int(steps % 15), to: n, by: 15) { guard let b = people.being(row), souls[b.id] == nil, !b.isDead, let s = Lore.speciesOfKind[b.kind] else { continue }
         var x = Soul(species: s); x.traits = Set(Lore.species[s]!.traits); x.born = years - 18 - Double(Dice.hash(UInt64(b.id.index), 3) % 40); x.sex = Dice.hash(UInt64(b.id.index), 5) % 2 == 0 ? .female : .male; enrol(b.id, x); tell(Tiding(.joined, b.id, at: SIMD2(b.place.x, b.place.y), word: "city")) } }
     /// What the crowd did by itself.
-    private func hear() { for e in events { switch e { case let .fell(id): died(id); case let .gone(id): forget(id)
+    func hear() { for e in events { switch e { case let .fell(id): died(id); case let .gone(id): forget(id)
         case let .wound(id, at, _, force, cause): if isAlive(id) { let by = people.striker(of: id) ?? lastBlow[id]?.by; lastBlow[id] = (by, cause); tell(Tiding(cause == .bite ? .bitten : .hurt, id, by: by, at: SIMD2(at.x, at.y), amount: force, cause: cause)) }
         case let .severed(id, part, at, _): if let soul = souls[id], soul.lost & part.mark == 0 { souls[id]!.lost |= part.mark; renew(id); tell(Tiding(.maimed, id, by: lastBlow[id]?.by, at: SIMD2(at.x, at.y), word: "\(part)")) }
         default: break } } }
@@ -300,20 +300,25 @@ extension Realm {
     private static let pressure = SIMD8<Float>(0.4, 0.4, 0.35, 0.2, 0.85, 0, 0, 0.4)
     private func think() {
         let phase = Int(steps % 30)
-        for slot in stride(from: phase % 10, to: 30, by: 10) {
-            let turn = slot == phase
+        let interval = 10 / Int(Self.framesPerTick)
+        for slot in stride(from: phase % interval, to: 30, by: interval) {
+            let turn = slot == phase, combatOnly = slot % 10 != phase % 10
             for id in rota[slot] {
                 guard !dead.contains(id), (driven.isEmpty || !driven.contains(id)), (held.isEmpty || !held.contains(id)), let s = souls[id], !s.isEgg else { continue }
+                // A blow can fall every third of a physical second. A mind
+                // changes jobs or reconsiders needs only on the calendar beat.
+                if combatOnly && !Moves.inCombat(s.urge, id, self) { continue }
                 let mind = builds[id]
                 let low = s.needs .< Self.pressure
                 let alerted = mind.map { $0.alerted || any(low .& ($0.previousNeeds .>= Self.pressure)) } ?? true
-                mind?.previousNeeds = s.needs
+                if !combatOnly { mind?.previousNeeds = s.needs }
                 if s.urge.isEmpty {
                     if !turn && !alerted { continue }
                 } else {
                     let current = s.urge
                     switch pursue(current, id) {
                     case .going:
+                        if combatOnly { continue }
                         let reconsider = turn && (steps / 30 + UInt64(id.index / 30)) % 3 == 0
                         if alerted || (turn && any(low)) || reconsider {
                             let layer = Lore.urge[current]?.layer
@@ -324,6 +329,7 @@ extension Realm {
                         guard souls[id]?.urge == current else { continue }
                         if souls[id] != nil { souls[id]!.rests[current] = time + Double(Lore.urge[current]?.rest ?? 5) }
                         souls[id]?.urge = ""
+                        if combatOnly { people.order(id, nil); continue }
                     }
                 }
                 if let u = choose(id, above: nil) { begin(u, id) } else { people.order(id, nil) }

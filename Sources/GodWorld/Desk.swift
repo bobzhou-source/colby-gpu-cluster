@@ -77,7 +77,7 @@ public final class Desk: Companion, @unchecked Sendable { // `realm` belongs to 
             } }
         }
         if var d = m.drive { if !m.queuedDeeds.isEmpty { d.deeds = m.queuedDeeds + d.deeds }; r.drive = d }
-        if dt > 0 { r.step(dt) }
+        if dt > 0 { r.advance(dt) }
         else if !r.drive.deeds.isEmpty { r.part(HandDomain.self).steer(r) }
         r.drive.deeds = []
         let whole = m.redraw && !isNew
@@ -90,7 +90,7 @@ public final class Desk: Companion, @unchecked Sendable { // `realm` belongs to 
         r.part(LandDomain.self).draw(r, whole: whole)
         do { if m.wantsSave { saved = try r.saved(statistics: m.view.statistics) } } catch { failure = "This world could not be saved: \(error.localizedDescription)" }
         let edited = !m.strokes.isEmpty || m.undos > 0 || m.drive?.deeds.isEmpty == false || !m.laws.isEmpty || m.ages != nil || m.age != nil
-        if isNew || edited || (dt > 0 ? r.steps % 8 == 0 : beats % 8 == 0) {
+        if isNew || edited || (dt > 0 ? r.frames % 8 == 0 : beats % 8 == 0) {
             let all = r.parts.map { $0.plumes(r) }; r.news.plumes = all.flatMap(\.plumes); r.news.lights = all.flatMap(\.lights)
             let page = r.watched.map(r.page), listing = m.list ?? .none
             let list = listing == .none ? [] : r.parts.lazy.map { $0.list(listing, r) }.first { !$0.isEmpty } ?? []
@@ -106,7 +106,7 @@ public final class Desk: Companion, @unchecked Sendable { // `realm` belongs to 
                 if b.look == r.watched { b.view.page = page }; if b.hover != nil { b.view.foretold = foretold }; b.chosen.removeAll { r.souls[$0] == nil }; b.view.chosen = b.chosen; b.view.list = list; b.view.zones = zones; b.view.marks = marks
                 b.view.switches = switches; b.view.chosenPlaces = places; b.view.setups = setups
                 b.view.origin = r.land.origin; b.view.width = r.land.width; b.view.counts = counts
-                if dt > 0, r.steps % 296 == 0 { for (k, n) in counts { b.view.statistics[k, default: []].append(n); if b.view.statistics[k]!.count > 2400 { b.view.statistics[k]!.removeFirst(300) } } } } }
+                if dt > 0, r.frames % 296 == 0 { for (k, n) in counts { b.view.statistics[k, default: []].append(n); if b.view.statistics[k]!.count > 2400 { b.view.statistics[k]!.removeFirst(300) } } } } }
         if isNew || beats % 60 == 0 || m.wantsSave || (dt == 0 && edited) { let ground = r.land.picture(); mail.withLockUnchecked { $0.view.ground = ground } }; beats += 1
         if said != nil || failure != nil || saved != nil { mail.withLockUnchecked { b in
             if let said { b.view.said = said; b.view.reply += 1 }

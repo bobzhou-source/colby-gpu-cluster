@@ -1463,7 +1463,9 @@ final class EngineFeeder: @unchecked Sendable { // `feed` belongs to the lane th
     var veil: GroundVeil? { get { box.withLockUnchecked { $0.veil } } set { box.withLockUnchecked { $0.veil = newValue } } }
     func join(_ desk: Desk) { box.withLockUnchecked { $0.desk = desk } }
     /// Where the people are drawn.
-    func populate(_ world: any VoxelRenderer) { world.costumes = CityWardrobe.shared.costumes + (figures ? Figures.costumes : []); let part = Unshared((world.crowd, world as? EngineRenderer)); box.withLockUnchecked { b in
+    func populate(_ world: any VoxelRenderer) {
+        if figures { Figures.fitCity(CityWardrobe.shared.models, CityWardrobe.shared.costumes) }
+        world.costumes = CityWardrobe.shared.costumes + (figures ? Figures.costumes : []); let part = Unshared((world.crowd, world as? EngineRenderer)); box.withLockUnchecked { b in
         if figures, b.world != nil, b.world !== part.value.1 { b.restart = true }
         (b.crowd, b.world) = part.value } }
     func step(_ input: CityEngineFeed.Input) {
