@@ -755,7 +755,7 @@ public final class CrowdWorld: Simulation {
             @inline(__always) func fixed(_ v: Float) -> Int16 { Int16(truncatingIfNeeded: Int32(max(-32768, min(32767, v * 64)))) }
             var body = CrowdBody(x: fixed(p.x), y: fixed(p.y), z: fixed(c.height[i]), yaw: UInt8(c.yaw[i] >> 8), phase: UInt8(c.stride[i] >> 8), kind: c.kind[i].rawValue,
                                  posture: c.posture[i].rawValue, look: c.look[i], health: c.health[i], generation: UInt8(truncatingIfNeeded: c.generation[i]), flags: minds[i].generation == c.generation[i] ? minds[i].marks & Mind.shown : 0)
-            if f.isOwn(i) { folk.present(&body, i, c) }
+            if f.isOwn(i) { folk.present(&body, i, c) } else if c.kind[i] == .limb { body.spare = c.infection[i] }
             let g = c.gait[i], onFeet: Bool = switch c.posture[i] { case .standing, .walking, .running, .aiming: true; case .striking: f.traits[Int(c.kind[i].rawValue)].infected; default: false }
             if onFeet, c.kind[i] != .dog, !f.isOwn(i), c.flags[i].isDisjoint(with: .limp | .airborne | .stray), f.step &- UInt64(g.seen) <= 2 {
                 // Counted from the rounded place, so that a planted sole is drawn on one spot to the last digit.
