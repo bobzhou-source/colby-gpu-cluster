@@ -9,7 +9,7 @@ public typealias Reason = (text: String, weight: Float)
 /// Kingdoms and what holds them together: rulers, borders, war, plots, clans, cultures, faiths, tongues and books.
 public final class StatesDomain: Domain {
     public static let name = "states", powers: [Power] = Offices.powers, laws: [Law] = Offices.laws, urges: [Urge] = Offices.urges
-    public static let entries: [Entry] = Customs.all.map(\.entry) + Schemes.entries + Library.kinds + Offices.entries
+    public static let entries: [Entry] = Customs.all.map(\.entry) + Schemes.entries + Library.kinds + Offices.entries + Offices.activities
     public init() {}
 
     // Kept: how tongues sound, how cultures name things, who ruled, until when a truce lasts, where wars were won.
@@ -17,7 +17,7 @@ public final class StatesDomain: Domain {
     // Worked out again from the realm.
     var alive: [GroupKind: [Ref]] = [:], armyOf: [Ref: Ref] = [:], area: [Ref: Int] = [:], touching: Set<SIMD2<Ref>> = [], shore: [Int32] = [], isListed = false
     var shelves: [Ref: [Ref]] = [:], temples: [Ref: SIMD2<Float>] = [:], yards: [Ref: SIMD2<Float>] = [:]
-    var perStep = 1, chores: [(Chore, Ref)] = [], news: [Tiding] = [], busy: [BodyID: Double] = [:], foes: [BodyID: (BodyID, Double)] = [:], waiting: Set<Ref> = [], painter: Ref = 0, lap = 1.0, lapped = -1.0
+    var stepsSincePlan = 0, perStep = 1, chores: [(Chore, Ref)] = [], news: [Tiding] = [], busy: [BodyID: Double] = [:], foes: [BodyID: (BodyID, Double)] = [:], waiting: Set<Ref> = [], painter: Ref = 0, lap = 1.0, lapped = -1.0
     /// Armies use the same routes and ships as settlers.
     var waitingForShip: Set<Ref> = []
     /// Villages with a ferry of their own: their armies cross water.
@@ -50,7 +50,25 @@ public final class StatesDomain: Domain {
     /// Soldiers count double, villages five.
     public func power(_ k: Ref, _ r: Realm) -> Float { Float(soldiers(k, r) * 2 + (r.members[k]?.count ?? 0) + villages(of: k, r).count * 5) }
     /// The kingdoms by power, the strongest first.
-    func ranking(_ r: Realm) -> [Ref] { all(.kingdom).map { ($0, power($0, r)) }.sorted { ($1.1, $0.0) < ($0.1, $1.0) }.map(\.0) }
+    // A diplomatic round compares all the kingdoms. Count each village and army once,
+    // without keeping a stale index across changes of ownership or combat losses.
+    struct Standings {
+        var villages: [Ref: [Ref]] = [:], strength: [Ref: Int] = [:], rank: [Ref] = []
+    }
+    func standings(_ r: Realm) -> Standings {
+        var table = Standings()
+        for k in all(.kingdom) { table.strength[k] = r.members[k]?.count ?? 0 }
+        for v in all(.village) {
+            let k = r.groups[v]!.parent
+            table.villages[k, default: []].append(v)
+            table.strength[k, default: 0] += 5
+        }
+        for a in all(.army) { table.strength[r.groups[a]!.parent, default: 0] += 2 * (r.members[a]?.count ?? 0) }
+        let scores = table.strength
+        table.rank = all(.kingdom).sorted { (scores[$1]!, $0) < (scores[$0]!, $1) }
+        return table
+    }
+    func ranking(_ r: Realm) -> [Ref] { standings(r).rank }
     public func villageLimit(_ k: Ref, _ r: Realm) -> Int { guard let id = ruler(k, r) else { return 2 }; let s = r.stats(id); return max(1, Int(s[.villageLimit] + s[.stewardship] / 5)) }
     func way(_ w: Way, _ k: GroupKind, of g: Ref, _ r: Realm) -> Double { let x = official(k, of: g, r); return Customs.way(w, k, r.groups[x]?.traits ?? []) }
     /// A number the culture of a village or kingdom has a say in.
@@ -89,6 +107,7 @@ public final class StatesDomain: Domain {
     // MARK: Running
     func list(_ r: Realm) { alive = [:]; armyOf = [:]; for g in r.groups.values where g.ended == nil { alive[g.kind, default: []].append(g.id) }; for k in alive.keys { alive[k]!.sort() }; for a in all(.army) { if let v = r.groups[a]?.seat { armyOf[v] = a } }; shelves = Dictionary(grouping: all(.book)) { r.groups[$0]?.parent ?? 0 }; isListed = true }
     public func step(_ r: Realm) {
+        stepsSincePlan += 1
         if !isListed || r.tidings.contains(where: { $0.event == .founded || $0.event == .ended }) { list(r) }
         if shore.isEmpty, !all(.village).isEmpty { census(r) }
         for t in r.tidings { hear(t, r) }
@@ -102,7 +121,8 @@ public final class StatesDomain: Domain {
         // Taken from the end: kingdoms first.
         if m % 3 == 0 { for g in all(.family) { chores.append((.family, g)) } }; for g in all(.book) where Ref(m % 12) == g % 12 { chores.append((.book, g)) }
         for k in [GroupKind.culture, .religion, .language] { for g in all(k) { chores.append((.belief, g)) } }; for g in all(.clan) { chores.append((.clan, g)) }; for g in all(.plot) { chores.append((.plot, g)) }; for g in all(.alliance) { chores.append((.alliance, g)) }; for g in all(.war) { chores.append((.war, g)) }; for g in all(.village) { chores.append((.village, g)) }; for g in all(.kingdom) { chores.append((.kingdom, g)) }
-        perStep = max(1, (chores.count + 119) / 120); if m % 12 == 0 { sample(r) } }
+        let slots = max(1, stepsSincePlan * 4 / 5); stepsSincePlan = 0
+        perStep = max(1, (chores.count + slots - 1) / slots); if m % 12 == 0 { sample(r) } }
     private func work(_ c: Chore, _ g: Ref, _ r: Realm) { switch c { case .kingdom: govern(g, r); case .village: tend(g, r); case .war: wage(g, r); case .plot: brew(g, r); case .belief: believe(g, r); case .clan: gather(g, r); case .family: visit(g, r); case .alliance: league(g, r); case .book: gatherDust(g, r) } }
     /// Who has how much land and who touches whom; once a year, which land hangs together.
     func census(_ r: Realm) { area = [:]; touching = []; temples = [:]; yards = [:]; harbours = []; for s in r.structures.values.sorted(by: { $0.id < $1.id }) where s.group != 0 && s.done >= 1 && s.health > 0 { if s.kind == "temple", temples[s.group] == nil { temples[s.group] = s.middle } else if s.kind == "barracks", yards[s.group] == nil { yards[s.group] = s.middle } else if s.kind == "ferryBoat" { harbours.insert(s.group) } }; let o = r.land.owner, w = r.land.width; var i = 0, last: Ref = 0, run = 0
@@ -212,7 +232,7 @@ public final class StatesDomain: Domain {
             if r.souls[id]![.clan] != 0 { set(k, "clan", Double(r.souls[id]![.clan]), r) }
             // Sooner or later the realm does as the king does.
             if r.dice.roll() < 0.1 { adoptWays(k, of: id, r) }; if r.dice.roll() < 0.3 { scheme(by: id, r) }; if Int(r.time / Realm.month) % 12 == 0 { r.souls[id]!.experience += 6; r.souls[id]!.renown += 2 } }
-        set(k, "limit", Double(villageLimit(k, r)), r); let top = ranking(r)
+        set(k, "limit", Double(villageLimit(k, r)), r); let top = standings(r)
         for o in all(.kingdom) where o != k { r.groups[k]!.regard[o] = Dictionary(opinion(of: k, about: o, r, top).map { ($0.text, $0.weight) }) { $0 + $1 } }; for o in r.groups[k]!.regard.keys where !lives(o, r) { r.groups[k]!.regard[o] = nil } }
     /// The most crowded village left becomes the capital, and the king moves.
     func newSeat(_ k: Ref, _ r: Realm) { guard let v = villages(of: k, r).max(by: { (r.members[$0]?.count ?? 0, $1) < (r.members[$1]?.count ?? 0, $0) }) else { return }; r.groups[k]!.seat = v; if let id = ruler(k, r), r.souls[id]?[.village] != v { if r.groups[v]?.leader == id { r.groups[v]!.leader = nil }; r.join(id, .village, v) }; r.record("\(title(v, r)) is the capital of \(title(k, r)) now.", 0xE8C79A, at: middle(v, r), in: .places, of: .group(k)) }

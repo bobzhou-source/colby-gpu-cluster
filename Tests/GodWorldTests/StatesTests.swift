@@ -5,7 +5,11 @@ import WorldSim
 
 /// Villages with people and land, but without farms or houses: births, deaths, wages and new villages are pretended here. TEST DATA.
 final class Vale { let t: Trial, r: Realm, s: StatesDomain; var d: Dice, spots: [Ref: SIMD2<Float>] = [:]
-    init(side: Int = 96, seed: UInt64 = 1) { t = Trial(side: side, seed: seed); r = t.r; s = r.part(StatesDomain.self); d = Dice(seed: seed &+ 99) }
+    init(side: Int = 96, seed: UInt64 = 1) { t = Trial(side: side, seed: seed); r = t.r; s = r.part(StatesDomain.self); d = Dice(seed: seed &+ 99)
+        // Vale.live owns births, deaths and provisioning. Don't run a second ecosystem on top of it.
+        for part in Realm.kinds where part.name != "states" { r.laws["hand.run." + part.name] = false }
+        r.ages.isHeld = true
+    }
     @discardableResult func person(_ p: SIMD2<Float>, _ v: Ref = 0, age: Double = 25, name: String = "") -> BodyID { let id = r.create("human", at: p) { $0.name = name; $0.born = self.r.years - age }!; if v != 0 { r.join(id, .village, v) }; return id }
     /// A village with land round it; `under`: the kingdom it belongs to.
     @discardableResult func village(_ n: Int, _ x: Float, _ y: Float, under k: Ref = 0, wide: Float = 9) -> Ref { let first = person([x, y]); let v = r.found(.village, "", by: first) { $0.middle = [x, y]; $0.parent = k }; r.join(first, .village, v); if k != 0 { r.join(first, .kingdom, k) }; for i in 1..<n { person([x + Float(i % 5) - 2, y + Float(i / 5 % 5) - 2], v, age: Double(18 + i % 30)) }; claim(v, [x, y], wide); return v }
@@ -66,7 +70,9 @@ final class StatesTests: XCTestCase {
         let (s, l) = try Realm.read(r.saved()); let t = Trial(side: 96); try t.r.open(s, l); XCTAssertEqual(t.r.part(StatesDomain.self).tongues.count, w.s.tongues.count); XCTAssertEqual(t.r.part(StatesDomain.self).rulers, w.s.rulers); t.run(1) }
 
     func testNamesReadLikeNames() { var d = Dice(seed: 4), seen = Set<String>(); for species in Naming.peoples.keys.sorted() { let r = Naming.recipes(for: species, &d); for k in [GroupKind.make, .village, .kingdom, .clan] { let n = Naming.make(r[k.rawValue]!, Sounds.sets[Naming.people(species).sounds], &d); XCTAssertTrue((2...40).contains(n.count), "\(species) \(k): \(n)"); seen.insert(n) }; }; XCTAssertGreaterThan(seen.count, 120); print("NAMES", seen.sorted().enumerated().filter { $0.offset % 6 == 0 }.map(\.element).joined(separator: ", ")) }
-    func testTies() { let own = StatesDomain.entries; let l = Set(Lore.loners(Lore.entries).map { String($0.prefix { $0 != ":" }) }); print("LONERS", Lore.loners(Lore.entries).filter { x in own.contains { x.hasPrefix($0.key + ":") } }); _ = l; XCTAssertEqual(own.filter { $0.kind == .culture }.count, 78); XCTAssertEqual(own.filter { $0.kind == .clan }.count, 29); XCTAssertEqual(own.filter { $0.kind == .language }.count, 26); XCTAssertEqual(own.filter { $0.kind == .religion }.count, 40); XCTAssertEqual(own.filter { $0.kind == .kingdom }.count, 5)
+    func testTies() { let own = StatesDomain.entries; let l = Set(Lore.loners(Lore.entries).map { String($0.prefix { $0 != ":" }) }); print("LONERS", Lore.loners(Lore.entries).filter { x in own.contains { x.hasPrefix($0.key + ":") } }); XCTAssertTrue(l.isDisjoint(with: own.map(\.key))); XCTAssertEqual(own.filter { $0.kind == .culture }.count, 78); XCTAssertEqual(own.filter { $0.kind == .clan }.count, 29); XCTAssertEqual(own.filter { $0.kind == .language }.count, 26); XCTAssertEqual(own.filter { $0.kind == .religion }.count, 40); XCTAssertEqual(own.filter { $0.kind == .kingdom }.count, 5)
         for e in own { for x in e.against { XCTAssertNotNil(Lore.find(e.kind, x), "\(e.key) against \(x)") } } }
-    func testCost() { let w = Vale(side: 200, seed: 2); for i in 0..<25 { w.village(100, Float(i % 5) * 38 + 20, Float(i / 5) * 38 + 20, wide: 18) }; w.t.run(3); let s = w.s; var top = 0.0, sum = 0.0, n = 0; for _ in 0..<(30 * 11) { w.t.hamlet.walk(1 / 30); w.r.step(1.0 / 30); let at = Date(); s.step(w.r); let c = Date().timeIntervalSince(at) * 1000; top = max(top, c); sum += c; n += 1 }; print("COST ms a step: mean \(sum / Double(n)), worst \(top)"); XCTAssertLessThan(sum / Double(n), 1.5) }
+    func testCost() { let w = Vale(side: 200, seed: 2); for i in 0..<25 { w.village(100, Float(i % 5) * 38 + 20, Float(i / 5) * 38 + 20, wide: 18) }; w.t.run(3); var top = 0.0, sum = 0.0, n = 0
+        w.r.measure = { part, ns in if part == "states" { let c = Double(ns) / 1e6; top = max(top, c); sum += c; n += 1 } }
+        w.t.run(11); w.r.measure = nil; XCTAssertEqual(n, 330); print("COST ms a step: mean \(sum / Double(n)), worst \(top)"); XCTAssertLessThan(sum / Double(n), 1.5) }
 }

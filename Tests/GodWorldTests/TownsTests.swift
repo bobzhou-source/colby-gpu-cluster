@@ -7,7 +7,12 @@ import WorldSim
 /// Villages over the years. The ground, the hunger and the regrowth here are stand-ins: TEST DATA.
 final class TownsTests: XCTestCase {
     /// Meadow with trees, fruit and rocks; `sea` says where water is.
-    private func country(_ side: Int = 64, seed: UInt64 = 1, sea: @escaping (SIMD2<Float>) -> Bool = { _ in false }) -> Trial { let t = Trial(side: side, seed: seed); t.hamlet.water = sea
+    private func country(_ side: Int = 64, seed: UInt64 = 1, integrated: Bool = false, sea: @escaping (SIMD2<Float>) -> Bool = { _ in false }) -> Trial { let t = Trial(side: side, seed: seed); t.hamlet.water = sea
+        if !integrated {
+            // The meadow and live() supply the terrain, regrowth and hunger in these town scenarios.
+            for part in Realm.kinds where part.name != "towns" { t.r.laws["hand.run." + part.name] = false }
+            t.r.feeder = nil; t.r.thinker = nil; t.r.ages.isHeld = true
+        }
         for i in 0..<t.r.land.tiles.count { let p = t.r.land.middle(i), h = Dice.hash(UInt64(i), seed) % 100; t.r.land.edit(i) { if sea(p) { $0.soil = .shallows } else { switch h { case 0..<10: $0.growth = .tree; $0.stage = 200; case 10..<13: $0.growth = .fruit; $0.stage = 200; case 13..<15: $0.growth = .stone; $0.stage = 240; case 15..<17: $0.growth = .flower; default: break } } } }; return t }
     private func towns(_ t: Trial) -> TownsDomain { t.r.part(TownsDomain.self) }
     /// Seconds in which people get hungry and trees grow back, as long as nobody else sees to it.
@@ -36,10 +41,59 @@ final class TownsTests: XCTestCase {
     func testARuinedHouseIsBuiltAgain() { let t = country(); band(t, 10, 30, 30); let d = towns(t); live(t, 200); guard let s = t.r.structures.values.filter({ $0.kind == "house" && $0.done >= 1 }).map(\.id).min() else { return XCTFail("no house") }; t.r.batter(s, 9); t.run(1); XCTAssertLessThanOrEqual(t.r.structures[s]!.health, 0); XCTAssertTrue(t.r.structures[s]!.residents.isEmpty); live(t, 400); tell(t, "ruin"); XCTAssertEqual(t.r.structures[s]?.done, 1); XCTAssertGreaterThan(t.r.structures[s]?.numbers["again"] ?? 0, 0); XCTAssertNil(t.r.structures[s]?.numbers["fell"]); _ = d }
     func testNeighboursPutTheFireOut() { let t = country(); band(t, 12, 30, 30); let d = towns(t); live(t, 260); let v = d.order[0]; guard let s = t.r.structures.values.filter({ $0.kind == "house" && $0.done >= 1 && $0.tier < 3 }).map(\.id).min() else { return XCTFail("no house") }; d.ignite(s, nil, t.r); live(t, 2); XCTAssertTrue(d.people(v, t.r).contains { t.r.souls[$0]!.job == "firefighter" }); live(t, 50); XCTAssertEqual(t.r.structures[s]!.fire, 0); XCTAssertGreaterThan(t.r.structures[s]!.health, 0); XCTAssertFalse(d.towns[v]!.isAlarmed) }
     func testNoVillageBuildsInTheSea() { for seed in UInt64(2)...4 { let t = country(48, seed: seed) { p in sin(p.x * 0.35 + Float(seed)) + cos(p.y * 0.3) > 0.55 }; var made = 0; for k in 0..<400 where made < 12 { let p = SIMD2(Float(k % 20) + 14, Float(k / 20) + 14); if !t.hamlet.water(p), t.r.create("human", at: p) != nil { made += 1 } }; live(t, 700); tell(t, "coast"); XCTAssertFalse(towns(t).order.isEmpty); dry(t) } }
-    func testAVillageOpensAsItWasKept() throws { let (t, v, _) = shores(); t.r.groups[v]!.goods = [.wood: 90, .grain: 90, .honey: 60]; live(t, 90); let (kept, land) = try Realm.read(t.r.saved()), b = Trial(seed: 9); b.hamlet.water = t.hamlet.water; try b.r.open(kept, land); let r = b.r, d = towns(b); XCTAssertEqual(r.structures.count, t.r.structures.count); XCTAssertEqual(d.boats.count, towns(t).boats.count); XCTAssertEqual(d.towns[v]?.zone.count, towns(t).towns[v]?.zone.count); live(b, 30); XCTAssertFalse(d.people(v, r).isEmpty) }
+    func testAVillageOpensAsItWasKept() throws { let (t, v, _) = shores(); t.r.groups[v]!.goods = [.wood: 90, .grain: 90, .honey: 60]; live(t, 90); let (kept, land) = try Realm.read(t.r.saved()), b = Trial(seed: 9); b.hamlet.water = t.hamlet.water; try b.r.open(kept, land); b.r.thinker = nil; b.r.feeder = nil; let r = b.r, d = towns(b); XCTAssertEqual(r.structures.count, t.r.structures.count); XCTAssertEqual(d.boats.count, towns(t).boats.count); XCTAssertEqual(d.towns[v]?.zone.count, towns(t).towns[v]?.zone.count); live(b, 30); XCTAssertFalse(d.people(v, r).isEmpty) }
     func testTheHandBuildsImprovesAndTakesBack() { let (t, v, _) = shores(), d = towns(t); func raise(_ k: String, _ x: Float, _ y: Float) -> Set<Ref> { let was = Set(t.r.structures.keys); var s = Stroke("towns.raise", at: [x, y], brush: .init(radius: 0), from: .group(v)); s.value = .text(k); _ = t.r.wield(s); return Set(t.r.structures.keys).subtracting(was) }
         XCTAssertTrue(raise("house", 31.5, 30.5).isEmpty, "a house in the channel"); var made = Set<Ref>(); for k in 0..<12 where made.isEmpty { made = raise("house", 8.5 + Float(k), 20.5) }; guard let h = made.first else { return XCTFail("no house") }; XCTAssertEqual(t.r.structures[h]?.group, v); XCTAssertEqual(t.r.structures[h]?.done, 1); live(t, 5)
         XCTAssertTrue(d.towns[v]!.builds.contains(h)); let tier = t.r.structures[h]!.tier; t.wield("towns.improve", 0, 0, hit: .structure(h)); XCTAssertEqual(t.r.structures[h]!.tier, tier + 1); t.r.undo(); XCTAssertEqual(t.r.structures[h]!.tier, tier); t.wield("towns.raze", 0, 0, hit: .structure(h)); XCTAssertNil(t.r.structures[h]); live(t, 2); t.r.undo(); live(t, 4); XCTAssertEqual(t.r.structures[h]?.kind, "house"); XCTAssertTrue(d.towns[v]!.builds.contains(h), "the village forgot it") }
-    func testCostOfAHundredVillages() { let t = country(200), d = towns(t); for k in 0..<100 { let p = SIMD2(Float(k % 10) * 20 + 10, Float(k / 10) * 20 + 10), a = band(t, 50, p.x - 2, p.y - 5); if let v = d.settle(a[0], at: p, t.r) { for id in a.dropFirst() { t.r.join(id, .village, v) }; t.r.groups[v]!.goods = [.wood: 60, .stone: 60, .grain: 120] } }; t.run(20); let a = Date(); t.run(3); let all = Date().timeIntervalSince(a) / 90 * 1000; var own = 0.0, worst = 0.0; for _ in 0..<90 { let b = Date(); d.step(t.r); let x = Date().timeIntervalSince(b) * 1000; own += x / 90; worst = max(worst, x); t.r.step(1.0 / 30) }
+    func testSurvivorCanReturnToAVillageDesertedDuringFamine() throws {
+        let t = country(), r = t.r, d = towns(t)
+        let id = try XCTUnwrap(band(t, 1, 31, 31).first)
+        let village = try XCTUnwrap(d.settle(nil, at: [32, 32], r))
+        r.groups[village]!.numbers["famine"] = r.years
+        XCTAssertEqual(d.pursue("towns.found", id, r), .done)
+        XCTAssertEqual(r.souls[id]?[.village], village)
+    }
+
+    func testPeopleKeepHomesAndAKingdomWithRealHungerAndBirths() {
+        let t = country(80, integrated: true), r = t.r, d = towns(t)
+        for part in Realm.kinds where !["towns", "body", "states"].contains(part.name) { r.laws["hand.run." + part.name] = false }
+        r.ages.isHeld = true
+        band(t, 10, 38, 38)
+        let body = r.part(BodyDomain.self)
+        var deaths: [String: Int] = [:], matings = 0, personSeconds = 0, eligibleSeconds = 0
+        r.measure = { [unowned r] part, _ in
+            guard part == "engine" else { return }
+            for event in r.tidings where event.event == .mated || event.event == .died {
+                guard let id = event.who, r.souls[id]?.species == "human" else { continue }
+                if event.event == .mated { matings += 1 }
+                else { deaths[event.cause.map { String(describing: $0) } ?? "age", default: 0] += 1 }
+            }
+        }
+        defer { r.measure = nil }
+        for year in [5, 10, 15, 20] {
+            live(t, 300) { _ in
+                for (id, soul) in r.souls where soul.species == "human" && r.isAlive(id) {
+                    personSeconds += 1
+                    if soul.sex == .female && body.mayBear(id, r) { eligibleSeconds += 1 }
+                }
+            }
+            let years = Double(personSeconds) / Realm.year
+            let rates = deaths.keys.sorted().map { "\($0)=\(Double(deaths[$0]!) / years)" }
+            let wait = matings > 0 ? Double(eligibleSeconds) / Realm.year / Double(matings) : Double.infinity
+            print("HAZARD year \(year) personYears \(years) deaths per person-year \(rates) chances \(matings) eligible woman-years/chance \(wait)")
+            tell(t, "integrated")
+            let ids = d.order.flatMap { d.people($0, r) }
+            let housed = ids.filter { id in r.souls[id].map { d.works($0.home, r) } ?? false }.count
+            XCTAssertFalse(r.part(StatesDomain.self).all(.kingdom).isEmpty, "year \(year)")
+            XCTAssertGreaterThan(ids.count, 10, "year \(year)")
+            XCTAssertGreaterThan(housed * 2, ids.count, "year \(year)")
+        }
+    }
+
+    func testCostOfAHundredVillages() { let t = country(200, integrated: true), d = towns(t); for k in 0..<100 { let p = SIMD2(Float(k % 10) * 20 + 10, Float(k / 10) * 20 + 10), a = band(t, 50, p.x - 2, p.y - 5); if let v = d.settle(a[0], at: p, t.r) { for id in a.dropFirst() { t.r.join(id, .village, v) }; t.r.groups[v]!.goods = [.wood: 60, .stone: 60, .grain: 120] } }; t.run(20); var totals: [String: UInt64] = [:], worst = 0.0
+        t.r.measure = { part, ns in totals[part, default: 0] += ns; if part == "towns" { worst = max(worst, Double(ns) / 1e6) } }
+        let a = Date(); t.run(3); let all = Date().timeIntervalSince(a) / 90 * 1000; t.r.measure = nil
+        let own = Double(totals["towns"] ?? 0) / 90e6
+        for part in totals.keys.sorted() { print("COST \(part) \(Double(totals[part]!) / 90e6) ms") }
         print("COST villages \(d.order.count): whole step \(all) ms, of which towns.step \(own), worst \(worst)"); XCTAssertGreaterThan(d.order.count, 60); XCTAssertLessThan(all, 60) }
 }
