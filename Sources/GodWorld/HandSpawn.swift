@@ -69,7 +69,7 @@ extension HandDomain {
     /// Copper unless the god or the thing itself says otherwise.
     @discardableResult func make(_ item: String, _ stuff: String, _ to: Item.Holder, _ r: Realm) -> Ref? { guard let e = Lore.find(.item, item) else { return nil }; guard let m = [stuff, "copper"].first(where: { !$0.isEmpty && Things.isMade(e, of: $0) }) ?? Lore.all(.material).map(\.id).sorted().first(where: { Things.isMade(e, of: $0) }) else { return nil }; return r.part(GiftsDomain.self).forge(item, of: m, for: to, r) }
     /// Spots for so many, in a small crowd around the pointer.
-    private func spots(_ n: Int, _ s: Stroke, _ r: Realm) -> [SIMD2<Float>] { if n == 1 { return [s.at] }; let wide = max(s.brush.radius, Int(Double(n).squareRoot() / 2)), a = r.land.under(s.at, Brush(radius: wide)); return (0..<n).map { _ in (r.dice.pick(a).map(r.land.middle) ?? s.at) + SIMD2(r.dice.roll() - 0.5, r.dice.roll() - 0.5) * 0.8 } }
+    private func spots(_ n: Int, _ s: Stroke, _ r: Realm) -> [SIMD2<Float>] { if n == 1 { return [s.at] }; let wide = max(s.brush.radius, Int(Double(n).squareRoot() / 2)), a = r.land.under(s.at, Brush(radius: wide, shape: s.brush.shape)); return (0..<n).map { _ in (r.dice.pick(a).map(r.land.middle) ?? s.at) + SIMD2(r.dice.roll() - 0.5, r.dice.roll() - 0.5) * 0.8 } }
     func spawn(_ species: String, _ s: Stroke, _ r: Realm, _ v: Value? = nil) -> String? { guard Lore.species[species] != nil else { return "Nobody knows this kind." }
         // A trail is thinner than the first handful.
         let n = min(200, s.isFirst ? max(1, s.amount) : max(1, s.amount / 10)), made = spots(n, s, r).compactMap { bring(species, at: $0, v, r) }; r.counts["spawned", default: 0] += made.count

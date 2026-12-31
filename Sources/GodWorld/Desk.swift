@@ -63,11 +63,13 @@ public final class Desk: Companion, @unchecked Sendable { // `realm` belongs to 
         if dt > 0 { r.step(dt) }
         else if !r.drive.deeds.isEmpty { r.part(HandDomain.self).steer(r) }
         r.drive.deeds = []
+        r.part(LandDomain.self).draw(r)
         do { if m.wantsSave { saved = try r.saved() } } catch { failure = "This world could not be saved: \(error.localizedDescription)" }
         let edited = !m.strokes.isEmpty || m.undos > 0 || m.drive?.deeds.isEmpty == false || !m.laws.isEmpty || m.ages != nil || m.age != nil
         if isNew || (dt > 0 ? r.steps % 8 == 0 : beats % 8 == 0 || edited) {
             let all = r.parts.map { $0.plumes(r) }; r.news.plumes = all.flatMap(\.plumes); r.news.lights = all.flatMap(\.lights)
-            let page = m.look.map(r.page), list = r.parts.flatMap { $0.list(m.list ?? m.layer, r) }
+            let page = m.look.map(r.page), listing = m.list ?? m.layer
+            let list = listing == .none ? [] : r.parts.lazy.map { $0.list(listing, r) }.first { !$0.isEmpty } ?? []
             let zones = r.parts.lazy.compactMap { $0.zones(m.layer, r) }.first ?? []
             let foretold = m.hover.flatMap { h in r.parts.lazy.compactMap { $0.foretell(h, r) }.first }
             let marks = r.parts.flatMap { $0.marks(r) }, switches = r.part(TalesDomain.self).on

@@ -156,10 +156,11 @@ public final class Realm {
     func page(_ s: Subject) -> Page { let all = parts.flatMap { $0.describe(s, self) }; var p = Page(s, "", "", all)
         switch s { case let .being(id): if let x = souls[id] { p.title = x.name; p.subtitle = Lore.find(.species, x.species)?.name ?? x.species; p.portrait = Lore.species[x.species]?.kind; p.isFavourite = x.isFavourite; p.isTouched = x.isTouched; if let y = people.being(id) { p.place = SIMD2(y.place.x, y.place.y); p.portrait = y.kind; p.look = y.look } }
             case let .group(g): if let x = groups[g] { p.place = x.middle == .zero ? x.leader.flatMap { people.being($0) }.map { SIMD2($0.place.x, $0.place.y) } : x.middle; p.title = x.name; p.subtitle = x.motto; p.banner = x.banner; p.isFavourite = x.isFavourite; p.isTouched = x.isTouched }
-            case let .item(i): if let x = items[i] { p.title = x.name; p.subtitle = x.material; p.isFavourite = x.isFavourite; p.isTouched = x.isTouched }
+            case let .item(i): if let x = items[i] { p.title = x.name; p.subtitle = x.material; p.isFavourite = x.isFavourite; p.isTouched = x.isTouched
+                switch x.holder { case let .being(b): p.place = place(b); case let .ground(t): p.place = land.middle(t); case let .group(g): p.place = groups[g]?.middle } }
             case let .structure(b): if let x = structures[b] { p.place = x.middle; let e = Lore.find(.building, x.kind) ?? Lore.find(.landmark, x.kind); p.title = x.name.isEmpty ? e?.name ?? x.kind : x.name; p.subtitle = e?.line ?? ""; p.isFavourite = x.isFavourite }
             case let .cloud(c): p.place = clouds[c].map { SIMD2($0.at.x, $0.at.y) }; p.title = clouds[c].flatMap { Lore.find(.weather, $0.kind)?.name } ?? ""
-            case let .tile(i): if i < land.tiles.count { p.place = land.middle(i); p.title = Lore.find(.biome, "\(land[i].biome)")?.name ?? "\(land[i].soil)"; p.subtitle = Lore.find(.cover, "\(land[i].cover)")?.name ?? "" }
+            case let .tile(i): if i < land.tiles.count { p.place = land.middle(i); p.isTouched = land[i].isTouched; p.title = Lore.find(.biome, "\(land[i].biome)")?.name ?? "\(land[i].soil)"; p.subtitle = Lore.find(.cover, "\(land[i].cover)")?.name ?? "" }
             case .world: p.title = plan.name; p.subtitle = "Year \(Int(years))" }
         return p }
 

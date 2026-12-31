@@ -25,7 +25,7 @@ public final class TalesDomain: Domain {
         if r.steps % 30 == 0 { for (e, n) in pending { r.counts["event.\(e.rawValue)", default: 0] += n }; pending = [:] }
         if let s = r.watched, s != looked || r.steps % 60 == 0 { looked = s; discover(s, r) } else if r.watched == nil { looked = nil }
         if r.steps % 150 == 75 { award(r) }; if r.tidings.contains(where: { $0.event == .month }) { sample(r) }; if r.tidings.contains(where: { $0.event == .year }) { yearly(r) } }
-    public func wield(_ s: Stroke, _ r: Realm) -> String? { let k = String(s.power.dropFirst(6)); guard let w = Self.shown.first(where: { $0.id == k }) else { return nil }; let was = on; if on.contains(k) { on.remove(k) } else { on.insert(k) }; if k == "unknown" { bearers = [] }; r.onUndo { [weak self] _ in self?.on = was }; return on.contains(k) ? "\(w.name): shown." : "\(w.name): hidden." }
+    public func wield(_ s: Stroke, _ r: Realm) -> String? { let k = String(s.power.dropFirst(6)); guard let w = Self.shown.first(where: { $0.id == k }) else { return nil }; let was = on; if s.value?.isOn ?? !on.contains(k) { on.insert(k) } else { on.remove(k) }; if k == "unknown" { bearers = [] }; r.onUndo { [weak self] _ in self?.on = was }; return on.contains(k) ? "\(w.name): shown." : "\(w.name): hidden." }
 
     // MARK: Counting
     func count(_ r: Realm) { alive = [:]; for g in r.groups.values where g.ended == nil { alive[g.kind, default: []].append(g.id) }; for k in alive.keys { alive[k]!.sort { let a = r.members[$0]?.count ?? 0, b = r.members[$1]?.count ?? 0; return a != b ? a > b : $0 < $1 } }

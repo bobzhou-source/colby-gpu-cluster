@@ -19,7 +19,7 @@ extension HandDomain {
         func whole(_ low: Int = 0, _ high: Int = 1_000_000) -> Int? { v?.number.map { max(low, min(high, Int($0.rounded()))) } }
         func somebody() -> BodyID?? { guard let k = v?.pick else { return nil }; if k.isEmpty { return .some(nil) }; guard let o = BodyID(key: k), r.souls[o] != nil else { return nil }; return .some(o) }
         switch first {
-        case "name": guard let n = v?.text else { return nil }; r.souls[id]!.name = String(n.trimmingCharacters(in: .whitespacesAndNewlines).prefix(30)); touch(id, r); return "Its name is written in gold on the doorplate."
+        case "name": guard let n = v?.text else { return nil }; let name = String(n.trimmingCharacters(in: .whitespacesAndNewlines).prefix(30)); return all("The name is written in gold on the doorplate.") { _, x in x.name = name }
         case "species": guard let k = v?.pick, Lore.species[k] != nil else { return nil }; for i in ids { r.turn(i, into: k); r.souls[i]?.was = nil; r.souls[i]?.turnsBack = nil; touch(i, r) }; return "\(Words.species(k)) from now on."
         case "sex": guard let k = v?.pick else { return nil }; return all { _, x in x.sex = k == "female" ? .female : k == "male" ? .male : .none }
         case "age": guard let n = v?.number else { return nil }; return all { _, x in x.born = r.years - max(0, n); x.isGrown = n >= r.lifespan(x.species) * 0.18; x.isEgg = false }

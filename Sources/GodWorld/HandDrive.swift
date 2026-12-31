@@ -82,7 +82,18 @@ extension HandDomain {
 
     // MARK: Crane magnet, rubber band, basket
     /// Those in the loop, the one under the pointer, or everybody under the brush.
-    func meant(_ s: Stroke, _ r: Realm, isBrush: Bool = true) -> [BodyID] { let b = s.beings.filter { r.souls[$0] != nil }; if !b.isEmpty { return b }; var a: [BodyID] = []; r.people.near(s.at, isBrush ? Float(s.brush.radius) + 0.6 : 0.9) { if r.souls[$0.id] != nil { a.append($0.id) }; return isBrush || a.isEmpty }; return a.sorted() }
+    func meant(_ s: Stroke, _ r: Realm, isBrush: Bool = true) -> [BodyID] {
+        if !s.chosen.isEmpty { return s.chosen.filter { r.souls[$0] != nil } }
+        var ids = s.beings.filter { r.souls[$0] != nil }
+        if !isBrush, !ids.isEmpty { return ids }
+        let tiles = isBrush ? Set(r.land.under(s.at, s.brush)) : []
+        let hit = ids.first
+        r.people.near(s.at, isBrush ? Float(s.brush.radius + 1) * 1.42 : 0.9) { b in
+            if b.id != hit, r.souls[b.id] != nil, !isBrush || r.land.index(SIMD2(b.place.x, b.place.y)).map(tiles.contains) == true { ids.append(b.id) }
+            return isBrush || ids.isEmpty
+        }
+        return ids.sorted()
+    }
     func magnet(_ s: Stroke, _ r: Realm) -> String? { if s.isFirst { letGo(r); for id in meant(s, r) where r.isAlive(id) && !basket.contains(id) { r.heed(.being(id)); let p = r.place(id)!; hung[id] = simd_clamp(p - s.at, [-2, -2], [2, 2]) * 0.4; r.held.insert(id); r.people.order(id, .stay); r.afflict(id, "carried", for: 0) } }
         crane = s.at; dangle(r); if s.isLast { let n = hung.count; letGo(r); return n == 0 ? "Nobody to pick up here." : n == 1 ? "Put down." : "\(n) put down." }; return s.isFirst && !hung.isEmpty ? "\(hung.count) dangling." : nil }
     func dangle(_ r: Realm) { for (id, o) in hung { let z = r.people.footing(near: crane)?.z ?? 0, swing = Float(sin(r.time * 5 + Double(id.index))) * 0.12; r.people.place(id, at: SIMD3(crane + o + SIMD2(swing, 0), z + 2.4)) } }

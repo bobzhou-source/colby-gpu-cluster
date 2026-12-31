@@ -21,6 +21,7 @@ public enum GodStart: Sendable { case city(WorldPlan), world(WorldPlan), kept(Ke
     public var middle: () -> SIMD2<Float>? = { nil }
     /// Picks up whoever the picture shows here and carries them along; nil puts them down.
     public var carry: (Usher.Seat, CGPoint) -> Void = { _, _ in }, letGo: () -> Void = {}
+    public var readyGrip: () -> Void = {}
     /// The city's own powers, which act on buildings and never pass the desk.
     public var cityPowers: [Power] = [], cityDeed: (String, CGPoint?) -> Void = { _, _ in }, cityState: () -> String? = { nil }
     /// What a saved world needs to put up the same city again.
@@ -78,7 +79,7 @@ public struct Key: Equatable, Sendable { public enum Code: Equatable, Sendable {
     public var showsMap = false
     private(set) var recent: [String] = []
     private(set) var slots: [Int: String] = [:]
-    var layer = Layer.none
+    public private(set) var layer = Layer.none
     var listed = Layer.kingdoms
     var marksShown: Set<Mark.Kind> = [.name, .king, .leader, .battle, .speech, .capture]
     var sections = Set(Happening.Section.allCases)
@@ -87,7 +88,7 @@ public struct Key: Equatable, Sendable { public enum Code: Equatable, Sendable {
     private(set) var following = false
 
     // From the desk.
-    private(set) var view = Desk.View()
+    public private(set) var view = Desk.View()
     public private(set) var said: String?
     public private(set) var saidAt = Date.distantPast
     private(set) var worlds: [KeptWorld] = []
@@ -196,7 +197,7 @@ public struct Key: Equatable, Sendable { public enum Code: Equatable, Sendable {
         if !view.driven.isEmpty { act(.strike); return }
         if room == .basket { say("Choose Paint with it first."); return }
         if shift && power == nil || tool == .loop { gesture = .loop; loop = spot.map { [$0.ground] } ?? []; return }
-        guard let p = power, let spot else { gesture = .press(at, spot); return }
+        guard let p = power, let spot else { if spot?.seat != nil { host.readyGrip() }; gesture = .press(at, spot); return }
         switch p.use {
         case .pair: gesture = .pair(at)
             if first == nil { first = spot.ground; usher.hand(stroke(p, spot), seat: spot.seat, reach: spot.reach, part: .first) } else { finishPair(p, spot) }
@@ -341,7 +342,7 @@ public struct Key: Equatable, Sendable { public enum Code: Equatable, Sendable {
     private func cycle(_ by: Int) { let all = view.chosen.map(Subject.being); guard !all.isEmpty else { return }; let next = subject.flatMap(all.firstIndex(of:)).map { all[($0 + by + all.count) % all.count] } ?? all[0]; if trail.isEmpty { open(next) } else { trail[trail.count - 1] = next; room = .page; desk.look(at: next) } }
     /// A control in a window was used.
     func use(_ power: String, _ v: Value? = nil) { if room == .basket { if let v { fill(power, v) }; return }; var s = Stroke(power, at: page?.place ?? pointer ?? middle, hit: subject, value: v); s.isLast = true; desk.wield(s); life.used += 1 }
-    func favourite(_ s: Subject) { desk.wield(Stroke("hand.favourite", hit: s)) }
+    func favourite(_ s: Subject) { changed = true; desk.wield(Stroke("hand.favourite", hit: s)) }
     func go(to p: SIMD2<Float>?) { if let p { following = false; host.fly(p) } }
     func compare(_ s: Subject) { if let i = comparing.firstIndex(of: s) { comparing.remove(at: i); compared[s] = nil } else if comparing.count < 6 { comparing.append(s) } }
 
@@ -356,20 +357,27 @@ public struct Key: Equatable, Sendable { public enum Code: Equatable, Sendable {
     func setLaw(_ id: String, _ on: Bool) { changed = true; desk.setLaw(id, on); view.laws[id] = on }
     func setAges(_ c: AgeClock) { changed = true; desk.setAges(c); view.ages = c }
     func beginAge(_ c: AgeClock, at i: Int) { var c = c; c.now = i; c.left = 20; setAges(c); desk.setAge(c.slots[i]) }
-    func setMark(_ k: Mark.Kind, _ on: Bool) { if on { marksShown.insert(k) } else { marksShown.remove(k) }; store?.set(marksShown.map(\.rawValue), forKey: "godBox.marks") }
+    func setMark(_ k: Mark.Kind, _ on: Bool) {
+        if on { marksShown.insert(k) } else { marksShown.remove(k) }
+        store?.set(marksShown.map(\.rawValue), forKey: "godBox.marks")
+        if let key = Self.markPowers[k], on != view.switches.contains(key), on || key != "threads" {
+            desk.wield(Stroke("tales." + key, value: .switched(on)))
+            if on { view.switches.insert(key) } else { view.switches.remove(key) }
+        }
+    }
 
     // MARK: Worlds
 
     func refreshWorlds() { worlds = shelf.list() }
     private func line() -> KeptWorld { var w = KeptWorld(name: view.plan.name, date: .now, year: view.year, souls: view.counts["souls"] ?? 0, age: view.age, shape: view.plan.shape); (w.map, w.mapWidth) = Shrink.map(view.ground, view.width, to: 64); return w }
     /// `copy`: into a place of its own, whatever this world was saved as before.
-    public func saveNow(copy: Bool = false) { guard !isSaving else { return }; var w = line(); if copy { w.id = UUID(); w.name += " copy" } else { w.id = kept ?? UUID() }; kept = w.id; begin(w, isAuto: false) }
+    public func saveNow(copy: Bool = false) { guard !isSaving else { return }; var w = line(); if copy { w.name += " copy" } else if let kept { w.id = kept }; begin(w, isAuto: false) }
     private func begin(_ w: KeptWorld, isAuto: Bool) { isSaving = true; pending = (w, isAuto); waited = clock; desk.requestSave() }
-    private func autosave(then: (() -> Void)? = nil) { after = then; guard !isSaving else { return }; var w = line(); w.autosaveOf = kept ?? w.id; w.id = autoID; begin(w, isAuto: true) }
-    @ObservationIgnored private let autoID = UUID()
+    private func autosave(then: (() -> Void)? = nil) { after = then; guard !isSaving else { return }; var w = line(); w.autosaveOf = kept ?? unsavedID; begin(w, isAuto: true) }
+    @ObservationIgnored private let unsavedID = UUID()
     private func put(_ d: Data) { guard let (w, isAuto) = pending else { return }; pending = nil; let shelf = shelf, city = view.plan.shape == .city ? host.city() : nil
         Task { do { let work = Task.detached { try shelf.save(w, city: city, world: d) }; try await work.value } catch { trouble(error.localizedDescription); return }
-            if !isAuto { note = "\(w.name) is saved." }; isSaving = false; stuck = nil; refreshWorlds(); let next = after; after = nil; next?() } }
+            if !isAuto { kept = w.id; note = "\(w.name) is saved."; say("\(w.name) is saved.") }; isSaving = false; stuck = nil; refreshWorlds(); let next = after; after = nil; next?() } }
     /// Nobody leaves a world that could not be kept without being asked.
     private func trouble(_ t: String) { isSaving = false; pending = nil; note = t; say(t); if let a = after { after = nil; stuck = a; visit(.shelf) } }
     public var isStuck: Bool { stuck != nil }
@@ -378,12 +386,15 @@ public struct Key: Equatable, Sendable { public enum Code: Equatable, Sendable {
     /// Nothing was done here and it was never kept: there is nothing to lose.
     private var isUntouched: Bool { !changed && kept == nil && life.used == usedBefore && view.year < 1 && !view.canUndo }
     /// Keeps the world first; whatever comes next waits for that.
-    public func depart(_ next: @escaping () -> Void) { life.minutes += clock / 60; (clock, lastAutosave, hoverDue) = (0, 0, 0); painting = nil; keepLife(); if isUntouched { next(); return }; autosave(then: next) }
+    public func depart(_ next: @escaping () -> Void) { life.minutes += clock / 60; waited -= clock; (clock, lastAutosave, hoverDue) = (0, 0, 0); drop(); keepLife(); if isUntouched && !isSaving { next(); return }; autosave(then: next) }
     func reopen(_ w: KeptWorld) { do { let (city, world) = try shelf.open(w); depart { [host] in host.start(.kept(w, city: city, world: world)) } } catch { note = error.localizedDescription } }
     func delete(_ w: KeptWorld) { do { try shelf.delete(w); if kept == w.id { kept = nil } } catch { note = error.localizedDescription }; refreshWorlds() }
     func rename(_ w: KeptWorld, _ name: String) { let n = String(name.trimmingCharacters(in: .whitespacesAndNewlines).prefix(30)); guard !n.isEmpty else { return }; do { try shelf.rename(w, n) } catch { note = error.localizedDescription }; refreshWorlds() }
-    func make(_ plan: WorldPlan) { life.worlds += 1; keepLife(); depart { [host] in host.start(plan.shape == .city ? .city(plan) : .world(plan)) } }
+    func make(_ plan: WorldPlan) { life.worlds += 1; keepLife(); var plan = plan
+        if plan.switches["animals"] == false { plan.amounts["wildlife"] = 0 }
+        depart { [host] in host.start(plan.shape == .city ? .city(plan) : .world(plan)) } }
     func leave() { depart { [host] in host.leave() } }
+    public func detach() { releaseKeys(); drop(keepsPower: true); let city = host.cityPowers; host = GodHost(); host.cityPowers = city }
     private func keepLife() { store?.set(try? JSONEncoder().encode(life), forKey: "godBox.life") }
 
     // MARK: Beats
@@ -405,6 +416,11 @@ public struct Key: Equatable, Sendable { public enum Code: Equatable, Sendable {
         if v.driven.isEmpty != view.driven.isEmpty {
             pressed.removeAll(); following = !v.driven.isEmpty
             if following { drop(); tab = nil; room = nil; lastAim = pointer ?? host.middle() ?? middle }
+        }
+        if view.switches != v.switches {
+            for (kind, key) in Self.markPowers where v.switches.contains(key) != view.switches.contains(key) {
+                if v.switches.contains(key) { marksShown.insert(kind) } else { marksShown.remove(kind) }
+            }
         }
         view = v
         if let flight, page?.subject == flight { go(to: page?.place); self.flight = nil }

@@ -46,6 +46,18 @@ public final class HandDomain: Domain {
     struct Cut { var tiles: [SIMD2<Int32>: Tile] }
     var cut: Cut?
     public init() {}
+    public func begin(_ r: Realm) {
+        guard r.plan.shape != .city else { return }
+        func start(_ kind: String, count: Int) {
+            let ground = r.land.tiles.indices.filter { !r.land[$0].soil.isSea && !r.land[$0].isBuilt && !r.land[$0].cover.isWall }
+            for _ in 0..<count { if let tile = r.dice.pick(ground) { bring(kind, at: r.land.middle(tile), r) } }
+        }
+        if r.plan.switches["peoples"] == true { start("human", count: 8) }
+        if r.plan.switches["monsters"] == true {
+            let kinds = Self.everybody.filter { !$0.isSapient && $0.habitat != .water && Lore.find(.species, $0.id)?.tags.contains(.monster) == true }
+            if let kind = r.dice.pick(kinds) { start(kind.id, count: 2) }
+        }
+    }
 
     public func step(_ r: Realm) { steer(r); if !hung.isEmpty { dangle(r) }
         if r.steps % 300 == 0 { tasks = tasks.filter { r.souls[$0.key] != nil }; blows = blows.filter { r.time - $0.value < 60 }; basket.removeAll { r.souls[$0] == nil } } }
