@@ -13,8 +13,12 @@ extension BodyDomain {
         let traits = r.groups[g]!.traits, now = BodyGenes.sum(m.genes, r.plan.seed); var base = Stats(); for n in BodyGenes.natural(k) { for (s, v) in BodyGenes.gene[n]!.add { base[s] += v } }
         func only(_ s: Stats) -> [Stat: Float] { var d: [Stat: Float] = [:]; for k in Stat.allCases where abs(s[k]) > 1e-4 { d[k] = s[k] }; return d }
         var plus = now.all; plus.all -= base.all; m.add = only(plus); m.his = only(now.his); m.hers = only(now.hers)
-        let eats = traits.compactMap { BodyMakes.diet[$0] }; if !eats.isEmpty { m.diet = eats.reduce(k.diet.intersection([.souls])) { $0.union($1) } } else if let w = settled[g], !w.traits.isDisjoint(with: BodyMakes.diet.keys) { m.diet = [] }
-        m.limit = traits.compactMap { BodyMakes.cap[$0] }.max() ?? k.limit; r.groups[g]!.make = m; settled[g] = (traits, m.genes); for id in r.members[g] ?? [] { r.renew(id) } }
+        let changed = settled[g]?.traits.symmetricDifference(traits)
+        if changed?.contains(where: { BodyMakes.diet[$0] != nil }) ?? true {
+            let eats = traits.compactMap { BodyMakes.diet[$0] }; if !eats.isEmpty || changed != nil { m.diet = eats.reduce(k.diet.intersection([.souls])) { $0.union($1) } }
+        }
+        if changed?.contains(where: { BodyMakes.cap[$0] != nil }) ?? true { m.limit = traits.compactMap { BodyMakes.cap[$0] }.max() ?? k.limit }
+        r.groups[g]!.make = m; settled[g] = (traits, m.genes); for id in r.members[g] ?? [] { r.renew(id) } }
 
     /// What a kind's first make is like on this ground.
     static func nature(_ k: Species, _ ground: Biome, _ r: Realm) -> Set<String> { var t = Set<String>()
@@ -32,8 +36,8 @@ extension BodyDomain {
         let traits = Self.nature(k, r.land.index(p).map { r.land[$0].biome } ?? .none, r), genes = BodyGenes.weave(k, &r.dice, isScrambled: r.isLaw("body.scramble")), colour = UInt32(r.dice.below(0xFFFFFF)) | 0x404040
         let g = r.found(.make, "\(title), \(n < order.count ? order[n].lowercased() : "\(n + 1)th") pressing", by: id) { $0.middle = p; $0.traits = traits; $0.banner.colour = colour; $0.make = Make(species: species, diet: k.diet); $0.make!.genes = genes }; settle(g, r); return g }
     /// The living make of its kind whose people are nearest.
-    func make(of species: String, near p: SIMD2<Float>, within d: Float, _ r: Realm) -> Ref? { var best: (Ref, Float)?; for g in r.groups.keys.sorted() { guard let x = r.groups[g], x.ended == nil, x.make?.species == species else { continue }
-            for m in (r.members[g] ?? []).prefix(60) { if let q = r.place(m), simd_distance(p, q) < min(d, best?.1 ?? .infinity) { best = (g, simd_distance(p, q)) } } }; return best?.0 }
+    func make(of species: String, near p: SIMD2<Float>, within d: Float, _ r: Realm) -> Ref? { var best: (Ref, Float)?; for (g, x) in r.groups where x.ended == nil && x.make?.species == species {
+            for m in (r.members[g] ?? []).prefix(60) { if let q = r.place(m) { let gap = simd_distance_squared(p, q); if gap < d * d, gap < (best?.1 ?? .infinity) || gap == best?.1 && g < (best?.0 ?? .max) { best = (g, gap) } } } }; return best?.0 }
     /// Somebody without a line of descent joins their kin or begins one.
     func welcome(_ id: BodyID, _ r: Realm) { guard let s = r.souls[id], let p = r.place(id), Lore.species[s.species] != nil else { return }
         let kin = r.groups.values.filter { $0.ended == nil && $0.make?.species == s.species }.map(\.id), g = make(of: s.species, near: p, within: 22, r) ?? (kin.count >= 6 ? make(of: s.species, near: p, within: .infinity, r) : nil) ?? kin.sorted().first { r.members[$0]?.isEmpty ?? true } ?? newMake(s.species, by: id, at: p, r)
@@ -51,15 +55,17 @@ extension BodyDomain {
     static func most(_ id: BodyID, _ r: Realm) -> Int { max(0, Int(r.stats(id)[.fertility] * 5 + 0.5)) }
     /// Whether somebody could have a child now.
     public func mayBear(_ id: BodyID, _ r: Realm) -> Bool { guard r.isAlive(id), let s = r.souls[id], s.isGrown, !s.isEgg, let k = Lore.species[s.species], k.birth != .made, k.birth != .none, s[.food] >= 0.5, r.isLaw(k.isSapient ? "body.births" : "body.littleones"), !["afterglow", "pregnant", "budding", "rooting"].contains(where: { r.has(status: $0, id) }), more[id]?.due == nil else { return false }
-        guard s.children < Self.most(id, r), r.years - s.born < Double(r.stats(id)[.lifespan]) * 0.75, crowd[s.species, default: 0] < k.limit, r.people.rows < 23_000 else { return false }
+        guard s.turnsBack == nil, s.children < Self.most(id, r), r.years - s.born < Double(r.stats(id)[.lifespan]) * 0.75, crowd[s.species, default: 0] < k.limit, r.souls.count < 23_000 else { return false }
         if let m = r.groups[s[.make]], let x = m.make, (r.members[m.id] ?? []).count >= x.limit { return false }
         if let room = r.groups[s[.village]]?.numbers["room"], room <= 0 { return false }; return true }
     /// Two have got together, or one alone has. Some makes need time: then nothing comes back and the young arrive by themselves.
     @discardableResult public func bear(_ mother: BodyID, _ father: BodyID?, _ r: Realm) -> [BodyID] { guard mayBear(mother, r), let s = r.souls[mother], let k = Lore.species[s.species] else { return [] }; let make = r.groups[s[.make]]?.traits ?? [], full = Float(crowd[s.species, default: 0]) / Float(max(1, k.limit))
+        if let f = father { guard f != mother, r.isAlive(f), let x = r.souls[f], x.isGrown, !x.isEgg, x.turnsBack == nil, r.stats(f)[.fertility] > 0, !Self.isKin(mother, f, r) else { return [] } }
         // The fuller the world, the longer they wait before the next.
-        let rest = Self.grownAt(Double(r.stats(mother)[.lifespan])) * 0.12 * Double(1 + 3 * full) * Realm.year; r.afflict(mother, "afterglow", for: rest); if let f = father { r.afflict(f, "afterglow", for: 20) }
+        let rest = Self.grownAt(Double(r.stats(mother)[.lifespan])) * 0.12 * Double(1 + 3 * full) * Realm.year; if !make.contains("carries") || make.contains("lays") { r.afflict(mother, "afterglow", for: rest) }; if let f = father { r.afflict(f, "afterglow", for: 20) }
         r.souls[mother]![.food] -= 0.15; r.tell(Tiding(.mated, mother, by: father, at: r.place(mother)))
-        let n = brood(mother, r); func wait(_ kind: Due, _ status: StatusID, _ months: Double) { let t = months * Realm.month; more[mother, default: More()].due = r.time + t; more[mother]!.kind = kind; more[mother]!.sire = father; r.afflict(mother, status, for: t + 2) }
+        // The due date, not a second expiry racing the rota, ends gestation. Pregnancy excludes afterglow.
+        let n = brood(mother, r); func wait(_ kind: Due, _ status: StatusID, _ months: Double) { more[mother, default: More()].due = r.time + months * Realm.month; more[mother]!.kind = kind; more[mother]!.sire = father; more[mother]!.lastBirth = r.time + rest; r.afflict(mother, status, for: 0) }
         if father == nil { if make.contains("spores") { return young(mother, nil, n + 1, r) }; if make.contains("budding") { wait(.bud, "budding", 6); return [] }; if make.contains("rooting") { wait(.root, "rooting", 3); return [] }
             if make.contains("division") { r.harm(mother, r.stats(mother)[.health] * (r.people.being(mother)?.health ?? 1) * 0.4, .hand); r.souls[mother]?[.food] *= 0.5; return young(mother, nil, 1, r) } }
         if make.contains("lays") { let eggs = young(mother, father, n, r, isEgg: true); if !eggs.isEmpty { r.afflict(mother, "brooding", for: 15) }; return eggs }
@@ -69,7 +75,9 @@ extension BodyDomain {
     /// The time has come.
     func arrive(_ id: BodyID, _ kind: Due, _ sire: BodyID?, _ r: Realm) { switch kind {
         case .egg: hatch(id, r)
-        case .belly: guard r.has(status: "pregnant", id) else { return }; r.cure(id, "pregnant"); young(id, sire, brood(id, r), r); r.harm(id, r.stats(id)[.health] * 0.05, .hand); muse(id, "birth", r); if let sire { muse(sire, "birth", r) }
+        case .belly: guard r.has(status: "pregnant", id) else { return }; r.cure(id, "pregnant")
+            if let until = more[id]?.lastBirth, until > r.time { r.afflict(id, "afterglow", for: until - r.time) }
+            young(id, sire, brood(id, r), r); r.harm(id, r.stats(id)[.health] * 0.05, .hand); muse(id, "birth", r); if let sire { muse(sire, "birth", r) }
         case .bud: guard r.has(status: "budding", id) else { return }; r.cure(id, "budding"); young(id, nil, 1, r); muse(id, "birth", r)
         case .root: guard r.has(status: "rooting", id) else { return }; r.cure(id, "rooting"); young(id, nil, brood(id, r) + 1, r); muse(id, "birth", r)
         case .marked, .swapped: guard let s = sire.flatMap({ r.souls[$0] }), let was = r.souls[id]?.species, was != s.species else { return }; let g = s[.make]; r.turn(id, into: s.species, by: sire); r.join(id, .make, r.groups[g]?.ended == nil ? g : 0); r.gain(id, "changed"); if kind == .swapped { for p in [r.souls[id]?.mother, r.souls[id]?.father] { if let p { muse(p, "changeling", r) } } } } }
@@ -111,7 +119,7 @@ extension BodyDomain {
     /// Old age. A few makes have other plans for it.
     func expire(_ id: BodyID, _ r: Realm) { guard let s = r.souls[id] else { return }; let make = r.groups[s[.make]]?.traits ?? []
         if let x = make.sorted().first(where: { BodyMakes.reborn[$0] != nil }), let into = BodyMakes.reborn[x], into.isEmpty || Lore.species[into] != nil { r.souls[id]!.born = r.years; r.souls[id]!.isGrown = !into.isEmpty; r.souls[id]!.children = 0; more[id] = More(); if !into.isEmpty { r.turn(id, into: into); r.souls[id]!.born = r.years - 1; r.gain(id, "changed") }; r.renew(id); r.mend(id, 1e4); r.record("\(s.name.isEmpty ? "Somebody old" : s.name) begins again.", 0x9BD45A, at: r.place(id), in: .horrors, of: .being(id)); return }
-        if s.level >= 3 || s.renown > 20 { r.counts["elders", default: 0] += 1 }; r.harm(id, r.stats(id)[.health] * 1000, .age) }
+        if s.level >= 3 || s.renown > 20 { r.counts["elders", default: 0] += 1 }; r.harm(id, max(1, r.stats(id)[.health]) * 1000, .age) }
 
     /// Close family, who do not court each other.
     static func isKin(_ a: BodyID, _ b: BodyID, _ r: Realm) -> Bool { guard let x = r.souls[a], let y = r.souls[b] else { return false }; if x.mother == b || x.father == b || y.mother == a || y.father == a { return true }; return x.mother != nil && x.mother == y.mother || x.father != nil && x.father == y.father }

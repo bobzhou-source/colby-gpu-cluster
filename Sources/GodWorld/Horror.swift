@@ -20,7 +20,7 @@ public final class HorrorDomain: Domain {
     struct Mask: Codable { var name: String, until: Double, doubt: Float = 0 }
     /// Something that comes back: a wendigo not burnt, a lich whose box still ticks.
     struct Return: Codable { var species, name: String, at: SIMD2<Float>, due: Double, level: Int, box: Ref = 0, body: BodyID? }
-    struct Kept: Codable { var veins: [BodyID: Vein], bites: [BodyID: Bites], masks: [BodyID: Mask], returns: [Return], dread: [Ref: Float], scene: [Ref: SIMD2<Float>], suspects: [BodyID: Float], grudges: [BodyID: BodyID], calm: [BodyID: Double], packs: Set<BodyID>, boxes: [BodyID: Ref], fresh: Set<BodyID>, buried: Set<BodyID>, isCalled: Bool }
+    struct Kept: Codable { var veins: [BodyID: Vein], bites: [BodyID: Bites], masks: [BodyID: Mask], returns: [Return], dread: [Ref: Float], scene: [Ref: SIMD2<Float>], suspects: [BodyID: Float], grudges: [BodyID: BodyID], calm: [BodyID: Double], packs: Set<BodyID>, boxes: [BodyID: Ref], fresh: Set<BodyID>, buried: Set<BodyID>, isCalled: Bool, bloodMoon: Bool?, rite: SIMD2<Float>?, voices: [BodyID: BodyID]?, work: [BodyID: Int]?, deaths: [BodyID: Int]? }
     var veins: [BodyID: Vein] = [:], bites: [BodyID: Bites] = [:], masks: [BodyID: Mask] = [:], returns: [Return] = [], dread: [Ref: Float] = [:], scene: [Ref: SIMD2<Float>] = [:], suspects: [BodyID: Float] = [:], grudges: [BodyID: BodyID] = [:]
     /// Until when each of them has had enough.
     var calm: [BodyID: Double] = [:], packs = Set<BodyID>(), boxes: [BodyID: Ref] = [:], fresh = Set<BodyID>(), buried = Set<BodyID>(), isCalled = false
@@ -32,7 +32,7 @@ public final class HorrorDomain: Domain {
     func people(_ r: Realm) -> Int { max(r.part(GoreDomain.self).persons, 0) }
     func many(_ s: String, _ r: Realm) -> Int { r.part(GoreDomain.self).census[s] ?? 0 }
     /// Room for one more that nobody asked for.
-    func mayRise(_ s: String, _ r: Realm, crowd: Int = 8) -> Bool { guard r.isLaw("horror.visitors"), let k = Lore.species[s], people(r) >= crowd else { return false }; return many(s, r) < max(1, min(k.limit, people(r) / 30 + 1)) }
+    func mayRise(_ s: String, _ r: Realm, crowd: Int = 8, pending: Int = 0) -> Bool { guard r.isLaw("horror.visitors"), let k = Lore.species[s], people(r) >= crowd else { return false }; return many(s, r) + pending < max(1, min(k.limit, people(r) / 30 + 1)) }
     var courtSize: (Realm) -> Int { { max(3, self.people($0) / 9) } }
     public func dread(of v: Ref) -> Float { dread[v] ?? 0 }
     /// Does daylight reach the ground at all?
@@ -50,8 +50,8 @@ public final class HorrorDomain: Domain {
         if g == 0 || r.groups[g]?.text != "court" { g = r.found(.circle, "Court of \(r.say(sire))", by: sire) { $0.text = "court"; $0.motto = r.dice.pick(["We rise at eight.", "Never on an empty stomach.", "Mind the curtains.", "Invited everywhere."]) ?? "" }; r.join(sire, .circle, g); r.groups[g]!.leader = sire }
         r.join(id, .circle, g); r.groups[g]!.middle = r.place(sire) ?? .zero }
     /// Whatever way it left them: out of the shape, the court and the cellar.
-    func release(_ id: BodyID, _ r: Realm) { guard veins.removeValue(forKey: id) != nil else { return }; r.lose(id, "vampirism"); bites[id] = nil; suspects[id] = nil; if buried.remove(id) != nil { r.people.hide(id, false) }; guard let s = r.souls[id] else { return }
-        if s.species == "vampire" || s.species == "bat" { r.turn(id, into: s.was ?? "human"); r.souls[id]!.was = nil; r.souls[id]!.turnsBack = nil }; if s[.circle] != 0 { leave(id, s[.circle], r) }; for x in ["smouldering", "searing", "dawnsick", "unmasked"] { r.cure(id, x) }; if r.isAlive(id) { r.cheer(id, 0.4, "Sunlight! And soup!"); r.tell(Tiding(.healed, id, at: r.place(id), word: "vampirism")) } }
+    func release(_ id: BodyID, _ r: Realm) { guard veins.removeValue(forKey: id) != nil || r.has(id, "vampirism") || r.souls[id]?.species == "vampire" else { return }; fresh.remove(id); aim[id] = nil; r.lose(id, "vampirism"); bites[id] = nil; suspects[id] = nil; if buried.remove(id) != nil { r.people.hide(id, false) }; guard let s = r.souls[id] else { return }
+        if s.species == "vampire" || s.species == "bat" { r.turn(id, into: s.was == "vampire" ? "human" : s.was ?? "human"); r.souls[id]!.was = nil; r.souls[id]!.turnsBack = nil }; if r.groups[s[.circle]]?.text == "court" { leave(id, s[.circle], r) }; for x in ["smouldering", "searing", "dawnsick", "unmasked"] { r.cure(id, x) }; if r.isAlive(id) { r.cheer(id, 0.4, "Sunlight! And soup!"); r.tell(Tiding(.healed, id, at: r.place(id), word: "vampirism")) } }
     /// When the eldest falls, the youngest of its blood wakes up as it was, and the next eldest takes the chair.
     private func leave(_ id: BodyID, _ g: Ref, _ r: Realm) { let led = r.groups[g]?.leader == id; r.join(id, .circle, 0); guard let x = r.groups[g], x.ended == nil else { return }; let rest = (r.members[g] ?? []).filter { r.isAlive($0) && $0 != id }.sorted { ((veins[$0]?.made ?? 0), $0) < ((veins[$1]?.made ?? 0), $1) }
         if rest.count < 1 { r.end(g); return }; guard led else { return }; r.groups[g]!.leader = rest[0]
@@ -66,14 +66,16 @@ public final class HorrorDomain: Domain {
         if r.stats(ruler)[.will] < 6 { r.afflict(ruler, "enthralled", for: 180); r.feel(ruler, for: lord, 0.6); if k.heir == nil { k.heir = lord; k.numbers["heirByGod"] = 1; r.groups[k.id] = k; r.record("\(r.say(lord)) is now named in the will of \(r.say(ruler)).", 0x8F2D9A, at: r.place(lord), in: .rulers, of: .being(lord)) } } else { suspect(lord, 0.8, at: r.place(ruler) ?? .zero, r) } } }
 
     // MARK: Werewolves
-    func moonTurn(_ id: BodyID, _ r: Realm) { guard let s = r.souls[id], s.species != "werewolf", let p = r.place(id) else { return }; r.people.hide(id, false); packs.insert(id); aim[id] = nil; work[id] = 0; calm[id] = nil
-        if let boots = s.items[.boots], let i = r.land.index(p) { if r.items[boots] != nil { r.items[boots]!.holder = .ground(i) }; r.souls[id]!.items[.boots] = nil }
+    func moonTurn(_ id: BodyID, _ r: Realm) { guard let s = r.souls[id], s.species != "werewolf", let p = r.place(id) else { return }; r.cure(id, "asleep"); r.souls[id]!.urge = ""; r.people.order(id, nil); r.people.hide(id, false); packs.insert(id); aim[id] = nil; work[id] = 0; calm[id] = nil
+        if let boots = s.items[.boots], let i = r.land.index(p) { r.heed(.item(boots)); if r.items[boots] != nil { r.items[boots]!.holder = .ground(i) }; r.souls[id]!.items[.boots] = nil }
         r.turn(id, into: "werewolf", forSeconds: min(60, untilDawn(r))); r.people.enlist(id, camp: 0); r.cheer(id, 0, "Oh no. Not on a weekday.") }
     /// Itself again, with its name, its people and an idea of what happened.
     private func wake(_ id: BodyID, _ r: Realm) { packs.remove(id); aim[id] = nil; guard r.isAlive(id), let s = r.souls[id] else { return }; r.people.enlist(id, camp: UInt16(truncatingIfNeeded: s[.kingdom])); r.afflict(id, "shoeless", for: 45); r.afflict(id, "asleep", for: 4)
         let n = work[id] ?? 0; work[id] = nil; if n > 0 { r.cheer(id, -0.35, "There is mud on the floor, and not only mud."); r.souls[id]![.safety] -= 0.3 } else { r.cheer(id, 0.05, "Woke up in the turnips. Nobody missing.") } }
     private func pack(_ r: Realm) { let all = r.souls.keys.filter { r.isAlive($0) && r.has($0, "lycanthropy") }.sorted(); let loose = all.filter { r.souls[$0]![.circle] == 0 }
-        for id in loose { guard let p = r.place(id) else { continue }; if let g = all.first(where: { $0 != id && r.groups[r.souls[$0]![.circle]]?.text == "pack" && r.far($0, id) < 30 }).map({ r.souls[$0]![.circle] }) { r.join(id, .circle, g) } else if let o = loose.first(where: { $0 != id && r.souls[$0]![.circle] == 0 && r.far($0, id) < 30 }) { let g = r.found(.circle, "Pack of \(r.say(id))", by: id) { $0.text = "pack"; $0.motto = "Shoes stay at home."; $0.middle = p }; r.join(id, .circle, g); r.join(o, .circle, g); r.groups[g]!.leader = id } } }
+        for id in loose { guard r.souls[id]?[.circle] == 0, let p = r.place(id) else { continue }; var mate: BodyID?, pack: Ref?
+            r.people.near(p, 30) { b in guard b.id != id, !b.isDead, let s = r.souls[b.id], s.traits.contains("lycanthropy") else { return true }; let g = s[.circle]; if g == 0 { mate = min(mate ?? b.id, b.id) } else if r.groups[g]?.text == "pack" { pack = min(pack ?? g, g) }; return true }
+            if let pack { r.join(id, .circle, pack) } else if let o = mate { let g = r.found(.circle, "Pack of \(r.say(id))", by: id) { $0.text = "pack"; $0.motto = "Shoes stay at home."; $0.middle = p }; r.join(id, .circle, g); r.join(o, .circle, g); r.groups[g]!.leader = id } } }
     /// It shows at the next full moon, unless somebody finds the right herbs.
     func infect(_ id: BodyID, _ r: Realm) { guard canTurn(id, r), !r.has(id, "lycanthropy"), !r.has(status: "moonfever", id), r.isLaw("horror.spread") else { return }; r.afflict(id, "moonfever", for: 0) }
 
@@ -103,8 +105,8 @@ public final class HorrorDomain: Domain {
             } else if let p = r.place(id) { boxes[id] = box(at: p, r) }
         }
         if fresh.remove(id) != nil { makeVampire(id, by: nil, r) }
-        if s.traits.contains("lycanthropy") { if s.species == "werewolf" { if s.was == nil { r.souls[id]!.was = "human" }; if s.turnsBack == nil { r.souls[id]!.turnsBack = r.time + (r.isNight ? min(60, untilDawn(r)) : 45); packs.insert(id) } } else if r.isFullMoon, !packs.contains(id), r.time > (calm[id] ?? 0) { moonTurn(id, r); calm[id] = r.time + 100 } }
-        else if s.species == "werewolf" { if packs.contains(id) { packs.remove(id); r.turn(id, into: s.was ?? "human"); r.souls[id]!.was = nil; r.souls[id]!.turnsBack = nil } else { r.gain(id, "lycanthropy") } }
+        if s.traits.contains("lycanthropy") { if s.species == "werewolf" { if s.was == nil { r.souls[id]!.was = "human" }; if s.turnsBack == nil { r.souls[id]!.turnsBack = r.time + (r.isNight ? min(60, untilDawn(r)) : 45); packs.insert(id) } } else if r.isFullMoon || r.isBloodMoon, !packs.contains(id), r.time > (calm[id] ?? 0) { moonTurn(id, r); calm[id] = r.time + 100 } }
+        else if s.species == "werewolf" { if packs.contains(id) { cureWolf(id, r) } else { r.gain(id, "lycanthropy") } }
         if let m = masks[id] { pretend(id, m, r) }
         // A shape that waits out of sight comes back as soon as it has other plans.
         if buried.contains(id), s.urge != "horror.shelter", s.urge != "horror.lurk" { buried.remove(id); r.people.hide(id, false) }
@@ -119,23 +121,24 @@ public final class HorrorDomain: Domain {
     private func pretend(_ id: BodyID, _ m: Mask, _ r: Realm) { guard let p = r.place(id), let s = r.souls[id] else { return }; var m = m
         for (o, _) in r.around(p, 3, most: 8) where o != id && r.isAlive(o) { guard let x = r.souls[o] else { continue }; if x.lover == id || x.friend == id || x[.family] != 0 && x[.family] == s[.family] || (x.feelings[id] ?? 0) > 0.3 { m.doubt += r.dice.roll() < 0.15 ? 0.15 : 0; if r.dice.roll() < 0.05 { r.cheer(o, -0.08, "That is not how \(m.name) laughs.") } }; if r.has(o, tag: .glass), r.has(o, tag: .person) { m.doubt += 0.3 } }
         masks[id] = m; if m.doubt >= 1 || r.time > m.until || !s.traits.contains("borrowedface") { unmask(id, found: m.doubt >= 1, r) } }
-    func unmask(_ id: BodyID, found: Bool, _ r: Realm) { guard let m = masks.removeValue(forKey: id), let p = r.place(id) else { return }; r.lose(id, "borrowedface"); for k in GroupKind.allCases { r.join(id, k, 0) }; r.turn(id, into: "shapeshifter"); r.souls[id]!.was = nil; r.souls[id]!.name = ""; r.souls[id]!.job = ""; r.souls[id]!.home = 0
+    func unmask(_ id: BodyID, found: Bool, _ r: Realm) { guard let m = masks.removeValue(forKey: id), let p = r.place(id) else { return }; if let l = r.souls[id]?.lover, r.souls[l]?.lover == id { r.heed(.being(l)); r.souls[l]!.lover = nil }; if let f = r.souls[id]?.friend, r.souls[f]?.friend == id { r.heed(.being(f)); r.souls[f]!.friend = nil }; r.souls[id]!.friend = nil; r.souls[id]!.lover = nil; r.souls[id]!.office = ""; r.lose(id, "borrowedface"); for k in GroupKind.allCases { r.join(id, k, 0) }; r.turn(id, into: "shapeshifter"); r.souls[id]!.was = nil; r.souls[id]!.name = ""; r.souls[id]!.job = ""; r.souls[id]!.home = 0
         if found { r.afflict(id, "unmasked", for: 120); r.tell(Tiding(.discovered, id, at: p, word: "monster")); frighten(r.owner(at: p), 2.5, at: p, r); r.record("That was not \(m.name). Nobody knows for how long.", 0x9BD45A, at: p, in: .horrors, of: .being(id)) } else { calm[id] = r.time + 20 } }
 
     // MARK: Deeds heard of
     private func hear(_ t: Tiding, _ r: Realm) { let id = t.who, o = t.other; switch t.event {
-        case .bitten: if let id, let o, r.isAlive(id), r.souls[o]?.species == "werewolf", packs.count + wolves(r) < max(3, people(r) / 8), r.dice.roll() < 0.35 { infect(id, r) }
+        case .bitten: if let id, let o, r.isAlive(id), r.souls[o]?.species == "werewolf", r.isLaw("horror.spread"), canTurn(id, r), !r.has(id, "lycanthropy"), !r.has(status: "moonfever", id), r.dice.roll() < 0.35, wolves(r) < max(3, people(r) / 8) { infect(id, r) }
         case .hurt: if let id, t.amount > 0.08 { if let v = aim[id], r.has(status: "held", v) { r.cure(v, "held"); aim[id] = nil }; if buried.remove(id) != nil { r.people.hide(id, false) } }
             if let id, let o, o != id, veins[o] == nil, r.has(o, tag: .monster), let p = t.at, r.has(id, tag: .person) { frighten(r.souls[id]?[.village] ?? 0, 0.12, at: p, r) }
         case .died: if let id { fell(id, o, t, r) }
-        case .turned: if let id, t.word == "werewolf", r.souls[id]?.species != "werewolf" { wake(id, r) }
+        case .healed: if let id, r.isAlive(id), !returns.isEmpty { returns.removeAll { $0.body == id } }
+        case .turned: if let id, packs.contains(id), t.word == "werewolf", r.souls[id]?.species != "werewolf" { wake(id, r) }
         case .ate: if let id, let o, id != o, r.isAlive(id), r.has(id, tag: .person), t.word == "kin" || t.word == "famine" || r.souls[id]?.species == r.souls[o]?.species { devoured(id, famine: t.word == "famine", r) }
         case .buried: for (k, m) in masks where m.name == t.word && !m.name.isEmpty { masks[k]!.doubt = 1 }
         case .struck: if let p = t.at, mayRise("fleshGolem", r), r.part(GoreDomain.self).remains.filter({ $0.meat > 0.3 && simd_distance($0.at, p) < 6 }).count >= 3 { golem(at: p, r) }
         case .bloodMoon: gather(r)
         case .dusk: if isCalled { isCalled = false; r.isBloodMoon = true; r.tell(Tiding(.bloodMoon)) }
         case .dawn: rite = nil; for id in packs.sorted() where r.souls[id]?.species == "werewolf" { r.souls[id]!.turnsBack = r.time + Double(r.dice.roll()) * 3 }
-        case .month: muster(r); origins(r); let gone = Set(veins.keys).union(bites.keys).union(masks.keys).union(suspects.keys).union(calm.keys).union(aim.keys).union(work.keys).union(voices.keys).union(grudges.keys).union(boxes.keys).union(deaths.keys).union(tries.keys).union(beats.keys).union(packs).union(buried).union(fresh).filter { r.souls[$0] == nil }; for id in gone { forget(id, r) }
+        case .month: muster(r); origins(r); let gone = Set(veins.keys).union(bites.keys).union(masks.keys).union(suspects.keys).union(calm.keys).union(aim.keys).union(work.keys).union(voices.keys).union(grudges.keys).union(boxes.keys).union(deaths.keys).union(tries.keys).union(beats.keys).union(packs).union(buried).union(fresh).filter { r.souls[$0] == nil }; for id in gone.sorted() { forget(id, r) }
         case .year: intrigue(r); pack(r)
             for k in r.souls.keys.sorted() where r.souls[k]?.species == "krampus" && r.isAlive(k) { r.record("Krampus has gone home with a full basket.", 0xE2582E, in: .horrors); r.erase(k) }
         case .warEnded: if let p = t.at, r.dice.roll() < 0.2, mayRise("fleshGolem", r) { golem(at: p, r) }
@@ -176,13 +179,13 @@ public final class HorrorDomain: Domain {
     func sealed(_ s: Soul, at i: Int, _ r: Realm) -> String? { let isGreat = !s.office.isEmpty || s.renown >= 200 || s.statuses["cursed"] != nil
         if isGreat, r.land[i].biome == .nightGarden, veins.count < courtSize(r), r.isLaw("horror.visitors") { return "vampire" }
         if s.level >= 3, s.job == "mage" || Lore.find(.species, s.species)?.tags.contains(.mage) == true || s.traits.contains(where: { Lore.find(.trait, $0)?.tags.contains(.mage) == true }), mayRise("lich", r) { return "lich" }; return nil }
-    private func origins(_ r: Realm) { guard r.isLaw("horror.visitors") else { return }; let g = r.part(GoreDomain.self); r.part(GoreDomain.self).count(r); let n = r.land.tiles.count
+    private func origins(_ r: Realm) { guard r.isLaw("horror.visitors") else { return }; let g = r.part(GoreDomain.self); g.count(r); let n = r.land.tiles.count; var arrivals: [String: Int] = [:]
         if r.isNight, mayRise("ghoul", r), let x = g.remains.first(where: { a in a.rot > 0.3 && g.remains.filter { simd_distance($0.at, a.at) < 8 }.count >= 4 }) { for _ in 0..<2 { r.create("ghoul", at: x.at) }; r.record("Something is sorting the dead by size.", 0x9BD45A, at: x.at, in: .horrors) }
         // Some graves only hold until somebody stops looking.
-        if r.isNight, let n = g.graves.keys.sorted().first(where: { g.graves[$0]!.sealed != nil }), r.dice.roll() < 0.2, let q = r.structures[n]?.middle, let x = g.rob(n, by: nil, r), let k = x.sealed, k == "vampire" ? veins.count < courtSize(r) : mayRise(k, r), let id = r.create(k == "vampire" ? x.species : k, at: q, shape: { $0.name = x.name }) { r.record("The grave of \(x.name.isEmpty ? "somebody" : x.name) was opened from the inside.", 0xA3161C, at: q, in: .horrors, of: .being(id)); if k == "vampire" { makeVampire(id, by: nil, r) } }
+        if r.isNight, let n = g.graves.keys.sorted().first(where: { g.graves[$0]!.sealed != nil }), r.dice.roll() < 0.2, let q = r.structures[n]?.middle, let x = g.graves[n], let k = x.sealed, k == "vampire" ? veins.count < courtSize(r) : mayRise(k, r), let id = r.create(k == "vampire" ? x.species : k, at: q, shape: { $0.name = x.name }) { g.rob(n, by: nil, r); r.record("The grave of \(x.name.isEmpty ? "somebody" : x.name) was opened from the inside.", 0xA3161C, at: q, in: .horrors, of: .being(id)); if k == "vampire" { makeVampire(id, by: nil, r) } }
         if r.isBloodMoon, mayRise("fleshGolem", r), let x = g.remains.first(where: { $0.meat > 0.5 }) { golem(at: x.at, r) }
         // The land is asked in a few places: what is it like here, and who would move in?
-        for _ in 0..<60 { let i = r.dice.below(n), t = r.land[i]; guard !t.isBuilt, !t.isBarred else { continue }; let p = r.land.middle(i); func add(_ s: String, _ odds: Float, _ line: String? = nil) { guard r.dice.roll() < odds, mayRise(s, r) else { return }; if let id = r.create(s, at: p) ?? afloat(s, at: p, r) { g.count(r); if let line { r.record(line, 0x9BD45A, at: p, in: .horrors, of: .being(id)) } } }
+        for _ in 0..<60 { let i = r.dice.below(n), t = r.land[i]; guard !t.isBuilt, !t.isBarred else { continue }; let p = r.land.middle(i); func add(_ s: String, _ odds: Float, _ line: String? = nil) { guard r.dice.roll() < odds, mayRise(s, r, pending: arrivals[s, default: 0]) else { return }; if let id = r.create(s, at: p) ?? afloat(s, at: p, r) { arrivals[s, default: 0] += 1; if let line { r.record(line, 0x9BD45A, at: p, in: .horrors, of: .being(id)) } } }
             if t.soil == .deep { if g.graves.count + (r.counts["died"] ?? 0) > 30 { add("kraken", 0.01, "The sea has started counting ships.") }; continue }; guard !t.soil.isSea else { continue }
             if t.cover == .field, g.smell(i) > 0.15 { add("scarecrow", 0.5, "The scarecrow was facing the other way yesterday.") }
             switch t.biome { case .reedmarsh: add("hag", 0.02, "There is a light in the reeds, and a smell of soup."); add("leech", 0.1); add("mosquito", 0.1)
@@ -207,7 +210,7 @@ public final class HorrorDomain: Domain {
     // MARK: A step
     public func step(_ r: Realm) { for t in r.tidings { hear(t, r) }; for id in r.rota[Int(r.steps % 30)] where r.isAlive(id) { watch(id, r) }; if r.steps % 15 == 7 { snares(r) }
         for x in returns where x.due <= r.time { back(x, r) }; returns.removeAll { $0.due <= r.time } }
-    private func back(_ x: Return, _ r: Realm) { if x.species == "wendigo" { guard let b = x.body, r.souls[b] != nil, !r.isAlive(b) else { return }; if let i = r.place(b).flatMap(r.land.index), r.land[i].fire > 0 || r.land[i].heat > 60 { return }; if r.part(GoreDomain.self).raise(b, into: "wendigo", r) { r.record("It is up again. Next time, with fire.", 0xE2582E, at: x.at, in: .horrors, of: .being(b)) }; return }
+    private func back(_ x: Return, _ r: Realm) { if let body = x.body, r.isAlive(body) { return }; if x.species == "wendigo" { guard let b = x.body, r.souls[b] != nil, !r.isAlive(b) else { return }; if let i = r.place(b).flatMap(r.land.index), r.land[i].fire > 0 || r.land[i].heat > 60 { return }; if r.part(GoreDomain.self).raise(b, into: "wendigo", r) { r.record("It is up again. Next time, with fire.", 0xE2582E, at: x.at, in: .horrors, of: .being(b)) }; return }
         guard let box = r.items[x.box], box.kind == "soulcase", box.wear > 0 else { return }; var at = x.at; switch box.holder { case let .being(o): at = r.place(o) ?? at; case let .ground(i): at = r.land.middle(i); case let .group(v): at = r.groups[v]?.middle ?? at }; if let b = x.body, r.souls[b] != nil, !r.isAlive(b) { r.erase(b) }
         if let id = r.create("lich", at: at, shape: { $0.name = x.name; $0.level = x.level }) { boxes[id] = x.box; r.record("The box ticks, and \(x.name.isEmpty ? "the lich" : x.name) steps out, a little annoyed.", 0x9BD45A, at: at, in: .horrors, of: .being(id)) } }
 
@@ -226,9 +229,9 @@ public final class HorrorDomain: Domain {
         case "horror.bloodmoon": if r.isBloodMoon { return "It is red enough." }; if r.isNight { r.onUndo { $0.isBloodMoon = false }; r.isBloodMoon = true; r.tell(Tiding(.bloodMoon)); return "The moon blushes." }; r.onUndo { [unowned self] _ in isCalled = false }; isCalled = true; return "Tonight, then."
         case "horror.hunt": for id in s.beings where r.has(id, tag: .person) && !isNightKin(id, r) { send(id, 0, r) }; return nil
         default: return nil } }
-    private func cureWolf(_ id: BodyID, _ r: Realm) { r.lose(id, "lycanthropy"); r.cure(id, "moonfever"); packs.remove(id); if r.souls[id]?.species == "werewolf" { r.turn(id, into: r.souls[id]!.was ?? "human"); r.souls[id]!.was = nil; r.souls[id]!.turnsBack = nil } }
+    private func cureWolf(_ id: BodyID, _ r: Realm) { r.lose(id, "lycanthropy"); r.cure(id, "moonfever"); packs.remove(id); calm[id] = nil; aim[id] = nil; work[id] = nil; if let s = r.souls[id], r.groups[s[.circle]]?.text == "pack" { leave(id, s[.circle], r) }; if r.souls[id]?.species == "werewolf" { r.people.enlist(id, camp: UInt16(truncatingIfNeeded: r.souls[id]![.kingdom])); r.people.order(id, nil); r.souls[id]!.urge = ""; r.turn(id, into: r.souls[id]!.was ?? "human"); r.souls[id]!.was = nil; r.souls[id]!.turnsBack = nil } }
     func heal(_ id: BodyID, _ r: Realm) -> Bool { guard let s = r.souls[id] else { return false }; let marks = ["bitten", "pale", "enthralled", "moonfever", "hollow", "calledout", "charmed", "petrified"]; let isIll = s.traits.contains("vampirism") || s.traits.contains("lycanthropy") || s.species == "wendigo" && s.was != nil || marks.contains { s.statuses[$0] != nil }; guard isIll else { return false }
-        if veins[id] != nil || s.traits.contains("vampirism") { if veins[id] == nil { veins[id] = Vein(sire: nil, made: r.years) }; release(id, r) }; if s.traits.contains("lycanthropy") || s.statuses["moonfever"] != nil { cureWolf(id, r) }; if s.species == "wendigo", let was = s.was { r.turn(id, into: was); r.souls[id]!.was = nil; r.souls[id]![.food] = 0.6 }; for x in marks { r.cure(id, x) }; bites[id] = nil; r.tell(Tiding(.healed, id, at: r.place(id), word: "night")); return true }
+        if veins[id] != nil || s.traits.contains("vampirism") { if veins[id] == nil { veins[id] = Vein(sire: nil, made: r.years) }; release(id, r) }; if s.traits.contains("lycanthropy") || s.statuses["moonfever"] != nil { cureWolf(id, r) }; if s.species == "wendigo", let was = s.was { aim[id] = nil; r.people.order(id, nil); r.souls[id]!.urge = ""; r.turn(id, into: was); r.souls[id]!.was = nil; r.souls[id]![.food] = 0.6 }; for x in marks { r.cure(id, x) }; bites[id] = nil; r.tell(Tiding(.healed, id, at: r.place(id), word: "night")); return true }
 
     // MARK: Showing
     public func dress(_ id: BodyID, _ t: inout Tuning, _ r: Realm) { guard let s = r.souls[id] else { return }
@@ -250,7 +253,8 @@ public final class HorrorDomain: Domain {
         default: return [] } }
 
     // MARK: Keeping
-    public func save(_ r: Realm) throws -> Data { try PropertyListEncoder.binary.encode(Kept(veins: veins, bites: bites, masks: masks, returns: returns, dread: dread, scene: scene, suspects: suspects, grudges: grudges, calm: calm, packs: packs, boxes: boxes, fresh: fresh, buried: buried, isCalled: isCalled)) }
+    public func save(_ r: Realm) throws -> Data { try PropertyListEncoder.binary.encode(Kept(veins: veins, bites: bites, masks: masks, returns: returns, dread: dread, scene: scene, suspects: suspects, grudges: grudges, calm: calm, packs: packs, boxes: boxes, fresh: fresh, buried: buried, isCalled: isCalled, bloodMoon: r.isBloodMoon, rite: rite, voices: voices, work: work, deaths: deaths)) }
     public func load(_ d: Data, _ r: Realm) throws { let k = try PropertyListDecoder().decode(Kept.self, from: d); func now(_ x: BodyID?) -> BodyID? { x.flatMap { r.reborn[$0] } }; func keys<V>(_ x: [BodyID: V], _ f: (V) -> V? = { $0 }) -> [BodyID: V] { var out: [BodyID: V] = [:]; for (a, v) in x { if let b = now(a), let w = f(v) { out[b] = w } }; return out }; func set(_ x: Set<BodyID>) -> Set<BodyID> { Set(x.compactMap(now)) }
-        veins = keys(k.veins) { var v = $0; v.sire = now(v.sire); return v }; bites = keys(k.bites) { Bites(n: $0.n, by: now($0.by)) }; masks = keys(k.masks); returns = k.returns.map { var x = $0; x.body = now(x.body); return x }; (dread, scene) = (k.dread, k.scene); suspects = keys(k.suspects); grudges = keys(k.grudges) { now($0) }; calm = keys(k.calm); packs = set(k.packs); boxes = keys(k.boxes); fresh = set(k.fresh); buried = set(k.buried); isCalled = k.isCalled; for id in buried { r.people.hide(id, true) } }
+        veins = keys(k.veins) { var v = $0; v.sire = now(v.sire); return v }; bites = keys(k.bites) { Bites(n: $0.n, by: now($0.by)) }; masks = keys(k.masks); returns = k.returns.map { var x = $0; x.body = now(x.body); return x }; (dread, scene) = (k.dread, k.scene); suspects = keys(k.suspects); grudges = keys(k.grudges) { now($0) }; calm = keys(k.calm); packs = set(k.packs); boxes = keys(k.boxes); fresh = set(k.fresh); buried = set(k.buried); isCalled = k.isCalled; r.isBloodMoon = k.bloodMoon ?? false; r.wasNight = r.isNight; r.wasFull = r.isFullMoon
+        aim = [:]; tries = [:]; beats = [:]; spot = [:]; rite = k.rite; voices = keys(k.voices ?? [:]) { now($0) }; work = keys(k.work ?? [:]); deaths = keys(k.deaths ?? [:]); for id in packs { r.people.enlist(id, camp: 0) }; for id in buried { r.people.hide(id, true) } }
 }
