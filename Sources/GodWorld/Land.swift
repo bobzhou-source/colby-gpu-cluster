@@ -18,6 +18,7 @@ public final class LandDomain: Domain {
     var kept = Kept()
     /// Of the pass over the map now under way.
     var tally = [Int](repeating: 0, count: Biome.allCases.count), trees = 0, burning = 0, wetland = 0
+    var area = 1
     /// Puffs of steam: where, since when.
     var puffs: [(at: SIMD2<Float>, since: Double)] = []
     /// A smear: the ground the finger carries along, by its place under the brush. And the height a levelling began with.
@@ -34,7 +35,10 @@ public final class LandDomain: Domain {
     public func step(_ r: Realm) { if water.isIn.count != r.land.tiles.count { ready(r) }
         let s = r.steps; if s % 3 == 0 { flow(r) }; if s % 6 == 1 { burn(r) }; if s % 10 == 2 { creep(r) }; if s % 15 == 4 { live(r) }
         sweep(r); tread(r); vents(r); hear(r); if s % 10 == 5 { homeland(r) }
-        if !puffs.isEmpty { puffs.removeAll { r.time - $0.since > 1.2 } }; picture.draw(r, blood: { r.part(GoreDomain.self).colour(at: $0) }) }
+        if !puffs.isEmpty { puffs.removeAll { r.time - $0.since > 1.2 } } }
+    /// The desk consumes scene commands even when time is paused. Headless
+    /// worlds only need the dirty tiles, not an accumulating patch history.
+    func draw(_ r: Realm) { picture.draw(r, blood: { r.part(GoreDomain.self).colour(at: $0) }) }
     /// What the engine is shown of the ground.
     private let picture = Picture()
     func glow(_ r: Realm) -> (plumes: [Plume], lights: [Light]) { picture.glow(r) }
@@ -75,10 +79,12 @@ public final class LandDomain: Domain {
     func tell(_ e: Event, _ i: Int, _ r: Realm, every seconds: Double = 8) { let k = e.rawValue; guard r.time - (kept.told[k] ?? -99) > seconds else { return }; kept.told[k] = r.time; r.tell(Tiding(e, at: r.land.middle(i), subject: .tile(i))) }
     func puff(_ i: Int, _ r: Realm) { if puffs.count < 24 { puffs.append((r.land.middle(i), r.time)) } }
     func count(_ t: Tile) { tally[Int(t.biome.rawValue)] += 1; if t.growth == .tree { trees += 1 }; if t.fire > 0 { burning += 1 }; if t.isSwum { wetland += 1 } }
-    func settleCounts(_ r: Realm) { kept.counts = tally; r.counts["land.trees"] = trees; r.counts["land.fires"] = burning; r.counts["land.water"] = wetland; for b in Biome.real { r.counts["land.\(b)"] = tally[Int(b.rawValue)] }
+    private static let countKeys = Biome.real.map { "land.\($0)" }
+    func settleCounts(_ r: Realm) { swap(&kept.counts, &tally); area = max(1, kept.counts.reduce(0, +)); r.counts["land.trees"] = trees; r.counts["land.fires"] = burning; r.counts["land.water"] = wetland
+        for (k, b) in Biome.real.enumerated() { r.counts[Self.countKeys[k]] = kept.counts[Int(b.rawValue)] }
         for k in tally.indices { tally[k] = 0 }; trees = 0; burning = 0; wetland = 0 }
 
     public func save(_ r: Realm) throws -> Data { try JSONEncoder().encode(kept) }
-    public func load(_ d: Data, _ r: Realm) throws { ready(r); kept = try JSONDecoder().decode(Kept.self, from: d) }
+    public func load(_ d: Data, _ r: Realm) throws { ready(r); kept = try JSONDecoder().decode(Kept.self, from: d); area = max(1, kept.counts.reduce(0, +)) }
 }
 extension BodyKind { var isGiant: Bool { switch self { case .golem, .kaiju, .saucer, .wyrm, .giantCrab, .kraken: true; default: false } } }
