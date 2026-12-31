@@ -11,7 +11,7 @@ extension LifeDomain {
         var danger: SIMD2<Float>?
         if !tags.contains(.hot), t.fire > 30 { danger = p } else if c.isTimid { let sight = min(9, r.stats(id)[.sight]); r.people.near(p, sight) { b in guard b.id != id, !b.isDead, let o = r.souls[b.id], let k = Creature.of[o.species], k.s.rank > c.s.rank, !c.friends.contains(o.species), !k.friends.contains(s.species) else { return true }
             // Only one that is after something, or far too close.
-            let q = SIMD2(b.place.x, b.place.y); if o.urge == "life.hunt" || o.urge == "life.raid" || (k.s.rank > c.s.rank + 1 && k.s.diet.contains(.meat) && !k.s.isSapient && simd_distance(q, p) < 2) { danger = q; return false }; return true } }
+            let q = SIMD2(b.place.x, b.place.y); if o.urge == "horror.dead" && o[.food] < 0.65 && k.e.tags.contains(.infected) || o.urge == "life.hunt" || o.urge == "life.raid" || (k.s.rank > c.s.rank + 1 && k.s.diet.contains(.meat) && !k.s.isSapient && simd_distance(q, p) < 2) { danger = q; return false }; return true } }
         if let danger { frights[id] = danger; r.souls[id]?[.safety] = 0.2 } else if s[.safety] < 1 { r.souls[id]?[.safety] += 0.25 }
         if c.s.habitat == .water, !isWet(t) { r.harm(id, 3, .drowning); r.souls[id]?[.safety] = 0.1 }
         if let g = c.leaves, t.growth == .none, t.cover == .none, !t.isBuilt, !t.soil.isSea, s[.food] > 0.5, r.dice.roll() < 0.006 { r.land.edit(i) { $0.growth = g; $0.stage = 60 }; r.tell(Tiding(.discovered, by: id, at: p, word: "\(g)")) }
