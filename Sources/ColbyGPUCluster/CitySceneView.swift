@@ -1481,6 +1481,8 @@ extension EngineScene {
         commands.waitUntilCompleted()
         return ((told - start) * 1000, (lived - told) * 1000, (drawn - lived) * 1000, (commands.gpuEndTime - commands.gpuStartTime) * 1000, !report.refining) }
     private var benched: MTLTexture?
+    /// Work as the open popover does, where nothing on the main thread waits.
+    var hurries: Bool { get { !world.blocks } set { world.blocks = !newValue } }
     /// Milliseconds a capture may spend per pass: enough to finish every tile.
     private static let unhurried = 10_000.0
     /// One finished picture, for captures.

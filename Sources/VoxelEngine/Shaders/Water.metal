@@ -6,8 +6,9 @@ static inline float2 fxGround(int2 c, device const Scene& S) { return any(c < 0)
 static inline bool fxDeep(float2 texels, device const Scene& S) { float2 g = fxGround(fxLand(texels, S), S); return g.y > -1e8 && (g.y > -8 * TEXELS || g.x < g.y - 1.3 * TEXELS); }
 // Distance to the nearest shoal or bank in world units, up to 7: a few rings of looks at the map, in no fixed direction.
 static float fxShore(float2 texels, device const Scene& S) { const float reach[6] = {0.4, 1.2, 2.2, 3.4, 5, 7};
+  int2 c = fxLand(texels, S); uint first = any(c < 0) || any(c >= int2(S.landSize.xy)) ? 0 : S.paint[c.y * int(S.landSize.x) + c.x] >> 29; if (first == 7) return 9; // the map knows how far the nearest is, see paintAndShoals
   bool near = false; for (uint i = 0; i < 8 && !near; i++) { float a = float(i) * M_PI_F / 4; near = !fxDeep(texels + (i & 1 ? 3.6 : 6.5) * TEXELS * float2(cos(a), sin(a)), S); } if (!near) return 9; // open water is settled in eight looks
-  for (uint k = 0; k < 6; k++) for (uint i = 0; i < 8; i++) { float a = (float(i) + 0.5 * float(k & 1)) * M_PI_F / 4; if (!fxDeep(texels + reach[k] * TEXELS * float2(cos(a), sin(a)), S)) return reach[k]; }
+  for (uint k = first; k < 6; k++) for (uint i = 0; i < 8; i++) { float a = (float(i) + 0.5 * float(k & 1)) * M_PI_F / 4; if (!fxDeep(texels + reach[k] * TEXELS * float2(cos(a), sin(a)), S)) return reach[k]; }
   return 9; }
 static inline float fxStep(float a, float b, float x) { float t = saturate((x - a) / (b - a)); return t * t * (3 - 2 * t); }
 

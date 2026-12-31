@@ -982,14 +982,20 @@ private func pinned<T>(_ dayFraction: Double, dayOfYear: Double = CityPalette.mi
             for step in 1...options.benchFrames { let (state, surface) = sample(Double(step) / 12), next = scene(state, surface, Double(step) / 12)
                 if let cost = stage.bench(next.0, next.1) { feed.append(cost.feed); life.append(cost.life); cpu.append(cost.cpu); gpu.append(cost.gpu) } }
             if let passes = EngineStage.passes { print("bench-engine: gpu per step:", passes) }
-            // Then half a second of zooming in and half a second of rest, at display rate.
-            var zoom: [Double] = [], settle: [Double] = [], frames = 0
+            // Then half a second of zooming in and half a second of rest, at display rate. The app never waits for a chore, so neither does this.
+            stage.hurries = true; defer { stage.hurries = false }
+            var zoom: [Double] = [], settle: [Double] = [], drag: [Double] = [], zoomCPU: [Double] = [], dragCPU: [Double] = [], frames = 0
             var (turned, _) = scene(first, surface, 0); let began = first.beat + Double(options.benchFrames) / 12
             for i in 0..<60 { if i < 30 { turned.camera.zoom(by: 1.02, anchor: CGPoint(x: options.size.width / 2, y: options.size.height / 2)) }
                 guard let cost = stage.bench(turned, nil, time: began + Double(i) / 60) else { continue }
-                if i < 30 { zoom.append(cost.gpu) } else { settle.append(cost.gpu); if !cost.finished { frames += 1 } } }
+                if i < 30 { zoom.append(cost.gpu); zoomCPU.append(cost.cpu) } else { settle.append(cost.gpu); if !cost.finished { frames += 1 } } }
             printStats("engine zoom gpu", zoom); printStats("engine after zoom gpu", settle); print("bench-engine: finished \(frames) frames after the zoom ended")
             if let passes = EngineStage.passes { print("bench-engine: gpu per zoom frame:", passes) }
+            // And a second of dragging, there and back, at a hand's brisk pace.
+            for i in 0..<max(60, options.benchFrames * 2) { let way: CGFloat = i % 60 < 30 ? 1 : -1; turned.camera.translation.width += 9 * way; turned.camera.translation.height += 6 * way
+                if let cost = stage.bench(turned, nil, time: began + 1 + Double(i) / 60) { drag.append(cost.gpu); dragCPU.append(cost.cpu) } }
+            printStats("engine zoom main thread", zoomCPU); printStats("engine drag gpu", drag); printStats("engine drag main thread", dragCPU)
+            if let passes = EngineStage.passes { print("bench-engine: gpu per drag frame:", passes) }
             printStats("engine feed", feed); printStats("engine people (2 or 3 steps)", life); printStats("engine main thread", cpu); printStats("engine gpu", gpu)
             print(String(format: "bench-engine: %.1f MB of Metal memory", Double(stage.engine.queue.device.currentAllocatedSize) / 1_048_576)) }
     }

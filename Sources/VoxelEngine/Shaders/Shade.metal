@@ -25,13 +25,13 @@ static inline float3 respond(constant SkyTable& sky, float3 base, uint kind, flo
 static inline float beamAt(device const Lamp& L, float3 d) { if (L.beam.w == 0) return 1;
   float ahead = -(L.beam.x * d.x + L.beam.y * d.y); if (ahead <= 0) return 0;
   float aside = abs(L.beam.x * d.y - L.beam.y * d.x), w = ahead * L.beam.z, e = saturate(1 - aside * aside / (w * w)); return e * e * saturate(ahead * 14 / L.point.w); }
-static inline float3 lampLight(float3 p, float3 n, float3 pigment, device const Lamp* lamps, uint2 run, float strength) { float total = 0; float3 colour = 0;
+static inline float3 lampLight(float3 p, float3 n, float3 pigment, device const Lamp* lamps, uint2 run, float strength) { if (strength <= 0) return 0; float total = 0; float3 colour = 0;
   for (uint i = run.x; i < run.y; i++) { device const Lamp& L = lamps[i]; float3 d = L.point.xyz - p; float far2 = dot(d, d), r = L.point.w; if (far2 >= r * r) continue;
     float facing = dot(n, d); if (facing <= 0) continue; float f = 1 - far2 / (r * r), a = f * f * min(1.0, facing / sqrt(far2)) * L.colour.w * strength * beamAt(L, d); total += a; colour += L.colour.xyz * a; }
   if (total < 1.0 / 32) return 0;
   return colour * (min(1.0, round(total * 16) / 16) / total) * (pigment * (0.41 / 255) + 0.51); }
 // A lamp's pool on a flat receiver: the planar section of its sphere, screened on.
-static inline float3 lampPool(float3 c, float3 p, device const Lamp* lamps, uint2 run, float gain) {
+static inline float3 lampPool(float3 c, float3 p, device const Lamp* lamps, uint2 run, float gain) { if (gain <= 0) return c;
   for (uint i = run.x; i < run.y; i++) { device const Lamp& L = lamps[i]; float3 d = L.point.xyz - p; float r = L.point.w, dz = d.z / r, sec = 1 - dz * dz; if (sec <= 0) continue;
     float f = max(0.0, 1 - dot(d.xy, d.xy) / (r * r * sec)); f *= f * beamAt(L, d); if (f <= 0) continue;
     float power = L.colour.w * gain * sec * sec, over = power - 0.58, cover = over > 0 ? 0.58 + 0.30 * over / (0.30 + over) : power, toe = min(1.0, f * 8);
@@ -72,7 +72,10 @@ static inline Surface surfaceOf(Ray h, device const Scene& S, constant SkyTable&
   if (g) { bool on = (g >> 5) < I.wear.z && ((S.lit[I.wear.y + (g >> 5)] >> (g & 31)) & 1); float dark = round(4 * sky.air.x) / 4; m.lens = true; m.glow = on ? e * max(0.25, dark) : 0; // rooms brighten in four steps toward night
     if (on && m.material == GLASS && (I.wear.w >> 24)) m.albedo = mix(m.albedo, rgbOf(I.wear.w), max(0.5, dark)); }
   return m; }
-static inline uint2 nextCell(uint2 P, int2 d, constant Frame& F) { int2 c = cellOf(P, F); uint2 q = P; for (int i = 0; i < 8; i++) { q = uint2(int2(q) + d); if (any(cellOf(q, F) != c)) break; } return q; }
+// A sample near one tile, given from that tile's own corner in the torus. Dividing by the size of the torus for every look costs more than the look.
+static inline Ray seenNear(uint2 corner, int2 d, constant Frame& F, device const Ray* kept, device const Ray* layer, device const ushort* tiles) { int2 n = int2(F.size.xy), r = int2(corner) + d; r = select(r, r + n, r < 0); r = select(r, r - n, r >= n); uint2 q = uint2(r), t = q >> 4;
+  uint k = tiles[t.y * uint(F.origin.w) + t.x]; return k ? layer[(k - 1) * 256 + (q.y & 15) * 16 + (q.x & 15)] : kept[q.y * F.size.x + q.x]; }
+static inline uint2 nextCell(uint2 P, int2 d, constant Frame& F) { if (F.cam.w <= 0) return uint2(int2(P) + d); int2 c = cellOf(P, F); uint2 q = P; for (int i = 0; i < 8; i++) { q = uint2(int2(q) + d); if (any(cellOf(q, F) != c)) break; } return q; }
 
 // One 16x16 tile of samples: light each, then average. Averaging comes last, in encoded space, so towers do not sparkle.
 kernel void lightTiles(constant Frame& F [[buffer(0)]], device const Scene& S [[buffer(1)]], device const Ray* rays [[buffer(2)]], device const uint2* tiles [[buffer(3)]], device const Ray* layer [[buffer(5)]], device const ushort* table [[buffer(6)]],
@@ -80,16 +83,16 @@ kernel void lightTiles(constant Frame& F [[buffer(0)]], device const Scene& S [[
                        uint3 g [[threadgroup_position_in_grid]], uint3 l [[thread_position_in_threadgroup]]) {
   constexpr sampler soft(filter::linear, address::clamp_to_zero, coord::pixel), crisp(filter::nearest, address::clamp_to_zero, coord::pixel);
   uint side = uint(F.origin.z); if (l.x * side >= 16 || l.y * side >= 16) return;
-  uint2 P = tiles[g.x] * 16 + l.xy * side;
+  uint2 T = tiles[g.x] * 16, corner = T % F.size.xy, P = T + l.xy * side;
   // Ink is painted at the pitch of the display: every ray of a pixel takes the one texel under its middle. Only while a zoom stretches or squeezes it is it blended.
   float2 middle = (float2(P) + 0.5 * float(side)) * F.cam.z + F.cam.xy; float pitch = G.map.z * F.cam.z * float(side); bool fits = pitch > 0.99 && pitch < 1.5;
   float4 sum = 0; float ksum = 0, ssum = 0; float shadowed = F.ink.w; bool onBuildings = F.look.x > 0;
   for (uint j = 0; j < side; j++) for (uint i = 0; i < side; i++) { if (thin && i != j) continue; // the two rays on the diagonal
-    uint2 q = P + uint2(i, j); Ray h = seenAt(q, F, rays, layer, table); if (h.b == 0 && h.s < -1e8) continue;
+    uint2 q = P + uint2(i, j); Ray h = seenNear(corner, int2(q - T), F, rays, layer, table); if (h.b == 0 && h.s < -1e8) continue;
     float2 pp = projectedOf(q, F); int2 cell = cellOf(q, F); float3 p = float3(groundOf(pp), 0) + h.s * float3(1, 1, RISE), c; bool sunny = h.info & LIT;
     int2 b = int2(floor((pp - F.bins.xy) * F.bins.z)); uint2 run = 0; if (all(b >= 0) && b.x < int(F.size.z) && b.y < int(F.size.w)) { uint k = b.y * F.size.z + b.x; run = uint2(S.lampStart[k], S.lampStart[k + 1]); }
     if (!isVoxel(h)) { int2 t = clamp(int2((p.xy - S.land.xy) * S.land.z), 0, int2(S.landSize.xy) - 1); uint face = h.info & 7;
-      uint paint = face ? h.a : S.paint[t.y * int(S.landSize.x) + t.x];
+      uint paint = face ? h.a : S.paint[t.y * int(S.landSize.x) + t.x] & 0x1FFFFFFF; // the top bits are fxShore's
       // A cliff is lit as if it faced up, and it takes no snow and no ground ink. The colour is already the rock band.
       Surface m = {rgbOf(paint), min(paint >> 24, 8u), float3(0, 0, 1), 0, 0, 0, false, face != 0 || G.map.w > 0};
       float3 own = 0; float kept = 0;
@@ -109,7 +112,7 @@ kernel void lightTiles(constant Frame& F [[buffer(0)]], device const Scene& S [[
       ksum += flashFactor(float3(0, 0, 1), 0); }
     else { uint id = slotOf(h); device const Slot& I = S.slots[id]; Surface m = surfaceOf(h, S, sky); uint flags = I.wear.x >> 8; float scale = max(1.0, I.pivot.w);
       // The outline and the folds of a model, read from the neighbouring art pixels.
-      Ray e[4] = { seenAt(nextCell(q, int2(-1, 0), F), F, rays, layer, table), seenAt(nextCell(q, int2(1, 0), F), F, rays, layer, table), seenAt(nextCell(q, int2(0, -1), F), F, rays, layer, table), seenAt(nextCell(q, int2(0, 1), F), F, rays, layer, table) };
+      Ray e[4] = { seenNear(corner, int2(nextCell(q, int2(-1, 0), F) - T), F, rays, layer, table), seenNear(corner, int2(nextCell(q, int2(1, 0), F) - T), F, rays, layer, table), seenNear(corner, int2(nextCell(q, int2(0, -1), F) - T), F, rays, layer, table), seenNear(corner, int2(nextCell(q, int2(0, 1), F) - T), F, rays, layer, table) };
       bool same[4]; int outside = 0; for (int d = 0; d < 4; d++) { same[d] = isVoxel(e[d]) && slotOf(e[d]) == id; outside += !same[d] && e[d].s < h.s; }
       if (outside && (flags & 4)) m.rim = (188 + outside * 16) * F.look.y;
       float fold = 0; if (same[0] && same[1]) fold = max(fold, e[0].s + e[1].s - 2 * h.s); if (same[2] && same[3]) fold = max(fold, e[2].s + e[3].s - 2 * h.s); fold *= RISE / F.look.z;
@@ -124,7 +127,7 @@ kernel void lightTiles(constant Frame& F [[buffer(0)]], device const Scene& S [[
           c += max(0.0, float3(126, 158, 208) - c) * ((edge ? 0.64 : 0.26 * ramp(0.4, 0.9, m.n.z)) * sky.air.x); } }
       ksum += flashFactor(m.n, m.rim / (255 * max(1.0, scale))); }
     sum += float4(haze(c, p.z, cell, sky), 255); }
-  uint2 at = uint2((P.x % F.size.x) / side, (P.y % F.size.y) / side); float n = float(thin ? side : side * side); picture.write(sum / (255 * n), at); bolt.write(float4(ksum / n, ssum / n, 0, 0), at); }
+  uint2 at = corner / side + l.xy; float n = float(thin ? side : side * side); picture.write(sum / (255 * n), at); bolt.write(float4(ksum / n, ssum / n, 0, 0), at); }
 
 struct Screen { float4 at [[position]]; };
 vertex Screen pictureCorner(uint v [[vertex_id]]) { return { float4(v == 1 ? 3 : -1, v == 2 ? 3 : -1, 0, 1) }; }

@@ -28,8 +28,8 @@ final class WaterPass: EnginePass {
         surface = try EffectPipes.over(device, library, format, "fxWaterVertex", "fxWaterFragment")
         self.device = device; sight = Sight(try (0..<3).map { _ in try EffectPipes.buffer(device, 4) }) }
 
-    /// A new zoom starts with every tile unknown; tracing fills them in.
-    private func tiles(_ f: FrameConstants) -> MTLBuffer? {
+    /// A new zoom starts with every tile unknown; the look for false sky fills them in.
+    func tiles(_ f: FrameConstants) -> MTLBuffer? {
         if let kinds, let last, last.cam == f.cam, last.size == f.size { return kinds }
         let n = Int(f.size.x / 16) * Int(f.size.y / 16)
         kinds = [UInt32](repeating: 1, count: max(4, n)).withUnsafeBytes { device.makeBuffer(bytes: $0.baseAddress!, length: $0.count, options: .storageModeShared) }

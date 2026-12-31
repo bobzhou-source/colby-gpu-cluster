@@ -33,6 +33,23 @@ struct Terrain {
         for s in surface { let top = max(s.x, s.y); lowest = min(lowest, top); highest = max(highest, top) }
         wet = .init(repeating: false, count: (columns / 8 + 1) * (rows / 8 + 1))
         for y in 0..<rows { for x in 0..<columns { let s = surface[y * columns + x]; if s.y >= s.x { wet[y / 8 * (columns / 8 + 1) + x / 8] = true; sea = min(sea, s.y) } } } }
+    /// The rings of fxShore in Water.metal, in world units.
+    private static let rings: [Float] = [0.4, 1.2, 2.2, 3.4, 5, 7]
+    /// The paint, and in its top three bits the first of those rings that could meet a shoal or a bank from anywhere in the cell. 7: not even the 6.5 units of its first looks can.
+    /// Most of the bay is open water, and without this every sample of it searches the map each time it is lit.
+    func paintAndShoals() -> [UInt32] {
+        let reach = Int((7 * texels / cell).rounded(.up)) + 1, none = reach + 1, w = columns + 2 * reach, h = rows + 2 * reach
+        // How many whole cells lie between a cell and the nearest shoal of its row. Beyond the map everything counts as one, as it does in the shader.
+        var across = [Int32](repeating: 0, count: w * h)
+        for y in 0..<rows { let row = (y + reach) * w + reach; for x in 0..<columns { let s = surface[y * columns + x]; across[row + x] = s.y > -1e8 && (s.y > -8 * texels || s.x < s.y - 1.3 * texels) ? Int32(none) : 0 }
+            for x in -reach + 1..<columns + reach { across[row + x] = min(across[row + x], across[row + x - 1] + 1) }
+            for x in (-reach..<columns + reach - 1).reversed() { across[row + x] = min(across[row + x], across[row + x + 1] + 1) } }
+        // Two cells next to each other may touch, so the gap between two points is one cell less each way. A hundredth to spare for rounding.
+        let least = Self.rings.map { let r = $0 * texels / cell + 0.01; return r * r }, open = 6.5 * texels / cell + 0.01
+        return across.withUnsafeBufferPointer { across in (0..<rows * columns).map { i in let x = i % columns + reach, y = i / columns + reach; var best = Float.infinity
+            for d in -reach...reach { let a = Float(max(0, across[(y + d) * w + x] - 1)), b = Float(max(0, abs(d) - 1)); best = min(best, a * a + b * b) }
+            let first = best > open * open ? 7 : least.firstIndex { $0 >= best } ?? 7
+            return paint[i] & 0x1FFF_FFFF | UInt32(first) << 29 } } }
     /// Is there water anywhere under this box?
     func isWet(_ e: Extent) -> Bool { guard sea < .infinity else { return false }; let a = (e.low.xy - origin) / cell / 8, b = (e.high.xy - origin) / cell / 8, x0 = max(0, Int(a.x.rounded(.down))), x1 = min(columns / 8, Int(b.x.rounded(.down))), y0 = max(0, Int(a.y.rounded(.down))), y1 = min(rows / 8, Int(b.y.rounded(.down)))
         guard x0 <= x1, y0 <= y1 else { return false }; for y in y0...y1 { for x in x0...x1 where wet[y * (columns / 8 + 1) + x] { return true } }; return false }
@@ -242,28 +259,32 @@ final class World {
             handover.withLock { made = Plan(asked: asked, levels: levels, tight: spins > 0, at: DispatchTime.now().uptimeNanoseconds) } } }
     /// Bodies whose level is still to be looked up. Until then they keep the bricks they have.
     private(set) var due = 0
-    /// Ask for every body's level anew. The answers are taken by `take`. `waits`: hold on for the plan, so that the same scene always gives the same picture.
-    func choose(_ level: (Body) -> Int, waits: Bool) {
+    /// Ask for every body's level anew. The answers are taken by `take`. `all`: the store or the bodies have changed, so nobody's last answer holds; otherwise only those are due who want another level, or never got theirs.
+    /// `waits`: hold on for the plan, so that the same scene always gives the same picture.
+    func choose(_ level: (Extent, Float) -> Int, all: Bool, waits: Bool) {
         if planning, let p = handover.withLock({ defer { made = nil }; return made }) { plan = p; planning = false }
-        let count = (bodies.max { $0.number < $1.number }?.number ?? 0) + 1
-        var asked = [UInt8](repeating: Self.any, count: count), area = [Float](repeating: 0, count: count)
-        for n in bodies.indices { let r = bodies[n].box.projected, k = bodies[n].number, l = UInt8(level(bodies[n])); bodies[n].due = true;
-            asked[k] = min(asked[k], l); area[k] = max(area[k], max(0, r.high.x - r.low.x) * max(0, r.high.y - r.low.y)) }
+        // In place: a copy of a body costs more than its level.
+        let (asked, area) = bodies.withUnsafeBufferPointer { b in var most = 0; for n in b.indices { most = max(most, b[n].number) }
+            var asked = [UInt8](repeating: Self.any, count: most + 1), area = [Float](repeating: 0, count: most + 1)
+            for n in b.indices { let r = b[n].box.projected, k = b[n].number; asked[k] = min(asked[k], UInt8(level(b[n].box, b[n].instance.scale))); area[k] = max(area[k], max(0, r.high.x - r.low.x) * max(0, r.high.y - r.low.y)) }
+            return (asked, area) }
         // The plan depends only on what is asked for, and slowly on what has been built since.
         let age = Double(DispatchTime.now().uptimeNanoseconds - plan.at) / 1e9
         if !planning, store.load > 0.6 || plan.tight, waits || age > 0.25, asked != plan.asked || figures != plannedWith || age > 0.5 && store.version != plannedFor { plannedFor = store.version; fit(asked, area) }
         if waits, planning { planner.sync {}; if let p = handover.withLock({ defer { made = nil }; return made }) { plan = p; planning = false } }
-        due = bodies.count }
+        due = bodies.withUnsafeMutableBufferPointer { b in var count = 0
+            for n in b.indices { if !b[n].due { b[n].due = all || b[n].veiled || b[n].shown != b[n].wanted || b[n].wanted != within(UInt8(level(b[n].box, b[n].instance.scale)), b[n].number) }; if b[n].due || b[n].shown < 0 { count += 1 } }
+            return count } }
     private func within(_ want: UInt8, _ k: Int) -> Int { Int(plan.tight && k < plan.levels.count && plan.levels[k] != Self.any ? max(want, plan.levels[k]) : want) }
     private var plannedFor = -1, plannedWith: [Int] = []
     /// Models of the people on screen. They are few and small, and dyed, which only the finest level can be: they never make way.
     var figures: [Int] = []
     var opening = false
     /// Look up the levels that are due, and those of bodies that came or changed since: new ones first, then from the middle outwards, for as long as `share` lasts.
-    func take(_ level: (Body) -> Int, _ focus: Focus, _ share: Share) {
+    func take(_ level: (Extent, Float) -> Int, _ focus: Focus, _ share: Share) {
         var who = bodies.indices.filter { bodies[$0].due || bodies[$0].shown < 0 }; due = who.count; guard due > 0 else { return }
         if !share.isEndless, who.count > 256 { let fresh = who.filter { bodies[$0].shown < 0 }, rest = who.filter { bodies[$0].shown >= 0 }; who = fresh + focus.order(rest.lazy.map { self.bodies[$0].box }).map { rest[$0] } }
-        var at = 0; while at < who.count { let some = who[at..<min(who.count, at + 256)], asked = some.map { (number: bodies[$0].number, level: within(UInt8(level(bodies[$0])), bodies[$0].number)) }
+        var at = 0; while at < who.count { let some = who[at..<min(who.count, at + 256)], asked = some.map { (number: bodies[$0].number, level: within(UInt8(level(bodies[$0].box, bodies[$0].instance.scale)), bodies[$0].number)) }
             guard let found = store.resolve(asked) else { return } // a loader is at it: next frame
             for (n, (want, r)) in zip(some, zip(asked, found)) { bodies[n].wanted = want.level; bodies[n].due = false
                 if opening || bodies[n].veiled { bodies[n].veiled = r.building; if r.building { bodies[n].shown = want.level; bodies[n].record = 0; slots[bodies[n].slot].high.w = 0; continue } }

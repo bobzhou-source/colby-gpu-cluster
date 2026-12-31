@@ -54,6 +54,8 @@ static inline uint cliffColour(float worldZ, uint face) {
 static inline GroundHit groundAlong(float2 g, device const Scene& S) {
   float cell = 1 / S.land.z, s = S.land.w / RISE, stop = s - 20 * TEXELS; bool above = true; int2 n = int2(S.landSize.xy); if (n.x == 0) return {-1e9, 0};
   float2 q = (g + s - S.land.xy) * S.land.z; int2 c = int2(floor(q));
+  // Most of the sky passes the land by. One look at the whole ray settles that; the walk below would take every cell to find the same nothing. One cell to spare for rounding.
+  float2 far = q - 20 * TEXELS * S.land.z, wide = float2(n); float aside = q.x - q.y; if (any(q < -1) || any(far > wide + 1) || aside > wide.x + 1 || aside < -wide.y - 1) return {-1e9, 0};
   for (int i = 0; i < 200 && s > stop; i++) {
     if (all(c >= 0) && all(c < n)) { float2 h = S.ground[c.y * n.x + c.x]; float top = max(h.x, h.y), low = s - min(q.x - float(c.x), q.y - float(c.y)) * cell; // s where the ray leaves this cell
       if (low * RISE <= top + 0.04) {
@@ -128,7 +130,12 @@ kernel void reproject(constant Frame& F [[buffer(0)]], constant Frame& O [[buffe
   uint2 P = uint2(view.xy) + g; float2 q = ((float2(P) + 0.5) * F.cam.z + F.cam.xy - O.cam.xy) / O.cam.z; bool in = all(q >= float2(before.xy)) && all(q < float2(before.xy + before.zw));
   Ray h = {0, 0, -1e9, LIT}; if (in) h = old[rayAt(uint2(q), O)]; rays[rayAt(P, F)] = h; }
 // Nothing may look like sky until the resident bricks agree. Real sky is cheap to confirm: its bins are nearly empty.
-kernel void confirmSky(constant Frame& F [[buffer(0)]], device const Scene& S [[buffer(1)]], device Ray* rays [[buffer(2)]], device const uint2* tiles [[buffer(3)]], uint3 g [[threadgroup_position_in_grid]], uint3 l [[thread_position_in_threadgroup]]) {
-  uint2 P = tiles[g.x] * 16 + l.xy; uint k = rayAt(P, F); if (rays[k].b != 0 || rays[k].s > -1e8) return;
-  Ray h = look(projectedOf(P, F), F, S); if (h.b == 0 && h.s < -1e8) return;
-  float3 p; uint v = towardSun(h, P, F, S, p); if (v == 2) v = sunPast(p, F, S, 1e9); h.info |= v ? LIT : 0; rays[k] = h; }
+// Every sample passes through here, so this also notes which tiles hold water, as fxMirror does for traced ones. Otherwise the water pass would search the whole view while a zoom lasts.
+kernel void confirmSky(constant Frame& F [[buffer(0)]], device const Scene& S [[buffer(1)]], device Ray* rays [[buffer(2)]], device const uint2* tiles [[buffer(3)]], device uint* kinds [[buffer(5)]], threadgroup atomic_uint& count [[threadgroup(0)]],
+                       uint3 g [[threadgroup_position_in_grid]], uint3 l [[thread_position_in_threadgroup]], uint n [[thread_index_in_threadgroup]]) {
+  uint2 T = tiles[g.x], P = T * 16 + l.xy; uint k = rayAt(P, F); uint info = rays[k].info;
+  if (rays[k].b == 0 && rays[k].s <= -1e8) { Ray h = look(projectedOf(P, F), F, S);
+    if (h.b != 0 || h.s >= -1e8) { float3 p; uint v = towardSun(h, P, F, S, p); if (v == 2) v = sunPast(p, F, S, 1e9); h.info |= v ? LIT : 0; rays[k] = h; info = h.info; } }
+  if (n == 0) atomic_store_explicit(&count, 0, memory_order_relaxed); threadgroup_barrier(mem_flags::mem_threadgroup);
+  if (info & WATER) atomic_fetch_add_explicit(&count, 1, memory_order_relaxed); threadgroup_barrier(mem_flags::mem_threadgroup);
+  if (n == 0) { uint c = atomic_load_explicit(&count, memory_order_relaxed); uint2 t = T % (F.size.xy >> 4); kinds[t.y * uint(F.origin.w) + t.x] = c == 0 ? 0 : c == 256 ? 2 : 1; } }
