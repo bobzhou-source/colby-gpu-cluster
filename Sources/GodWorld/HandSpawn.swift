@@ -78,12 +78,14 @@ extension HandDomain {
         // A trail is thinner than the first handful.
         let n = min(200, s.isFirst ? max(1, s.amount) : max(1, s.amount / 10)), made = spots(n, s, r).compactMap { bring(species, at: $0, v, r) }; r.counts["spawned", default: 0] += made.count
         if made.isEmpty { return "\(Words.species(species)) cannot stand here." }; return s.isFirst ? made.count == 1 ? "\(Words.species(species)): \(r.groups[r.souls[made[0]]![.make]]?.name ?? "one of a kind")." : "\(made.count) arrive." : nil }
-    /// Before the click: joins whom, or begins what. The thread shows to whom.
-    public func foretell(_ s: Stroke, _ r: Realm) -> String? { thread = nil; let part = s.power.split(separator: ".").map(String.init); guard part.first == "hand", part.count > 1 else { return nil }
+    /// A wandering relative is not a reason to point across the map.
+    public func foretell(_ s: Stroke, _ r: Realm) -> String? { let part = s.power.split(separator: ".").map(String.init); guard part.first == "hand", part.count > 1 else { return nil }
         let kind: String? = switch part[1] { case "spawn": part.count > 2 ? part[2] : nil; case "made", "family", "army", "village", "kingdom": s.value?["species"]?.pick ?? "human"; case "kept": keptNow?.value["species"]?.pick; default: nil }
         if let kind, let k = Lore.species[kind] { guard r.people.footing(near: s.at) != nil || k.habitat != .land && r.land.index(s.at).map({ r.land[$0].soil.isSea }) == true else { return "\(Words.species(kind)) cannot stand here." }
             guard k.birth != .none else { return "One of a kind, wherever it stands." }
-            if let m = r.makeNear(kind, s.at), let g = r.groups[m] { let next = (r.members[m] ?? []).compactMap { id in r.people.being(id).map { (id, simd_distance(SIMD2($0.place.x, $0.place.y), s.at)) } }.min { ($0.1, $0.0) < ($1.1, $1.0) }; if let next, let b = r.people.being(next.0) { thread = (SIMD3(s.at, b.place.z + 0.6), b.place + SIMD3(0, 0, 0.6)) }; return "Joins \(g.name)." }
+            if let m = r.makeNear(kind, s.at), let g = r.groups[m] {
+                return simd_distance_squared(g.middle, s.at) <= 36 ? "Joins \(g.name)." : nil
+            }
             return "Begins a new line of \(Words.species(kind))." }
         let n = { self.meant(s, r).count }
         switch part[1] { case "magnet", "pack", "clone", "erase", "kill", "heal", "revive", "traits", "statuses", "turn", "groups", "home", "favourite": let k = n(); return k == 0 ? "Nobody here." : k == 1 ? "One is meant." : "\(k) are meant."
