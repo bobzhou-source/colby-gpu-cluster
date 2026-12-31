@@ -5,7 +5,7 @@ import WorldSim
 
 /// A flat pretend village for tests: bodies that go where they are sent, and nothing else. TEST DATA.
 final class Hamlet: Populace {
-    struct Body { var b: Being, errand: Errand? = nil, tuning = Tuning(), camp: UInt16 = 0, isThere = true }
+    struct Body { var b: Being, errand: Errand? = nil, tuning = Tuning(), camp: UInt16 = 0, isThere = true, lost: UInt16 = 0 }
     var bodies: [Body] = [], wars = Set<SIMD2<UInt16>>(), water: (SIMD2<Float>) -> Bool = { _ in false }, limit = 24_000
     let low, high: SIMD2<Float>
     init(side: Float = 64) { low = .zero; high = .init(repeating: side) }
@@ -21,6 +21,13 @@ final class Hamlet: Populace {
     func hurt(_ id: BodyID, _ amount: Float, push: SIMD3<Float>, cause: Wound) { change(id) { x in guard !x.tuning.isShielded else { return }; x.b.health = max(0, x.b.health - amount); x.b.velocity += push; if x.b.health <= 0 { x.b.posture = .dead } } }
     func heal(_ id: BodyID, _ amount: Float) { change(id) { $0.b.health = min(1, $0.b.health + amount); if $0.b.health > 0 { $0.b.posture = .standing } } }
     func launch(_ id: BodyID, _ v: SIMD3<Float>) { change(id) { $0.b.velocity = v } }
+    func sever(_ id: BodyID, _ part: Part, velocity: SIMD3<Float>) { change(id) { $0.lost |= part.mark } }
+    func restore(_ id: BodyID, _ part: Part) { change(id) { $0.lost &= ~part.mark } }
+    func lost(_ id: BodyID) -> UInt16 { being(id) == nil ? 0 : bodies[Int(id.index)].lost }
+    var shots: [(Shot, SIMD3<Float>, SIMD3<Float>)] = []
+    func shoot(_ shot: Shot, from a: SIMD3<Float>, to b: SIMD3<Float>, by id: BodyID?, harm: Float) { shots.append((shot, a, b)) }
+    func hide(_ id: BodyID, _ h: Bool) { change(id) { $0.b.isIndoors = h } }
+    func place(_ id: BodyID, at p: SIMD3<Float>) { change(id) { $0.b.place = p } }
     func order(_ id: BodyID, _ e: Errand?) { change(id) { $0.errand = e } }
     func tune(_ id: BodyID, _ t: Tuning) { change(id) { $0.tuning = t } }
     func enlist(_ id: BodyID, camp: UInt16) { change(id) { $0.camp = camp } }
@@ -29,11 +36,12 @@ final class Hamlet: Populace {
     /// Everybody walks where they were sent; whoever attacks hits when near.
     func walk(_ dt: Float) { for i in bodies.indices where bodies[i].isThere && !bodies[i].b.isDead { var goal: SIMD3<Float>?, pace: Float = 0.8
         switch bodies[i].errand { case let .go(p, run)?: goal = p; if run { pace = 2.2 }; case let .follow(o)?: goal = being(o)?.place; case let .attack(o)?: goal = being(o)?.place; pace = 2; if let g = goal, simd_distance(g, bodies[i].b.place) < 0.6 { hurt(o, 0.3 * dt * bodies[i].tuning.strength, push: .zero, cause: .claw) }
+            case let .strike(p)?: goal = p; case let .feed(o)?, let .drink(o)?: goal = being(o)?.place
             case let .flee(p)?: goal = bodies[i].b.place * 2 - p; pace = 2.2; default: break }
         if let g = goal { let d = g - bodies[i].b.place, l = simd_length(d); if l > 0.05 { let step = d / l * min(l, pace * bodies[i].tuning.pace * dt); bodies[i].b.place = simd_clamp(bodies[i].b.place + step, SIMD3(low, -9), SIMD3(high - 0.01, 9)) } } } }
 }
 /// A realm on a green field, stepped by hand.
 final class Trial { let hamlet: Hamlet, r: Realm
-    init(side: Int = 64, seed: UInt64 = 1) { hamlet = Hamlet(side: Float(side)); r = Realm(land: Land(origin: .zero, width: side, depth: side), people: hamlet, seed: seed); r.begin() }
+    init(side: Int = 64, seed: UInt64 = 1) { hamlet = Hamlet(side: Float(side)); var plan = WorldPlan(); plan.seed = seed; r = Realm(land: Land(origin: .zero, width: side, depth: side), people: hamlet, plan: plan); r.begin() }
     func run(_ seconds: Double) { for _ in 0..<Int(seconds * 30) { hamlet.walk(1 / 30); r.step(1.0 / 30) } }
     @discardableResult func wield(_ p: String, _ x: Float, _ y: Float, radius: Int = 2, from: Subject? = nil, hit: Subject? = nil) -> String? { r.wield(Stroke(p, at: [x, y], brush: .init(radius: radius), from: from, hit: hit)) } }

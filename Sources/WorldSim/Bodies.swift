@@ -225,7 +225,7 @@ extension Life {
         switch cause {
         case .bullet: if part == .head, luck(0, 40) { off(.head, 0, 1.2) } else if let part, part != .waist, force > 0.6, luck(1, 35) { off(part, 1, 1.4) }
         case .bite: if luck(0, 40) { off(luck(1, 50) ? .leftArm : .rightArm, 0, 0.5) }
-        case .claw: break
+        case .claw, .burn, .frost, .etch, .shock, .sickness, .drowning, .hunger, .age, .drained, .curse, .hand: break
         case .blast, .crush:
             // Rifle butts only knock down.
             guard force > 0.6 else { return }

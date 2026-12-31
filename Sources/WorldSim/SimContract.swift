@@ -29,6 +29,9 @@ public enum BodyKind: UInt8, Sendable, CaseIterable {
     case mossling, tidespawn, courtier, spark, rustmite, coolantSlug, fanbird, cableSnake, clockGoose, sweeper, drone, inkbeast, paperling, tumbler, walkingTree, walkingHouse, gliderling
     // what an infection makes of somebody:
     case glitched, mycel
+    // what walks at night:
+    case wendigo, ghoul, shapeshifter, hoppingVampire, foxSpirit, headlessRider, fleshGolem, lich, scarecrow, hag, yeti, kraken, gorgon, mothman, krampus, chupacabra, wraith, plagueDoctor, leech, mosquito
+    case fishingBoat, tradeBoat, ferryBoat
     /// Only in the God Box.
     public var isOfTheRealm: Bool { rawValue >= 32 }
 }
@@ -46,7 +49,9 @@ public enum Posture: UInt8, Sendable { case standing, walking, running, aiming, 
     case scrambling }
 
 /// What did the hurting.
-public enum Wound: UInt8, Sendable { case bullet, bite, claw, blast, crush }
+public enum Wound: UInt8, Sendable { case bullet, bite, claw, blast, crush
+    // Only in the God Box:
+    case burn, frost, etch, shock, sickness, drowning, hunger, age, drained, curse, hand }
 /// What a body can lose. `waist` is everything above the belt.
 public enum Part: UInt8, Sendable, CaseIterable { case head, leftArm, rightArm, leftLeg, rightLeg, waist
     /// Its bit in `CrowdPose.reserved`.

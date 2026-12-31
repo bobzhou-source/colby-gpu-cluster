@@ -10,7 +10,9 @@ import WorldSim
 // MARK: Powers
 
 /// The tabs of the power bar, in order.
-public enum PowerTab: String, CaseIterable, Sendable, Codable { case world = "World", shape = "Shape", peoples = "Peoples", creatures = "Creatures", nature = "Nature", ruin = "Ruin", gifts = "Gifts" }
+public enum PowerTab: String, CaseIterable, Sendable, Codable { case land = "Land", nature = "Nature", life = "Life", peoples = "Peoples", ruin = "Ruin", gifts = "Gifts", world = "World"
+    /// Appears while somebody is chosen.
+    case chosen = "Chosen" }
 public struct Power: Sendable, Identifiable, Equatable {
     public enum Use: Sendable, Equatable {
         /// Happens as soon as it is chosen. `toggle`: chosen again it ends.
@@ -20,7 +22,11 @@ public struct Power: Sendable, Identifiable, Equatable {
         /// Painted while the pointer is held down, over the brush.
         case brush
         /// First click picks one thing, the second another: two kingdoms, a body and a place.
-        case pair }
+        case pair
+        /// Grows while held, `Stroke.held`; pulled back and let go, `Stroke.pull`.
+        case hold, sling
+        /// Set up in a window first, then painted: a basket of traits, a being made to measure.
+        case basket }
     /// Unique, as "land.solder". The part before the dot is its domain's `name`.
     public let id: String, tab: PowerTab, name, hint: String, use: Use
     /// Headline inside its tab, such as "Water" or "Bombs".
@@ -31,11 +37,22 @@ public struct Power: Sendable, Identifiable, Equatable {
 }
 public enum Icon { /// '.' is clear.
     public static let palette: [Character: UInt32] = [".": 0, "k": 0x1B1F2A, "w": 0xF4F1E6, "g": 0x8A8F98, "G": 0x4F5561, "r": 0xD1493F, "R": 0x8A2A2C, "o": 0xE88A3A, "y": 0xF3CF55, "l": 0x9BD45A, "e": 0x4E9A45, "E": 0x2C6140, "c": 0x5FC9D6, "b": 0x3E7BD1, "B": 0x263F80, "p": 0xA35BC9, "P": 0x5D3387, "m": 0xE889B5, "n": 0x9A6A43, "N": 0x5F4030, "s": 0xE8C79A] }
-/// One touch of the god. A drag sends one per tile it crosses.
-public struct Stroke: Sendable { public var power: String, at: SIMD2<Float>, brush: Brush, isFirst: Bool
-    /// For `pair`: what the first click met. `hit`: what this one did, if it was a body.
+/// Whatever the god types, picks or drags in a window.
+public indirect enum Value: Sendable, Equatable, Codable { case text(String), number(Double), colour(UInt32), switched(Bool), list([String]), cell(Int, String), fields([String: Value])
+    public var text: String? { if case let .text(x) = self { x } else { nil } }
+    public var number: Double? { if case let .number(x) = self { x } else { nil } }
+    public var isOn: Bool? { if case let .switched(x) = self { x } else { nil } }
+    public var list: [String]? { if case let .list(x) = self { x } else { nil } }
+    public subscript(_ k: String) -> Value? { if case let .fields(x) = self { x[k] } else { nil } } }
+/// One touch of the god. A drag sends one per tile it crosses, `isFirst` on the first and `isLast` when the button is let go.
+public struct Stroke: Sendable { public var power: String, at: SIMD2<Float>, brush: Brush, isFirst: Bool, isLast = false
+    /// For `pair`: what the first click met. `hit`: what this one did.
     public var from: Subject?, hit: Subject?
-    public init(_ power: String, at: SIMD2<Float>, brush: Brush = .init(), isFirst: Bool = true, from: Subject? = nil, hit: Subject? = nil) { (self.power, self.at, self.brush, self.isFirst, self.from, self.hit) = (power, at, brush, isFirst, from, hit) } }
+    /// Everybody in the god's loop, if any: a power that works on one works on all of them.
+    public var chosen: [BodyID] = [], value: Value?, amount = 1, held: Float = 0, pull = SIMD2<Float>.zero
+    /// Who is meant: those in the loop, or else the one under the pointer.
+    public var beings: [BodyID] { if !chosen.isEmpty { return chosen }; if case let .being(id)? = hit { return [id] }; return [] }
+    public init(_ power: String, at: SIMD2<Float> = .zero, brush: Brush = .init(), isFirst: Bool = true, from: Subject? = nil, hit: Subject? = nil, value: Value? = nil) { (self.power, self.at, self.brush, self.isFirst, self.from, self.hit, self.value) = (power, at, brush, isFirst, from, hit, value) } }
 public struct Brush: Sendable, Equatable, Codable { public enum Shape: String, Sendable, CaseIterable, Codable { case round, square, diamond, spray }
     /// Half its width in tiles: 0 is one tile.
     public var radius = 2, shape = Shape.round
@@ -43,17 +60,30 @@ public struct Brush: Sendable, Equatable, Codable { public enum Shape: String, S
 
 // MARK: Land
 
-public enum Soil: UInt8, Sendable, CaseIterable, Codable { case deep, ocean, shallows, sand, soil, forest, hills, mountain, summit, solder, slag, etched, bitrot, mycelium, sparking, brassworks, charge, glider
-    case wallStone, wallHedge, wallBrass, wallIce, wallGlass, wallLight
-    public var isWall: Bool { rawValue >= Soil.wallStone.rawValue } }
-public enum Biome: UInt8, Sendable, CaseIterable, Codable { case none, meadow, mosswood, blossom, reedmarsh, cableJungle, coolantFen, emberfield, fanDunes, toadstool, glasswood, frostrack, cloudbed, clockOrchard, lanternHollow, nightGarden, carcosa, abyssShore, rustland }
-public enum Growth: UInt8, Sendable, CaseIterable, Codable { case none, grass, bush, fruit, flower, mushroom, tree, wheat, stone, copper, silicon, gold, cobalt, moonstone, bones, hive, steamVent, etchVent, solderVent }
-/// One tile is one world unit square.
-public struct Tile: Sendable, Equatable, Codable { public var soil = Soil.soil, biome = Biome.none, growth = Growth.none
-    /// Age of the growth, or how much is left of an ore.
-    public var stage: UInt8 = 0
-    /// Water standing on it 0...255, fire, frost, char.
-    public var water: UInt8 = 0, fire: UInt8 = 0, frost: UInt8 = 0, char: UInt8 = 0
+/// The height and substance of the ground itself, which stays below whatever covers it.
+public enum Soil: UInt8, Sendable, CaseIterable, Codable { case deep, ocean, shallows, sand, soil, hills, mountain, summit
+    public var isSea: Bool { rawValue <= Soil.shallows.rawValue } }
+/// What lies on the ground. When it goes, the ground is as before. `Tile.depth` is how much of it there is: levels of molten solder, strength of a wall, time on a fuse.
+public enum Cover: UInt8, Sendable, CaseIterable, Codable { case none, solder, slag, etchant, etched, bitrot, saltsand, road, field
+    /// The four creeping nests' ground: warm cable, slumber moss, gourd vines, the foundry's tracks.
+    case tangle, slumber, vines, tracks
+    /// Goes off by blast or fire, by itself, when stepped on, when wet; burns along; rockets.
+    case parcel, clock, squeaker, bath, wick, rockets
+    /// Life that raises the land and life that lowers it.
+    case gliderUp, gliderDown
+    case wallStone, wallPlank, wallHedge, wallBrass, wallIce, wallGlass, wallLight, wallGrumbling
+    public var isWall: Bool { rawValue >= Cover.wallStone.rawValue }
+    public var isCreep: Bool { (Cover.tangle.rawValue...Cover.tracks.rawValue).contains(rawValue) }
+    public var isCharge: Bool { (Cover.parcel.rawValue...Cover.rockets.rawValue).contains(rawValue) } }
+public enum Biome: UInt8, Sendable, CaseIterable, Codable { case none, meadow, mosswood, blossom, reedmarsh, cableJungle, coolantFen, emberfield, fanDunes, toadstool, glasswood, frostrack, cloudbed, clockOrchard, lanternHollow, nightGarden, carcosa, abyssShore, rustland
+    case drywire, copperleaf, sweetworks, clovehill, brightgrove, oldServers, portfield, luckyfield }
+public enum Growth: UInt8, Sendable, CaseIterable, Codable { case none, grass, bush, fruit, flower, mushroom, tree, wheat, stone, copper, silicon, gold, cobalt, moonstone, bones }
+/// One tile is one world unit square. Plain bytes: worlds are saved as they lie in memory, so add at the end and raise `Realm.format`.
+public struct Tile: Sendable, Equatable { public var soil = Soil.soil, cover = Cover.none, depth: UInt8 = 0, biome = Biome.none, growth = Growth.none
+    /// Age of the growth, or how much is left of an ore; and which biome's plant it is, for strangers in a foreign land.
+    public var stage: UInt8 = 0, strain = Biome.none
+    /// Water standing on it 0...255, fire, frost, char, blood, sickness, stray magic.
+    public var water: UInt8 = 0, fire: UInt8 = 0, frost: UInt8 = 0, char: UInt8 = 0, blood: UInt8 = 0, taint: UInt8 = 0, magic: UInt8 = 0
     /// Degrees from the usual, -100...100.
     public var heat: Int8 = 0
     /// Steps of ground above or below the city's own, a quarter unit each.
@@ -61,14 +91,24 @@ public struct Tile: Sendable, Equatable, Codable { public var soil = Soil.soil, 
     /// The city stands here: a building, a road or a bridge. The ground may change under it, but nothing grows and no wall is built.
     public var isBuilt = false
     /// The god or nature changed it, so the city's own paint no longer shows.
-    public var isTouched = false }
+    public var isTouched = false
+    public init() {}
+    /// A field from 0 to 1; heat from -1 to 1.
+    public subscript(_ f: Field) -> Float { get { switch f { case .water: Float(water) / 255; case .fire: Float(fire) / 255; case .frost: Float(frost) / 255; case .char: Float(char) / 255; case .blood: Float(blood) / 255; case .taint: Float(taint) / 255; case .magic: Float(magic) / 255; case .heat: Float(heat) / 100 } }
+        set { let b = UInt8(max(0, min(1, newValue)) * 255 + 0.5); switch f { case .water: water = b; case .fire: fire = b; case .frost: frost = b; case .char: char = b; case .blood: blood = b; case .taint: taint = b; case .magic: magic = b; case .heat: heat = Int8(max(-1, min(1, newValue)) * 100) } } }
+    /// Nobody can stand or build here.
+    public var isBarred: Bool { cover.isWall || soil == .summit } }
 /// The map. Change tiles only through `edit`, or the picture misses it.
 public struct Land: Sendable {
     public let origin: SIMD2<Float>, width, depth: Int
     public private(set) var tiles: [Tile]
     /// Tiles changed since the land part last drew them, each once.
     public private(set) var changed: [Int32] = []; private var isListed: [Bool]
-    public init(origin: SIMD2<Float>, width: Int, depth: Int, tiles: [Tile]? = nil) { (self.origin, self.width, self.depth) = (origin, width, depth); self.tiles = tiles ?? .init(repeating: Tile(), count: width * depth); isListed = .init(repeating: false, count: width * depth) }
+    /// Whose zone a tile is: a village, or 0. Kept apart from the tile because a border is no change of the ground.
+    public var owner: [Ref]
+    /// While the god's hand is on it: tiles as they were before.
+    var before: [Int: Tile]?
+    public init(origin: SIMD2<Float>, width: Int, depth: Int, tiles: [Tile]? = nil) { (self.origin, self.width, self.depth) = (origin, width, depth); self.tiles = tiles ?? .init(repeating: Tile(), count: width * depth); isListed = .init(repeating: false, count: width * depth); owner = .init(repeating: 0, count: width * depth) }
     public subscript(_ i: Int) -> Tile { tiles[i] }
     public func index(_ p: SIMD2<Float>) -> Int? { let q = p - origin, x = Int(q.x.rounded(.down)), y = Int(q.y.rounded(.down)); return x >= 0 && y >= 0 && x < width && y < depth ? y * width + x : nil }
     public func middle(_ i: Int) -> SIMD2<Float> { origin + SIMD2(Float(i % width) + 0.5, Float(i / width) + 0.5) }
@@ -79,7 +119,9 @@ public struct Land: Sendable {
         for dy in -r...r { for dx in -r...r where x + dx >= 0 && x + dx < width && y + dy >= 0 && y + dy < depth { let i = (y + dy) * width + x + dx
             let isIn = switch b.shape { case .square: true; case .round: dx * dx + dy * dy <= r * r + r / 2; case .diamond: abs(dx) + abs(dy) <= r; case .spray: dx * dx + dy * dy <= r * r + r / 2 && Dice.hash(UInt64(i), salt) % 5 == 0 }
             if isIn { out.append(i) } } }; return out }
-    public mutating func edit(_ i: Int, _ change: (inout Tile) -> Void) { let was = tiles[i]; change(&tiles[i]); if tiles[i] != was, !isListed[i] { isListed[i] = true; changed.append(Int32(i)) } }
+    public mutating func edit(_ i: Int, _ change: (inout Tile) -> Void) { let was = tiles[i]; change(&tiles[i]); guard tiles[i] != was else { return }; if before != nil, before![i] == nil { before![i] = was }; if !isListed[i] { isListed[i] = true; changed.append(Int32(i)) } }
+    /// Draw it again although nothing changed.
+    mutating func redraw(_ i: Int) { if !isListed[i] { isListed[i] = true; changed.append(Int32(i)) } }
     public mutating func drain() -> [Int32] { for i in changed { isListed[Int(i)] = false }; defer { changed = [] }; return changed }
 }
 
@@ -91,53 +133,142 @@ public enum Sex: UInt8, Sendable, Codable { case female, male, none }
 /// Numbers of peoples' things. 0 is none.
 public typealias Ref = UInt32
 public struct Item: Sendable, Equatable, Codable { public enum Slot: String, Sendable, Codable, CaseIterable { case weapon, helmet, armour, boots, ring, amulet }
-    public var slot: Slot, name, material: String, quality: UInt8, mods: [String], maker: String, damage, armour, pace: Float, kills = 0, isFavourite = false
-    public init(slot: Slot, name: String, material: String, quality: UInt8 = 0, mods: [String] = [], maker: String = "", damage: Float = 0, armour: Float = 0, pace: Float = 0) { (self.slot, self.name, self.material, self.quality, self.mods, self.maker, self.damage, self.armour, self.pace) = (slot, name, material, quality, mods, maker, damage, armour, pace) } }
+    /// `kind` and `material` are entries of those kinds; `qualities` are entries with their level, 1...5.
+    public var id: Ref, kind: String, slot: Slot, name, material: String, qualities: [String: Int] = [:]
+    /// 1 is new, 0 is broken.
+    public var wear: Float = 1, maker = "", made = 0.0, worth = 0, kills = 0
+    /// Everybody who had it, the last at the end.
+    public var past: [String] = []
+    /// A being's, a village's, or lying on the ground.
+    public enum Holder: Sendable, Equatable, Codable { case being(BodyID), group(Ref), ground(Int) }
+    public var holder: Holder, isEverlasting = false, isClingy = false, isTouched = false, isFavourite = false
+    public init(id: Ref, kind: String, slot: Slot, name: String, material: String, holder: Holder) { (self.id, self.kind, self.slot, self.name, self.material, self.holder) = (id, kind, slot, name, material, holder) } }
+/// Something somebody lived through or saw.
+public struct Memory: Sendable, Codable, Equatable { public var event: Event, other: BodyID?, name = "", year: Double, weight: Float }
+public struct Thought: Sendable, Codable, Equatable { public var text: String, change: Float, year: Double }
 /// What one being is beyond its body. Everyone out in the open has one: city people, animals and monsters.
 public struct Soul: Sendable, Codable {
-    public var name = "", species = "human", subspecies: Ref = 0, sex = Sex.none, isEgg = false
+    public var name = "", species = "human", sex = Sex.none
+    /// What it was before it was turned, and when it turns back, in seconds of `Realm.time`.
+    public var was: String?, turnsBack: Double?
     /// In years of the realm, see `Realm.year`.
-    public var born = 0.0
-    /// 0 starving ... 1 full; -1 miserable ... 1 happy.
-    public var fed: Float = 1, mood: Float = 0
-    public var level = 1, renown = 0, kills = 0, money = 0, children = 0; public var experience: Float = 0
-    public var traits: Set<TraitID> = [], items: [Item] = []
+    public var born = 0.0, generation = 0, isEgg = false, isGrown = true
+    /// By `Need`.
+    public var needs = SIMD8<Float>(repeating: 1)
+    /// -1 miserable ... 1 happy.
+    public var mood: Float = 0, puff: Float = 1, spark: Float = 1
+    public var level = 1, renown = 0, kills = 0, money = 0, loot = 0, children = 0; public var experience: Float = 0
+    public var traits: Set<TraitID> = [], items: [Item.Slot: Ref] = [:], spells: Set<String> = []
     /// Until which second of `Realm.time`.
     public var statuses: [StatusID: Double] = [:]
-    public var kingdom: Ref = 0, village: Ref = 0, clan: Ref = 0, family: Ref = 0, culture: Ref = 0, religion: Ref = 0, language: Ref = 0, army: Ref = 0
-    public var mother: BodyID?, father: BodyID?, lover: BodyID?, isFavourite = false
+    /// By `GroupKind`; use the subscript to read and `Realm.join` to change.
+    var groups = SIMD16<UInt32>.zero
+    public subscript(_ k: GroupKind) -> Ref { groups[k.rawValue] }
+    /// "smith", "hunter"; and "king", "leader", "captain", "chief", "heir", "priest".
+    public var job = "", office = ""
+    /// Where it last stood on the ground.
+    public var lastTile: Int?
+    public var home: Ref = 0, maker: Ref = 0, mother: BodyID?, father: BodyID?, lover: BodyID?, friend: BodyID?
+    public var favouriteFood: Good?, isFavourite = false, isTouched = false
+    /// Parts of the body that are gone, by `Part.mark`, and those that brass replaced.
+    public var lost: UInt16 = 0, brass: UInt16 = 0
+    /// At most a dozen each, the weakest forgotten first.
+    public var memories: [Memory] = [], thoughts: [Thought] = [], feelings: [BodyID: Float] = [:]
+    /// What it does now and why: the urge that won, those that nearly did, and those the god switched off.
+    public var urge: UrgeID = "", nearly: [UrgeID] = [], hushed: Set<UrgeID> = [], rests: [UrgeID: Double] = [:]
     /// The one word for what it does now, for the window about it: "hunting", "plotting".
     public var task = ""
-    public init(species: String = "human") { self.species = species } }
+    public init(species: String = "human") { self.species = species }
+    public subscript(_ n: Need) -> Float { get { needs[n.rawValue] } set { needs[n.rawValue] = min(1, max(0, newValue)) } } }
 extension BodyID: Codable { public init(from d: any Decoder) throws { let c = try d.singleValueContainer().decode([UInt32].self); self.init(index: c[0], generation: c[1]) }
     public func encode(to e: any Encoder) throws { var c = e.singleValueContainer(); try c.encode([index, generation]) } }
-/// Numbers of a being from everything it is and wears. The gifts part works them out; everyone reads them.
-public struct Stats: Sendable, Equatable { public var health: Float = 100, damage: Float = 10, armour: Float = 0, pace: Float = 1, critical: Float = 0.05, lifespan: Float = 80, fertility: Float = 1
-    public var diplomacy: Float = 0, warfare: Float = 0, stewardship: Float = 0, intelligence: Float = 0
-    public init() {} }
-public enum Diet: UInt8, Sendable { case none, plants, meat, all, minerals, current, dreams }
+/// What somebody can live on; any mix. Empty: needs nothing.
+public struct Diet: OptionSet, Sendable, Hashable, Codable { public let rawValue: UInt32; public init(rawValue: UInt32) { self.rawValue = rawValue }
+    public static let grass = Diet(rawValue: 1), leaves = Diet(rawValue: 2), fruit = Diet(rawValue: 4), flowers = Diet(rawValue: 8), grain = Diet(rawValue: 16), mushrooms = Diet(rawValue: 32), meat = Diet(rawValue: 64), carrion = Diet(rawValue: 128), blood = Diet(rawValue: 256), fish = Diet(rawValue: 512), insects = Diet(rawValue: 1024), algae = Diet(rawValue: 2048)
+    public static let wood = Diet(rawValue: 4096), minerals = Diet(rawValue: 8192), current = Diet(rawValue: 1 << 14), dreams = Diet(rawValue: 1 << 15), sunlight = Diet(rawValue: 1 << 16), solder = Diet(rawValue: 1 << 17), ownKind = Diet(rawValue: 1 << 18), souls = Diet(rawValue: 1 << 19)
+    public static let plants: Diet = [.grass, .leaves, .fruit, .flowers], all: Diet = [.fruit, .grain, .mushrooms, .meat, .fish] }
 public enum Habitat: UInt8, Sendable { case land, water, both, air }
-/// A kind of creature. The life part keeps the list; its picture is `BodyKind(species:)`.
-public struct Species: Sendable, Identifiable { public let id, name: String, kind: BodyKind, diet: Diet, habitat: Habitat, stats: Stats
-    /// Attacks others unasked; can found villages; lays eggs; keeps together.
-    public var isWild = false, isSapient = false, laysEggs = false, isHerd = false, size: Float = 1, traits: [TraitID] = [], biomes: [Biome] = []
-    public init(_ id: String, _ name: String, _ kind: BodyKind, _ diet: Diet, _ habitat: Habitat, _ stats: Stats) { (self.id, self.name, self.kind, self.diet, self.habitat, self.stats) = (id, name, kind, diet, habitat, stats) } }
+/// A kind of creature. Its body is `BodyKind`; its tags, numbers, urges, likes and rules are its `Entry` of kind `.species` with the same id.
+public struct Species: Sendable, Identifiable { public let id: String, kind: BodyKind, diet: Diet, habitat: Habitat
+    public enum Birth: UInt8, Sendable { case live, eggs, spores, budding, division, made, none }
+    /// Can found villages; keeps together; how it multiplies; most of them alive in the world by themselves.
+    public var isSapient = false, isHerd = false, birth = Birth.live, limit = 200
+    /// Hunts whoever stands lower, 0 (mouse) ... 10 (kaiju).
+    public var rank = 3, biomes: [Biome] = [], traits: [TraitID] = [], drops: [Good: Int] = [:]
+    /// What the humming cabinet makes of it, what it comes back as, what the infection makes of it.
+    public var uplifted: String?, reborn: String?, undead: String?
+    /// Traits its first village, clan, culture, faith and language start with.
+    public var customs: [GroupKind: [String]] = [:]
+    public init(_ id: String, _ kind: BodyKind, _ diet: Diet, _ habitat: Habitat = .land, _ shape: (inout Species) -> Void = { _ in }) { (self.id, self.kind, self.diet, self.habitat) = (id, kind, diet, habitat); shape(&self) } }
+
+// MARK: Named things: peoples' groups, buildings, clouds
+
+public enum GroupKind: Int, Sendable, Codable, CaseIterable { case village, kingdom, clan, family, culture, religion, language, army, make, alliance, war, plot, book
+    /// The entries that can be its traits.
+    public var traits: Entry.Kind? { switch self { case .clan: .clan; case .culture: .culture; case .religion: .religion; case .language: .language; case .kingdom: .kingdom; case .make: .make; default: nil } } }
+public struct Banner: Sendable, Codable, Equatable { public var pattern = 0, badge = 0, colour: UInt32 = 0x3E7BD1, second: UInt32 = 0xF4F1E6; public init() {} }
+/// Everything with a name that beings belong to or make. One shape, so that the god can rename, dress, favour and change any of them alike.
+public struct Group: Sendable, Codable { public var id: Ref, kind: GroupKind, name = "", motto = "", banner = Banner(), traits: Set<String> = []
+    public var founded = 0.0, founder = "", ended: Double?, leader: BodyID?, heir: BodyID?
+    /// A village's kingdom, a kingdom's alliance, an army's kingdom, a clan's culture. And a kingdom's capital, a plot's target.
+    public var parent: Ref = 0, seat: Ref = 0, target: Subject?, sides: [[Ref]] = []
+    public var middle = SIMD2<Float>.zero, goods: [Good: Int] = [:], money = 0
+    /// What it thinks of other groups, with reasons: the sum is its regard.
+    public var regard: [Ref: [String: Float]] = [:]
+    /// Free numbers of the part that owns it: "loyalty", "progress".
+    public var numbers: [String: Double] = [:], text = ""
+    public var make: Make?
+    /// A sample a year of people, land, money and kills, for graphs.
+    public var years: [String: [Float]] = [:], milestones: [Happening] = []
+    public var isFavourite = false, isTouched = false, isNamedByGod = false
+    public init(id: Ref, kind: GroupKind) { (self.id, self.kind) = (id, kind) } }
+/// A line of descent within a species: its genes, looks and ways. A group of kind `make` carries one.
+public struct Make: Sendable, Codable { public var species: String, line: Ref = 0
+    /// Six cells to a row; empty: a dead cell.
+    public var genes: [String] = [], newborn: Set<TraitID> = [], look: UInt16 = 0, diet: Diet, limit = 0
+    /// What its genes come to, by sex: kept by the body part, read by `Realm`.
+    public var add: [Stat: Float] = [:], times: [Stat: Float] = [:]
+    public init(species: String, diet: Diet) { (self.species, self.diet) = (species, diet) } }
+/// A house, tower, nest, monument, vent or boat. `kind` is the id of an entry of kind `.building` or `.landmark`.
+public struct Structure: Sendable, Codable { public var id: Ref, kind: String, low, high: SIMD2<Float>, group: Ref = 0, tier = 0
+    /// 0...1 each; `done`: how far it is built.
+    public var health: Float = 1, done: Float = 1, fire: Float = 0, isAwake = true, isGodmade = false, isFavourite = false
+    public var name = "", residents: [BodyID] = [], brood = 0, goods: [Good: Int] = [:], numbers: [String: Double] = [:]
+    /// The picture: an instance in the scene, owned by whoever built it.
+    public var picture: InstanceID = 0
+    public var middle: SIMD2<Float> { (low + high) / 2 }
+    public init(id: Ref, kind: String, low: SIMD2<Float>, high: SIMD2<Float>) { (self.id, self.kind, self.low, self.high) = (id, kind, low, high) } }
+public struct Cloud: Sendable, Codable { public var id: Ref, kind: String, at: SIMD3<Float>, drift: SIMD2<Float>, size: Float, left: Float
+    public init(id: Ref, kind: String, at: SIMD3<Float>, drift: SIMD2<Float>, size: Float, left: Float) { (self.id, self.kind, self.at, self.drift, self.size, self.left) = (id, kind, at, drift, size, left) } }
 
 // MARK: What can be looked at
 
-public enum Subject: Hashable, Sendable { case being(BodyID), village(Ref), kingdom(Ref), alliance(Ref), war(Ref), clan(Ref), family(Ref), culture(Ref), religion(Ref), language(Ref), army(Ref), plot(Ref), subspecies(Ref), book(Ref), item(BodyID, Item.Slot), tile(Int) }
-/// A window about something, worded by the part that owns it and drawn by the app without knowing what it is.
-public struct Page: Sendable { public struct Line: Sendable { public var label, value: String, bar: Float?, colour: UInt32?, link: Subject?
-        /// A control: chosen, it sends the power with this page's subject as `hit`. For editors of traits and items and for the switches of the laws.
-        public var act: String?, isOn: Bool?
-        public init(_ label: String, _ value: String = "", bar: Float? = nil, colour: UInt32? = nil, link: Subject? = nil, act: String? = nil, isOn: Bool? = nil) { (self.label, self.value, self.bar, self.colour, self.link, self.act, self.isOn) = (label, value, bar, colour, link, act, isOn) } }
-    public struct Section: Sendable { public var title: String, lines: [Line]; public init(_ title: String, _ lines: [Line]) { (self.title, self.lines) = (title, lines) } }
-    public var subject: Subject?, title, subtitle: String, sections: [Section]
+public enum Subject: Hashable, Sendable, Codable { case being(BodyID), group(Ref), item(Ref), structure(Ref), cloud(Ref), tile(Int), world }
+/// A window about something, worded by the parts that know it and drawn by the app without knowing what it is.
+public struct Page: Sendable {
+    /// What the god can do with a line. Used, it sends `power` with the page's subject as `hit` and what was entered as `value`.
+    public enum Control: Sendable { case button, toggle(Bool), text(String), number(Double, ClosedRange<Double>), colour(UInt32), choice([(id: String, name: String)], now: [String], many: Bool) }
+    public struct Cell: Sendable { public var id, name, line: String, colour: UInt32, edges: [UInt32], glow: Float, icon: [String]
+        /// `edges`: up to four colours, clockwise from the top. `glow`: -1 spoiled, 0 plain, 1 shining.
+        public init(_ id: String, _ name: String, _ line: String = "", colour: UInt32 = 0x8A8F98, edges: [UInt32] = [], glow: Float = 0, icon: [String] = []) { (self.id, self.name, self.line, self.colour, self.edges, self.glow, self.icon) = (id, name, line, colour, edges, glow, icon) } }
+    public struct Line: Sendable { public var label, value: String, bar: Float?, colour: UInt32?, link: Subject?, power: String?, control: Control?
+        /// Why it cannot be used now; nil: it can.
+        public var why: String?
+        public init(_ label: String, _ value: String = "", bar: Float? = nil, colour: UInt32? = nil, link: Subject? = nil, power: String? = nil, control: Control? = nil, why: String? = nil) { (self.label, self.value, self.bar, self.colour, self.link, self.power, self.control, self.why) = (label, value, bar, colour, link, power, control, why) } }
+    public enum Block: Sendable { case lines([Line])
+        /// Tiles in rows of `across`: genes, traits, urges. Chosen, one sends `power` with `Value.cell(its place, its id)`.
+        case board([Cell], across: Int, power: String?)
+        case graph([(name: String, colour: UInt32, points: [Float])]) }
+    /// Sections with the same `tab` stand together.
+    public struct Section: Sendable { public var title, tab: String, blocks: [Block]
+        public init(_ title: String, tab: String = "", _ lines: [Line]) { (self.title, self.tab, self.blocks) = (title, tab, [.lines(lines)]) }
+        public init(_ title: String, tab: String = "", blocks: [Block]) { (self.title, self.tab, self.blocks) = (title, tab, blocks) } }
+    public var subject: Subject?, title, subtitle: String, sections: [Section], portrait: BodyKind?, banner: Banner?, isFavourite = false, isTouched = false
     public init(_ subject: Subject?, _ title: String, _ subtitle: String = "", _ sections: [Section] = []) { (self.subject, self.title, self.subtitle, self.sections) = (subject, title, subtitle, sections) } }
 /// Which borders the map shows, and lists of all there are.
-public enum Layer: String, CaseIterable, Sendable, Codable { case none = "None", kingdoms = "Kingdoms", villages = "Villages", alliances = "Alliances", clans = "Clans", cultures = "Cultures", religions = "Religions", languages = "Languages", families = "Families", subspecies = "Subspecies", armies = "Armies" }
+public enum Layer: String, CaseIterable, Sendable, Codable { case none = "None", biomes = "Biomes", warmth = "Warmth", sickness = "Sickness", crowds = "Crowds", kingdoms = "Kingdoms", villages = "Villages", alliances = "Alliances", clans = "Clans", cultures = "Cultures", religions = "Religions", languages = "Languages", families = "Families", makes = "Makes", armies = "Armies", wars = "Wars", plots = "Plots", books = "Books", items = "Famous things", favourites = "Favourites", beings = "Everyone" }
 /// Something small above the world: a crown, a battle, a speech bubble, a name.
-public struct Mark: Sendable { public enum Kind: String, Sendable { case name, king, leader, army, battle, boat, plot, favourite, mood, task, speech, coin, arrow, species, status }
+public struct Mark: Sendable { public enum Kind: String, Sendable, CaseIterable, Codable { case name, king, leader, army, battle, boat, plot, favourite, mood, task, speech, coin, arrow, species, status, capture, love, family, fight }
     public var kind: Kind, at: SIMD3<Float>, text: String, icon: [String], colour: UInt32, to: SIMD3<Float>?
     public init(_ kind: Kind, at: SIMD3<Float>, text: String = "", icon: [String] = [], colour: UInt32 = 0xFFFFFF, to: SIMD3<Float>? = nil) { (self.kind, self.at, self.text, self.icon, self.colour, self.to) = (kind, at, text, icon, colour, to) } }
 
@@ -146,7 +277,16 @@ public struct Mark: Sendable { public enum Kind: String, Sendable { case name, k
 public struct Law: Sendable, Identifiable { public let id, group, name, hint: String, isOnAtFirst: Bool; public init(_ id: String, _ group: String, _ name: String, _ hint: String, _ on: Bool) { (self.id, self.group, self.name, self.hint, self.isOnAtFirst) = (id, group, name, hint, on) } }
 public enum Age: String, CaseIterable, Sendable, Codable { case morning, longNoon, blackout, greatRain, twinMoons, overclock, strayMagic, deepFreeze, smog, yellowSign
     public var title: String { switch self { case .morning: "Morning"; case .longNoon: "Long Noon"; case .blackout: "Blackout"; case .greatRain: "Great Rain"; case .twinMoons: "Twin Moons"; case .overclock: "Overclock"; case .strayMagic: "Stray Magic"; case .deepFreeze: "Deep Freeze"; case .smog: "Smog"; case .yellowSign: "Yellow Sign" } } }
-public struct Happening: Sendable, Codable { public var year: Double, text: String, colour: UInt32, place: SIMD2<Float>? }
+public struct Happening: Sendable, Codable { public enum Section: String, Sendable, Codable, CaseIterable { case rulers = "Rulers", favourites = "Favourites", places = "Places", wars = "Wars", houses = "Houses", beliefs = "Beliefs", horrors = "Horrors", disasters = "Disasters", god = "You" }
+    public var year: Double, text: String, colour: UInt32, place: SIMD2<Float>?, section = Section.places, subject: Subject? }
+/// The sky's order of ages.
+public struct AgeClock: Sendable, Codable { public var slots: [Age] = [.morning, .longNoon, .greatRain, .strayMagic, .morning, .deepFreeze, .twinMoons, .smog], now = 0, left = 20.0, isHeld = false; public init() {} }
+/// How to make a world. The land part turns it into ground.
+public struct WorldPlan: Sendable, Codable, Equatable { public enum Shape: String, Sendable, Codable, CaseIterable { case city = "Your city", valley = "Valley", continent = "Continent", islands = "Islands", ring = "Ring lake", crater = "Sleeping vent", plateau = "Terraces", holes = "Holes", rooms = "Rooms", chessboard = "Chessboard", maze = "Maze", clouds = "Cloudbed", rivers = "Rivers", spiral = "Spiral", archipelago = "Crumbs", twins = "Twin lands", blank = "Blank sheet" }
+    public var name = "New world", seed: UInt64 = 1, shape = Shape.valley, side = 128
+    /// 0...1 each: "water", "mountains", "forest", "wildlife", "ores", "roughness"...
+    public var amounts: [String: Double] = [:], switches: [String: Bool] = [:]
+    public init() {} }
 /// Repeatable chance: equal seeds and equal strokes give equal worlds.
 public struct Dice: Sendable, Codable { var state: UInt64
     public init(seed: UInt64) { state = seed &+ 0x9E37_79B9_7F4A_7C15 }
@@ -159,21 +299,35 @@ public struct Dice: Sendable, Codable { var state: UInt64
 
 // MARK: Parts
 
-/// What happens to everybody, told by one part to the others in the step after.
-public enum Tiding: Sendable { case born(BodyID), died(BodyID, by: BodyID?, cause: Wound?), killed(BodyID, victim: BodyID), changed(BodyID), blast(SIMD2<Float>, radius: Float), struck(tile: Int), aged(Age), ruled(law: String) }
+/// What happened, told to everyone in the step after. `who` it happened to, `other` who did it. The rules listen to these, the witnesses remember them.
+public struct Tiding: Sendable { public var event: Event, who: BodyID?, other: BodyID?, at: SIMD2<Float>?, amount: Float = 0, radius: Float = 0, word = "", subject: Subject?, cause: Wound?
+    /// For a blast: does it harm the living, break ground, set fire, leave filth, leave nothing at all.
+    public enum Force: UInt8, Sendable { case harm, ground, fire, waste, erase }
+    public var force: Set<Force> = [.harm, .ground]
+    public init(_ event: Event, _ who: BodyID? = nil, by other: BodyID? = nil, at: SIMD2<Float>? = nil, amount: Float = 0, radius: Float = 0, word: String = "", subject: Subject? = nil, cause: Wound? = nil) { (self.event, self.who, self.other, self.at, self.amount, self.radius, self.word, self.subject, self.cause) = (event, who, other, at, amount, radius, word, subject, cause) } }
 /// One part of the world. It keeps its own state and shares only what stands in `Realm`.
 public protocol Domain: AnyObject {
-    /// "land", "life", "peoples", "ruin", "gifts": the first half of its powers' names.
+    /// The first half of its powers' and urges' names.
     static var name: String { get }
     static var powers: [Power] { get }
     static var laws: [Law] { get }
+    /// Its share of everything that has an effect, see `Entry`; its kinds of creatures; what minds may want of it.
+    static var entries: [Entry] { get }
+    static var species: [Species] { get }
+    static var urges: [Urge] { get }
     init()
     /// Once, when there are people and ground.
     func begin(_ r: Realm)
-    /// Thirty times a second of the city's time. Spread heavy work: all parts together may take 4 ms on an M1 with 5,000 souls and 40,000 tiles.
+    /// Thirty times a second of the city's time. Spread heavy work: all parts together have a goal of 4 ms on an M1 with 5,000 souls and 40,000 tiles.
     func step(_ r: Realm)
     /// One stroke of one of its powers. The answer is what the god reads; nil: say nothing.
     func wield(_ s: Stroke, _ r: Realm) -> String?
+    /// Somebody follows one of its urges: called about three times a second until it is not `going`.
+    func pursue(_ urge: UrgeID, _ id: BodyID, _ r: Realm) -> Pursuit
+    /// Colours, light, shots and size it adds to somebody's looks, whenever its numbers are renewed.
+    func dress(_ id: BodyID, _ t: inout Tuning, _ r: Realm)
+    /// A short answer before a click: "joins this make", "cannot stand here".
+    func foretell(_ s: Stroke, _ r: Realm) -> String?
     /// The lines it knows about a thing. The app shows all parts' sections together.
     func describe(_ s: Subject, _ r: Realm) -> [Page.Section]
     /// All there are of a layer, by rank, for lists; and one colour per tile, 0 for nobody's, for the map.
@@ -187,6 +341,12 @@ public protocol Domain: AnyObject {
 }
 public extension Domain {
     static var laws: [Law] { [] }
+    static var entries: [Entry] { [] }
+    static var species: [Species] { [] }
+    static var urges: [Urge] { [] }
+    func pursue(_ urge: UrgeID, _ id: BodyID, _ r: Realm) -> Pursuit { .failed }
+    func dress(_ id: BodyID, _ t: inout Tuning, _ r: Realm) {}
+    func foretell(_ s: Stroke, _ r: Realm) -> String? { nil }
     func begin(_ r: Realm) {}
     func describe(_ s: Subject, _ r: Realm) -> [Page.Section] { [] }
     func list(_ l: Layer, _ r: Realm) -> [Page.Line] { [] }

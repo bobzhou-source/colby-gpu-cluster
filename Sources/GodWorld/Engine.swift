@@ -1,0 +1,113 @@
+import Foundation
+import simd
+import VoxelEngine
+import WorldSim
+
+// Runs the rules: what everybody is made of, what happens to them, and what their minds choose. Knows no entry by name.
+
+extension Lore { public static let species: [String: Species] = Dictionary(Realm.kinds.flatMap { $0.species }.map { ($0.id, $0) }) { a, _ in a }
+    static let speciesOfKind: [BodyKind: String] = Dictionary(Realm.kinds.flatMap { $0.species }.map { ($0.kind, $0.id) }) { a, _ in a } }
+
+/// A being worked out from all its sources, until one of them changes.
+final class Build { var stats = Stats.plain, tags = Tags(), always: [(String, Rule)] = [], on: [Event: [(String, Rule)]] = [:], urges: [UrgeID: Float] = [:], regard: [(Tag, Float)] = [] }
+/// One rule's here and now.
+struct Moment { var me: BodyID, other: BodyID?, at: SIMD2<Float>?, key: String }
+
+extension Realm {
+    func note(_ key: String) { tally[key, default: 0] += 1 }
+    /// Something it is made of changed.
+    public func renew(_ id: BodyID) { builds[id] = nil }
+    func build(_ id: BodyID) -> Build? { if let b = builds[id] { return b }; guard let s = souls[id] else { return nil }; let b = Build(); builds[id] = b
+        // Always in the same order: float sums depend on it.
+        var from: [(Entry, Float)] = []; func take(_ k: Entry.Kind, _ n: String, _ much: Float = 1) { if let e = Lore.find(k, n) { from.append((e, much)) } }
+        take(.species, s.species); for t in s.traits.sorted() { take(.trait, t) }; for t in s.statuses.keys.sorted() { take(.status, t) }; if !s.job.isEmpty { take(.job, s.job) }; if !s.office.isEmpty { take(.job, s.office) }
+        for slot in Item.Slot.allCases { if let i = s.items[slot].flatMap({ items[$0] }), i.wear > 0 { take(.item, i.kind); take(.material, i.material); for q in i.qualities.keys.sorted() { take(.quality, q, Float(i.qualities[q]!)) } } }
+        for k in GroupKind.allCases { if let t = k.traits, let g = groups[s[k]] { for x in g.traits.sorted() { take(t, x) } } }
+        var add = SIMD32<Float>.zero, times = SIMD32<Float>(repeating: 1), likes: [Tag: Float] = [:]
+        if let m = groups[s[.make]]?.make { for (k, v) in m.add { add[k.rawValue] += v }; for (k, v) in m.times { times[k.rawValue] *= v } }
+        for (e, much) in from { for (k, v) in e.add { add[k.rawValue] += v * much }; for (k, v) in e.times { times[k.rawValue] *= much == 1 ? v : 1 + (v - 1) * much }; b.tags.formUnion(e.tags)
+            for r in e.rules { if let v = r.when.event { b.on[v, default: []].append((e.key, r)) } else { b.always.append((e.key, r)) } }
+            for (u, v) in e.urges { b.urges[u] = (b.urges[u] ?? 1) * v }; for (t, v) in e.regard { likes[t, default: 0] += v } }
+        b.regard = likes.sorted { $0.key.rawValue < $1.key.rawValue }.map { ($0.key, $0.value) }
+        let grown: Float = s.isGrown ? 1 : 0.55, level = Float(s.level - 1); add[Stat.health.rawValue] += level * 6; add[Stat.damage.rawValue] += level * 0.8
+        b.stats.all = (b.stats.all + add) * times; b.stats.all.replace(with: 0, where: b.stats.all .< 0); b.stats[.size] *= grown; b.stats[.damage] *= grown; b.stats[.pace] = max(0.05, b.stats[.pace])
+        for x in [Stat.loyalty, .charm, .diplomacy, .stealth, .will] { b.stats[x] = add[x.rawValue] * times[x.rawValue] }
+        if !s.isGrown { b.tags.insert(.child) }; if ["king", "heir"].contains(s.office) { b.tags.insert(.royal) }; if s.renown >= 100 { b.tags.insert(.famous) }; if s.money >= 500 { b.tags.insert(.wealthy) }
+        tune(id, b); return b }
+    /// How the numbers show in the body. Parts may colour it further through `tints`.
+    private func tune(_ id: BodyID, _ b: Build) { var t = Tuning(pace: b.stats[.pace], strength: b.stats[.damage] / 10, armour: 1 + b.stats[.armour] / 50, isShielded: has(status: "shielded", id), size: b.stats[.size]); t.reach = b.stats[.reach]
+        for p in parts { p.dress(id, &t, self) }; people.tune(id, t) }
+
+    // MARK: A step
+    func live(_ dt: Double) { clock(dt); adopt(); hear(); react(); pulse(); think() }
+    private func clock(_ dt: Double) {
+        let y = time / Self.year; if Int(y * 12) != Int((time - dt) / Self.year * 12) { tell(Tiding(.month)) }; if Int(y) != Int((time - dt) / Self.year) { tell(Tiding(.year)) }
+        if isNight != wasNight { wasNight = isNight; if isNight { nights += 1; isBloodMoon = isLaw("horror.bloodmoon") && nights % 12 == 0; if isBloodMoon { tell(Tiding(.bloodMoon)) } } else { isBloodMoon = false }; tell(Tiding(isNight ? .dusk : .dawn)) }
+        if isFullMoon != wasFull { wasFull = isFullMoon; if isFullMoon { tell(Tiding(.fullMoon)) } }
+        if !ages.isHeld, !ages.slots.isEmpty { ages.left -= dt / Self.year; if ages.left <= 0 { ages.now = (ages.now + 1) % ages.slots.count; ages.left = 20; setAge(ages.slots[ages.now]) } } }
+    /// Bodies the city brought along get souls, a few rows a step.
+    private func adopt() { let n = people.rows; guard n > 0 else { return }; for row in stride(from: Int(steps % 15), to: n, by: 15) { guard let b = people.being(row), souls[b.id] == nil, !b.isDead, let s = Lore.speciesOfKind[b.kind] else { continue }
+        var x = Soul(species: s); x.traits = Set(Lore.species[s]!.traits); x.born = years - 18 - Double(Dice.hash(UInt64(b.id.index), 3) % 40); x.sex = Dice.hash(UInt64(b.id.index), 5) % 2 == 0 ? .female : .male; enrol(b.id, x); tell(Tiding(.joined, b.id, at: SIMD2(b.place.x, b.place.y), word: "city")) } }
+    /// What the crowd did by itself.
+    private func hear() { for e in events { switch e { case let .fell(id): died(id); case let .gone(id): forget(id)
+        case let .wound(id, at, _, force, cause): if isAlive(id) { let by = lastBlow[id]?.by; lastBlow[id] = (by, cause); tell(Tiding(cause == .bite ? .bitten : .hurt, id, by: by, at: SIMD2(at.x, at.y), amount: force, cause: cause)) }
+        case let .severed(id, part, at, _): if souls[id] != nil { souls[id]!.lost |= part.mark; renew(id); tell(Tiding(.maimed, id, by: lastBlow[id]?.by, at: SIMD2(at.x, at.y), word: "\(part)")) }
+        default: break } } }
+    private static let worldwide: Set<Event> = [.dawn, .dusk, .fullMoon, .bloodMoon, .aged, .year], quiet: Set<Event> = [.hurt, .joined, .left, .founded, .month, .ate, .slept, .woke, .talked]
+    private func react() { for t in tidings {
+        if Self.worldwide.contains(t.event) { for b in rota { for id in b { run(t.event, .to(t.event), id, nil, t) } }; continue }
+        if let w = t.who { run(t.event, .to(t.event), w, t.other, t) }; if let o = t.other { run(t.event, .by(t.event), o, t.who, t) }
+        guard !Self.quiet.contains(t.event), let p = t.at else { continue }; let sound: Float = t.event == .blast ? 14 : 6; var n = 0, saw: [BodyID] = []
+        people.near(p, sound) { b in if b.id != t.who, b.id != t.other, isAlive(b.id) { saw.append(b.id); n += 1 }; return n < 12 }
+        for id in saw { run(t.event, .seen(t.event), id, t.other ?? t.who, t); if let o = t.other ?? t.who, [.died, .killed, .drained, .bitten, .maimed, .turned, .stole, .crowned, .spell, .possessed].contains(t.event) { remember(id, Memory(event: t.event, other: o, name: souls[o]?.name ?? "", year: years, weight: 0.5 + abs(regard(id, t.who ?? o)))) } } } }
+    private func run(_ e: Event, _ way: Rule.When, _ id: BodyID, _ other: BodyID?, _ t: Tiding) { guard souls[id] != nil, let rules = build(id)?.on[e] else { return }; for (key, r) in rules where r.when == way { follow(r, Moment(me: id, other: other, at: t.at ?? place(id), key: key)) } }
+    func follow(_ r: Rule, _ m: Moment) { for c in r.ifs where !holds(c, m) { return }; note(m.key); for t in r.thens { act(t, m) } }
+
+    /// Once a second for each: what it is, where it stands, and what runs out.
+    private func pulse() { let slot = Int(steps % 30); for id in rota[slot] { guard isAlive(id), var s = souls[id] else { continue }
+        var over: [StatusID] = []; for (k, until) in s.statuses where until <= time { over.append(k) }
+        if !over.isEmpty { for k in over.sorted() { souls[id]?.statuses[k] = nil; renew(id); if let e = Lore.find(.status, k) { let m = Moment(me: id, other: nil, at: place(id), key: e.key); for t in e.ending { act(t, m) } } }; guard isAlive(id) else { continue }; s = souls[id]! }
+        if let back = s.turnsBack, back <= time, let was = s.was { turn(id, into: was) }
+        guard let b = build(id), let p = place(id) else { continue }; let m = Moment(me: id, other: nil, at: p, key: "")
+        for (key, r) in b.always { follow(r, Moment(me: id, other: nil, at: p, key: key)) }
+        if let i = land.index(p), people.being(id)?.isIndoors == false, !b.tags.contains(.flying) { souls[id]?.lastTile = i; let t = land[i]
+            if t.biome != .none { ground(.biome, "\(t.biome)", m) }; if t.cover != .none { ground(.cover, "\(t.cover)", m) } } } }
+    private func ground(_ k: Entry.Kind, _ id: String, _ m: Moment) { guard let e = Lore.find(k, id) else { return }; for r in e.rules where r.when == .always { follow(r, Moment(me: m.me, other: nil, at: m.at, key: e.key)) } }
+
+    func holds(_ c: Rule.If, _ m: Moment) -> Bool { switch c {
+        case let .me(t): has(m.me, tag: t); case let .other(t): m.other.map { has($0, tag: t) } ?? false; case let .trait(t): has(m.me, t); case let .status(s): has(status: s, m.me)
+        case let .need(n, x): (souls[m.me]?[n] ?? 1) < x; case let .ground(f, x): (m.at.flatMap(land.index).map { land[$0][f] } ?? 0) > x; case let .biome(b): m.at.flatMap(land.index).map { land[$0].biome == b } ?? false
+        case let .law(l): isLaw(l); case let .age(a): age == a; case .night: isNight; case .indoors: people.being(m.me)?.isIndoors ?? false
+        case let .stat(s, x): stats(m.me)[s] > x; case let .healthBelow(x): (people.being(m.me)?.health ?? 1) < x; case .likesOther: m.other.map { regard(m.me, $0) > 0.2 } ?? false; case .hatesOther: m.other.map { regard(m.me, $0) < -0.2 } ?? false
+        case let .sameGroup(k): m.other.map { souls[m.me]?[k] != 0 && souls[m.me]?[k] == souls[$0]?[k] } ?? false; case let .chance(x): dice.roll() < x; case let .not(x): !holds(x, m) } }
+    func act(_ t: Rule.Then, _ m: Moment) { let id = m.me; switch t {
+        case let .need(n, x): if souls[id] != nil { souls[id]![n] += x }
+        case let .health(x, w): if x < 0 { harm(id, -x, w, by: m.other) } else { mend(id, x) }
+        case let .afflict(s, x): afflict(id, s, for: Double(x)); case let .cure(s): cure(id, s); case let .gain(x): gain(id, x); case let .lose(x): lose(id, x)
+        case let .ground(f, x, r): if let p = m.at { for i in land.under(p, Brush(radius: r)) { land.edit(i) { $0[f] += x; $0.isTouched = true } } }
+        case let .biome(b, r): if let p = m.at { for i in land.under(p, Brush(radius: r)) where !land[i].isBuilt && !land[i].soil.isSea { land.edit(i) { $0.biome = b; $0.isTouched = true } } }
+        case let .mood(x, why): cheer(id, x, why); case let .feel(x): if let o = m.other { feel(id, for: o, x) }
+        case let .turn(s, x): turn(id, into: s, forSeconds: Double(x), by: m.other); case let .spawn(s): if let p = m.at { create(s, at: p) }
+        case let .drop(g, n): if let v = souls[id]?[.village], groups[v] != nil { groups[v]!.goods[g, default: 0] += n }
+        case let .tell(e): tell(Tiding(e, id, by: m.other, at: m.at)); case let .renown(n): souls[id]?.renown += n; case let .money(n): if let x = souls[id]?.money { souls[id]!.money = max(0, x + n) }
+        case let .other(x): if let o = m.other, souls[o] != nil { act(x, Moment(me: o, other: id, at: place(o) ?? m.at, key: m.key)) }
+        case let .near(tag, r, x): if let p = m.at { var all: [BodyID] = []; people.near(p, r) { if $0.id != id, tag == nil || has($0.id, tag: tag!) { all.append($0.id) }; return all.count < 24 }; for o in all where souls[o] != nil { act(x, Moment(me: o, other: id, at: place(o), key: m.key)) } } } }
+
+    // MARK: Minds
+    /// About three times a second for each: go on with what it is at, or choose anew.
+    private func think() { let n = Int(steps % 10); for slot in [n, n + 10, n + 20] { for id in rota[slot] { guard isAlive(id), !driven.contains(id), let s = souls[id], !s.isEgg else { continue }
+        if !s.urge.isEmpty { let part = byPart(s.urge); switch part?.pursue(s.urge, id, self) ?? .failed { case .going: if steps % 30 < 10, let u = choose(id, above: Lore.urge[s.urge]?.layer) { begin(u, id) }; continue
+            case .done, .failed: souls[id]?.rests[s.urge] = time + Double(Lore.urge[s.urge]?.rest ?? 5); souls[id]?.urge = "" } }
+        if let u = choose(id, above: nil) { begin(u, id) } else { people.order(id, nil) } } } }
+    private func begin(_ u: Urge, _ id: BodyID) { souls[id]?.urge = u.id; souls[id]?.task = u.name; if byPart(u.id)?.pursue(u.id, id, self) != .going { souls[id]?.rests[u.id] = time + Double(u.rest); souls[id]?.urge = "" } else { note("urge." + u.id) } }
+    private func byPart(_ urge: UrgeID) -> (any Domain)? { let n = urge.prefix { $0 != "." }; return parts.first { type(of: $0).name == n } }
+    private static let ladder: [[Urge]] = Urge.Layer.allCases.reversed().map { l in Lore.urges.filter { $0.layer == l } }
+    /// The most pressing layer with something to do wins; within it chance decides by weight. `above`: only what is more pressing than that.
+    private func choose(_ id: BodyID, above: Urge.Layer?) -> Urge? { guard let b = build(id), let s = souls[id] else { return nil }; let m = Moment(me: id, other: nil, at: place(id), key: "")
+        for layer in Self.ladder { guard let first = layer.first else { continue }; if let a = above, first.layer.rawValue <= a.rawValue { return nil }
+            var can: [(Urge, Float)] = [], sum: Float = 0
+            for u in layer { let w = b.urges[u.id] ?? (u.isCommon ? 1 : 0); guard w > 0, !s.hushed.contains(u.id), (s.rests[u.id] ?? 0) <= time, u.ifs.allSatisfy({ holds($0, m) }) else { continue }; can.append((u, u.weight * w)); sum += u.weight * w }
+            guard !can.isEmpty else { continue }; var x = dice.roll() * sum; let won = can.first { x -= $0.1; return x < 0 } ?? can.last!
+            souls[id]?.nearly = can.filter { $0.0.id != won.0.id }.sorted { ($0.1, $1.0.id) > ($1.1, $0.0.id) }.prefix(3).map(\.0.id); return won.0 }
+        return nil }
+}

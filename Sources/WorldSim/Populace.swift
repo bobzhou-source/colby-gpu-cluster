@@ -18,12 +18,25 @@ public struct Being: Sendable {
 /// What a body is told to do instead of what it would do by itself.
 public enum Errand: Sendable, Equatable {
     case go(SIMD3<Float>, run: Bool), stay, sleep, follow(BodyID), attack(BodyID), flee(SIMD3<Float>)
+    /// Goes there and strikes whatever stands there: a wall, a nest, a door.
+    case strike(SIMD3<Float>)
+    /// Kneels over a body and feeds on it; holds somebody and drinks.
+    case feed(BodyID), drink(BodyID)
     /// Under somebody's hand: walk this way, in units per second.
     case steer(SIMD2<Float>)
 }
 /// How one body differs from its kind. 1 is as usual.
 public struct Tuning: Sendable, Equatable { public var pace: Float = 1, strength: Float = 1, armour: Float = 1, isShielded = false, size: Float = 1
+    /// Arm's length of its blows, and what flies when it strikes from afar.
+    public var reach: Float = 1, shot: Shot?
+    /// Laid over its colours, 0xRRGGBB, and how much of it, 0...1; and light of its own.
+    public var tint: UInt32 = 0xFFFFFF, tinted: Float = 0, glow: Float = 0
+    /// Leaves the ground.
+    public var hover: Float = 0
     public init(pace: Float = 1, strength: Float = 1, armour: Float = 1, isShielded: Bool = false, size: Float = 1) { (self.pace, self.strength, self.armour, self.isShielded, self.size) = (pace, strength, armour, isShielded, size) } }
+
+/// What can fly from somebody to somewhere.
+public enum Shot: UInt8, Sendable, Codable, CaseIterable { case arrow, stone, bolt, fireball, ice, orb, spark, acid, web, nut, bubble, cog, beam, snowball, bone, bottle }
 
 public protocol Populace: AnyObject {
     /// Rows in use, some of them empty.
@@ -44,6 +57,16 @@ public protocol Populace: AnyObject {
     func hurt(_ id: BodyID, _ amount: Float, push: SIMD3<Float>, cause: Wound)
     /// Raises the dead as well, if `amount` is more than 0.
     func heal(_ id: BodyID, _ amount: Float)
+    /// Takes a part off, with everything that shows of it. Brass can replace it: `restore`.
+    func sever(_ id: BodyID, _ part: Part, velocity: SIMD3<Float>)
+    func restore(_ id: BodyID, _ part: Part)
+    /// Parts that are gone, by `Part.mark`.
+    func lost(_ id: BodyID) -> UInt16
+    /// Something flies; whoever it meets is hurt by `harm`, and `SimEvent.impact` tells where it ended.
+    func shoot(_ shot: Shot, from a: SIMD3<Float>, to b: SIMD3<Float>, by id: BodyID?, harm: Float)
+    /// Out of sight and reach: indoors, aboard, buried.
+    func hide(_ id: BodyID, _ isHidden: Bool)
+    func place(_ id: BodyID, at p: SIMD3<Float>)
     func launch(_ id: BodyID, _ velocity: SIMD3<Float>)
     /// Nil gives it back its own will.
     func order(_ id: BodyID, _ errand: Errand?)

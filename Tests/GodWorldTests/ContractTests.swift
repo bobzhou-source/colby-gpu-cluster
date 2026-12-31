@@ -1,9 +1,38 @@
 import XCTest
+import simd
+import VoxelEngine
+import WorldSim
 @testable import GodWorld
 
 final class ContractTests: XCTestCase {
     func testEveryPowerIsNamedOnceAndBelongsToItsPart() { var seen = Set<String>()
-        for k in Realm.kinds { for p in k.powers { XCTAssertTrue(p.id.hasPrefix(k.name + "."), p.id); XCTAssertTrue(seen.insert(p.id).inserted, "twice: \(p.id)"); XCTAssertTrue(p.icon.isEmpty || p.icon.count == 8 && p.icon.allSatisfy { $0.count == 8 && $0.allSatisfy { Icon.palette[$0] != nil } }, p.id) } }
-        XCTAssertEqual(Set(Realm.lawBook.map(\.id)).count, Realm.lawBook.count) }
-    func testASavedWorldOpensAsItWas() throws { let a = Trial(); a.run(2); a.r.land.edit(70) { $0.soil = .solder }; let d = try a.r.saved(), b = Trial(seed: 9); try b.r.open(d); XCTAssertEqual(b.r.land[70].soil, .solder); XCTAssertEqual(b.r.time, a.r.time); XCTAssertEqual(b.r.souls.count, a.r.souls.count) }
+        for k in Realm.kinds { for p in k.powers { XCTAssertTrue(p.id.hasPrefix(k.name + "."), p.id); XCTAssertTrue(seen.insert(p.id).inserted, "twice: \(p.id)"); XCTAssertTrue(p.icon.isEmpty || p.icon.count == 8 && p.icon.allSatisfy { $0.count == 8 && $0.allSatisfy { Icon.palette[$0] != nil } }, p.id) }
+            for u in k.urges { XCTAssertTrue(u.id.hasPrefix(k.name + "."), u.id) } }
+        XCTAssertEqual(Set(Realm.lawBook.map(\.id)).count, Realm.lawBook.count); XCTAssertEqual(Lore.byKey.count, Lore.entries.count, "an entry is written twice") }
+    func testEverySpeciesHasItsEntryAndOthersItNames() { for s in Lore.species.values { XCTAssertNotNil(Lore.find(.species, s.id), s.id) }; XCTAssertEqual(Lore.species.count, Realm.kinds.flatMap { $0.species }.count) }
+
+    func testAWorldOpensAsItWasKept() throws { let a = Trial(); let w = a.r.create("wolf", at: [20, 20])!, h = a.r.create("human", at: [24, 20]) { $0.name = "Ada"; $0.traits = ["greedy"] }!
+        let v = a.r.found(.village, "Lower Fanside", by: h); a.r.join(h, .village, v); a.r.feel(h, for: w, -0.7); a.r.land.edit(70) { $0.cover = .solder; $0.depth = 3 }; a.r.land.owner[70] = v
+        let (s, l) = try Realm.read(a.r.saved()), b = Trial(seed: 9); b.hamlet.bodies.append(.init(b: Being(id: BodyID(index: 0, generation: 9), kind: .hen, place: .zero), isThere: false)); try b.r.open(s, l)
+        XCTAssertEqual(b.r.land[70].cover, .solder); XCTAssertEqual(b.r.land.owner[70], v)
+        let ada = try XCTUnwrap(b.r.souls.first { $0.value.name == "Ada" }), wolf = try XCTUnwrap(b.r.souls.first { $0.value.species == "wolf" })
+        XCTAssertEqual(ada.value.feelings, [wolf.key: -0.7], "a grudge must follow the wolf to its new number"); XCTAssertEqual(b.r.groups[v]?.leader, ada.key); XCTAssertEqual(b.r.members[v], [ada.key]) }
+
+    func testTraitsChangeNumbersAndDriveOutTheirOpposite() { let t = Trial(), a = t.r.create("human", at: [9, 9])!, was = t.r.stats(a)[.stewardship]; t.r.gain(a, "generous"); t.r.gain(a, "greedy"); XCTAssertEqual(t.r.stats(a)[.stewardship], was + 2); XCTAssertFalse(t.r.has(a, "generous")); t.r.lose(a, "greedy"); XCTAssertEqual(t.r.stats(a)[.stewardship], was) }
+    func testFireHurtsAndWaterPutsItOut() { let t = Trial(), a = t.r.create("human", at: [9.5, 9.5])!; t.r.people.order(a, .stay); t.r.souls[a]!.hushed = ["life.wander"]; t.r.afflict(a, "burning", for: 60); t.run(3); let hurt = t.r.people.being(a)!.health; XCTAssertLessThan(hurt, 1)
+        for i in t.r.land.under([9.5, 9.5], Brush(radius: 3)) { t.r.land.edit(i) { $0.water = 200 } }; t.run(2); XCTAssertFalse(t.r.has(status: "burning", a)); XCTAssertTrue(t.r.has(status: "wet", a)) }
+    func testGroundActsOnWhoeverStandsThere() { let t = Trial(), a = t.r.create("human", at: [9, 9])!; t.r.souls[a]!.hushed = ["life.wander"]; for i in 0..<t.r.land.tiles.count { t.r.land.edit(i) { $0.biome = .emberfield } }; t.run(60); XCTAssertGreaterThan(t.r.tally["biome.emberfield"] ?? 0, 0); XCTAssertLessThan(t.r.people.being(a)!.health, 1) }
+    func testAHungryWolfKillsAndWitnessesRemember() { let t = Trial(), w = t.r.create("wolf", at: [20, 20])!, h = t.r.create("human", at: [22, 20])!, eye = t.r.create("human", at: [23, 21])!; t.r.souls[w]![.food] = 0.1; for x in [h, eye] { t.r.souls[x]!.hushed = ["life.wander"] }
+        t.run(20); let fell = [h, eye].filter { !t.r.isAlive($0) }; XCTAssertFalse(fell.isEmpty, "the wolf went hungry"); XCTAssertGreaterThan(t.r.souls[w]!.kills, 0)
+        if let left = [h, eye].first(where: t.r.isAlive) { XCTAssertTrue(t.r.souls[left]!.memories.contains { $0.other == w }); XCTAssertLessThan(t.r.regard(left, w), 0) } }
+    func testWhoeverIsTurnedComesBackAsThemselves() { let t = Trial(), a = t.r.create("human", at: [9, 9]) { $0.name = "Bo"; $0.traits = ["greedy"] }!; t.r.turn(a, into: "wolf", forSeconds: 3); XCTAssertEqual(t.r.people.being(a)!.kind, .wolf); XCTAssertTrue(t.r.has(a, tag: .wolfish)); t.run(5); XCTAssertEqual(t.r.souls[a]!.species, "human"); XCTAssertEqual(t.r.people.being(a)!.kind, .civilian); XCTAssertEqual(t.r.souls[a]!.name, "Bo"); XCTAssertTrue(t.r.has(a, "greedy")); XCTAssertNil(t.r.souls[a]!.was) }
+    func testAHushedMindStandsStill() { let t = Trial(), a = t.r.create("human", at: [9, 9])!; t.r.souls[a]!.hushed = Set(Lore.urges.map(\.id)); t.run(5); XCTAssertEqual(t.r.place(a), [9, 9]) }
+    func testASeedAlwaysTellsTheSameStory() { func story() -> [SIMD3<Float>] { let t = Trial(seed: 4); for k in 0..<30 { t.r.create(k % 6 == 0 ? "wolf" : "human", at: [Float(10 + k), Float(10 + k * 7 % 40)]) { $0.needs[0] = 0.3 } }; t.run(20); return t.hamlet.bodies.map(\.b.place) }; XCTAssertEqual(story(), story()) }
+    func testAVillageWithoutPeopleKeepsItsName() { let t = Trial(), a = t.r.create("human", at: [9, 9])!, v = t.r.found(.village, "Rackham", by: a); t.r.join(a, .village, v); t.r.erase(a); XCTAssertEqual(t.r.members[v], []); XCTAssertEqual(t.r.groups[v]?.name, "Rackham") }
+
+    /// Rows a world cannot do without: who is tied to nothing. The full book must pass at the end; until then this names what is missing.
+    func testLonersAreFound() { let a = Entry(.trait, "x", "X", ""), b = Entry(.status, "burning", "", "") { $0.rules = [Rule(.always, if: [.ground(.water, above: 0)], .cure("wet"))] }; XCTAssertEqual(Lore.loners([a, b]).count, 2)
+        let missing = Lore.entries.flatMap { $0.affects + $0.affectedBy }.filter { Lore.byKey[$0] == nil }; XCTAssertEqual(missing, [], "named but not written"); print("LONERS \(Lore.loners().count) of \(Lore.entries.count)"); Lore.loners().prefix(400).forEach { print("LONER", $0) } }
+    /// 5,000 souls thinking. A measurement: prints, and fails only when it is hopeless.
+    func testCostOfFiveThousand() { let t = Trial(side: 200); for k in 0..<5000 { t.r.create(k % 20 == 0 ? "wolf" : "human", at: [Float(k % 199) + 0.5, Float(k / 199 * 7 % 199) + 0.5]) }; t.run(0.5); let a = Date(); for _ in 0..<60 { t.r.step(1.0 / 30) }; let ms = Date().timeIntervalSince(a) / 60 * 1000; print("COST \(ms) ms a step, 5000 souls"); XCTAssertLessThan(ms, 100) }
 }
