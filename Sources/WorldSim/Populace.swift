@@ -1,0 +1,73 @@
+import simd
+import VoxelEngine
+
+// What a second mind beside the city may know of the living and do to them. `CrowdWorld` answers it; `GodWorld` asks.
+// Everything here is called on the simulation's queue, between two steps.
+
+/// One living or dead body as the companion sees it.
+public struct Being: Sendable {
+    public var id: BodyID, kind: BodyKind, place, velocity: SIMD3<Float>, health: Float, posture: Posture, look: UInt16
+    /// Its machine's place in `Truth.machines`, for whoever lives in one.
+    public var home: Int?
+    /// Indoors it is not drawn and cannot be touched.
+    public var isIndoors = false
+    public var isDead: Bool { posture == .dead }
+    public init(id: BodyID, kind: BodyKind, place: SIMD3<Float>, velocity: SIMD3<Float> = .zero, health: Float = 1, posture: Posture = .standing, look: UInt16 = 0, home: Int? = nil) {
+        (self.id, self.kind, self.place, self.velocity, self.health, self.posture, self.look, self.home) = (id, kind, place, velocity, health, posture, look, home) }
+}
+/// What a body is told to do instead of what it would do by itself.
+public enum Errand: Sendable, Equatable {
+    case go(SIMD3<Float>, run: Bool), stay, sleep, follow(BodyID), attack(BodyID), flee(SIMD3<Float>)
+    /// Under somebody's hand: walk this way, in units per second.
+    case steer(SIMD2<Float>)
+}
+/// How one body differs from its kind. 1 is as usual.
+public struct Tuning: Sendable, Equatable { public var pace: Float = 1, strength: Float = 1, armour: Float = 1, isShielded = false, size: Float = 1
+    public init(pace: Float = 1, strength: Float = 1, armour: Float = 1, isShielded: Bool = false, size: Float = 1) { (self.pace, self.strength, self.armour, self.isShielded, self.size) = (pace, strength, armour, isShielded, size) } }
+
+public protocol Populace: AnyObject {
+    /// Rows in use, some of them empty.
+    var rows: Int { get }
+    func being(_ row: Int) -> Being?
+    /// Nil once it is gone. The dead stay for a while.
+    func being(_ id: BodyID) -> Being?
+    /// Everybody out of doors within `r`, in a fixed order. Return false to stop.
+    func near(_ p: SIMD2<Float>, _ r: Float, _ visit: (Being) -> Bool)
+    /// Where somebody could stand, at or near this point. Nil: water, wall or the edge of the world.
+    func footing(near p: SIMD2<Float>) -> SIMD3<Float>?
+    func spawn(_ kind: BodyKind, at p: SIMD3<Float>, look: UInt16) -> BodyID?
+    /// Gone at once, without a trace.
+    func remove(_ id: BodyID)
+    /// It becomes another kind and stays the same body.
+    func turn(_ id: BodyID, into kind: BodyKind, look: UInt16)
+    /// `amount`: the share of a full life. `push` in units per second.
+    func hurt(_ id: BodyID, _ amount: Float, push: SIMD3<Float>, cause: Wound)
+    /// Raises the dead as well, if `amount` is more than 0.
+    func heal(_ id: BodyID, _ amount: Float)
+    func launch(_ id: BodyID, _ velocity: SIMD3<Float>)
+    /// Nil gives it back its own will.
+    func order(_ id: BodyID, _ errand: Errand?)
+    func tune(_ id: BodyID, _ tuning: Tuning)
+    /// Bodies of two camps at war attack each other on sight. 0 is nobody's camp.
+    func enlist(_ id: BodyID, camp: UInt16)
+    func setWar(_ a: UInt16, _ b: UInt16, _ on: Bool)
+    /// A new building or tower, or its ruin: solid and walked around like any other. Goes through `CompanionNews.scene`; this only asks whether the place is free.
+    func isFree(_ low: SIMD2<Float>, _ high: SIMD2<Float>) -> Bool
+}
+
+/// What the companion wants shown and done after a step.
+public struct CompanionNews: Sendable {
+    /// Models and instances of its own, numbered from `CompanionNews.numbers`, and patches of ground.
+    public var scene: [SceneChange] = [], cues: [Cue] = []
+    /// All there are now; nil: as before. The app's own are kept apart and drawn with them.
+    public var plumes: [Plume]?, lights: [Light]?
+    public static let numbers: ClosedRange<InstanceID> = 0xFFFE_0000_0000_0000...0xFFFE_FFFF_FFFF_FFFF
+    public init() {}
+}
+/// Lives beside the crowd and is stepped with it, on the same queue.
+public protocol Companion: AnyObject, Sendable {
+    /// Seconds of the city that pass each second: 0 stands still, up to 10.
+    var haste: Double { get }
+    /// After every step of the crowd. `events` are that step's.
+    func step(_ people: any Populace, truth: Truth, events: [SimEvent], dt: Double) -> CompanionNews
+}

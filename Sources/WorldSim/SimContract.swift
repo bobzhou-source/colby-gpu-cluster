@@ -13,6 +13,24 @@ public struct BodyID: Hashable, Sendable, Comparable {
 public enum BodyKind: UInt8, Sendable, CaseIterable {
     case civilian, worker, dog, zombie, runner, rifle, heavy, hazmat, firefighter, medic
     case car, truck, helicopter, boat, golem, kaiju, saucer, limb, debris, round
+    // From here on only the God Box has them. Animals:
+    case cat = 32, hen, rabbit, monkey, fox, sheep, cow, armadillo, raccoon, wolf, bear, rhino, buffalo, hyena, rat, alpaca, capybara, goat, penguin, ostrich
+    case crab, scorpion, turtle, crocodile, snake, frog, piranha, seal, bee, butterfly, beetle, grasshopper, fly, crow, boar, deer, koi, bat
+    // Peoples, who build and quarrel like the townsfolk:
+    case orc = 72, elf, dwarf, mossfolk, tidefolk, brassfolk, lanternfolk, ravenfolk, corgifolk
+    case catfolk, henfolk, rabbitfolk, monkeyfolk, foxfolk, sheepfolk, cowfolk, armadillofolk, unicornfolk, wolffolk, bearfolk, rhinofolk, buffalofolk, hyenafolk, ratfolk
+    case alpacafolk, capybarafolk, goatfolk, penguinfolk, crabfolk, scorpionfolk, turtlefolk, crocodilefolk, snakefolk, frogfolk, piranhafolk, sealfolk, beetlefolk
+    case candyfolk, garlicfolk, lemonfolk, etchfolk, petalfolk, crystalfolk
+    // Monsters, spirits, the gifted and the wicked:
+    case snapbud = 124, prismblade, snailvine, cloveling, marshmaw, etchblob, bandit, snowman, hexer, lamplighter, necromancer, gardener, debugger, frostling, emberling, edgeling, alien, skeleton
+    case fleshbeast, manyeyes, pumpkinling, assembler, wyrm, fairy, unicorn, rudeSkull, fireSkull, fireElemental, ghost, antBlue, antGreen, antBlack, antRed, sandSpider, worm, intern
+    case handOfGod, giantCrab, giftbot, vampire, werewolf, mummy, banshee, gargoyle, mimic, witch, siren
+    // the city's own:
+    case mossling, tidespawn, courtier, spark, rustmite, coolantSlug, fanbird, cableSnake, clockGoose, sweeper, drone, inkbeast, paperling, tumbler, walkingTree, walkingHouse, gliderling
+    // what an infection makes of somebody:
+    case glitched, mycel
+    /// Only in the God Box.
+    public var isOfTheRealm: Bool { rawValue >= 32 }
 }
 /// Who can walk where: one clearance map per class.
 public enum SizeClass: UInt8, Sendable, CaseIterable { case person, vehicle, giant }

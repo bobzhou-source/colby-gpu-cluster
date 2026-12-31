@@ -33,6 +33,13 @@ struct Terrain {
         for s in surface { let top = max(s.x, s.y); lowest = min(lowest, top); highest = max(highest, top) }
         wet = .init(repeating: false, count: (columns / 8 + 1) * (rows / 8 + 1))
         for y in 0..<rows { for x in 0..<columns { let s = surface[y * columns + x]; if s.y >= s.x { wet[y / 8 * (columns / 8 + 1) + x / 8] = true; sea = min(sea, s.y) } } } }
+    /// This ground with a rectangle of cells anew.
+    func patched(_ low: SIMD2<Int32>, _ size: SIMD2<Int32>, _ heights: [Float], _ p: [UInt32], _ water: [Float]) -> Terrain {
+        let w = Int(size.x), h = Int(size.y), x0 = Int(low.x), y0 = Int(low.y)
+        precondition(x0 >= 0 && y0 >= 0 && x0 + w <= columns && y0 + h <= rows && heights.count == w * h && p.count == w * h && water.count == w * h, "a patch must lie inside the terrain")
+        var z = surface.map { $0.x / texels }, tone = paint, wet = surface.map { $0.y / texels }
+        for y in 0..<h { for x in 0..<w { let k = (y0 + y) * columns + x0 + x, j = y * w + x; z[k] = heights[j]; tone[k] = p[j]; wet[k] = water[j] } }
+        return Terrain(origin: origin / texels, cell: cell / texels, columns: columns, heights: z, paint: tone, water: wet) }
     /// The rings of fxShore in Water.metal, in world units.
     private static let rings: [Float] = [0.4, 1.2, 2.2, 3.4, 5, 7]
     /// The paint, and in its top three bits the first of those rings that could meet a shoal or a bank from anywhere in the cell. 7: not even the 6.5 units of its first looks can.
@@ -160,7 +167,8 @@ final class World {
                 if simd_reduce_max(simd_abs(s.shadow - was.shadow)) > 0.004 { drawn.shadow = s.shadow }
                 if (drawn.shadowOpacity > 0) != (was.shadowOpacity > 0) { changes.sun = true }
             case let .plumes(p): plumes = p
-            case let .terrain(origin, cell, columns, heights, paint, water): terrain = Terrain(origin: origin, cell: cell, columns: columns, heights: heights, paint: paint, water: water); changes.ground = true; changes.everything = true } } }
+            case let .terrain(origin, cell, columns, heights, paint, water): terrain = Terrain(origin: origin, cell: cell, columns: columns, heights: heights, paint: paint, water: water); changes.ground = true; changes.everything = true
+            case let .patch(low, size, heights, paint, water, _): terrain = terrain.patched(low, size, heights, paint, water); changes.ground = true; changes.everything = true } } }
     /// The store's number for a model the scene has defined, or nil.
     func modelNumber(_ id: ModelID) -> Int? { numbers[id] }
     private func number(_ id: ModelID) -> Int? { if let n = numbers[id] { return n }; let n = store.define(id, nil); numbers[id] = n; return n }

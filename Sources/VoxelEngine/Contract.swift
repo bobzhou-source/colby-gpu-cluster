@@ -138,6 +138,9 @@ public enum SceneChange: Sendable {
     case plumes([Plume])
     /// Ground heights in world units, row-major from `origin`. Paint is unlit: material raw value << 24 | rgb. Water is the surface height; below -1000 is dry.
     case terrain(origin: SIMD2<Float>, cell: Float, columns: Int, heights: [Float], paint: [UInt32], water: [Float])
+    /// A rectangle of the terrain anew, in its cells; the rest stays as it is, and only what shows this part is drawn again. Rows run from `low`, `size.x` long.
+    /// `bare`: here the ground's own paint shows and the ink laid over it (turf, road paint) does not.
+    case patch(low: SIMD2<Int32>, size: SIMD2<Int32>, heights: [Float], paint: [UInt32], water: [Float], bare: [Bool])
 }
 
 public struct Camera: Sendable, Equatable {

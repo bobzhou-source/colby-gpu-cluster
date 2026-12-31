@@ -26,9 +26,14 @@ let package = Package(
         // Everything that lives, moves, fights, burns or falls. Asks the engine's bricks what is solid.
         .target(name: "WorldSim", dependencies: ["VoxelEngine"], path: "Sources/WorldSim"),
         .testTarget(name: "WorldSimTests", dependencies: ["WorldSim"], path: "Tests/WorldSimTests"),
+        // The pretend world of the God Box: land, creatures, peoples, disasters and gifts, beside the crowd and never in the live city.
+        .target(name: "GodWorld", dependencies: ["VoxelEngine", "WorldSim"], path: "Sources/GodWorld"),
+        // Its windows and power bar, which know nothing of the city.
+        .target(name: "GodPanel", dependencies: ["GodWorld", "WorldSim", "VoxelEngine"], path: "Sources/GodPanel"),
+        .testTarget(name: "GodWorldTests", dependencies: ["GodWorld"], path: "Tests/GodWorldTests"),
         .executableTarget(
             name: "ColbyGPUCluster",
-            dependencies: ["VoxelEngine", "WorldSim"],
+            dependencies: ["VoxelEngine", "WorldSim", "GodWorld", "GodPanel"],
             path: "Sources/ColbyGPUCluster",
             resources: [.copy("Scenarios")],
             swiftSettings: perFile
