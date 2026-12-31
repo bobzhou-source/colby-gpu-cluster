@@ -9,6 +9,10 @@ import XCTest
 
 @MainActor final class CarryTests: XCTestCase {
     private let start = CGPoint(x: 105,y: 105), end = CGPoint(x: 245,y: 265)
+    private func village() -> Sitting {
+        var plan = WorldPlan(); plan.shape = .blank; plan.side = 64
+        return Sitting(plan: plan)
+    }
     private func corpse(_ s: Sitting) throws -> BodyID {
         s.beat(); let r = try XCTUnwrap(s.desk.realm)
         r.setLaw("gore.risen", false)
@@ -21,7 +25,7 @@ import XCTest
     }
     private func release(_ s: Sitting) { s.session.up(end); s.beat(33) }
     func testCarriedDeadKeepTheirNameAndDoNotFeedAnyone() throws {
-        let s = Sitting(), id = try corpse(s), r = s.desk.realm!, gore = r.part(GoreDomain.self)
+        let s = village(), id = try corpse(s), r = s.desk.realm!, gore = r.part(GoreDomain.self)
         let old = try XCTUnwrap(gore.remains.first { $0.body == id })
         lift(s); XCTAssertTrue(r.held.contains(id)); XCTAssertGreaterThan(try XCTUnwrap(r.people.being(id)).place.z, 2)
         XCTAssertFalse(gore.eatBody(id, 1, r)); s.beat(92)
@@ -39,7 +43,7 @@ import XCTest
     }
     func testLandingAndUndoAtGraveInFireAndBesideAHungryWolf() throws {
         for cause in ["grave", "fire", "wolf"] {
-            let s = Sitting(), id = try corpse(s), r = s.desk.realm!, g = r.part(GoreDomain.self), i = r.land.index([24.5,26.5])!
+            let s = village(), id = try corpse(s), r = s.desk.realm!, g = r.part(GoreDomain.self), i = r.land.index([24.5,26.5])!
             if cause == "grave" {
                 let other = try XCTUnwrap(r.create("human", at: [25.5,26.5]) { $0.name = "Bo" })
                 r.harm(other, 9999, .crush); s.beat(2); _ = r.wield(Stroke("gore.bury", at: [25.5,26.5], brush: Brush(radius: 0)))
@@ -62,7 +66,7 @@ import XCTest
     }
     func testEggLivingSleeperLooseItemAndBonesFollowOnePointer() throws {
         for k in ["egg", "living", "sleeping", "item", "bones"] {
-            let s = Sitting(); s.beat(); let r = s.desk.realm!, a = r.land.index([10.5,10.5])!, b = r.land.index([24.5,26.5])!
+            let s = village(); s.beat(); let r = s.desk.realm!, a = r.land.index([10.5,10.5])!, b = r.land.index([24.5,26.5])!
             var body: BodyID?, item: Ref?
             if k == "bones" { r.land.edit(a) { $0.growth = .bones } }
             else if k == "item" { item = try XCTUnwrap(r.part(HandDomain.self).make("boots", "copper", .ground(a), r)) }
@@ -70,7 +74,12 @@ import XCTest
                 body = try XCTUnwrap(r.create(k == "egg" ? "hen" : "human", at: [10.5,10.5]) { $0.isEgg = k == "egg" })
                 if k == "sleeping" { r.afflict(body!, "asleep", for: 30) }
             }
-            s.beat(); lift(s)
+            s.beat()
+            if let item {
+                let bounds = try XCTUnwrap(s.desk.aim.gear[item]), p = (bounds.low + bounds.high) / 2
+                let d = p.z / (2 * Silhouette.Ray.slope)
+                lift(s, from: CGPoint(x: CGFloat(p.x-d)*10,y: CGFloat(p.y-d)*10))
+            } else { lift(s) }
             if let body { XCTAssertTrue(r.held.contains(body)); XCTAssertGreaterThan(try XCTUnwrap(r.people.being(body)).place.z, 2) }
             else { XCTAssertEqual(s.desk.aim.flying.first?.subject, item.map(Subject.item) ?? .tile(a)); XCTAssertGreaterThan(s.desk.aim.flying.first?.above ?? 0, 2) }
             release(s)
@@ -80,7 +89,7 @@ import XCTest
         }
     }
     func testHandDistinguishesLoopClickAndCancel() async throws {
-        let s = Sitting(), dead = try corpse(s), r = s.desk.realm!
+        let s = village(), dead = try corpse(s), r = s.desk.realm!
         let a = try XCTUnwrap(r.create("human", at: [8,6])), b = try XCTUnwrap(r.create("human", at: [12,6]))
         s.session.down(start); s.session.drag(CGPoint(x: 107,y: 106)); s.session.up(start); s.beat()
         await withCheckedContinuation { c in DispatchQueue.main.async { c.resume() } }
@@ -90,10 +99,48 @@ import XCTest
         var up = Stroke("hand.magnet", at: [10,10], isFirst: false); up.isLast = true; s.desk.wield(up); s.beat(33)
         XCTAssertEqual(r.place(a), [11,10]); XCTAssertEqual(r.place(b), [15,10])
     }
+    func testEscapeAndAnInterveningEditKeepSeparateUndos() throws {
+        let s = village(), id = try corpse(s), r = s.desk.realm!
+        lift(s); s.session.drag(CGPoint(x: 265, y: 265)); XCTAssertTrue(s.session.back())
+        s.desk.setLaw("hand.unhurt", true); s.beat(34)
+        XCTAssertEqual(r.place(id), [26.5,26.5]); XCTAssertTrue(r.held.isEmpty)
+        s.desk.undo(); s.beat(1)
+        XCTAssertFalse(r.isLaw("hand.unhurt")); XCTAssertEqual(r.place(id), [26.5,26.5])
+        s.desk.undo(); s.beat(1)
+        XCTAssertEqual(r.place(id), [10.5,10.5])
+        XCTAssertEqual(r.part(GoreDomain.self).remains.first { $0.body == id }?.at, [10.5,10.5])
+    }
+    func testThrownCorpseTravelsBeyondPointerAndCannotBeDuplicatedAfterDecay() throws {
+        let s = village(), id = try corpse(s), r = s.desk.realm!
+        s.session.down(start); s.session.drag(CGPoint(x: 185, y: 265)); s.session.drag(end); release(s)
+        XCTAssertGreaterThan(try XCTUnwrap(r.place(id)).x, 25.5)
+        let g = r.part(GoreDomain.self), x = try XCTUnwrap(g.remains.first { $0.body == id })
+        g.clear(x.id, r)
+        XCTAssertNotEqual(r.undo(), "Taken back.")
+        XCTAssertNil(r.souls[id]); XCTAssertFalse(g.remains.contains { $0.id == x.id })
+    }
+    func testBasketStoresLooseObjectsTogetherAndReleasesThemOnce() throws {
+        let s = village(), id = try corpse(s), r = s.desk.realm!, hand = r.part(HandDomain.self)
+        let i = try XCTUnwrap(r.land.index([10.5,10.5]))
+        let boots = try XCTUnwrap(hand.make("boots","copper",.ground(i),r))
+        r.land.edit(i) { $0.growth = .bones }
+        _ = r.wield(Stroke("hand.pack", at: [10.5,10.5], brush: Brush(radius: 0)))
+        XCTAssertTrue(r.held.contains(id)); XCTAssertNil(r.items[boots]); XCTAssertNotEqual(r.land[i].growth, .bones)
+        XCTAssertEqual(hand.basket.count, 3)
+        var unpack = Stroke("hand.unpack", at: [24.5,26.5], brush: Brush(radius: 3))
+        unpack.amount = 3; _ = r.wield(unpack)
+        XCTAssertTrue(hand.basket.isEmpty); XCTAssertFalse(r.held.contains(id)); XCTAssertNotNil(r.items[boots])
+        XCTAssertLessThan(simd_distance(try XCTUnwrap(r.place(id)), [24.5,26.5]), 5)
+        s.desk.undo(); s.beat(1)
+        XCTAssertEqual(hand.basket.count, 3); XCTAssertTrue(r.held.contains(id)); XCTAssertNil(r.items[boots])
+        s.desk.undo(); s.beat(1)
+        XCTAssertTrue(hand.basket.isEmpty); XCTAssertFalse(r.held.contains(id)); XCTAssertEqual(r.items[boots]?.holder, .ground(i))
+        XCTAssertEqual(r.land[i].growth, .bones); XCTAssertEqual(r.place(id), [10.5,10.5])
+    }
     func testRealSeveredPieceAndCorpseThroughTheDrawnCamera() throws {
         let w = SpaceTests.Wood(), r = w.r, crowd = try XCTUnwrap(r.people as? CrowdWorld), session = GodSession(desk: w.desk, store: nil)
         let id = try XCTUnwrap(r.create("human", at: [0,0]) { $0.name = "Ada"; $0.isGrown = true })
-        crowd.sever(id, .leftArm, velocity: .zero)
+        crowd.setGore(2); crowd.sever(id, .leftArm, velocity: .zero)
         var piece: CrowdWorld.LoosePart?; crowd.parts { piece = $0 }; let part = try XCTUnwrap(piece)
         let scale: CGFloat = 86, centre = SIMD2<Float>(3,3)
         session.host.project = { p in let q = SIMD2(p.x,p.y) - centre; return CGPoint(x: 240 + CGFloat(q.x-q.y)*scale, y: 330 + CGFloat((q.x+q.y)*Silhouette.Ray.slope-p.z)*scale) }

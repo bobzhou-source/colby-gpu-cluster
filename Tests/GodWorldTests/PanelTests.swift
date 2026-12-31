@@ -12,7 +12,7 @@ import XCTest
     let desk: Desk, session: GodSession, hamlet = Hamlet(), shelf: Shelf
     var pans: [CGSize] = [], starts: [GodStart] = [], left = 0
     static let powers: [Power] = [Power("t.paint", .land, "Paint", "Meadow", "Green and full of bees.", .brush), Power("t.click", .life, "Beasts", "Sheep", "It judges you.", .click), Power("t.pair", .ruin, "Between two", "Spark", "From one to the other.", .pair), Power("t.hold", .ruin, "Big", "Growing blast", "The longer, the worse.", .hold), Power("t.sling", .gifts, "Throws", "Bouncing ball", "Pull back and let go.", .sling), Power("t.now", .world, "At once", "Peace", "All of it stops.", .instant), Power("t.switch", .world, "At once", "Rain everywhere", "Until you say so.", .toggle), Power("t.basket", .gifts, "Baskets", "Blessing basket", "Fill it with moods.", .basket)]
-    init(opening: Data? = nil) { desk = opening.map { try! Desk(opening: $0) } ?? Desk(map: Land(origin: .zero, width: 64, depth: 64), plan: WorldPlan())
+    init(opening: Data? = nil, plan: WorldPlan = WorldPlan()) { desk = opening.map { try! Desk(opening: $0) } ?? Desk(map: Land(origin: .zero, width: 64, depth: 64), plan: plan)
         shelf = Shelf(folder: FileManager.default.temporaryDirectory.appending(path: "god-\(UUID().uuidString)")); session = GodSession(desk: desk, powers: Self.powers, shelf: shelf, store: nil)
         session.host.spot = { [unowned self] p in let g = SIMD2(Float(p.x / 10), Float(p.y / 10)); guard g.x >= 0, g.y >= 0, g.x < 64, g.y < 64 else { return nil }
             let row = hamlet.bodies.firstIndex { simd_distance(SIMD2($0.b.place.x, $0.b.place.y), g) < 0.3 }; return Spot(ground: g, seat: row.map { .init(row: $0, generation: 1) }) }

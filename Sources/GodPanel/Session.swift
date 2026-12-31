@@ -356,6 +356,7 @@ public struct Key: Equatable, Sendable { public enum Code: Equatable, Sendable {
         case let .inspect(origin): if let origin { look(there: origin) }
         case .pan, .none: break } }
     public func rightDown(_ at: CGPoint) {
+        if grip != nil { drop(keepsPower: true) }
         let spot = pointed(at, inspecting: true)
         pointerAt = at; pointer = spot?.ground; gesture = .inspect(spot)
     }

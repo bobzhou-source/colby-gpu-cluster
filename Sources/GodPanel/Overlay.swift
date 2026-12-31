@@ -17,7 +17,8 @@ import WorldSim
     private static var cache: [String: Sprite] = [:]
     static func scale(_ b: CrowdBody) -> Float { b.size == 0 ? 1 : Float(b.size) / 32 }
     static func pose(_ b: CrowdBody) -> Pose? {
-        if b.kind == BodyKind.limb.rawValue {
+        guard let kind = BodyKind(rawValue: b.kind) else { return nil }
+        if kind == .limb {
             let part = Part(rawValue: b.health & 15)
             let half: SIMD3<Float> = part == .head ? [5,5,5] : part == .waist ? [10,7,5] : [7,3,3]
             let boxes = [Box(low: [-half.x,-half.y,0], high: [half.x,half.y,2*half.z], color: 0xb8856e, material: .matte),
@@ -28,8 +29,8 @@ import WorldSim
         guard let c = poses[code] ?? Pictures.costumes[b.kind], !c.frames.isEmpty else { return nil }
         let build = c.frames[Int(b.look >> 8) % c.frames.count]; guard !build.isEmpty else { return nil }
         let model = build[Int(b.phase) * build.count >> 8]
-        if Pictures.models[model] == nil, let k = BodyKind(rawValue: b.kind) {
-            Pictures.models.merge(Pictures.boxes(Ghost.clothes(k, look: b.look))) { a,_ in a }
+        if Pictures.models[model] == nil {
+            Pictures.models.merge(Pictures.boxes(Ghost.clothes(kind, look: b.look))) { a,_ in a }
         }
         guard let boxes = Pictures.models[model] else { return nil }
         var cloth = c.cloth.isEmpty ? SIMD2<UInt32>(0x6e7f99, 0x3e4657) : c.cloth[Int(b.look & 255) % c.cloth.count]
