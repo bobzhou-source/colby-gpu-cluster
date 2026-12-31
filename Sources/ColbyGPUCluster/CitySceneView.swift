@@ -131,14 +131,15 @@ final class CityScenePublication: Sendable {
     let nextWorldBoundary: Date?
     let date: Date, palette: CityPaletteFrame, skySample: CityPalette.Sample, frame: CityFrameState, densityStages: [String: Int]
     init(director: CityWorldSimulation, scape: CityScape, paths: CitySceneStaticPaths,
-         date: Date, band: ZoomBand, reduceMotion: Bool, preview: CitySceneChoice?, hour: Double? = nil) {
+         date: Date, band: ZoomBand, reduceMotion: Bool, preview: CitySceneChoice?, hour: Double? = nil, wind: SIMD2<Float> = .zero) {
+        if preview == .godBox { director.decree?.wind = wind }
         self.date = date
         let day = hour.map { $0 / 24 } ?? preview?.dayFraction, showcase = preview?.showcase, demo = preview == .demoCycle
         palette = CityPalette.frame(date: date, demo: demo, beat: director.beat(at: date), dayFraction: day)
         skySample = day == nil ? CityPalette.skySample(date: date, demo: demo, beat: director.beat(at: date)) : palette.sample
         densityStages = director.stages
         frame = director.frame(scape: scape, staticPaths: paths, date: date, band: band,
-                               reduceMotion: reduceMotion, sample: palette.sample, fantasyShowcase: showcase, demo: demo || preview?.dayFraction != nil)
+                               reduceMotion: reduceMotion, sample: palette.sample, fantasyShowcase: showcase, demo: demo || preview?.dayFraction != nil || preview == .godBox)
         nextWorldBoundary = director.nextWorldBoundary
     }
 }
@@ -349,9 +350,12 @@ enum CitySceneChoice: String, CaseIterable {
     /// What the sky shows, 0..<24.
     var hour: Double? { guard let v = session?.desk.view else { return nil }; return v.age == .blackout ? 0 : v.hour }
     /// The ages of the god's world that are weather too.
-    fileprivate func weather(for director: CitySceneDriver) { guard let now = session?.desk.view.age, now != age else { return }; let isFirst = age == nil; age = now
+    func updateWeather(_ apply: (CityDecree.Weather?) -> Void) {
+        guard let now = session?.desk.view.age, now != age else { return }
+        let isFirst = age == nil; age = now
         let w: CityDecree.Weather? = switch now { case .greatRain: .rain; case .deepFreeze: .snow; case .longNoon: .sun; default: nil }
-        if w != nil || !isFirst { director.enqueue { $0.decree?.weather = w } } }
+        if w != nil || !isFirst { apply(w) }
+    }
 }
 /// What a God Box can ask of whichever window shows it.
 struct GodDoor { var start: @MainActor (GodStart) -> Void, leave: @MainActor () -> Void, enlarge: (@MainActor () -> Void)? }
@@ -739,7 +743,7 @@ private struct CitySceneWorld: View { let store: ClusterStore, palette: AppPalet
         // The pad tells of no end to a pan, so a few still pictures are one.
         if let quiet = navigation.panQuiet { if quiet < 6 { navigation.panQuiet = quiet + 1 } else { (navigation.panQuiet, navigation.drag) = (nil, nil); settleCamera() } }
         if cameraFlight == nil, navigation.drag == nil, let p = box.session?.followed { follow(p) }
-        if publish { box.weather(for: director); publishSimulation(at: box.now) }
+        if publish { box.updateWeather { w in director.enqueue { $0.decree?.weather = w } }; publishSimulation(at: box.now) }
     }
     /// The camera drifts after somebody without ever catching up at once.
     private func follow(_ p: SIMD3<Float>) {
@@ -911,13 +915,13 @@ private struct CitySceneWorld: View { let store: ClusterStore, palette: AppPalet
         guard isSceneLive, let layout, pendingWorld == nil, publicationSource == requestedSource,
               director.previousObservation != nil else { return }
         let opening = publication?.frame.directives.world.step ?? 0
-        director.submit { [reduceMotion, cadence, choice = preview?.choice, feeder, god = box?.ground, hour = box?.hour,
+        director.submit { [reduceMotion, cadence, choice = preview?.choice, feeder, god = box?.ground, hour = box?.hour, wind = box?.session?.desk.view.wind,
                            pulse = preview == nil ? PulseWatch.shared.reading(at: date, identity: identity) : nil,
                            lens = listener, viewport = viewportSize, density = displayScale] world in
             world.watch(feeder.life.road)
             // The engine decides detail by itself, so its world is always the full one.
             let next = CityScenePublication(director: world, scape: layout.scape, paths: layout.paths, date: date, band: .street,
-                                            reduceMotion: reduceMotion, preview: choice, hour: hour)
+                                            reduceMotion: reduceMotion, preview: choice, hour: hour, wind: wind ?? .zero)
             feeder.step(.init(scape: layout.scape, paths: layout.paths, frame: next.frame, sample: next.palette.sample, stages: next.densityStages,
                                   date: date, reduceMotion: reduceMotion, interval: Float(cadence), density: lens.scale * density,
                                   window: CityBaseLayerPolicy.visibleProjectedRect(camera: lens, viewport: viewport), pulse: pulse, god: god))
@@ -945,7 +949,7 @@ private struct CitySceneWorld: View { let store: ClusterStore, palette: AppPalet
                       lastSoundSimulation.duration(to: now) < .seconds(cadence * 0.97) { return }
         }
         soundEngine.publish(owner: soundOwner, frame: publication.frame, scape: layout.scape, camera: listener,
-                            viewport: viewportSize, night: publication.palette.sample.night)
+                            viewport: viewportSize, night: publication.palette.sample.night, wild: box?.ground?.isWild == true)
         lastSoundPublish = now
         lastSoundCamera = listener
         if !cameraOnly { lastSoundSimulation = now }

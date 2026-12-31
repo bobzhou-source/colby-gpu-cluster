@@ -5032,6 +5032,8 @@ extension CityEngineFeed {
     if s.input.god != nil { out.ambient += 0.23 * out.night; out.night *= 0.87 }
     (out.overcast, out.wet, out.snow, out.chill, out.dread) = (Float(g.overcast), Float(g.wet), Float(g.snow), Float(g.chill), Float(g.dread))
     (out.season, out.mist) = (.init(Float(c.x), Float(c.y), Float(c.z)) / 15, .init(Float(sky.mist.r), Float(sky.mist.g), Float(sky.mist.b)))
+    // Snowfall is weather. Snow on the ground is a local fact in the God Box.
+    if s.input.god != nil { out.snow = 0; out.season = .zero }
     (out.flash, out.pools, out.shroud) = (Float(f.flash) / 2, q(f.poolGain), s.frame.directives.shroud)
     (out.wind, out.rain, out.snowfall, out.ash) = (.init(q(a.wind.x), q(a.wind.y)), q(a.liquid), q(a.frozen), q(a.ash))
     return out }

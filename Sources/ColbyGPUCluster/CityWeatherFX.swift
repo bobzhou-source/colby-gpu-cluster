@@ -392,9 +392,9 @@ enum CitySoundscape {
 
         /// The supplied tracker belongs to one stream; keep it across camera and simulation updates.
         @MainActor static func make(frame: CityFrameState, scape: CityScape, camera: CityCamera, viewport: CGSize,
-                                   night: Double, prefs: Preferences, tracker: inout Tracker) -> Slot {
-            var build = Builder(frame: frame, scape: scape, camera: camera, viewport: viewport, night: night, prefs: prefs)
-            tracker.update(&build, frame: frame)
+                                   night: Double, prefs: Preferences, tracker: inout Tracker, wild: Bool = false) -> Slot {
+            var build = Builder(frame: frame, scape: scape, camera: camera, viewport: viewport, night: night, prefs: prefs, wild: wild)
+            tracker.update(&build, frame: frame, wild: wild)
             return tracker.finish(&build.slot)
         }
     }
@@ -552,7 +552,7 @@ enum CitySoundscape {
             return IsoProjection.project(p.x, p.y)
         }
         @MainActor init(frame: CityFrameState, scape: CityScape, camera: CityCamera, viewport: CGSize,
-                        night: Double, prefs: Preferences) {
+                        night: Double, prefs: Preferences, wild: Bool) {
             center = camera.invert(.init(x: viewport.width / 2, y: viewport.height / 2))
             halfW = max(1, Float(viewport.width / (2 * camera.scale)))
             let halfH = max(1, Float(viewport.height / (2 * camera.scale)))
@@ -569,6 +569,8 @@ enum CitySoundscape {
             slot.scene.wind = Float(hypot(a.wind.x, a.wind.y))
             slot.scene.storm = Float(max(a.storm, frame.directives.skyOmens.storm))
             slot.scene.night = Float(night)
+            // The wilderness uses a small, invisible city as its host. Only its sky is heard.
+            guard !wild else { return }
             slot.scene.dread = Float(frame.fantasy.dread)
             if let monster = frame.fantasy.cthulhu {
                 let pos = slot.scene.locate(Self.point(IsoProjection.project(monster.site.x, monster.site.y)))
@@ -719,13 +721,21 @@ enum CitySoundscape {
             head = (head + 1) & 15
             count = min(16, count + 1)
         }
-        fileprivate mutating func update(_ build: inout Builder, frame: CityFrameState) {
+        private var wasWild = false
+        fileprivate mutating func update(_ build: inout Builder, frame: CityFrameState, wild: Bool) {
             let time = frame.beat
-            guard time != lastBeat else { return }
-            if let lastBeat, time < lastBeat {
+            guard time != lastBeat || wasWild != wild else { return }
+            if wasWild != wild || lastBeat.map({ time < $0 }) == true {
+                wasWild = wild
                 count = 0; kaijuPhase = nil; golemStep = nil; lastFlash = false; lastRoar = false; horn = nil
                 lastRifleTime = -.infinity; lastHonk = -.infinity; brakeIDs.removeAll(keepingCapacity: true)
                 activeShuttleSlots.removeAll(keepingCapacity: true)
+            }
+            if wild {
+                let flash = frame.lightningFlash(reduceMotion: false) > 0.05
+                if flash && !lastFlash { record(build.event(.thunder, at: build.center, level: max(0.4, build.slot.scene.storm))) }
+                lastFlash = flash; lastBeat = time
+                return
             }
             let near = IsoProjection.project(frame.kaiju.x, frame.kaiju.y)
             let moving = frame.kaiju.state == .heatPatrol
@@ -1967,10 +1977,10 @@ extension CitySoundscape {
             if !live { owner = nil }
         }
         func publish(owner: UUID, frame: CityFrameState, scape: CityScape, camera: CityCamera,
-                     viewport: CGSize, night: Double) {
+                     viewport: CGSize, night: Double, wild: Bool = false) {
             guard self.owner == owner, requested else { return }
             lastSlot = Scene.make(frame: frame, scape: scape, camera: camera, viewport: viewport,
-                                  night: night, prefs: settings, tracker: &tracker)
+                                  night: night, prefs: settings, tracker: &tracker, wild: wild)
             bridge.publish(lastSlot)
         }
         private func applyFadeToken() {

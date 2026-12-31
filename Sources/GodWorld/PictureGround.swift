@@ -115,5 +115,5 @@ extension GroundCells {
     init(loose t: Tile) { heights = SIMD4(repeating: .nan); lay(t) }
     private mutating func lay(_ t: Tile) { func force(_ v: UInt8) -> Int { v < 8 ? 0 : max(1, Int(v) >> 4) }
         skin[.blood] = force(t.blood); skin[.char] = force(t.char); skin[.taint] = force(t.taint); skin[.magic] = force(t.magic); skin[.fire] = force(t.fire)
-        let isWater = t.water >= 8; skin[.frost] = isWater ? 0 : max(force(t.frost), t.heat < -60 ? 3 : 0); skin[.wet] = isWater ? 0 : t.water > 1 ? 4 + Int(t.water) : 0 }
+        let isWater = t.water >= 8; skin[.frost] = isWater ? 0 : force(t.frost); skin[.wet] = isWater ? 0 : t.water > 1 ? 4 + Int(t.water) : 0 }
 }

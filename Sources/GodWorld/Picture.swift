@@ -13,7 +13,7 @@ public final class Picture {
     func redraw() { whole = true; defined.removeAll(keepingCapacity: true) }
     /// What a tile showed when it was last drawn.
     private struct Shown: Equatable { var cells = GroundCells(), plant: UInt32 = 0, loose: UInt32 = 0 }
-    private struct Built { var look: Houses.Look, model: ModelID, id: InstanceID, at: SIMD3<Float>, yaw: UInt8, lit: Bool }
+    private struct Built { var look: Houses.Look, model: ModelID, id: InstanceID, at: SIMD3<Float>, yaw: UInt8, lit: Bool, snow: UInt8 }
     private var shown: [Shown] = [], plants: [InstanceID] = [], looses: [InstanceID] = [], isNew = false
     private var defined: Set<ModelID> = [], users: [ModelID: Int] = [:], built: [Ref: Built] = [:], hot: Set<Int> = []
     private var boatsAfloat: [Ref] = []
@@ -73,7 +73,8 @@ public final class Picture {
                 if t.blood >= 8, let c = blood?(i) { s.cells.skin.blood = Self.vein(c) }
                 if t.growth != .none, !t.isBuilt { let h = Dice.hash(UInt64(i), 77), v = UInt32(h % 3), strain = t.strain == .none ? t.biome : t.strain; let shy = t.growth == .grass ? h >> 8 % 7 != 0 : t.growth == .flower ? h >> 8 % 5 > 1 : false
                     if !shy { let of = t.growth == .stone || t.growth.isRocky || t.growth == .wheat || t.growth == .bones ? (t.growth == .stone ? t.biome : .none) : t.growth == .coral ? .none : strain; let stage: UInt32 = t.growth.isRocky || t.growth == .bones ? 2 : t.stage < 70 ? 0 : t.stage < 150 ? 1 : 2
-                        s.plant = 1 << 31 | UInt32(t.growth.rawValue) << 24 | UInt32(of.rawValue) << 16 | v << 8 | stage } }
+                        s.plant = 1 << 31 | UInt32(t.growth.rawValue) << 24 | UInt32(of.rawValue) << 16 | v << 8 | stage
+                        if t.growth == .tree { s.plant |= UInt32(t.frost >> 4) << 4 } } }
                 if t.cover.isWall || Self.hasThing(t.cover, i) { s.loose = 1 << 31 | UInt32(t.cover.rawValue) << 8 | UInt32(t.cover.isWall || t.cover == .tracks ? links(i, t.cover) : 0) }
                 if t.fire >= 40 || t.cover == .solder { hot.insert(i) } else { hot.remove(i) }
                 guard whole || s != shown[i] else { return }
@@ -111,6 +112,7 @@ public final class Picture {
         need(r, id) { Plants.model(g, b, v, stage) }
         let loose: Float = g == .wheat ? 0 : g == .tree ? 0.12 : 0.18, off = SIMD2(Float(h & 255) / 255 - 0.5, Float(h >> 8 & 255) / 255 - 0.5) * 2 * loose, scale: Float = grown ? 1 : [0.5, 0.75, 1][min(2, stage)]
         var x = Instance(model: id, position: SIMD3(r.land.middle(i) + off, z), yaw: g == .wheat ? 0 : UInt8(h >> 16 & 3) * 64, scale: scale); x.solid = false; x.castsShadow = g != .grass && g != .wheat
+        x.snow = UInt8(key >> 4 & 15)
         if plants[i] == 0 { plants[i] = r.instance(); plantCount += 1 }; r.news.scene.append(.put(plants[i], x)) }
     private func loose(_ r: Realm, _ i: Int, _ key: UInt32, _ z: Float) { guard key != 0, let c = Cover(rawValue: UInt8(key >> 8 & 255)) else { if looses[i] != 0 { r.news.scene.append(.remove(looses[i])); looses[i] = 0 }; return }
         let l = Int(key & 255), id = "god.loose.\(c).\(l)"; need(r, id) { Plants.loose(c, l) ?? Kit() }
@@ -135,10 +137,13 @@ public final class Picture {
         let gone = built.keys.filter { r.structures[$0]?.picture != 0 }
         for ref in gone.sorted() { let b = built.removeValue(forKey: ref)!; r.news.scene.append(.remove(b.id)); release(r, b.model) }
         for ref in r.structures.keys.sorted() { let x = r.structures[ref]!; guard x.picture == 0 else { continue }; let l = Self.look(x), yaw = Self.yaw(x), at = SIMD3(x.middle, foot(r, x)), lit = x.isAwake && x.done >= 0.999 && x.health > 0, old = built[ref]
-            if Self.boats.contains(x.kind) { boatsAfloat.append(ref) }
-            if !whole, let o = old, o.look == l, o.lit == lit { if o.at != at || o.yaw != yaw { move(r, ref, at, yaw) }; continue }
+            let snow: UInt8
+            if Self.boats.contains(x.kind) { boatsAfloat.append(ref); snow = 0 }
+            else { snow = r.land.index(x.middle).map { r.land[$0].frost >> 4 } ?? 0 }
+            if !whole, let o = old, o.look == l, o.lit == lit, o.snow == snow { if o.at != at || o.yaw != yaw { move(r, ref, at, yaw) }; continue }
             let id = "god.house.\(l.kind).\(l.tier).\(l.people).\(l.w)x\(l.d).\(l.stage).\(l.wear).\(l.seed).\(l.extra)"; if whole || old?.model != id { need(r, id) { Houses.model(l) } }; if old?.model != id { users[id, default: 0] += 1 }
-            var i = Instance(model: id, position: at, yaw: yaw); i.solid = !Self.boats.contains(x.kind); i.lit = lit ? [2] : [0]; let b = Built(look: l, model: id, id: old?.id ?? r.instance(), at: at, yaw: yaw, lit: lit); built[ref] = b; r.news.scene.append(.put(b.id, i)); if let o = old, o.model != id { release(r, o.model) } } }
+            var i = Instance(model: id, position: at, yaw: yaw); i.solid = !Self.boats.contains(x.kind); i.lit = lit ? [2] : [0]; i.snow = snow
+            let b = Built(look: l, model: id, id: old?.id ?? r.instance(), at: at, yaw: yaw, lit: lit, snow: snow); built[ref] = b; r.news.scene.append(.put(b.id, i)); if let o = old, o.model != id { release(r, o.model) } } }
     private func sail(_ r: Realm) { for ref in boatsAfloat { guard let x = r.structures[ref] else { continue }; let at = SIMD3(x.middle, foot(r, x)), yaw = Self.yaw(x); if at != built[ref]!.at || yaw != built[ref]!.yaw { move(r, ref, at, yaw) } } }
     private func move(_ r: Realm, _ ref: Ref, _ at: SIMD3<Float>, _ yaw: UInt8) { built[ref]!.at = at; built[ref]!.yaw = yaw; r.news.scene.append(.move(built[ref]!.id, to: at, yaw: yaw, duration: Self.boats.contains(built[ref]!.look.kind) ? 0.15 : 0.4)) }
     /// A house that burnt down or was built higher leaves a model nobody needs.
