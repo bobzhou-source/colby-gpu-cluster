@@ -22,13 +22,16 @@ extension Folk {
     /// Intersection of a segment with a standing cylinder. Taking only the nearest
     /// point in plan misses falling shafts and lets fast rounds skip the near edge.
     private func entry(_ a: SIMD3<Float>, _ b: SIMD3<Float>, _ j: Int, _ c: Columns, _ extra: Float = 0) -> Float? {
-        let d = b - a, p = SIMD2(a.x, a.y) - c.place[j], u = SIMD2(d.x, d.y)
-        let r = radius(j, c) + extra + 0.015, dd = simd_length_squared(u), h = simd_dot(p, u), outside = simd_length_squared(p) - r * r
+        Self.contact(a, b, at: at(j, c), radius: radius(j, c) + extra, height: tall(j, c))
+    }
+    static func contact(_ a: SIMD3<Float>, _ b: SIMD3<Float>, at pos: SIMD3<Float>, radius: Float, height: Float) -> Float? {
+        let d = b - a, p = SIMD2(a.x - pos.x, a.y - pos.y), u = SIMD2(d.x, d.y)
+        let r = radius + 0.015, dd = simd_length_squared(u), h = simd_dot(p, u), outside = simd_length_squared(p) - r * r
         var lo: Float = 0, hi: Float = 1
         if dd > 1e-9 { let disc = h * h - dd * outside; if disc < 0 { return nil }
             let s = disc.squareRoot(); lo = max(0, (-h - s) / dd); hi = min(1, (-h + s) / dd); if lo > hi { return nil }
         } else if outside > 0 { return nil }
-        let foot = c.height[j] - a.z, head = foot + tall(j, c) + 0.025
+        let foot = pos.z - a.z, head = foot + height + 0.025
         if abs(d.z) < 1e-6 { return foot <= 0 && head >= 0 ? lo : nil }
         let x = foot / d.z, y = head / d.z
         lo = max(lo, min(x, y)); return lo <= min(hi, max(x, y)) ? lo : nil

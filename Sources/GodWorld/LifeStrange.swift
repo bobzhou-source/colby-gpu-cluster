@@ -56,7 +56,12 @@ extension LifeDomain {
     /// A tower's shot at the nearest its guests cannot stand.
     private func shootAt(_ b: Structure, _ s: Shot, _ reach: Float, _ harm: Float, _ status: String?, _ seconds: Double, _ r: Realm) { guard r.steps / 30 % 3 == 0, let c = Creature.of[Self.towers[b.kind]!.guests] else { return }; let p = b.middle; var out: BodyID?, best = reach
         r.people.near(p, reach) { x in guard !x.isDead, let o = r.souls[x.id], o.maker != b.id, let k = Creature.of[o.species], o.species != c.s.id, !c.friends.contains(o.species) else { return true }; let n = k.e.tags.all.reduce(Float(c.foes.contains(o.species) ? -0.7 : 0)) { $0 + (c.e.regard[$1] ?? 0) }; let d = simd_distance(SIMD2(x.place.x, x.place.y), p); if n < -0.45, !(o.isGrown == false), d < best { best = d; out = x.id }; return true }
-        guard let x = out, let q = r.people.being(x)?.place else { return }; let top = SIMD3(p, (r.people.footing(near: p)?.z ?? q.z) + 3); r.people.shoot(s, from: top, to: q + [0, 0, 0.4], by: nil, harm: 0); r.harm(x, harm, s == .fireball ? .burn : s == .ice ? .frost : .shock); if let status { r.afflict(x, status, for: seconds) }; if s == .fireball, let i = r.land.index(SIMD2(q.x, q.y)) { r.land.edit(i) { $0.fire = max($0.fire, 80) } } }
+        guard let x = out, let q = r.people.being(x)?.place else { return }
+        let top = SIMD3(p, (r.people.footing(near: p)?.z ?? q.z) + 3)
+        r.send(s, by: nil, at: x, from: top, camp: r.groups[b.group]?.parent ?? 0) { r, hit, point, _ in
+            if let hit { r.harm(hit, harm, s == .fireball ? .burn : s == .ice ? .frost : .shock); if let status { r.afflict(hit, status, for: seconds) } }
+            if s == .fireball, let i = r.land.index(point) { r.land.edit(i) { $0.fire = max($0.fire, 80) } }
+        } }
 
     // MARK: Rising
 

@@ -36,16 +36,18 @@ extension GiftsDomain {
         let here = SIMD2(from.x, from.y), aim = target.flatMap(r.place) ?? p ?? here; guard target.map(r.isAlive) ?? !x.isHostile, simd_distance(here, aim) <= x.range + 0.5 else { return false }
         // Stray magic in the ground pays for part of it.
         let n = r.stats(id), tile = r.land.index(here), stray = tile.map { Float(r.land[$0].magic) / 255 } ?? 0, price = x.cost * (1 - stray * 0.5) / max(5, n[.spark]); guard s.spark >= price else { return false }
+        let works = r.dice.roll() < 0.65 + n[.wits] * 0.02 + Float(s.level) * 0.01 + (s.statuses["sparkling"] != nil ? 0.3 : 0)
+        if works, let shot = x.shot, let t = target, !toss(shot, spell, id, t, r) { return false }
         r.souls[id]!.spark -= price; if stray > 0.05, let tile { r.land.edit(tile) { $0.magic = UInt8(max(0, Int($0.magic) - 12)) } }
         r.afflict(id, "spent", for: s.traits.contains("quickspark") ? 2 : 4); r.counts["spells", default: 0] += 1
-        guard r.dice.roll() < 0.65 + n[.wits] * 0.02 + Float(s.level) * 0.01 + (s.statuses["sparkling"] != nil ? 0.3 : 0) else { r.cheer(id, -0.03, "It worked at home."); return true }
+        guard works else { r.cheer(id, -0.03, "It worked at home."); return true }
         r.note("spell." + spell); r.tell(Tiding(.spell, target ?? id, by: id, at: aim, word: spell))
-        if let shot = x.shot, let t = target { r.people.shoot(shot, from: from + [0, 0, 0.6], to: SIMD3(aim, from.z + 0.4), by: id, harm: 0); land(spell, id, t, aim, Double(simd_distance(here, aim)) / 12, r) } else { strike(spell, id, target, aim, r) }
+        if x.shot == nil { strike(spell, id, target, aim, r) }
         return true }
 
     /// The spell arrives.
     func strike(_ spell: String, _ id: BodyID, _ target: BodyID?, _ at: SIMD2<Float>, _ r: Realm) { guard let e = Lore.find(.spell, spell), let x = Spells.all[spell], r.souls[id] != nil else { return }
-        if x.isHostile, let t = target { if r.has(status: "shielded", t) { return }; if x.shot != nil, r.build(t)?.arts.contains("deflect") == true, canMove(t, r), r.dice.roll() < skill(t, r) { did("deflect", t, id, at: nil, r); if let p = r.place(id) { land(spell, t, id, p, 0.4, r) }; return } }
+        if x.isHostile, let t = target { if r.has(status: "shielded", t) { return }; if x.shot != nil, r.build(t)?.arts.contains("deflect") == true, canMove(t, r), r.dice.roll() < skill(t, r) { did("deflect", t, id, at: nil, r); if let shot = x.shot { _ = toss(shot, spell, t, id, r) }; return } }
         if !x.isHostile || target != nil { let me = Moment(me: id, other: spell == "cure" ? target ?? id : target, at: spell == "teleport" ? r.place(id) : at, key: "spell." + spell); for t in e.ending { r.act(t, me) } }
         if x.isHostile, let t = target, r.isAlive(t) { r.feel(t, for: id, -0.4); engage(t, id, r) }
         switch spell { case "teleport": jump(id, r)

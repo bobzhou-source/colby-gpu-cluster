@@ -216,6 +216,10 @@ extension CrowdWorld: Populace {
     public func setGore(_ level: UInt8) { on(); let next = min(2, level); if folk.gore != next { folk.gore = next; posed = false } }
 
     public func shoot(_ shot: Shot, from a: SIMD3<Float>, to b: SIMD3<Float>, by id: BodyID?, harm: Float) { on(); folk.fire(self, shot, from: a, to: b, by: id, harm: harm) }
+    public func seeShots(_ watch: any ShotWatch) { folk.watch = watch }
+    public func send(_ shot: Shot, from a: SIMD3<Float>, to b: SIMD3<Float>, by id: BodyID?, target: BodyID?, camp: UInt16, radius: Float, land: @escaping Landing) -> Bool {
+        on(); return folk.fire(self, shot, from: a, to: b, by: id, harm: 0, target: target, camp: camp, area: radius, judge: true, land: land)
+    }
 
     // MARK: Moving about
 

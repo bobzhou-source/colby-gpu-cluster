@@ -63,6 +63,7 @@ final class Hamlet: Populace {
     func restore(_ id: BodyID, _ part: Part) { change(id) { $0.lost &= ~part.mark } }
     func lost(_ id: BodyID) -> UInt16 { being(id) == nil ? 0 : bodies[Int(id.index)].lost }
     var shots: [(Shot, SIMD3<Float>, SIMD3<Float>)] = []
+    var missiles: [PracticeShot] = []
     func shoot(_ shot: Shot, from a: SIMD3<Float>, to b: SIMD3<Float>, by id: BodyID?, harm: Float) { shots.append((shot, a, b)) }
     func hide(_ id: BodyID, _ h: Bool) { change(id) { $0.b.isIndoors = h } }
     func place(_ id: BodyID, at p: SIMD3<Float>) { if being(id) != nil { move(Int(id.index), to: p) } }
@@ -71,8 +72,12 @@ final class Hamlet: Populace {
     func enlist(_ id: BodyID, camp: UInt16) { change(id) { $0.camp = camp } }
     func setWar(_ a: UInt16, _ b: UInt16, _ on: Bool) { let k = SIMD2(min(a, b), max(a, b)); if on { wars.insert(k) } else { wars.remove(k) } }
     func isFree(_ low: SIMD2<Float>, _ high: SIMD2<Float>) -> Bool { true }
+    func advanceMissiles(_ dt: Float) {
+        for i in missiles.indices.reversed() { if missiles[i].advance(dt, self) { missiles.remove(at: i) } }
+    }
     /// Everybody walks where they were sent; whoever attacks hits when near.
-    func walk(_ dt: Float) { for i in bodies.indices where bodies[i].isThere && !bodies[i].b.isDead { var goal: SIMD3<Float>?, pace: Float = 0.8
+    func walk(_ dt: Float) { advanceMissiles(dt)
+        for i in bodies.indices where bodies[i].isThere && !bodies[i].b.isDead { var goal: SIMD3<Float>?, pace: Float = 0.8
         switch bodies[i].errand { case let .go(p, run)?: goal = p; if run { pace = 2.2 }; case let .follow(o)?: goal = being(o)?.place; case let .attack(o)?: goal = being(o)?.place; pace = 2; if let g = goal, simd_distance(g, bodies[i].b.place) < 0.6 { hurt(o, 0.3 * dt * bodies[i].tuning.strength, push: .zero, cause: .claw) }
             case let .strike(p)?: goal = p; case let .feed(o)?, let .drink(o)?: goal = being(o)?.place
             case let .flee(p)?: goal = bodies[i].b.place * 2 - p; pace = 2.2; default: break }

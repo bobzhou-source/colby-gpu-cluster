@@ -4,6 +4,28 @@ import VoxelEngine
 @testable import WorldSim
 @testable import GodWorld
 
+/// Hamlet has a flat floor and no standing scenery. Sweep each step against
+/// current bodies with the same cylinder and integration as the real crowd.
+struct PracticeShot {
+    var p, v: SIMD3<Float>, g: Float, left: Float, by: BodyID?, land: Landing
+    mutating func advance(_ dt: Float, _ h: Hamlet) -> Bool {
+        let a = p, d = v * dt - SIMD3<Float>(0, 0, 0.5 * g * dt * dt), b = a + d, owner = by
+        var end: Float = b.z <= 0 && d.z < 0 ? -a.z / d.z : 2, hit: BodyID?
+        h.near(SIMD2(a.x, a.y), simd_length(d) + 2) { body in
+            if body.id != owner, !body.isDead { let room = BodyRoom(body.kind, size: h.bodies[Int(body.id.index)].tuning.size)
+                if let t = Folk.contact(a, b, at: body.place, radius: room.width, height: room.height), t < end { hit = body.id; end = t } }; return true }
+        if end <= 1 { land(hit, a + d * end, nil); return true }
+        p = b; v.z -= g * dt; left -= dt; return left <= 0
+    }
+}
+extension Hamlet {
+    func send(_ shot: Shot, from a: SIMD3<Float>, to b: SIMD3<Float>, by id: BodyID?, target: BodyID?, camp: UInt16, radius: Float, land: @escaping Landing) -> Bool {
+        let kind = WorldSim.Flight.of(shot), time = max(0.01, simd_distance(a, b) / kind.speed)
+        var v = (b - a) / time; v.z += 0.5 * kind.gravity * time
+        shots.append((shot, a, b)); missiles.append(PracticeShot(p: a, v: v, g: kind.gravity, left: time * 2 + 1, by: id, land: land)); return true
+    }
+}
+
 final class ShotTests: XCTestCase {
     private final class Field {
         let ground = SolidWorld(), w: CrowdWorld

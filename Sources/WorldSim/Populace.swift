@@ -76,6 +76,8 @@ public protocol Populace: AnyObject {
     func lost(_ id: BodyID) -> UInt16
     /// Something flies; whoever it meets is hurt by `harm`, and `SimEvent.impact` tells where it ended.
     func shoot(_ shot: Shot, from a: SIMD3<Float>, to b: SIMD3<Float>, by id: BodyID?, harm: Float)
+    /// Scripted payloads travel with the missile, not a timer or target lock.
+    func send(_ shot: Shot, from a: SIMD3<Float>, to b: SIMD3<Float>, by id: BodyID?, target: BodyID?, camp: UInt16, radius: Float, land: @escaping Landing) -> Bool
     /// Out of sight and reach: indoors, aboard, buried.
     func hide(_ id: BodyID, _ isHidden: Bool)
     func place(_ id: BodyID, at p: SIMD3<Float>)

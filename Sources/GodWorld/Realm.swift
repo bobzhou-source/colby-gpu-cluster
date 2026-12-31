@@ -37,6 +37,7 @@ public final class Realm {
     }
     /// Only valid during `begin`, `step`, `wield` and `describe`.
     public internal(set) unowned var people: any Populace
+    var landings: [(Realm) -> Void] = []
     public internal(set) var truth = Truth(), events: [SimEvent] = []
     /// What was told in the step before, and what is told now.
     public internal(set) var tidings: [Tiding] = []; var told: [Tiding] = []
@@ -247,6 +248,7 @@ public final class Realm {
     var measure: ((String, UInt64) -> Void)?
     func step(_ dt: Double) { simulating = true; defer { simulating = false }; time += dt; steps += 1; tidings = told; told = []
         var start: UInt64 = 0
+        if !landings.isEmpty { let arrivals = landings; landings = []; for arrive in arrivals { arrive(self) } }
         live(dt)
         
         for p in parts where laws["hand.run." + type(of: p).name] ?? true {
