@@ -62,7 +62,7 @@ final class TownsTests: XCTestCase {
         let body = r.part(BodyDomain.self)
         var deaths: [String: Int] = [:], matings = 0, personSeconds = 0, eligibleSeconds = 0
         r.measure = { [unowned r] part, _ in
-            guard part == "engine" else { return }
+            guard part == TownsDomain.name else { return }
             for event in r.tidings where event.event == .mated || event.event == .died {
                 guard let id = event.who, r.souls[id]?.species == "human" else { continue }
                 if event.event == .mated { matings += 1 }
