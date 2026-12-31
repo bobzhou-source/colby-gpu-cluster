@@ -87,7 +87,7 @@ struct LineView: View { let line: Page.Line, open: (Subject) -> Void, use: (Stri
         if case .choice = line.control, let s = line.link {
             Button { open(s) } label: { Label("View \(line.value)", systemImage: "arrow.up.right").font(.small).foregroundStyle(god.brass).lineLimit(1) }.buttonStyle(.plain)
         }
-        if case .number = line.control, !line.value.isEmpty { Text(line.value).font(.small).foregroundStyle(god.soft) }
+        if case .number = line.control { if let s = line.link { Button { open(s) } label: { Label(line.value.isEmpty ? "View" : line.value, systemImage: "arrow.up.right").font(.small).foregroundStyle(god.brass) }.buttonStyle(.plain) } else if !line.value.isEmpty { Text(line.value).font(.small).foregroundStyle(god.soft) } }
         if let bar = line.bar { BarView(value: bar, colour: line.colour ?? 0x9BD45A) }
         if let why = line.why { Text(why).font(.small).foregroundStyle(god.soft).fixedSize(horizontal: false, vertical: true) }
     }.accessibilityElement(children: .contain) }

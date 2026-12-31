@@ -34,7 +34,7 @@ public struct GodOverlay: View { let session: GodSession, theme: GodTheme
         }
         if let p = session.pointer, let power = session.power, session.view.driven.isEmpty { switch power.use {
             case .brush, .basket, .hold: let ring = Outline.brush(session.brush, at: p).applying(flat); c.stroke(ring, with: .color(.black.opacity(0.45)), lineWidth: 3); c.stroke(ring, with: .color(brass), lineWidth: 1.5)
-            default: let ring = Outline.brush(Brush(radius: 0), at: p).applying(flat); c.stroke(ring, with: .color(.black.opacity(0.45)), lineWidth: 3); c.stroke(ring, with: .color(brass), lineWidth: 1.5) } }
+            default: let ring = Outline.brush(power.id == "hand.copy" ? session.brush : Brush(radius: 0), at: p).applying(flat); c.stroke(ring, with: .color(.black.opacity(0.45)), lineWidth: 3); c.stroke(ring, with: .color(brass), lineWidth: 1.5) } }
         if let a = session.first, let b = session.pointer { line(&c, [a, b], flat, brass, isDashed: true) }
         if session.loop.count > 1 { line(&c, session.loop + [session.loop[0]], flat, brass, isDashed: true) }
         if let (a, b) = session.pull { line(&c, [a, b], flat, brass); line(&c, [a, a + (a - b)], flat, Color(rgb: 0xF4F1E6), isDashed: true) }

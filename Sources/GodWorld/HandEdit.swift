@@ -59,7 +59,7 @@ extension HandDomain {
         case "heal": for i in ids { heal(i, r) }; return "Good as new."
         case "kill": for i in ids { r.harm(i, r.stats(i)[.health] * 2, .hand) }; return "Switched off."
         case "erase": for i in ids { r.erase(i) }; return "Rubbed out."
-        case "clone": var n = 0; for i in ids where r.isAlive(i) { if double(i, at: r.place(i)! + [0.8, 0.3], r) != nil { n += 1 } }; return n == 0 ? "There is no room for another." : "One more of the same."
+        case "clone": var n = 0; for i in ids where r.isAlive(i) { if let at = r.place(i), double(i, at: at + [0.8, 0.3], r) != nil { n += 1 } }; return n == 0 ? "There is no room for another." : "One more of the same."
         case "become": return possess(ids, r)
         case "goHome": return ids.reduce(false) { goHome($1, r) || $0 } ? "On the way home." : "It has no home."
         case "birth": for i in ids where r.isAlive(i) { r.giveBirth(i) }; return "Congratulations."
@@ -107,7 +107,7 @@ extension HandDomain {
         case "favourite": return favour(s, r)
         case "leader": guard let id = who() else { return nil }; switch was.kind { case .kingdom: return seal(st.crown(g, id, r)); case .village: return seal(st.appoint(id, leaderOf: g, r))
             default: r.heed(.being(id)); if r.souls[id]![was.kind] != g, GroupKind.belonging.contains(was.kind) { settle(id, was.kind, g, r) }; let office = [GroupKind.army: "captain", .clan: "chief", .religion: "priest"][was.kind]; if let old = r.groups[g]!.leader, old != id, office != nil { r.heed(.being(old)); r.souls[old]?.office = ""; r.renew(old) }; r.groups[g]!.leader = id; if let office { r.souls[id]!.office = office; r.renew(id) }; return seal("\(name(id, r)) leads it now.") }
-        case "heir": guard let id = who() else { return nil }; if was.kind == .kingdom { return seal(st.setHeir(g, id, r)) }; r.groups[g]!.heir = id; return seal()
+        case "heir": if was.kind == .kingdom { return seal(st.setHeir(g, who(), r)) }; guard let id = who() else { return nil }; r.groups[g]!.heir = id; return seal()
         case "parent": return seal(st.move(village: g, to: other() ?? 0, r))
         case "capital": guard let o = other() else { return nil }; return seal(st.setCapital(g, o, r))
         case "tax": guard let n = v?.number else { return nil }; return seal(st.setTax(g, n / 100, r))
@@ -122,7 +122,7 @@ extension HandDomain {
         case "split": let ids = r.members[g] ?? []; if [.make, .army, .family].contains(was.kind) { let half = Array(ids.sorted().suffix(ids.count / 2)).filter { $0 != was.leader }; guard half.count > 0 else { return "There is nothing to split." }; r.groups[g]!.isTouched = true; return establish(was.kind, half, r) }
             guard let id = s.chosen.first(where: ids.contains) ?? ids.last(where: { $0 != was.leader && r.isAlive($0) }) else { return "There is nobody to lead the other half." }; return seal(st.split(g, by: id, r))
         case "end": if was.kind == .plot { return st.foil(g, r) }; if was.kind == .war { return st.peace(g, r) }; if [.make, .army, .family, .book].contains(was.kind) { r.end(g); return "\(was.name) is over." }; if was.kind == .village { dissolve(village: g, r); return "\(was.name) is a place with a past." }; return st.dissolve(g, r)
-        case "raze": dissolve(village: g, r); for id in r.structures.keys.sorted() where r.structures[id]!.group == g { r.heed(.structure(id)); raze(id, r) }; return "\(was.name) never was."
+        case "raze": let houses = r.structures.compactMap { $0.value.group == g ? $0.key : nil }.sorted(); dissolve(village: g, r); for id in houses { r.heed(.structure(id)); raze(id, r) }; return "\(was.name) never was."
         case "money": guard let n = v?.number else { return nil }; r.groups[g]!.money = max(0, Int(n)); return seal()
         case "good": guard let n = v?.number, let k = Good(rawValue: arg) else { return nil }; r.groups[g]!.goods[k] = max(0, min(100_000, Int(n))); return seal()
         case "naming": guard let k = GroupKind.allCases.first(where: { "\($0)" == arg }), let t = v?.text else { return nil }; return seal(st.setNaming(g, k, t.split(separator: ",").map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }, r))

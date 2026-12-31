@@ -55,7 +55,7 @@ extension HandDomain {
         let old = age ?? (parents != nil ? Double(r.dice.roll()) * life * 0.15 : life * (0.22 + 0.2 * Double(r.dice.roll()))), kin = r.makeNear(species, p)
         guard let id = r.create(species, at: p, shape: { s in s.born = r.years - old; s.isGrown = old >= life * 0.18 || k.birth == .none || k.birth == .made; if let x = v?["sex"]?.pick, s.sex != .none { if x == "female" { s.sex = .female } else if x == "male" { s.sex = .male } }
             if let n = v?["name"]?.text, !n.isEmpty { s.name = String(n.prefix(30)); s.isTouched = true }; if let t = v?["traits"]?.picks { s.traits.formUnion(t.filter { Lore.find(.trait, $0) != nil }) }; if let t = v?["spells"]?.picks { s.spells.formUnion(t) }
-            if let x = v?["level"]?.number { s.level = max(1, Int(x)) }; if let x = v?["money"]?.number { s.money = max(0, Int(x)) }; if let x = v?["mood"]?.number { s.mood = max(-1, min(1, Float(x))) }; s.isFavourite = v?["favourite"]?.isOn ?? false; if v?["egg"]?.isOn == true { s.isEgg = true; s.isGrown = false; s.born = r.years }
+            if let x = v?["level"]?.number { s.level = max(1, Int(x.rounded())) }; if let x = v?["money"]?.number { s.money = max(0, Int(x.rounded())) }; if let x = v?["mood"]?.number { s.mood = max(-1, min(1, Float(x))) }; s.isFavourite = v?["favourite"]?.isOn ?? false; if v?["egg"]?.isOn == true { s.isEgg = true; s.isGrown = false; s.born = r.years }
             if let (a, b) = parents { (s.mother, s.father) = (a, b); s.generation = (r.souls[a]?.generation ?? 0) + 1 } }) else { return nil }
         // A set of traits may hold two that exclude each other: the later one wins, as on a page.
         if let t = v?["traits"]?.picks { for x in t { r.lose(id, x); r.gain(id, x) } }
@@ -95,20 +95,20 @@ extension HandDomain {
             let g = r.found(.family, called.isEmpty ? r.christen(.family, by: a) : called, by: a) { $0.isNamedByGod = !called.isEmpty }; r.souls[a]!.lover = b; r.souls[b]!.lover = a; r.feel(a, for: b, 0.8); r.feel(b, for: a, 0.8); var all = [a, b]
             for p in spots(max(0, Int(v?["count"]?.number ?? 3)), s, r) { if let c = bring(species, at: p, nil, r, parents: (a, b)) { all.append(c); r.souls[a]!.children += 1; r.souls[b]!.children += 1; r.feel(a, for: c, 0.7); r.feel(c, for: a, 0.7); r.feel(b, for: c, 0.7) } }
             for id in all { r.join(id, .family, g) }; return "The family \(r.groups[g]!.name) moves in."
-        case "army": let all = crowd(max(1, min(200, Int(v?["count"]?.number ?? 12)))); guard !all.isEmpty else { return "There is no room here." }; let own = r.owner(at: s.at)
+        case "army": let all = crowd(max(1, min(200, Int((v?["count"]?.number ?? 12).rounded())))); guard !all.isEmpty else { return "There is no room here." }; let own = r.owner(at: s.at)
             // Soldiers without a village to come home to go their own ways: in the wild they pitch one.
             let home = r.groups[own]?.kind == .village ? own : settleHere(all, at: s.at, "", r); guard home != 0 else { return "\(all.count) arrive, but an army needs a village and none can stand here." }; let king = r.groups[home]!.parent, c = all.first { r.souls[$0]!.office.isEmpty } ?? all[0]
             let g = r.found(.army, called.isEmpty ? "\(Words.species(species)) company" : called, by: c) { $0.parent = king; $0.seat = home; $0.isNamedByGod = !called.isEmpty }; r.souls[c]!.office = "captain"; let gear = v?["items"]?.picks ?? ["sword"], stuff = v?["material"]?.pick ?? ""
             for id in all { settle(id, .army, g, r); for x in gear { equip(id, x, stuff, r) }; r.renew(id) }
             return "\(r.groups[g]!.name): \(all.count) strong, in the service of \(r.groups[king]?.name ?? r.groups[home]!.name)."
-        default: let all = crowd(max(2, min(200, Int(v?["count"]?.number ?? 12)))); guard let first = all.first else { return "There is no room here." }
+        default: let all = crowd(max(2, min(200, Int((v?["count"]?.number ?? (what == "kingdom" ? 24 : 12)).rounded())))); guard let first = all.first else { return "There is no room here." }
             let g = settleHere(all, at: s.at, called, r); guard g != 0 else { return "A village cannot stand here." }
             guard what == "kingdom" else { return "\(r.groups[g]!.name) is founded." }
             var k = r.groups[g]!.parent; if k == 0 { let st = r.part(StatesDomain.self); _ = st.found(.kingdom, by: first, r); k = r.groups[g]!.parent }; guard k != 0 else { return "\(r.groups[g]!.name) is founded, but it will not have a king." }
             if !called.isEmpty { r.heed(.group(k)); r.groups[k]!.name = called; r.groups[k]!.isNamedByGod = true }; if r.groups[k]!.leader == nil { enthrone(first, "king", r) }
             for id in all.suffix(all.count / 4) { equip(id, "sword", "", r) }; return "\(r.groups[k]!.name) begins, with \(all.count) people and a crown." } }
     /// A village of these people here; 0 if it cannot be.
-    func settleHere(_ ids: [BodyID], at p: SIMD2<Float>, _ called: String, _ r: Realm) -> Ref { var s = Stroke("towns.found", at: p); s.chosen = ids; _ = r.ask(s); let g: Ref = ids.compactMap { r.souls[$0]?[.village] }.first { $0 != 0 } ?? 0; guard g != 0 else { return 0 }
+    func settleHere(_ ids: [BodyID], at p: SIMD2<Float>, _ called: String, _ r: Realm) -> Ref { var s = Stroke("towns.found", at: p); s.chosen = ids; s.from = ids.first.map(Subject.being); _ = r.ask(s); let g: Ref = ids.compactMap { r.souls[$0]?[.village] }.first { $0 != 0 } ?? 0; guard g != 0 else { return 0 }
         for id in ids where r.souls[id]?[.village] != g { settle(id, .village, g, r) }; if !called.isEmpty { r.heed(.group(g)); r.groups[g]!.name = called; r.groups[g]!.isNamedByGod = true }; return g }
 
     /// Another just like it, a stranger to its home, its crown and its love. The original counts as its parent.

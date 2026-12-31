@@ -120,6 +120,7 @@ public struct Key: Equatable, Sendable { public enum Code: Equatable, Sendable {
     @ObservationIgnored private var lastAim = SIMD2<Float>.zero
     @ObservationIgnored private var changed = false
     @ObservationIgnored private var pending: (KeptWorld, isAuto: Bool)?
+    @ObservationIgnored private var saveAgain = false
     @ObservationIgnored private var after: (() -> Void)?
     /// What was to happen next when the world could not be kept. The player decides.
     private var stuck: (() -> Void)?
@@ -171,14 +172,14 @@ public struct Key: Equatable, Sendable { public enum Code: Equatable, Sendable {
         if p.id == "sky.hold" { return view.ages.isHeld }
         if p.id.hasPrefix("tales.") { return view.switches.contains(String(p.id.dropFirst(6))) }
         return p.use == .toggle ? view.laws[p.id] ?? lasting.contains(p.id) : power?.id == p.id || host.cityPowers.contains(p) && host.cityState() == p.id }
-    private func use(_ p: Power) { if p.id.hasPrefix("city.") { host.cityDeed(p.id, nil); return }
+    private func use(_ p: Power) { if p.id.hasPrefix("city.") { changed = true; host.cityDeed(p.id, nil); return }
         var s = Stroke(p.id, at: pointer ?? host.middle() ?? middle, brush: brush); s.isLast = true; s.amount = p.takesAmount ? amount : 1; s.hit = subject; s.value = p.use == .toggle ? .switched(!isOn(p)) : nil; desk.wield(s); life.used += 1 }
     private var middle: SIMD2<Float> { usher.land.origin + SIMD2(Float(usher.land.width), Float(usher.land.depth)) / 2 }
     private func remember(_ p: Power) { recent.removeAll { $0 == p.id }; recent.insert(p.id, at: 0); recent = Array(recent.prefix(12)); store?.set(recent, forKey: "godBox.recent") }
     /// Lays down what is in the hand.
     public func drop() { drop(keepsPower: false) }
     private func drop(keepsPower: Bool) {
-        if case .carry = gesture { host.letGo() }
+        switch gesture { case .carry: host.letGo(); case let .press(_, spot) where spot?.seat != nil: host.letGo(); default: break }
         if power?.id == "hand.magnet", let paint = painting, let power { send(power, paint.spot, at: pointerAt ?? .zero, first: false, last: true) }
         if !keepsPower { power = nil; if room == .basket { room = nil } }; if first != nil { first = nil; usher.forget() }; painting = nil; pull = nil; loop = []; held = 0; gesture = .none; desk.hover(nil) }
     public func pick(_ t: Tool) { drop(); tool = tool == t ? .hand : t }
@@ -201,7 +202,7 @@ public struct Key: Equatable, Sendable { public enum Code: Equatable, Sendable {
     private func stroke(_ p: Power, _ spot: Spot, first: Bool = true, last: Bool = false) -> Stroke { var s = Stroke(p.id, at: spot.ground, brush: brush, isFirst: first)
         s.isLast = last; s.amount = p.takesAmount ? amount : 1; if p.use == .basket { s.value = .fields(baskets[p.id] ?? [:]) }; return s }
     private func send(_ p: Power, _ spot: Spot, at: CGPoint, first: Bool = true, last: Bool = false) {
-        if p.id.hasPrefix("city.") { if first { host.cityDeed(p.id, at) }; return }
+        if p.id.hasPrefix("city.") { if first { changed = true; host.cityDeed(p.id, at) }; return }
         life.used += first ? 1 : 0; usher.hand(stroke(p, spot, first: first, last: last), seat: spot.seat, reach: p.use == .brush ? 0 : spot.reach) }
 
     public func down(_ at: CGPoint, shift: Bool = false) { let spot = host.spot(at); pointerAt = at; pointer = spot?.ground
@@ -399,13 +400,13 @@ public struct Key: Equatable, Sendable { public enum Code: Equatable, Sendable {
     /// `copy`: into a place of its own, whatever this world was saved as before.
     public func saveNow(copy: Bool = false) { guard !isSaving else { return }; var w = line(); if let kept, let title = worlds.first(where: { $0.id == kept })?.name { w.name = title }; if copy { w.name += " copy" } else if let kept { w.id = kept }; begin(w, isAuto: false) }
     private func begin(_ w: KeptWorld, isAuto: Bool) { isSaving = true; pending = (w, isAuto); waited = clock; desk.requestSave() }
-    private func autosave(then: (() -> Void)? = nil) { after = then; guard !isSaving else { return }; var w = line(); w.autosaveOf = kept ?? unsavedID; begin(w, isAuto: true) }
+    private func autosave(then: (() -> Void)? = nil) { after = then; guard !isSaving else { saveAgain = then != nil; return }; var w = line(); w.autosaveOf = kept ?? unsavedID; begin(w, isAuto: true) }
     @ObservationIgnored private let unsavedID = UUID()
     private func put(_ d: Data) { guard let (w, isAuto) = pending else { return }; pending = nil; let shelf = shelf, city = view.plan.shape == .city ? host.city() : nil
         Task { do { let work = Task.detached { try shelf.save(w, city: city, world: d) }; try await work.value } catch { trouble(error.localizedDescription); return }
-            if !isAuto { kept = w.id; note = "\(w.name) is saved."; say("\(w.name) is saved.") }; isSaving = false; stuck = nil; refreshWorlds(); let next = after; after = nil; next?() } }
+            if !isAuto { kept = w.id; note = "\(w.name) is saved."; say("\(w.name) is saved.") }; isSaving = false; stuck = nil; refreshWorlds(); let next = after; after = nil; if saveAgain { saveAgain = false; autosave(then: next) } else { next?() } } }
     /// Nobody leaves a world that could not be kept without being asked.
-    private func trouble(_ t: String) { isSaving = false; pending = nil; note = t; say(t); if let a = after { after = nil; stuck = a; visit(.shelf) } }
+    private func trouble(_ t: String) { saveAgain = false; isSaving = false; pending = nil; note = t; say(t); if let a = after { after = nil; stuck = a; visit(.shelf) } }
     public var isStuck: Bool { stuck != nil }
     func leaveAnyway() { let s = stuck; forgive(); s?() }
     func forgive() { stuck = nil; note = nil }
@@ -452,7 +453,7 @@ public struct Key: Equatable, Sendable { public enum Code: Equatable, Sendable {
         }
         view = v
         if let flight, page?.subject == flight { go(to: page?.place); self.flight = nil }
-        if room == .list, !comparing.isEmpty { turn += 1; let s = comparing[turn % comparing.count]; if let p = v.page, let q = p.subject, comparing.contains(q) { compared[q] = p }; desk.look(at: s) }
+        if room == .list, !comparing.isEmpty { if let p = v.page, let q = p.subject, comparing[turn % comparing.count] == q { compared[q] = p; turn += 1 }; desk.look(at: comparing[turn % comparing.count]) }
         if tab == .chosen, !isAnybodyChosen { tab = nil }
         usher.watch(following ? v.driven.first ?? v.chosen.first ?? chosenBeing : nil); if following, v.driven.isEmpty, v.chosen.isEmpty, chosenBeing == nil { following = false }
         if pending != nil, let d = desk.takeSaved() { put(d) } }

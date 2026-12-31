@@ -110,7 +110,7 @@ public struct Land: Sendable {
     var before: [Int: Tile]?
     public init(origin: SIMD2<Float>, width: Int, depth: Int, tiles: [Tile]? = nil) { (self.origin, self.width, self.depth) = (origin, width, depth); self.tiles = tiles ?? .init(repeating: Tile(), count: width * depth); isListed = .init(repeating: false, count: width * depth); owner = .init(repeating: 0, count: width * depth) }
     public subscript(_ i: Int) -> Tile { tiles[i] }
-    public func index(_ p: SIMD2<Float>) -> Int? { let q = p - origin, x = Int(q.x.rounded(.down)), y = Int(q.y.rounded(.down)); return x >= 0 && y >= 0 && x < width && y < depth ? y * width + x : nil }
+    public func index(_ p: SIMD2<Float>) -> Int? { let q = p - origin; guard q.x >= 0, q.y >= 0, q.x < Float(width), q.y < Float(depth) else { return nil }; return Int(q.y) * width + Int(q.x) }
     public func middle(_ i: Int) -> SIMD2<Float> { origin + SIMD2(Float(i % width) + 0.5, Float(i / width) + 0.5) }
     /// The up to four neighbours, in a fixed order.
     @inline(__always) public func around(_ i: Int, _ visit: (Int) -> Void) { let x = i % width; if x > 0 { visit(i - 1) }; if x + 1 < width { visit(i + 1) }; if i >= width { visit(i - width) }; if i + width < tiles.count { visit(i + width) } }
@@ -182,7 +182,7 @@ public struct Soul: Sendable, Codable {
     public var task = ""
     public init(species: String = "human") { self.species = species }
     public subscript(_ n: Need) -> Float { get { needs[n.rawValue] } set { needs[n.rawValue] = min(1, max(0, newValue)) } } }
-extension BodyID: Codable { public init(from d: any Decoder) throws { let c = try d.singleValueContainer().decode([UInt32].self); self.init(index: c[0], generation: c[1]) }
+extension BodyID: Codable { public init(from d: any Decoder) throws { let c = try d.singleValueContainer().decode([UInt32].self); guard c.count == 2 else { throw CocoaError(.fileReadCorruptFile) }; self.init(index: c[0], generation: c[1]) }
     public func encode(to e: any Encoder) throws { var c = e.singleValueContainer(); try c.encode([index, generation]) } }
 /// What somebody can live on; any mix. Empty: needs nothing.
 public struct Diet: OptionSet, Sendable, Hashable, Codable { public let rawValue: UInt32; public init(rawValue: UInt32) { self.rawValue = rawValue }
@@ -308,10 +308,12 @@ public struct Dice: Sendable, Codable { var state: UInt64
 // MARK: Parts
 
 /// What happened, told to everyone in the step after. `who` it happened to, `other` who did it. The rules listen to these, the witnesses remember them.
-public struct Tiding: Sendable { public var event: Event, who: BodyID?, other: BodyID?, at: SIMD2<Float>?, amount: Float = 0, radius: Float = 0, word = "", subject: Subject?, cause: Wound?
+extension Wound: Codable {}
+public struct Tiding: Sendable, Codable { public var event: Event, who: BodyID?, other: BodyID?, at: SIMD2<Float>?, amount: Float = 0, radius: Float = 0, word = "", subject: Subject?, cause: Wound?
     /// For a blast: does it harm the living, break ground, set fire, leave filth, leave nothing at all.
-    public enum Force: UInt8, Sendable { case harm, ground, fire, waste, erase }
+    public enum Force: UInt8, Sendable, Codable { case harm, ground, fire, waste, erase }
     public var force: Set<Force> = [.harm, .ground]
+    var isReaction = false
     public init(_ event: Event, _ who: BodyID? = nil, by other: BodyID? = nil, at: SIMD2<Float>? = nil, amount: Float = 0, radius: Float = 0, word: String = "", subject: Subject? = nil, cause: Wound? = nil) { (self.event, self.who, self.other, self.at, self.amount, self.radius, self.word, self.subject, self.cause) = (event, who, other, at, amount, radius, word, subject, cause) } }
 /// One part of the world. It keeps its own state and shares only what stands in `Realm`.
 public protocol Domain: AnyObject {

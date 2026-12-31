@@ -9,7 +9,7 @@ enum Words {
     static func title(_ s: String) -> String { let p = plain(s); return p.prefix(1).uppercased() + p.dropFirst() }
     static func name(_ k: Entry.Kind, _ id: String) -> String { Lore.find(k, id)?.name ?? title(id) }
     static func species(_ s: String) -> String { name(.species, s) }
-    static func number(_ x: Float) -> String { let r = (x * 100).rounded() / 100; return r == r.rounded() ? String(Int(r)) : String(format: abs(r) >= 10 ? "%.0f" : abs(r * 10) == abs(r * 10).rounded() ? "%.1f" : "%.2f", r) }
+    static func number(_ x: Float) -> String { let r = (x * 100).rounded() / 100; if let n = Int(exactly: r) { return String(n) }; return String(format: abs(r) >= 10 ? "%.0f" : abs(r * 10) == abs(r * 10).rounded() ? "%.1f" : "%.2f", r) }
     static func signed(_ x: Float) -> String { (x < 0 ? "\u{2212}" : "+") + number(abs(x)) }
     static func list(_ a: [String], _ last: String = "and") -> String { a.count < 2 ? a.first ?? "" : a.dropLast().joined(separator: ", ") + " \(last) " + a.last! }
     static func years(_ y: Double) -> String { y < 1 ? "\(max(0, Int(y * 12))) months" : Int(y) == 1 ? "1 year" : "\(Int(y)) years" }
