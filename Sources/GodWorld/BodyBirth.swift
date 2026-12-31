@@ -95,7 +95,9 @@ extension BodyDomain {
             let wet = r.part(LifeDomain.self).isWet(r.land[i])
             switch k.habitat { case .water: at = wet ? q : p; case .land: at = !wet && r.people.footing(near: q) != nil ? q : p; default: at = q }
         } else { at = p }
-        guard let id = r.create(m.species, at: at, shape: { s in s.traits = t; s.mother = mother; s.father = dad; s.isGrown = false; s.isEgg = isEgg; s.generation = max(m.generation, f?.generation ?? 0) + 1; if let sex { s.sex = sex }; s.needs[Need.food.rawValue] = 0.8 }) else { return nil }
+        let maternal = r.immunityGene(mother), paternal = dad.map { r.immunityGene($0) } ?? maternal
+        let gene = min(1, max(0, (maternal + paternal) / 2 + (r.dice.roll() - 0.5) * 0.1))
+        guard let id = r.create(m.species, at: at, shape: { s in s.immunityGene = gene; s.traits = t; s.mother = mother; s.father = dad; s.isGrown = false; s.isEgg = isEgg; s.generation = max(m.generation, f?.generation ?? 0) + 1; if let sex { s.sex = sex }; s.needs[Need.food.rawValue] = 0.8 }) else { return nil }
         if let look, let kind = r.people.being(id)?.kind { r.people.turn(id, into: kind, look: look) }
         r.join(id, .make, g); if g == 0 { welcome(id, r) }; for x in [GroupKind.village, .kingdom] where m[x] != 0 { r.join(id, x, m[x]) }
         r.souls[id]!.favouriteFood = r.dice.roll() < 0.4 ? m.favouriteFood : favourite(id, r); r.souls[mother]!.children += 1; if let father { r.souls[father]?.children += 1 }; more[id] = More(); crowd[m.species, default: 0] += 1

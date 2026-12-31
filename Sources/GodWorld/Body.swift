@@ -70,6 +70,8 @@ public final class BodyDomain: Domain {
         // Mood drifts to where the needs would have it.
         if isPerson { let worst = min(s[.food], s[.sleep], s[.company] + 0.2, s[.warmth]), base = worst < 0.25 ? -0.4 : (s[.food] + s[.sleep] + s[.company]) / 3 - 0.55; s.mood += (base - s.mood) * min(1, 0.012 * b) }
         if let t { m.dirt = min(1, m.dirt + b * (0.002 + (t.taint > 25 || tile.map { r.level(.blood, at: $0) > 40.0 / 255 } == true ? 0.05 : 0))) }
+        let nutrition = s.nutrition ?? s[.food]
+        r.souls[id]!.nutrition = nutrition + (s[.food] - nutrition) * min(1, b / Float(Realm.year))
         r.souls[id]!.needs = s.needs; r.souls[id]!.mood = s.mood
         if s[.food] <= 0 || s[.blood] <= 0 || s[.current] <= 0 { if was[Need.food.rawValue] > 0, s[.food] <= 0 { r.tell(Tiding(.starved, id, at: p)); muse(id, "starving", r) }; r.afflict(id, "starving", for: 3); r.harm(id, full / 60 * b, .hunger); guard r.isAlive(id) else { more[id] = m; return } }
         if s[.warmth] <= 0, !r.has(id, "frostproof") { r.harm(id, full / 80 * b, .frost); if r.dice.roll() < 0.05 { muse(id, "cold", r) }; guard r.isAlive(id) else { more[id] = m; return } }
