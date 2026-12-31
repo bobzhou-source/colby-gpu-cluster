@@ -56,7 +56,9 @@ extension HandDomain {
         for id in r.driven { let l = simd_length(d.walk); r.people.order(id, .steer(l > 0 ? d.walk / max(1, l) * 2 * r.stats(id)[.pace] : .zero)); for x in d.deeds { act(x, id, r) } } }
     private func ready(_ id: BodyID, _ wait: Double, _ r: Realm) -> Bool { guard r.time - (blows[id] ?? -9) >= wait else { return false }; blows[id] = r.time; return true }
     private func shot(of id: BodyID, _ r: Realm) -> Shot { var t = Tuning(); for p in r.parts { p.dress(id, &t, r) }; return t.shot ?? .stone }
-    private func act(_ x: Drive.Deed, _ id: BodyID, _ r: Realm) { guard let me = r.people.being(id), let p = r.place(id) else { return }; let st = r.stats(id), to = r.drive.aim - p, l = simd_length(to), walk = simd_length(r.drive.walk) > 0.01 ? simd_normalize(r.drive.walk) : l > 0.01 ? to / l : SIMD2(1, 0), way = l > 0.01 ? to / l : walk
+    private func act(_ x: Drive.Deed, _ id: BodyID, _ r: Realm) {
+        if x == .strike || x == .shoot || x == .shout, let kind = r.souls[id]?.species, LifeDomain.giants.contains(kind) { return }
+        guard let me = r.people.being(id), let p = r.place(id) else { return }; let st = r.stats(id), to = r.drive.aim - p, l = simd_length(to), walk = simd_length(r.drive.walk) > 0.01 ? simd_normalize(r.drive.walk) : l > 0.01 ? to / l : SIMD2(1, 0), way = l > 0.01 ? to / l : walk
         func others(_ reach: Float) -> [Being] { var a: [Being] = []; r.people.near(p, reach) { if $0.id != id, r.isAlive($0.id) { a.append($0) }; return a.count < 24 }; return a.sorted { (simd_distance_squared(SIMD2($0.place.x, $0.place.y), p), $0.id) < (simd_distance_squared(SIMD2($1.place.x, $1.place.y), p), $1.id) } }
         switch x {
         case .strike: guard ready(id, 0.5 / Double(max(0.2, st[.haste])), r) else { return }; let reach = 1.3 * max(1, st[.reach]) * max(1, st[.size])
