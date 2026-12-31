@@ -51,6 +51,13 @@ extension TalesDomain {
         out.append(S("Urges", tab: mind, blocks: [.lines([L("A mind of its own", x.hushed.count >= Lore.urges.count ? "unplugged" : x.hushed.isEmpty ? "all there" : "\(x.hushed.count) urges unplugged", power: "hand.be.mind", control: .toggle(x.hushed.count < Lore.urges.count))]), .board(Self.urges.map { var c = $0; c.glow = x.hushed.contains(c.id) ? -1 : c.id == x.urge ? 1 : 0; return c }, across: 8, power: "hand.be.urge")]))
 
         out.append(S("Health", tab: body, [number("Health", "hand.be.health", Double(b.health * 100).rounded(), 0...100, "\(Int((b.health * st[.health]).rounded())) of \(Int(st[.health]))"), number("Looks", "hand.be.look", Double(b.look), 0...65535)] + x.statuses.sorted { $0.key < $1.key }.map { k, t in number(Words.name(.status, k), "hand.be.statusleft.\(k)", t > 1e9 ? 0 : max(0, ((t - r.time) / Realm.month).rounded(.up)), 0...1200, t > 1e9 ? "until cured" : "\(Words.span(max(0, t - r.time))) left") }))
+        let resistance = r.immunity(id), inherited = Double(r.immunityGene(id) * 100).rounded()
+        var defenses = [L("Immunity now", "\(Words.number(resistance.value * 100))%", bar: resistance.value),
+                        number("Inherited resistance", "hand.be.immunityGene", inherited, 0...100, "\(Int(inherited))%")]
+        for (reason, change) in resistance.reasons {
+            defenses.append(L(reason, Words.signed(change * 100) + " pts"))
+        }
+        out.append(S("Immunity", tab: body, defenses))
         out.append(S("Traits", tab: body, blocks: [board(.trait, x.traits, "hand.be.trait")])); out.append(S("Statuses", tab: body, blocks: [board(.status, Set(x.statuses.keys), "hand.be.status")]))
         if !Lore.all(.spell).isEmpty { let known = r.part(HandDomain.self).spells(of: id, r); out.append(S("Spells it knows", tab: body, blocks: [board(.spell, x.spells, "hand.be.spell")] + (r.driven.contains(id) && !known.isEmpty ? [.lines([pick("In your hand", "hand.be.casts", known.map { ($0, Words.name(.spell, $0)) }, r.part(HandDomain.self).chosenSpell)])] : []))) }
 

@@ -48,6 +48,19 @@ final class TalesTests: XCTestCase {
                 XCTAssertEqual(hand.kept.map(\.value), setups); XCTAssertEqual(hand.keptIndex, active)
                 let back = text(r.page(s)); if back != before { let a = before.split(separator: "\n"), b = back.split(separator: "\n"); let d = zip(a, b).first { $0 != $1 }; XCTFail("\(name): \(u.power) not taken back: \(d.map { "\($0.0.prefix(200)) -> \($0.1.prefix(200))" } ?? "\(a.count) lines, now \(b.count)")") }
                 if case let .being(id) = s, r.souls[id] == nil { XCTFail("\(name): \(u.power) lost it"); break } } }; XCTAssertGreaterThan(tried, 300) }
+    func testInheritedResistanceCanBeEditedWithoutChangingRecentMeals() throws {
+        let t = Trial(), r = t.r
+        let id = try XCTUnwrap(r.create("human", at: [12, 12]) { $0.immunityGene = 0.25; $0.nutrition = 0.5; $0.born = -25 })
+        let before = text(r.page(.being(id)))
+        XCTAssertTrue(before.contains("Inherited resistance=25%"))
+        let reasons = r.immunity(id).reasons
+        XCTAssertFalse(reasons.isEmpty)
+        for (reason, _) in reasons { XCTAssertTrue(before.contains("\(reason)="), reason) }
+        _ = r.wield(Stroke("hand.be.immunityGene", at: [12, 12], hit: .being(id), value: .number(80)))
+        XCTAssertEqual(r.immunityGene(id), 0.8); XCTAssertEqual(r.souls[id]?.nutrition, 0.5)
+        XCTAssertTrue(text(r.page(.being(id))).contains("Inherited resistance=80%"))
+        _ = r.undo(); XCTAssertEqual(text(r.page(.being(id))), before)
+    }
     func testEveryUrgeStatAndTraitHasItsReason() throws { let w = try rich(), r = w.t.r, id = w.folk[1]; let strong = try XCTUnwrap(Lore.all(.trait).first { $0.add[.damage] ?? 0 > 0 }); r.gain(id, strong.id); r.souls[id]!.urge = Lore.urges.first { !$0.ifs.isEmpty }!.id; let t = text(r.page(.being(id))); XCTAssertTrue(t.contains("\(strong.name)")); XCTAssertTrue(t.contains("Because=")) ; XCTAssertTrue(t.contains("to begin with")) }
     func testListsZonesMarksAndGraphsFollowTheWorld() throws { let w = try rich(), r = w.t.r, d = r.part(TalesDomain.self)
         for l in [Layer.beings, .biomes, .warmth, .crowds, .kingdoms, .villages, .clans, .cultures, .religions, .languages, .families, .makes, .armies, .wars, .plots, .books] { XCTAssertFalse(d.list(l, r).isEmpty, l.rawValue); XCTAssertTrue(d.list(l, r).allSatisfy { $0.link != nil && $0.value != "" }, l.rawValue) }
