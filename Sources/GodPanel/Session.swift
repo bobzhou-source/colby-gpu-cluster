@@ -209,7 +209,7 @@ public struct Key: Equatable, Sendable { public enum Code: Equatable, Sendable {
     /// How much was done in all worlds before this one.
     @ObservationIgnored private var usedBefore = 0
     @ObservationIgnored private var waited = 0.0
-    private enum Gesture { case none, press(CGPoint, Spot?), pan(CGPoint), carry(Usher.Seat), paint, loop, sling(Spot), pair(CGPoint), rightPress(CGPoint, Spot?), rightPan(CGPoint) }
+    private enum Gesture { case none, press(CGPoint, Spot?), pan(CGPoint), carry(Usher.Seat), paint, loop, sling(Spot), pair(CGPoint), inspect(Spot?) }
     private enum Move { case left, right, up, down }
 
     public init(desk: Desk, host: GodHost = .init(), powers: [Power] = Realm.powers, shelf: Shelf = .usual, store: UserDefaults? = .standard, kept: UUID? = nil) {
@@ -360,9 +360,9 @@ public struct Key: Equatable, Sendable { public enum Code: Equatable, Sendable {
         usher.hand(stroke(p, spot, first: first, last: last), seat: spot.seat, reach: 0, singular: target) }
 
     /// Resolve against the drawn camera now, including a stationary mouse over a moving picture.
-    func pointed(_ at: CGPoint) -> Spot? {
+    func pointed(_ at: CGPoint, inspecting: Bool = false) -> Spot? {
         guard var spot = host.spot(at) else { return nil }
-        if let crowd = host.crowd, power == nil || power?.aim == .person || power?.use == .pair || power?.id == "hand.flick" {
+        if let crowd = host.crowd, inspecting || power == nil || power?.aim == .person || power?.use == .pair || power?.id == "hand.flick" {
             if let hit = Silhouette.pick(spot, crowd) {
                 spot.seat = hit.seat; spot.feet = hit.feet; spot.body = hit.body
             }
@@ -405,9 +405,7 @@ public struct Key: Equatable, Sendable { public enum Code: Equatable, Sendable {
             } else {
                 for q in painter.drag(to: spot.ground, origin: usher.land.origin) { send(p, Spot(ground: q), at: at, first: false) }
             }
-        case let .rightPress(from,_): if hypot(at.x - from.x, at.y - from.y) > 3 { gesture = .rightPan(at); following = false }
-        case let .rightPan(from): gesture = .rightPan(at); host.pan(CGSize(width: at.x - from.x, height: at.y - from.y))
-        case .pair, .none: break } }
+        case .inspect, .pair, .none: break } }
     public func up(_ at: CGPoint, shift: Bool = false) { defer { gesture = .none; painting = nil; held = 0 }; let spot = pointed(at)
         pointerAt = at; pointer = spot?.ground
         switch gesture {
@@ -418,10 +416,13 @@ public struct Key: Equatable, Sendable { public enum Code: Equatable, Sendable {
         case .paint: if let p = power, let s = painting { if p.use == .hold { var x = stroke(p, spot ?? s.spot, first: false, last: true); x.held = held; usher.hand(x) } else if p.use == .brush || p.use == .basket { send(p, spot ?? s.spot, at: at, first: false, last: true) } }
         // Dragged from one to the other in one go.
         case let .pair(from): if let p = power, first != nil, let spot, hypot(at.x - from.x, at.y - from.y) > 12 { finishPair(p, spot) }
-        case let .rightPress(_,origin): orders(origin)
-        case .pan, .rightPan, .none: break } }
-    public func rightDown(_ at: CGPoint) { let spot = pointed(at); pointerAt = at; pointer = spot?.ground; if !view.driven.isEmpty { act(.shoot); return }; gesture = .rightPress(at,spot) }
-    /// A right click sends the chosen there, or lays down what is in the hand.
+        case let .inspect(origin): if let origin { look(there: origin, details: power != nil || view.chosen.count > 1 || !view.driven.isEmpty) }
+        case .pan, .none: break } }
+    public func rightDown(_ at: CGPoint) {
+        let spot = pointed(at, inspecting: true)
+        pointerAt = at; pointer = spot?.ground; gesture = .inspect(spot)
+    }
+    /// Click with the loop tool to send the people already in the loop.
     private func orders(_ spot: Spot?) { if power != nil || first != nil { drop(); return }
         guard let spot, isAnybodyChosen else { return }
         changed = true; var s = Stroke("hand.send", at: spot.ground); s.chosen = view.chosen.isEmpty ? chosenBeing.map { [$0] } ?? [] : view.chosen; s.isLast = true; usher.hand(s, seat: spot.seat, reach: spot.reach) }
@@ -434,8 +435,14 @@ public struct Key: Equatable, Sendable { public enum Code: Equatable, Sendable {
         let old = adds ? view.chosen : [], desk = desk
         let seats = host.crowd.map { Silhouette.inside(path, host, $0) }
         usher.gather(line, seats: seats) { all in desk.choose(old + all.filter { !old.contains($0) }) } }
-    private func look(there spot: Spot) { let land = usher.land
-        usher.ask(at: spot.ground, seat: spot.seat, reach: 0) { who in Task { @MainActor [weak self] in if let s = who ?? land.index(spot.ground).map(Subject.tile) { self?.open(s) } } } }
+    private func look(there spot: Spot, details: Bool = false) { let land = usher.land
+        usher.ask(at: spot.ground, seat: spot.seat, reach: 0) { who in
+            Task { @MainActor [weak self] in
+                if let who { self?.open(who, tab: details ? "Mind" : "") }
+                else if let i = land.index(spot.ground) { self?.open(.tile(i)) }
+            }
+        }
+    }
     public func moved(_ at: CGPoint?, shift: Bool = false) {
         shiftHeld = shift; pointerAt = at
         guard let at, let spot = pointed(at) else { pointer = nil; usher.hover(nil); return }
@@ -447,8 +454,10 @@ public struct Key: Equatable, Sendable { public enum Code: Equatable, Sendable {
         // With an empty hand this asks who or what is there; with Shift, for the group instead of the being.
         var s = power.map { stroke($0, spot) } ?? Stroke("look", at: spot.ground, value: .switched(shiftHeld)); if let first { s.from = usher.land.index(first).map(Subject.tile) }
         usher.hover(s, seat: spot.seat) }
-    /// Scrolling with a key held: the brush or the clock. False: the scene zooms.
-    public func scroll(_ up: Bool, option: Bool, control: Bool) -> Bool { if option { widen(up ? 1 : -1); return true }; if control { hurry(up ? 1 : -1); return true }; return false }
+    func panView(_ by: CGSize) {
+        guard case .none = gesture else { return }
+        following = false; host.pan(by)
+    }
 
     // MARK: Keys
 
@@ -492,12 +501,12 @@ public struct Key: Equatable, Sendable { public enum Code: Equatable, Sendable {
         case "?": toggle(.keys)
         case "[", "]": widen(c == "]" ? 1 : -1)
         case ",", ".": hurry(c == "." ? 1 : -1)
-        case "+", "=", "e": host.zoom(1.25)
-        case "-", "q": host.zoom(0.8)
+        case "+", "=", "e": if case .none = gesture { host.zoom(1.25) }
+        case "-", "q": if case .none = gesture { host.zoom(0.8) }
         case "a": nudge(-1, 0); case "d": nudge(1, 0); case "w": nudge(0, -1); case "s": nudge(0, 1)
         default: return false }
         return true }
-    private func nudge(_ x: Int, _ y: Int) { following = false; host.pan(CGSize(width: -60 * x, height: -60 * y)) }
+    private func nudge(_ x: Int, _ y: Int) { panView(CGSize(width: -60 * x, height: -60 * y)) }
     func search() { if room != nil { close() }; isHidden = false; tab = nil; query = ""; catalogue = false; choosing = nil; isSearching = true }
     private func nextTab(_ by: Int) { let all = tabs; guard !all.isEmpty else { return }; tab = tab.flatMap(all.firstIndex(of:)).map { all[($0 + by + all.count) % all.count] } ?? all[0] }
     /// One step back: the first of two, the power, the loop, the window, the drawer. False: nothing was open.
@@ -520,7 +529,7 @@ public struct Key: Equatable, Sendable { public enum Code: Equatable, Sendable {
     private func driveKey(_ k: Key, _ isDown: Bool) -> Bool { let move: Move?, deed: Drive.Deed?
         switch k.code { case .left, .char("a"), .char("A"): (move, deed) = (.left, nil); case .right, .char("d"), .char("D"): (move, deed) = (.right, nil); case .up, .char("w"), .char("W"): (move, deed) = (.up, nil); case .down, .char("s"), .char("S"): (move, deed) = (.down, nil)
         case .space: (move, deed) = (nil, .jump); case .escape: (move, deed) = (nil, .leave)
-        case let .char(c): move = nil; switch c.lowercased() { case "e": deed = .take; case "t": deed = .talk; case "q": deed = .shout; case "r": deed = .spell; case "f": deed = .dash; case "c": deed = .back; default: deed = nil }
+        case let .char(c): move = nil; switch c.lowercased() { case "e": deed = .take; case "t": deed = .talk; case "q": deed = .shout; case "r": deed = .spell; case "f": deed = .dash; case "c": deed = .back; case "v": deed = .shoot; default: deed = nil }
         default: (move, deed) = (nil, nil) }
         if let move { let had = pressed; if isDown { pressed.insert(move) } else { pressed.remove(move) }; if had != pressed { steer() }; return true }
         guard let deed else { return false }; if isDown { act(deed) }; return true }
@@ -531,7 +540,10 @@ public struct Key: Equatable, Sendable { public enum Code: Equatable, Sendable {
     func possess() { guard isAnybodyChosen else { say("Choose somebody first."); return }; changed = true; var s = Stroke("hand.possess", hit: chosenBeing.map(Subject.being)); s.chosen = view.chosen.isEmpty ? chosenBeing.map { [$0] } ?? [] : view.chosen; s.isLast = true; desk.wield(s); following = true; drop(); tab = nil; if room == .page { close() } }
     func follow() { if following { following = false } else if !view.driven.isEmpty || isAnybodyChosen { following = true } else if let p = pointer ?? host.middle() { usher.ask(at: p, seat: nil, reach: 12) { who in Task { @MainActor [weak self] in if let who { self?.open(who); self?.following = true } } } } }
     /// Whom the camera goes after, and where that is now.
-    public var followed: SIMD3<Float>? { following ? usher.place : nil }
+    public var followed: SIMD3<Float>? {
+        guard following, case .none = gesture else { return nil }
+        return usher.place
+    }
 
     // MARK: Windows
 
