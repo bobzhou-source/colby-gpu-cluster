@@ -105,8 +105,9 @@ public struct Key: Equatable, Sendable { public enum Code: Equatable, Sendable {
     @ObservationIgnored private var hoverDue = 0.0
     @ObservationIgnored private var lastAutosave = 0.0
     @ObservationIgnored private var before = 1.0
-    @ObservationIgnored private var heard: String?
-    @ObservationIgnored private var failed: String?
+    @ObservationIgnored private var flight: Subject?
+    @ObservationIgnored private var lastAim = SIMD2<Float>.zero
+    @ObservationIgnored private var changed = false
     @ObservationIgnored private var pending: (KeptWorld, isAuto: Bool)?
     @ObservationIgnored private var after: (() -> Void)?
     /// What was to happen next when the world could not be kept. The player decides.
@@ -114,7 +115,7 @@ public struct Key: Equatable, Sendable { public enum Code: Equatable, Sendable {
     /// How much was done in all worlds before this one.
     @ObservationIgnored private var usedBefore = 0
     @ObservationIgnored private var waited = 0.0
-    private enum Gesture { case none, press(CGPoint, Spot?), pan(CGPoint), carry(Usher.Seat), paint, loop, sling(SIMD2<Float>), pair(CGPoint), rightPress(CGPoint), rightPan(CGPoint) }
+    private enum Gesture { case none, press(CGPoint, Spot?), pan(CGPoint), carry(Usher.Seat), paint, loop, sling(Spot), pair(CGPoint), rightPress(CGPoint), rightPan(CGPoint) }
     private enum Move { case left, right, up, down }
 
     public init(desk: Desk, host: GodHost = .init(), powers: [Power] = Realm.powers, shelf: Shelf = .usual, store: UserDefaults? = .standard, kept: UUID? = nil) {
@@ -130,7 +131,7 @@ public struct Key: Equatable, Sendable { public enum Code: Equatable, Sendable {
 
     // MARK: Powers
 
-    var tabs: [PowerTab] { PowerTab.allCases.filter { t in t != .chosen && powers.contains { $0.tab == t } || t == .chosen && isAnybodyChosen } }
+    var tabs: [PowerTab] { PowerTab.allCases.filter { t in t == .chosen ? isAnybodyChosen : t == .world || powers.contains { $0.tab == t } } }
     var isAnybodyChosen: Bool { !view.chosen.isEmpty || chosenBeing != nil }
     /// The being whose page is open.
     var chosenBeing: BodyID? { if case let .being(id)? = subject { id } else { nil } }
@@ -146,20 +147,28 @@ public struct Key: Equatable, Sendable { public enum Code: Equatable, Sendable {
     /// Takes a power into the hand, or does it at once.
     public func take(_ p: Power) {
         remember(p); tool = .hand; drop(keepsPower: true)
+        isSearching = false; tab = nil
+        if room == .basket { room = nil }
         switch p.use {
         case .instant: use(p)
         case .toggle: use(p); if lasting.remove(p.id) == nil { lasting.insert(p.id) }
-        case .basket: power = p; room = .basket
+        case .basket: power = p; visit(.basket)
         default: power = power?.id == p.id ? nil : p; if room == .basket { room = nil } } }
     /// Is the switch on? A law of the same name knows better than the panel.
-    func isOn(_ p: Power) -> Bool { p.use == .toggle ? view.laws[p.id] ?? lasting.contains(p.id) : power?.id == p.id || host.cityPowers.contains(p) && host.cityState() == p.id }
+    func isOn(_ p: Power) -> Bool {
+        if p.id == "sky.hold" { return view.ages.isHeld }
+        if p.id.hasPrefix("tales.") { return view.switches.contains(String(p.id.dropFirst(6))) }
+        return p.use == .toggle ? view.laws[p.id] ?? lasting.contains(p.id) : power?.id == p.id || host.cityPowers.contains(p) && host.cityState() == p.id }
     private func use(_ p: Power) { if p.id.hasPrefix("city.") { host.cityDeed(p.id, nil); return }
         var s = Stroke(p.id, at: pointer ?? host.middle() ?? middle, brush: brush); s.isLast = true; s.amount = amount; s.hit = subject; s.value = p.use == .toggle ? .switched(!isOn(p)) : nil; desk.wield(s); life.used += 1 }
     private var middle: SIMD2<Float> { usher.land.origin + SIMD2(Float(usher.land.width), Float(usher.land.depth)) / 2 }
     private func remember(_ p: Power) { recent.removeAll { $0 == p.id }; recent.insert(p.id, at: 0); recent = Array(recent.prefix(12)); store?.set(recent, forKey: "godBox.recent") }
     /// Lays down what is in the hand.
     public func drop() { drop(keepsPower: false) }
-    private func drop(keepsPower: Bool) { if !keepsPower { power = nil; if room == .basket { room = nil } }; if first != nil { first = nil; usher.forget() }; painting = nil; pull = nil; loop = []; held = 0; gesture = .none; desk.hover(nil) }
+    private func drop(keepsPower: Bool) {
+        if case .carry = gesture { host.letGo() }
+        if power?.id == "hand.magnet", let paint = painting, let power { send(power, paint.spot, at: pointerAt ?? .zero, first: false, last: true) }
+        if !keepsPower { power = nil; if room == .basket { room = nil } }; if first != nil { first = nil; usher.forget() }; painting = nil; pull = nil; loop = []; held = 0; gesture = .none; desk.hover(nil) }
     public func pick(_ t: Tool) { drop(); tool = tool == t ? .hand : t }
     func widen(_ by: Int) { brush.radius = min(Self.widest, max(0, brush.radius + by)) }
     /// Puts what is in the hand into a slot; with an empty hand the slot is cleared.
@@ -177,22 +186,23 @@ public struct Key: Equatable, Sendable { public enum Code: Equatable, Sendable {
 
     // MARK: The pointer
 
-    private func stroke(_ p: Power, _ spot: Spot, first: Bool = true, last: Bool = false) -> Stroke { var s = Stroke(p.id, at: spot.ground, brush: p.use == .brush || p.use == .basket || p.use == .hold ? brush : .init(radius: brush.radius, shape: brush.shape), isFirst: first)
+    private func stroke(_ p: Power, _ spot: Spot, first: Bool = true, last: Bool = false) -> Stroke { var s = Stroke(p.id, at: spot.ground, brush: brush, isFirst: first)
         s.isLast = last; s.amount = amount; if p.use == .basket { s.value = .fields(baskets[p.id] ?? [:]) }; return s }
     private func send(_ p: Power, _ spot: Spot, at: CGPoint, first: Bool = true, last: Bool = false) {
         if p.id.hasPrefix("city.") { if first { host.cityDeed(p.id, at) }; return }
         life.used += first ? 1 : 0; usher.hand(stroke(p, spot, first: first, last: last), seat: spot.seat, reach: p.use == .brush ? 0 : spot.reach) }
 
-    public func down(_ at: CGPoint, shift: Bool = false) { let spot = host.spot(at); pointerAt = at
+    public func down(_ at: CGPoint, shift: Bool = false) { let spot = host.spot(at); pointerAt = at; pointer = spot?.ground
         if !view.driven.isEmpty { act(.strike); return }
+        if room == .basket { say("Choose Paint with it first."); return }
         if shift && power == nil || tool == .loop { gesture = .loop; loop = spot.map { [$0.ground] } ?? []; return }
         guard let p = power, let spot else { gesture = .press(at, spot); return }
         switch p.use {
         case .pair: gesture = .pair(at)
             if first == nil { first = spot.ground; usher.hand(stroke(p, spot), seat: spot.seat, reach: spot.reach, part: .first) } else { finishPair(p, spot) }
-        case .sling: gesture = .sling(spot.ground); pull = (spot.ground, spot.ground)
+        case .sling: gesture = .sling(spot); pull = (spot.ground, spot.ground)
         case .hold: gesture = .paint; held = 0; painting = (spot, clock, clock); send(p, spot, at: at)
-        case .brush, .basket: gesture = .paint; painter = Painter(stride: max(1, brush.radius / 2)); painting = (spot, clock, clock + 0.45); for q in painter.press(spot.ground) { send(p, Spot(ground: q, seat: spot.seat, reach: spot.reach), at: at) }
+        case .brush, .basket: gesture = .paint; painter = Painter(stride: max(1, brush.radius / 2)); painting = (spot, clock, clock + (shift ? 0.1 : 0.45)); _ = painter.press(spot.ground); send(p, spot, at: at)
         case .click: gesture = .paint; painting = (spot, clock, clock + (shift ? 0.1 : 0.45)); send(p, spot, at: at)
         case .instant, .toggle: break } }
     private func finishPair(_ p: Power, _ spot: Spot) { usher.hand(stroke(p, spot, last: true), seat: spot.seat, reach: spot.reach, part: .second); first = nil; life.used += 1 }
@@ -203,7 +213,7 @@ public struct Key: Equatable, Sendable { public enum Code: Equatable, Sendable {
         case let .pan(from): gesture = .pan(at); host.pan(CGSize(width: at.x - from.x, height: at.y - from.y))
         case let .carry(seat): host.carry(seat, at)
         case .loop: if let g = spot?.ground, loop.last.map({ simd_distance($0, g) > 0.4 }) ?? true { loop.append(g) }
-        case let .sling(from): if let g = spot?.ground { pull = (from, g) }
+        case let .sling(from): if let g = spot?.ground { pull = (from.ground, g) }
         case .paint: guard let p = power, let spot, let was = painting else { return }; painting?.spot = spot
             guard p.use == .brush || p.use == .basket else { return }
             _ = was; for q in painter.drag(to: spot.ground, origin: usher.land.origin) { send(p, Spot(ground: q, reach: spot.reach), at: at, first: false) }
@@ -215,19 +225,20 @@ public struct Key: Equatable, Sendable { public enum Code: Equatable, Sendable {
         case .press: if let spot { look(there: spot) }
         case .carry: host.letGo()
         case .loop: finishLoop(adds: shift && tool == .hand)
-        case let .sling(from): if let p = power, let (a, b) = pull { var s = stroke(p, Spot(ground: from, seat: nil, reach: 0), last: true); s.pull = a - b; s.held = 0; usher.hand(s); life.used += 1 }; pull = nil
+        case let .sling(from): if let p = power, let (a, b) = pull { var s = stroke(p, from, last: true); s.pull = a - (spot?.ground ?? b); usher.hand(s, seat: from.seat, reach: from.reach); life.used += 1 }; pull = nil
         case .paint: if let p = power, let s = painting { if p.use == .hold { var x = stroke(p, s.spot, first: false, last: true); x.held = held; usher.hand(x) } else if p.use == .brush || p.use == .basket { send(p, s.spot, at: at, first: false, last: true) } }
         // Dragged from one to the other in one go.
         case let .pair(from): if let p = power, first != nil, let spot, hypot(at.x - from.x, at.y - from.y) > 12 { finishPair(p, spot) }
         case .rightPress: orders(spot)
         case .pan, .rightPan, .none: break } }
-    public func rightDown(_ at: CGPoint) { if !view.driven.isEmpty { act(.shoot); return }; gesture = .rightPress(at) }
+    public func rightDown(_ at: CGPoint) { if !view.driven.isEmpty { pointer = host.spot(at)?.ground; act(.shoot); return }; gesture = .rightPress(at) }
     /// A right click sends the chosen there, or lays down what is in the hand.
     private func orders(_ spot: Spot?) { if power != nil || first != nil { drop(); return }
         guard let spot, isAnybodyChosen else { return }
         var s = Stroke("hand.send", at: spot.ground); s.chosen = view.chosen.isEmpty ? chosenBeing.map { [$0] } ?? [] : view.chosen; s.isLast = true; usher.hand(s, seat: spot.seat, reach: spot.reach) }
     private func finishLoop(adds: Bool) { let line = loop; loop = []
         guard line.count > 2 else { if !adds { desk.choose([]) }; return }
+        if room == .page { close() }
         let old = adds ? view.chosen : [], desk = desk
         usher.gather(line) { all in desk.choose(old + all.filter { !old.contains($0) }) } }
     private func look(there spot: Spot) { let land = usher.land
@@ -244,7 +255,7 @@ public struct Key: Equatable, Sendable { public enum Code: Equatable, Sendable {
     // MARK: Keys
 
     public func key(_ k: Key, isDown: Bool = true) -> Bool {
-        if !view.driven.isEmpty, driveKey(k, isDown) { return true }
+        if !view.driven.isEmpty, !k.command, driveKey(k, isDown) { return true }
         guard isDown else { return false }
         switch k.code {
         case .space: pause()
@@ -266,15 +277,15 @@ public struct Key: Equatable, Sendable { public enum Code: Equatable, Sendable {
         case "g": possess()
         case "b": pick(.loop)
         case "m": showsMap.toggle()
-        case "x", "z": let all = Layer.allCases, i = all.firstIndex(of: layer)!; show(all[(i + (c == "x" ? 1 : all.count - 1)) % all.count])
+        case "x", "z": let all = Self.colours, i = all.firstIndex(of: layer) ?? 0; show(all[(i + (c == "x" ? 1 : all.count - 1)) % all.count])
         case "l": toggle(.laws)
         case "j": toggle(.chronicle)
         case "/": search()
         case "?": toggle(.keys)
         case "[", "]": widen(c == "]" ? 1 : -1)
         case ",", ".": hurry(c == "." ? 1 : -1)
-        case "+", "=": host.zoom(1.25)
-        case "-": host.zoom(0.8)
+        case "+", "=", "e": host.zoom(1.25)
+        case "-", "q": host.zoom(0.8)
         case "a": nudge(-1, 0); case "d": nudge(1, 0); case "w": nudge(0, -1); case "s": nudge(0, 1)
         default: return false }
         return true }
@@ -295,7 +306,7 @@ public struct Key: Equatable, Sendable { public enum Code: Equatable, Sendable {
         guard let deed else { return false }; if isDown { act(deed) }; return true }
     /// Up on the screen is away from both axes of the ground.
     static func heading(x: Float, y: Float) -> SIMD2<Float> { let d = SIMD2(x + y, y - x); return d == .zero ? .zero : simd_normalize(d) }
-    private func steer(_ deeds: [Drive.Deed] = []) { var d = Drive(); d.walk = Self.heading(x: (pressed.contains(.right) ? 1 : 0) - (pressed.contains(.left) ? 1 : 0), y: (pressed.contains(.down) ? 1 : 0) - (pressed.contains(.up) ? 1 : 0)); d.aim = pointer ?? .zero; d.deeds = deeds; desk.drive(d) }
+    private func steer(_ deeds: [Drive.Deed] = []) { var d = Drive(); d.walk = Self.heading(x: (pressed.contains(.right) ? 1 : 0) - (pressed.contains(.left) ? 1 : 0), y: (pressed.contains(.down) ? 1 : 0) - (pressed.contains(.up) ? 1 : 0)); if let pointer { lastAim = pointer }; d.aim = lastAim; d.deeds = deeds; desk.drive(d) }
     func act(_ deed: Drive.Deed) { steer([deed]) }
     func possess() { guard isAnybodyChosen else { say("Choose somebody first."); return }; var s = Stroke("hand.possess", hit: chosenBeing.map(Subject.being)); s.chosen = view.chosen.isEmpty ? chosenBeing.map { [$0] } ?? [] : view.chosen; s.isLast = true; desk.wield(s); following = true; drop(); tab = nil; if room == .page { room = nil } }
     func follow() { if following { following = false } else if !view.driven.isEmpty || isAnybodyChosen { following = true } else if let p = pointer ?? host.middle() { usher.ask(at: p, seat: nil, reach: 12) { who in Task { @MainActor [weak self] in if let who { self?.open(who); self?.following = true } } } } }
@@ -307,14 +318,20 @@ public struct Key: Equatable, Sendable { public enum Code: Equatable, Sendable {
     public var subject: Subject? { trail.last }
     /// The page of what is looked at, as soon as the world has written it.
     var page: Page? { view.page.flatMap { $0.subject == subject ? $0 : nil } }
-    public func open(_ s: Subject, tab: String = "") { if trail.last != s { trail.append(s); if trail.count > 40 { trail.removeFirst() } }; pageTab = tab; room = .page; desk.look(at: s) }
+    public func open(_ s: Subject, tab: String = "") {
+        if room == .list { desk.list(nil) }
+        if trail.last != s { trail.append(s); if trail.count > 40 { trail.removeFirst() } }
+        if case let .being(id) = s, !view.chosen.isEmpty, !view.chosen.contains(id) { desk.choose([]) }
+        pageTab = tab; room = .page; desk.look(at: s) }
+    func link(_ s: Subject) { flight = s; open(s) }
     func goBack() { guard room == .page, trail.count > 1 else { close(); return }; trail.removeLast(); pageTab = ""; desk.look(at: trail.last) }
-    public func close() { if room == .page { trail = []; desk.look(at: nil) }; if room == .basket { power = nil }; room = nil; comparing = []; compared = [:] }
+    public func close() { if room == .page || room == .list { trail = []; desk.look(at: nil); desk.list(nil); flight = nil }; if room == .basket { power = nil }; room = nil; comparing = []; compared = [:] }
     /// Closes the basket's window and keeps the power in the hand.
     func shut() { room = nil }
     func toggle(_ r: Room) { if room == r { close() } else { visit(r) } }
-    public func visit(_ r: Room) { if room == .page, r != .page { trail = []; desk.look(at: nil) }; room = r; if r == .shelf || r == .start { refreshWorlds() }; if r == .list, layer != listed { desk.show(listed) } }
-    func list(_ l: Layer) { listed = l; desk.show(l); comparing = []; compared = [:]; room = .list }
+    public func visit(_ r: Room) { if room != r, room == .page || room == .list { close() }; tab = nil; isSearching = false; room = r; if r == .shelf || r == .start { refreshWorlds() }; if r == .list { desk.list(listed) } }
+    func list(_ l: Layer) { listed = l; desk.list(l); desk.look(at: nil); comparing = []; compared = [:]; room = .list }
+    static let colours = Layer.allCases.filter { ![.books, .items].contains($0) }
     func show(_ l: Layer) { layer = l; desk.show(l); if l != .none { showsMap = true }; say(l == .none ? "Map colours are off." : "The map shows \(l.rawValue.lowercased()).") }
     func turnTab(_ by: Int) { guard let page else { return }; let all = page.tabs; guard all.count > 1, let i = all.firstIndex(of: pageTab) ?? all.indices.first else { return }; pageTab = all[(i + by + all.count) % all.count] }
     func pickTab(_ t: String) { pageTab = t }
@@ -336,8 +353,9 @@ public struct Key: Equatable, Sendable { public enum Code: Equatable, Sendable {
     public func pause() { setSpeed(speed > 0 ? 0 : before) }
     func setSpeed(_ x: Double) { if speed > 0 { before = speed }; speed = x; if x > 0 { before = x }; desk.setHaste(x) }
     private func hurry(_ by: Int) { let i = Self.speeds.firstIndex(of: speed > 0 ? speed : before) ?? 1; setSpeed(Self.speeds[min(Self.speeds.count - 1, max(0, i + by))]) }
-    func setLaw(_ id: String, _ on: Bool) { desk.setLaw(id, on); view.laws[id] = on }
-    func setAges(_ c: AgeClock) { desk.setAges(c); view.ages = c }
+    func setLaw(_ id: String, _ on: Bool) { changed = true; desk.setLaw(id, on); view.laws[id] = on }
+    func setAges(_ c: AgeClock) { changed = true; desk.setAges(c); view.ages = c }
+    func beginAge(_ c: AgeClock, at i: Int) { var c = c; c.now = i; c.left = 20; setAges(c); desk.setAge(c.slots[i]) }
     func setMark(_ k: Mark.Kind, _ on: Bool) { if on { marksShown.insert(k) } else { marksShown.remove(k) }; store?.set(marksShown.map(\.rawValue), forKey: "godBox.marks") }
 
     // MARK: Worlds
@@ -358,7 +376,7 @@ public struct Key: Equatable, Sendable { public enum Code: Equatable, Sendable {
     func leaveAnyway() { let s = stuck; forgive(); s?() }
     func forgive() { stuck = nil; note = nil }
     /// Nothing was done here and it was never kept: there is nothing to lose.
-    private var isUntouched: Bool { kept == nil && life.used == usedBefore && view.year < 1 }
+    private var isUntouched: Bool { !changed && kept == nil && life.used == usedBefore && view.year < 1 && !view.canUndo }
     /// Keeps the world first; whatever comes next waits for that.
     public func depart(_ next: @escaping () -> Void) { life.minutes += clock / 60; (clock, lastAutosave, hoverDue) = (0, 0, 0); painting = nil; keepLife(); if isUntouched { next(); return }; autosave(then: next) }
     func reopen(_ w: KeptWorld) { do { let (city, world) = try shelf.open(w); depart { [host] in host.start(.kept(w, city: city, world: world)) } } catch { note = error.localizedDescription } }
@@ -382,9 +400,14 @@ public struct Key: Equatable, Sendable { public enum Code: Equatable, Sendable {
         if isSaving, pending != nil, clock - waited > 6 { trouble("The world did not answer, so it was not saved.") }
         if clock - lastAutosave > 300, !isSaving, speed > 0 { lastAutosave = clock; autosave(); keepLife() } }
     public func refresh() { let v = desk.view
-        if v.said != heard { heard = v.said; if let s = v.said { say(s) } }
-        if v.failure != failed { failed = v.failure; if let f = v.failure { trouble(f) } }
+        if v.reply != view.reply, let s = v.said { say(s) }
+        if v.error != view.error, let f = v.failure { trouble(f) }
+        if v.driven.isEmpty != view.driven.isEmpty {
+            pressed.removeAll(); following = !v.driven.isEmpty
+            if following { drop(); tab = nil; room = nil; lastAim = pointer ?? host.middle() ?? middle }
+        }
         view = v
+        if let flight, page?.subject == flight { go(to: page?.place); self.flight = nil }
         if room == .list, !comparing.isEmpty { turn += 1; let s = comparing[turn % comparing.count]; if let p = v.page, let q = p.subject, comparing.contains(q) { compared[q] = p }; desk.look(at: s) }
         if tab == .chosen, !isAnybodyChosen { tab = nil }
         usher.watch(following ? v.driven.first ?? v.chosen.first ?? chosenBeing : nil); if following, v.driven.isEmpty, v.chosen.isEmpty, chosenBeing == nil { following = false }
