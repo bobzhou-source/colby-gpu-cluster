@@ -15,7 +15,7 @@ enum Illnesses {
     private static func ill(_ id: String, _ name: String, _ line: String, _ status: StatusID, _ seconds: Double, starts: [Rule.If], also: [String] = [], _ shape: (inout Illness) -> Void) -> Illness {
         var i = Illness(entry: Entry(.illness, id, name, line) { $0.rules = [Rule(.always, if: starts, .afflict(status, Float(seconds)))]; $0.affects = ["status." + status, "trait.immune-" + status]; $0.affectedBy = also }, status: status, seconds: seconds); shape(&i); return i }
     static let all: [Illness] = [
-        ill("fanfever", "Fan fever", "Hot, cold, hot, cold, and a faint whirring.", "sick", 45, starts: [.chance(0.004), .ground(.taint, above: 0.5), .law("gifts.outbreaks")], also: ["urge.gifts.nurse", "spell.cure"]) { $0.near = 0.035; $0.reach = 1.8 },
+        ill("fanfever", "Fan fever", "Hot, cold, hot, cold, and a faint whirring.", "sick", 45, starts: [.chance(0.004), .ground(.taint, above: 0.5), .law("gifts.outbreaks")], also: ["urge.gifts.nurse", "spell.cure"]) { $0.near = 0.07; $0.reach = 1.8 },
         ill("smogcough", "Smog cough", "Sounds like a small dog in a big tin.", "coughing", 45, starts: [.chance(0.01), .age(.smog)], also: ["status.wet", "urge.gifts.rest"]) { $0.near = 0.03 },
         ill("sootfever", "Soot fever", "Sneezes black and sees numbers.", "feverish", 130, starts: [.chance(0.01), .ground(.char, above: 0.5), .status("coughing")], also: ["status.coughing", "spell.cure"]) { $0.near = 0.005 },
         ill("glitch", "The Glitch", "It starts with a stutter and ends with teeth.", "infected", 240, starts: [.chance(0.002), .age(.blackout), .ground(.magic, above: 0.7), .law("gifts.outbreaks")], also: ["spell.cure", "status.glitching"]) { $0.bite = 0.5 },

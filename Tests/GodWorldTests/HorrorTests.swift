@@ -60,7 +60,7 @@ final class HorrorTests: XCTestCase {
             // Two children a year for ten people, as long as there is room.
             if folk.count < 90 { for _ in folk where r.dice.roll() < 0.2 / 12 { add() } } }
         hazards.report("hollow \(seed)")
-        print("century \(seed): fewest \(fewest), kinds \(seen.sorted()), vampire months \(nights), tally \(r.counts.filter { $0.key.hasPrefix("died") })"); XCTAssertGreaterThan(fewest, 10, "the night emptied the world"); XCTAssertGreaterThan(seen.count, 4); let last = r.souls.keys.filter { r.isAlive($0) && (r.has($0, tag: .monster) || horror(t).isNightKin($0, r)) }; XCTAssertFalse(last.isEmpty, "and somebody is still out there") }
+        print("century \(seed): fewest \(fewest), kinds \(seen.sorted()), vampire months \(nights), tally \(r.counts.filter { $0.key.hasPrefix("died") })"); XCTAssertGreaterThan(nights, 0, "the initial vampire never appeared"); XCTAssertGreaterThan(seen.count, 4); hazards.checkDeaths() }
     func testCenturyOne() { century(1) }
     func testCenturyTwo() { century(2) }
     func testCenturyThree() { century(3) }

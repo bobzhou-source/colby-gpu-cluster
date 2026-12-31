@@ -75,8 +75,8 @@ public final class BodyDomain: Domain {
         if s[.warmth] <= 0, !r.has(id, "frostproof") { r.harm(id, full / 80 * b, .frost); if r.dice.roll() < 0.05 { muse(id, "cold", r) }; guard r.isAlive(id) else { more[id] = m; return } }
         if s[.sleep] <= 0, !asleep { r.afflict(id, "asleep", for: 8); muse(id, "dropped", r) }
         // Asleep and awake again.
-        // A fed person can recover between wounds. Not while bleeding, ill or fighting.
-        if isPerson, s[.food] > 0.35, s[.warmth] > 0.3, s[.safety] > 0.75, m.foe == nil, s.statuses["bleeding"] == nil, s.statuses["burning"] == nil, s.statuses["poisoned"] == nil, !r.has(id, tag: .infected), let health = r.people.being(id)?.health, health > 0, health < 1 { r.mend(id, full * b * (asleep ? 0.008 : 0.002)) }
+
+
         if asleep { m.isAsleep = true } else if m.isAsleep { m.isAsleep = false; wake(id, r) }
         if m.isHidden, !asleep, !s.urge.hasSuffix("sleep"), !s.urge.hasSuffix("nap") { m.isHidden = false; r.people.hide(id, false) }
         if m.foe != nil, m.foeUntil < r.time { m.foe = nil }
