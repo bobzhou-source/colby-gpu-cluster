@@ -526,6 +526,7 @@ struct CitySceneView: View {
                     .background(live.palette.background).id(ObjectIdentifier(preview)) }
             }
         .coordinateSpace(.named(TooltipObstacles.space))
+        .preference(key: PlayingGod.self, value: selection.choice == .godBox)
         .onPreferenceChange(TooltipObstacles.self) { [hud = $tooltipHUD] in hud.wrappedValue = $0 } }
     private func selectScene(_ choice: CitySceneChoice, copying snapshot: ClusterSnapshot) { guard choice != selection.choice || choice == .godBox else { return }
         previewPlotID = nil
@@ -1060,6 +1061,7 @@ private struct CitySceneWorld: View { let store: ClusterStore, palette: AppPalet
         h.crowd = { visit in surface()?.visitPicture(visit) }
         h.pan = { by in cameraFlight = nil; if navigation.drag == nil { navigation.drag = .zero }; navigation.panQuiet = 0; pan(by: by) }
         h.zoom = { zoomFromControl(by: $0) }
+        h.fit = { if let fittedCamera { moveCamera(to: fittedCamera, animated: !reduceMotion) } }
         h.fly = { visit(CGPoint(x: CGFloat($0.x), y: CGFloat($0.y)), height: 0) }
         h.middle = { let q = IsoProjection.unproject(listener.invert(CGPoint(x: viewportSize.width / 2, y: viewportSize.height / 2))); return .init(Float(q.x), Float(q.y)) }
         h.readyGrip = { seat, place in navigation.grip = (seat.row, seat.generation, place) }
