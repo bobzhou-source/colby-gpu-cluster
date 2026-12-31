@@ -23,26 +23,40 @@ final class FamiliesTests: XCTestCase {
         XCTAssertEqual(all.count, families.count + 1)
     }
 
-    func testOnlyMapAndAgeControlsLeaveTheStrip() {
+    func testNonToolsHaveADestination() {
         for p in powers {
             if p.tab == .world && p.group == "Ages" { XCTAssertEqual(Families.elsewhere[p.id], "Ages", p.id) }
             else if p.use == .toggle { XCTAssertEqual(Families.elsewhere[p.id], "Map", p.id) }
+            else if ["hand.possess", "hand.favourite"].contains(p.id) { XCTAssertEqual(Families.elsewhere[p.id], "Selected", p.id) }
             else { XCTAssertNil(Families.elsewhere[p.id], p.id) }
         }
     }
 
-    func testVariantsOfAFamilyAreUsedAlike() throws {
+    func testGesturesStayTogetherInTheOrderExplained() throws {
+        let changes: [String: [Power.Use]] = [
+            "sky.rain": [.brush, .click], "hand.magnet": [.brush, .sling], "towns.improve": [.click, .brush],
+            "states.scheme": [.click, .brush], "ruin.thumper": [.brush, .click], "ruin.whirl": [.click, .hold],
+            "ruin.tangle": [.click, .brush], "gore.blood": [.brush, .click]
+        ]
         for f in families {
-            let first = try XCTUnwrap(f.members.first.flatMap { byID[$0] })
-            for id in f.members { XCTAssertEqual(byID[id]?.use, first.use, "\(id) cannot be used like \(first.id)") }
+            var gestures: [Power.Use] = []
+            for id in f.members {
+                let use = try XCTUnwrap(byID[id]?.use)
+                if gestures.last != use { gestures.append(use) }
+            }
+            if let expected = changes[f.id] { XCTAssertEqual(gestures, expected, f.name) }
+            else { XCTAssertEqual(gestures.count, 1, "\(f.name) mixes gestures: \(f.members)") }
         }
     }
 
     func testChangingVariantKeepsTheTargetAndIntent() throws {
         func variants(_ id: String) throws -> [String] { try XCTUnwrap(Families.family(of: id, in: families)).members }
         XCTAssertEqual(try variants("gifts.cure").first, "hand.heal")
-        XCTAssertEqual(try variants("hand.copy"), ["hand.copy", "hand.stamp"], "Brush and square stamps have separate clipboards")
-        XCTAssertEqual(try variants("land.copy"), ["land.copy", "land.stamp"])
+        XCTAssertEqual(try variants("hand.copy"), ["hand.copy", "hand.stamp", "land.copy", "land.stamp"], "Keep each clipboard's copy and paste together")
+        XCTAssertEqual(Set(try variants("hand.flick")), ["hand.magnet", "hand.pack", "hand.unpack", "hand.flick"])
+        XCTAssertEqual(Set(try variants("hand.erase")), ["hand.kill", "hand.erase"])
+        XCTAssertEqual(Set(try variants("hand.send")), ["hand.send", "hand.gather"])
+        XCTAssertTrue(Set(try variants("sky.rain")).isSuperset(of: ["sky.snow", "sky.raincloud", "sky.snowcloud"]))
         XCTAssertEqual(Set(try variants("states.war")), ["states.war", "states.ally"])
         XCTAssertFalse(try variants("hand.love").contains("hand.join"), "A village is not a second person")
         XCTAssertFalse(try variants("ruin.bandits").contains("ruin.ratking"), "Crowning nearby rats doesn't summon an invasion")
@@ -56,10 +70,25 @@ final class FamiliesTests: XCTestCase {
         let help: Set = ["Blessings", "Healing"], harm: Set = ["Curses", "Illnesses", "Bombs", "Lying in wait", "Nests", "Disasters"]
         for f in families { let groups = Set(f.members.compactMap { byID[$0]?.group })
             XCTAssertTrue(groups.isDisjoint(with: help) || groups.isDisjoint(with: harm), "\(f.name): \(groups)") }
-        for p in powers where p.id.hasPrefix("hand.spawn.") || p.group == "Bombs" || p.group == "Lying in wait" {
-            let button = Families.family(of: p.id, in: families)
-            XCTAssertEqual(button?.members, [p.id], "Keep the picture of \(p.name)")
-            if p.id.hasPrefix("hand.spawn.") { XCTAssertEqual(button?.tab, .life, p.id) }
+    }
+
+    func testEachSortHasOneCompleteGrid() throws {
+        let spawns = powers.filter { $0.id.hasPrefix("hand.spawn.") }
+        let sorts = Dictionary(grouping: spawns, by: \.group)
+        let grids = families.filter(\.isCreature)
+        XCTAssertEqual(grids.count, sorts.count)
+        for (group, kinds) in sorts {
+            let button = try XCTUnwrap(Families.family(of: XCTUnwrap(kinds.first).id, in: families))
+            XCTAssertEqual(button.tab, .life)
+            XCTAssertTrue(button.isCreature, group)
+            XCTAssertEqual(Set(button.members), Set(kinds.map(\.id)), group)
+            XCTAssertLessThanOrEqual(button.members.count, 64, "The whole \(group) grid should fit")
+            print("\(button.name): \(button.members.count)")
+        }
+        for group in ["Bombs", "Lying in wait"] {
+            let ids = powers.filter { $0.group == group }.map(\.id)
+            let button = try XCTUnwrap(Families.family(of: XCTUnwrap(ids.first), in: families))
+            XCTAssertEqual(Set(button.members), Set(ids), group)
         }
     }
 
@@ -83,8 +112,10 @@ final class FamiliesTests: XCTestCase {
     }
 
     func testTabsFitTwoRowsOfEight() {
-        for tab in PowerTab.allCases { let all = families.filter { $0.tab == tab }, tools = all.filter { !$0.id.hasPrefix("hand.spawn.") }
-            print("\(tab.rawValue): \(powers.filter { $0.tab == tab }.count) before, \(all.count) after, \(tools.count) without creatures")
-            if tab != .ruin { XCTAssertLessThanOrEqual(tools.count, 16, tab.rawValue) } }
+        for tab in PowerTab.allCases {
+            let buttons = families.filter { $0.tab == tab }
+            print("\(tab.rawValue): \(powers.filter { $0.tab == tab }.count) before, \(buttons.count) after")
+            XCTAssertLessThanOrEqual(buttons.count, 16, tab.rawValue)
+        }
     }
 }
