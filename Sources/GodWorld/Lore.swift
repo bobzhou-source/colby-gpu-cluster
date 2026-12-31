@@ -32,7 +32,7 @@ public struct Stats: Sendable, Equatable { public var all: SIMD32<Float> = .zero
 
 /// All that can happen to somebody or somewhere. `Tiding` carries it.
 public enum Event: String, CaseIterable, Sendable, Codable { case born, hatched, grew, died, killed, hurt, bitten, drained, maimed, healed, ate, starved, slept, woke, talked, befriended, fellInLove, mated, betrayed, stole, gave, learned, levelled, converted, turned, evolved
-    case crowned, dethroned, founded, joined, left, ended, warBegan, warEnded, battle, captured, rebelled, plotted, foiled, rite, spell, built, ruined, burnt, flooded, frozen, thawed, sprouted, blast, struck, disaster, aged, ruled, dawn, dusk, fullMoon, bloodMoon, month, year, possessed, touched, buried, feasted, hunted, discovered }
+    case crowned, dethroned, founded, joined, left, ended, warBegan, warEnded, battle, captured, rebelled, plotted, foiled, rite, spell, built, ruined, burnt, flooded, frozen, thawed, sprouted, blast, struck, disaster, aged, ruled, dawn, dusk, fullMoon, bloodMoon, month, year, possessed, touched, buried, feasted, hunted, discovered, harvested, made, claimed }
 
 // MARK: Rules
 

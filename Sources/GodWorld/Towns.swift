@@ -10,14 +10,15 @@ final class Town { let id: Ref; var beat: Int
     var builds: [Ref] = [], boats: [Ref] = [], rich = Set<Int>(), paths: [Int] = [], beds = 0, wantFields = 4, isAlarmed = false, hasFoes = false
     init(_ id: Ref) { self.id = id; beat = Int(id % 5) } }
 /// What somebody is at right now, for one urge.
-struct Doing { var urge: UrgeID, began, seen: Double, tile = -1, thing: Ref = 0, body: BodyID?, phase = 0, until = 0.0 }
+struct Doing { var urge: UrgeID, began, seen: Double, tile = -1, thing: Ref = 0, body: BodyID?, phase = 0, until = 0.0
+    init(urge: UrgeID, began: Double, seen: Double) { (self.urge, self.began, self.seen) = (urge, began, seen) } }
 struct Load: Codable { var good: Good, count: Int, from: Ref = 0 }
 
 extension Tile {
     var isIced: Bool { frost > 127 }
     var isWoe: Bool { fire > 40 || cover == .solder || cover == .etchant || cover == .bitrot }
     var isFirm: Bool { !soil.isSea && !isBarred && water < 110 && !isWoe }
-    var takesHouse: Bool { isFirm && !isBuilt && soil != .mountain && water < 60 && fire == 0 && [.none, .road, .field, .slag, .saltsand].contains(cover) }
+    var takesHouse: Bool { isFirm && !isBuilt && soil != .mountain && soil != .summit && water < 60 && fire == 0 && [.none, .road, .field, .slag, .saltsand].contains(cover) }
     var isFertile: Bool { isFirm && !isBuilt && soil == .soil && cover == .none && !isIced && [.none, .grass, .flower, .bush].contains(growth) }
     var isOre: Bool { growth.rawValue >= Growth.stone.rawValue && growth != .bones } }
 
