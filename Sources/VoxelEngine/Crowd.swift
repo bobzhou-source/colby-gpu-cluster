@@ -12,6 +12,12 @@ public struct CrowdCostume: Sendable, Equatable {
     /// Coat and trousers, picked by the low byte of `look`. They replace the two key colours below.
     public var cloth: [SIMD2<UInt32>]
     public static let coat: UInt32 = 0xFF00FE, trousers: UInt32 = 0xFE00FF
+    /// The key colour of whatever its smith chose: blades, buckles, armour. `CrowdBody.metal` says which metal.
+    public static let metal: UInt32 = 0xFD00FD
+    /// The legs in the model are its own and are always drawn, even for a body whose soles are followed: robes, hooves, a giant's.
+    public var ownLegs = false
+    /// `Box.emission` shows: eyes, lanterns and hot iron keep their light after dark.
+    public var shines = false
     /// What runs in the veins, for wounds and stumps.
     public var blood: UInt32 = Burst.red.0
     /// A thin light edge on the side the sky shines on, for a kind that must stand out from ground as dark as itself.
@@ -113,7 +119,7 @@ final class CrowdPass {
     private func lay() { closeUps.empty(); dyed = Set(costumes.lazy.filter { !$0.cloth.isEmpty }.flatMap { $0.frames.joined() }); poses = []; runs = []; entries = []; builds = []; cloth = []; outfit = .init(repeating: 0, count: 256 * 32); var known: [ModelID: UInt32] = [:]; clear()
         for c in costumes where c.frames.isEmpty { for p in 0..<32 { outfit[Int(c.kind) * 32 + p] = Self.tornOff } }
         for c in costumes where c.posture < 32 && c.frames.contains(where: { !$0.isEmpty }) {
-            entries.append(SIMD4(UInt32(builds.count), 0, UInt32(cloth.count), UInt32(min(255, max(1, c.cloth.count))) | c.blood << 8)); cloth += (c.cloth.isEmpty ? [SIMD2(0x7A7F8A, 0x4A4E5A)] : c.cloth).map { SIMD2($0.x | (c.edged ? 1 << 24 : 0) | (c.fallen ? 1 << 25 : 0) | (c.clings ? 1 << 26 : 0) | (c.cloth.count > 1 ? 1 << 27 : 0), $0.y) }
+            entries.append(SIMD4(UInt32(builds.count), 0, UInt32(cloth.count), UInt32(min(255, max(1, c.cloth.count))) | c.blood << 8)); cloth += (c.cloth.isEmpty ? [SIMD2(0x7A7F8A, 0x4A4E5A)] : c.cloth).map { SIMD2($0.x | (c.edged ? 1 << 24 : 0) | (c.fallen ? 1 << 25 : 0) | (c.clings ? 1 << 26 : 0) | (c.cloth.count > 1 ? 1 << 27 : 0) | (c.ownLegs ? 1 << 28 : 0) | (c.shines ? 1 << 29 : 0), $0.y) }
             for f in c.frames where !f.isEmpty { let run = f.map { id -> UInt32 in if let n = known[id] { return n }; known[id] = UInt32(poses.count); poses.append(Pose(id: id, joints: c.joints[id], recipe: c.close[id])); return UInt32(poses.count - 1) }
                 builds.append(SIMD2(UInt32(runs.count), UInt32(run.count))); runs += run; entries[entries.count - 1].y += 1 }
             outfit[Int(c.kind) * 32 + Int(c.posture)] = UInt16(entries.count) }
@@ -130,7 +136,7 @@ final class CrowdPass {
     var needed: [(number: Int, level: Int)] { poses.filter { $0.wantedAt >= 0 && $0.wantedAt == latest && $0.number >= 0 && ($0.level != 0 || $0.carvedAt == latest) }.map { ($0.number, 0) } + closeUps.wanted }
 
     /// Which model a body wears now. The shader picks by the same arithmetic.
-    func pose(_ b: CrowdBody) -> Int? { var o = outfit[Int(b.kind) * 32 + Int(min(b.posture, 31))], phase = Int(b.phase); if o == Self.tornOff { o = b.health & 7 < 6 ? outfit[Int(b.health >> 4) * 32] : 0; phase = 0 }; guard o > 0, o != Self.tornOff, b.generation != 0 else { return nil }
+    func pose(_ b: CrowdBody) -> Int? { var o = outfit[Int(b.kind) * 32 + Int(min(b.posture, 31))], phase = Int(b.phase); if o == Self.tornOff { o = b.health & 7 < 6 ? outfit[Int(b.spare > 0 ? b.spare : b.health >> 4) * 32] : 0; phase = 0 }; guard o > 0, o != Self.tornOff, b.generation != 0 else { return nil }
         let e = entries[Int(o) - 1], f = builds[Int(e.x) + Int(b.look >> 8) % Int(e.y)]; return Int(runs[Int(f.x) + (phase * Int(f.y)) >> 8]) }
     private static let tornOff = UInt16.max
     /// Bodies that lack something, and the parts themselves, are traced on the spot and need their bricks as long as they are seen.
@@ -259,7 +265,7 @@ final class CrowdPass {
 
     /// The nearest body whose picture covers a point, given how near the scene itself is there (texels along the view ray).
     func pick(_ at: SIMD2<Float>, pixel: Float, behind s: Float) -> (row: Int, generation: UInt8)? { guard let step = steps.held() else { return nil }; defer { steps.finished(nil, step) }
-        var best = s - 0.5, found: (Int, UInt8)?; for (i, b) in step.rows.enumerated() { guard let p = pose(b) else { continue }; let tall = max(poses[p].sheet.body.x, 8), wide = max(tall * 0.22 * 5.5 / texels, pixel * 1.5), foot = Extent(low: Self.place(b), high: Self.place(b)).projected.low
+        var best = s - 0.5, found: (Int, UInt8)?; for (i, b) in step.rows.enumerated() { guard let p = pose(b) else { continue }; let tall = max(poses[p].sheet.body.x, 8) * (b.size == 0 ? 1 : Float(b.size) / 32), wide = max(tall * 0.22 * 5.5 / texels, pixel * 1.5), foot = Extent(low: Self.place(b), high: Self.place(b)).projected.low
             guard abs(at.x - foot.x) <= wide, at.y <= foot.y + wide * 0.6, at.y >= foot.y - max(tall * 5.5 / texels, pixel * 2) - wide * 0.6 else { continue }
             let near = (foot.y - at.y) * texels / 6.8 + Self.place(b).z / Float(2 * 3.4 / 5.5); if near >= best { best = near; found = (i, b.generation) } }
         return found }

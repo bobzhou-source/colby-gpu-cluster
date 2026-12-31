@@ -305,7 +305,7 @@ public final class SolidWorld: WorldQuery, @unchecked Sendable {
             case let .remove(id): remove(id)
             case let .edit(id, e): edit(id, e)
             case let .terrain(origin, cell, columns, heights, paint, water): land(Terrain(origin: origin, cell: cell, columns: columns, heights: heights, paint: paint, water: water))
-            case let .patch(low, size, heights, paint, water, _): land(terrain.patched(low, size, heights, paint, water))
+            case let .patch(low, size, heights, paint, water, skin): if let e = terrain.patch(low, size, heights, paint, water, skin)?.shape { batch.append(e) }
             case .lights, .sky, .plumes: break } }
         note() }
 
