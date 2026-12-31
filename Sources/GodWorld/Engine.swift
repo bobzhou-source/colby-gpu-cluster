@@ -22,7 +22,7 @@ extension Realm {
         var from: [(Entry, Float)] = []; func take(_ k: Entry.Kind, _ n: String, _ much: Float = 1) { if let e = Lore.find(k, n) { from.append((e, much)) } }
         take(.species, s.species); for t in s.traits.sorted() { take(.trait, t) }; for t in s.statuses.keys.sorted() { take(.status, t) }; if !s.job.isEmpty { take(.job, s.job) }; if !s.office.isEmpty { take(.job, s.office) }
         for slot in Item.Slot.allCases { if let i = s.items[slot].flatMap({ items[$0] }), i.wear > 0 { take(.item, i.kind); take(.material, i.material); for q in i.qualities.keys.sorted() { take(.quality, q, Float(i.qualities[q]!)) } } }
-        for k in GroupKind.allCases { if let t = k.traits, let g = groups[s[k]] { for x in g.traits.sorted() { take(t, x) } } }
+        for k in GroupKind.allCases { if let t = k.traits, let g = groups[s[k]] { for x in g.traits.sorted() { take(t, x) } } }; take(.age, age.rawValue)
         var add = SIMD32<Float>.zero, times = SIMD32<Float>(repeating: 1), likes: [Tag: Float] = [:]
         if let m = groups[s[.make]]?.make { for (k, v) in m.add { add[k.rawValue] += v }; for (k, v) in m.times { times[k.rawValue] *= v } }
         for (e, much) in from { for (k, v) in e.add { add[k.rawValue] += v * much }; for (k, v) in e.times { times[k.rawValue] *= much == 1 ? v : 1 + (v - 1) * much }; b.tags.formUnion(e.tags)
