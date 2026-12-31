@@ -9,9 +9,11 @@ extension Lore { public static let species: [String: Species] = Dictionary(Realm
     static let speciesOfKind: [BodyKind: String] = Dictionary(Realm.kinds.flatMap { $0.species }.map { ($0.kind, $0.id) }) { a, _ in a } }
 
 /// A being worked out from all its sources, until one of them changes.
-final class Build { var stats = Stats.plain, tags = Tags(), always: [(String, Rule)] = [], on: [Event: [(String, Rule)]] = [:], urges: [UrgeID: Float] = [:], regard: [(Tag, Float)] = []
+final class Build { var stats = Stats.plain, tags = Tags(), always: [(String, Rule)] = [], on: [Event: [(String, Rule)]] = [:], urges: [UrgeID: Float] = [:], ladder: [[Wish]]?, regard: [(Tag, Float)] = []
     /// Spells and moves it can use, sorted.
     var arts: [String] = [] }
+/// An urge somebody can have at all, and its weight for them. Shared by reference: copying urges was most of the cost of a mind.
+final class Wish { let urge: Urge, weight: Float; init(_ u: Urge, _ w: Float) { (urge, weight) = (u, w) } }
 /// One rule's here and now.
 struct Moment { var me: BodyID, other: BodyID?, at: SIMD2<Float>?, key: String }
 
@@ -109,13 +111,14 @@ extension Realm {
         if let u = choose(id, above: nil) { begin(u, id) } else { people.order(id, nil) } } } }
     private func begin(_ u: Urge, _ id: BodyID) { souls[id]?.urge = u.id; souls[id]?.task = u.name; if byPart(u.id)?.pursue(u.id, id, self) != .going { souls[id]?.rests[u.id] = time + Double(u.rest); souls[id]?.urge = "" } else { note("urge." + u.id) } }
     private func byPart(_ urge: UrgeID) -> (any Domain)? { let n = urge.prefix { $0 != "." }; return parts.first { type(of: $0).name == n } }
-    private static let ladder: [[Urge]] = Urge.Layer.allCases.reversed().map { l in Lore.urges.filter { $0.layer == l } }
+    private static let ladder: [[Wish]] = Urge.Layer.allCases.reversed().map { l in Lore.urges.filter { $0.layer == l }.map { Wish($0, $0.weight) } }
+    private func ladder(_ b: Build) -> [[Wish]] { if let l = b.ladder { return l }; let l = Self.ladder.map { $0.compactMap { x -> Wish? in guard let w = b.urges[x.urge.id] else { return x.urge.isCommon ? x : nil }; return w > 0 ? Wish(x.urge, x.weight * w) : nil } }.filter { !$0.isEmpty }; b.ladder = l; return l }
     /// The most pressing layer with something to do wins; within it chance decides by weight. `above`: only what is more pressing than that.
     private func choose(_ id: BodyID, above: Urge.Layer?) -> Urge? { guard let b = build(id), let s = souls[id] else { return nil }; let m = Moment(me: id, other: nil, at: place(id), key: "")
-        for layer in Self.ladder { guard let first = layer.first else { continue }; if let a = above, first.layer.rawValue <= a.rawValue { return nil }
-            var can: [(Urge, Float)] = [], sum: Float = 0
-            for u in layer { let w = b.urges[u.id] ?? (u.isCommon ? 1 : 0); guard w > 0, !s.hushed.contains(u.id), (s.rests[u.id] ?? 0) <= time, u.ifs.allSatisfy({ holds($0, m) }) else { continue }; can.append((u, u.weight * w)); sum += u.weight * w }
-            guard !can.isEmpty else { continue }; var x = dice.roll() * sum; let won = can.first { x -= $0.1; return x < 0 } ?? can.last!
-            souls[id]?.nearly = can.filter { $0.0.id != won.0.id }.sorted { ($0.1, $1.0.id) > ($1.1, $0.0.id) }.prefix(3).map(\.0.id); return won.0 }
+        for layer in ladder(b) { if let a = above, layer[0].urge.layer.rawValue <= a.rawValue { return nil }
+            var can: [Wish] = [], sum: Float = 0
+            for w in layer { if !s.hushed.isEmpty, s.hushed.contains(w.urge.id) { continue }; if !s.rests.isEmpty, let r = s.rests[w.urge.id], r > time { continue }; var fits = true; for c in w.urge.ifs where !holds(c, m) { fits = false; break }; if fits { can.append(w); sum += w.weight } }
+            guard !can.isEmpty else { continue }; var x = dice.roll() * sum; let won = can.first { x -= $0.weight; return x < 0 } ?? can.last!
+            souls[id]?.nearly = can.count < 2 ? [] : can.filter { $0 !== won }.sorted { ($0.weight, $1.urge.id) > ($1.weight, $0.urge.id) }.prefix(3).map(\.urge.id); return won.urge }
         return nil }
 }

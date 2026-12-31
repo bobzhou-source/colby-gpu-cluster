@@ -197,7 +197,7 @@ public final class Realm {
             if people.being(id)!.kind != x.kind || people.being(id)!.look != x.look { people.turn(id, into: x.kind, look: x.look) }
             for p in Part.allCases { if people.lost(id) & p.mark != 0, s.lost & p.mark == 0 { people.restore(id, p) } else if people.lost(id) & p.mark == 0, s.lost & p.mark != 0 { people.sever(id, p, velocity: .zero) } }
             if !x.fell { if x.after < x.health { people.heal(id, x.health - x.after) } else if x.after > x.health { people.hurt(id, x.after - x.health, push: .zero, cause: .hand); if x.health <= 0 { dead.insert(id) } } }
-            var t = s; (t.urge, t.task) = ("", ""); if id != old { t = swap(t, renamed) }; souls[id] = t; people.place(id, at: x.place); renew(id) }
+            var t = s; (t.urge, t.task) = ("", ""); if !renamed.isEmpty { t = swap(t, renamed) }; souls[id] = t; people.place(id, at: x.place); renew(id) }
         // Leaving and joining moved crowns about.
         for (n, g) in b.groups { groups[n] = swap(g, renamed) }; for (n, i) in b.items { items[n] = swap(i, renamed) }
         if let w = b.wars { for x in wars.subtracting(w) { setWar(x.x, x.y, false) }; for x in w.subtracting(wars) { setWar(x.x, x.y, true) } }
