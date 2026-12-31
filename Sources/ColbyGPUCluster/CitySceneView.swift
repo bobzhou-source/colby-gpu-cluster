@@ -481,7 +481,10 @@ extension CityPower {
         saveFrame(); window?.delegate = nil; window?.contentViewController = nil; window = nil; transitioning = false
     }
     func escape() -> Bool {
-        if preview?.box?.session?.key(Key(.escape)) == true { return true }
+        if let s = preview?.box?.session {
+            if s.isHidden { s.isHidden = false; return true }
+            if s.key(Key(.escape)) { return true }
+        }
         guard place == .full else { return false }
         if !transitioning { window?.toggleFullScreen(nil) }; return true
     }
@@ -724,7 +727,7 @@ struct CitySceneView: View {
         if home.place == .small { selection.show(p) }
         else { selection.show(nil); home.open(p, store: store) }
     }
-    private func start(_ s: GodStart, copying snapshot: ClusterSnapshot) { do { selection.show(CityScenePreview(.godBox, copying: copying, box: try GodBox(s))) } catch { selection.preview?.box?.session?.say("That world could not be opened: \(error.localizedDescription)") } }
+    private func start(_ s: GodStart, copying snapshot: ClusterSnapshot) { do { selection.show(CityScenePreview(.godBox, copying: snapshot, box: try GodBox(s))) } catch { selection.preview?.box?.session?.say("That world could not be opened: \(error.localizedDescription)") } }
     nonisolated static func fitCamera(to bounds: CGRect, in viewport: CGSize) -> CityCamera {
         CityCamera.fitting(worldScreenBounds: bounds, in: viewport, margin: 24, labelInset: 30)
     }
@@ -994,7 +997,10 @@ private struct CitySceneWorld: View { let store: ClusterStore, palette: AppPalet
             if box == nil { interactionSurface(scape, viewport: viewport, date: date) }
             else if live, let session = box?.session { let theme = palette.god
                 GodPad(session) { factor, anchor in holdZoom(); zoom(by: factor, anchor: anchor, viewport: viewportSize) }
-                GodOverlay(session, theme: theme).onChange(of: session.view.zones, initial: true) { _, z in let v = session.view; feeder.veil = session.layer == .none || z.isEmpty ? nil : GroundVeil(origin: v.origin, width: v.width, zones: z) }
+                if !session.isHidden {
+                    GodOverlay(session, theme: theme).onChange(of: session.view.zones, initial: true) { _, z in let v = session.view; feeder.veil = session.layer == .none || z.isEmpty ? nil : GroundVeil(origin: v.origin, width: v.width, zones: z) }
+                        .onDisappear { feeder.veil = nil }
+                }
                 GameDesk(session: session, theme: theme, enlarge: door?.enlarge) }
             else if let session = box?.session, runsHidden || session.isSaving {
                 Color.clear.allowsHitTesting(false).task {
@@ -1088,7 +1094,7 @@ private struct CitySceneWorld: View { let store: ClusterStore, palette: AppPalet
     private func engineTip(_ world: CityScenePublication, _ scape: CityScape) -> EngineScene.Tip? {
         func words(_ target: CityHitTarget) -> String? { CityWhyText.text(for: target, frame: world.frame, scape: scape, band: band) }
         // In a God Box people have words of their own, and with something in the hand the god looks at the ground.
-        if let box { guard cityHovered, let s = box.session, s.power == nil, s.room == nil, box.ground?.isWild == false, let point = hover.point,
+        if let box { guard cityHovered, let s = box.session, !s.isHidden, s.power == nil, s.room == nil, box.ground?.isWild == false, let point = hover.point,
                            let hit = navigation.surface?.pick(point, in: listener), !hit.id.hasPrefix("resident."), let text = words(hit.target) else { return nil }
             return .init(text: text, at: point, opacity: 1, pointer: false, avoiding: tooltipHUD) }
         let opacity = bubble.map { CityBubbleTiming.opacity(shownAt: $0.shownAt, now: world.date) } ?? 0
