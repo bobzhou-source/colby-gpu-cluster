@@ -83,7 +83,7 @@ extension HorrorDomain {
             $0.rules = [Rule(.by(.drained), if: [.chance(0.15)], .other(.afflict("sick", 90))), Rule(.by(.drained), .need(.food, 1)), Rule(.always, if: [.ground(.frost, above: 0.2)], .health(-8, .frost)), Rule(.always, if: [.ground(.fire, above: 0.1)], .health(-15, .burn))] },
 
         // What one carries under the coat.
-        Entry(.trait, "vampirism", "Vampire", "Sleeps by day, never orders the soup with the garlic.") { $0.group = "Night"; $0.rarity = .epic; $0.times = [.lifespan: 20, .damage: 1.2]; $0.add = [.stealth: 4, .charm: 2, .wits: 2]; $0.regard = [.garlic: -0.6, .holy: -0.4, .wolfish: -0.5]; $0.against = ["lycanthropy"]; $0.urges = ["horror.stalk": 1, "horror.frenzy": 1, "horror.shelter": 1]; $0.affects = ["species.vampire", "status.enthralled", "status.held", "status.smouldering"]
+        Entry(.trait, "vampirism", "Vampire", "Sleeps by day, never orders the soup with the garlic.") { $0.group = "Night"; $0.rarity = .epic; $0.times = [.lifespan: 20, .damage: 1.2]; $0.add = [.stealth: 4, .charm: 2, .wits: 2]; $0.regard = [.garlic: -0.6, .holy: -0.4, .wolfish: -0.5]; $0.against = ["lycanthropy"]; $0.urges = ["horror.stalk": 1, "horror.frenzy": 1, "horror.shelter": 1]; $0.affects = ["species.vampire", "status.enthralled", "status.held", "status.smouldering", "status.pale", "status.bitten"]
             $0.rules = [Rule(.to(.dawn), .afflict("dawnsick", 8)), Rule(.always, if: [.biome(.clovehill)], .afflict("searing", 3), .mood(-0.1, "The whole hill smells of kitchen.")), dreads(.silicon), dreads(.holy, 8), dreads(.garlic, 4), Rule(.to(.hurt), if: [.other(.wood), .other(.sharp), .healthBelow(0.45)], .afflict("staked", 12)), Rule(.to(.bloodMoon), .need(.blood, -0.4), .mood(0.3, "What a beautiful colour."))]
             $0.ending = [.near(nil, radius: 20, .cure("held")), .ground(.char, 0.4, radius: 0)] },
         Entry(.trait, "lycanthropy", "Werewolf", "Fine for three weeks and six days.") { $0.group = "Night"; $0.rarity = .epic; $0.add = [.health: 10]; $0.regard = [.wolfish: 0.4, .silicon: -0.2]; $0.against = ["vampirism"]; $0.inherited = 0.5; $0.affects = ["species.werewolf", "status.shoeless"]
@@ -128,7 +128,7 @@ extension HorrorDomain {
         Entry(.event, "bloodmoon", "Blood moon", "Wounds run faster, wolves forget their one exception, and somebody brings candles.") { $0.tags = [.dark, .magic]; $0.affects = ["trait.lycanthropy", "status.gathering", "status.bleeding", "trait.vampirism"]; $0.affectedBy = ["status.gathering", "trait.vampirism"] }]
 
     public static let urges: [Urge] = [
-        Urge("horror.stalk", "Out for a walk", "Just some air. And a snack.", .wish, weight: 6, rest: 12, common: false, if: [.night, .need(.blood, below: 0.6)]),
+        Urge("horror.stalk", "Out for a walk", "Looks for a sleeper away from witnesses, or livestock when villagers grow scarce. Lets old victims recover.", .wish, weight: 6, rest: 12, common: false, if: [.night, .need(.blood, below: 0.6)]),
         Urge("horror.frenzy", "Beyond manners", "Anybody. Now.", .pressing, weight: 4, rest: 6, common: false, if: [.night, .need(.blood, below: 0.12)]),
         Urge("horror.shelter", "Out of the light", "Down, in, under, anywhere.", .now, weight: 9, rest: 1, common: false, if: [.not(.night)]),
         Urge("horror.sip", "Looking for a vein", "Just a drop. Several drops.", .daily, weight: 4, rest: 8, if: [.need(.blood, below: 0.5), .not(.trait("vampirism"))]),

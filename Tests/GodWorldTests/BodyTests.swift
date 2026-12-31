@@ -68,6 +68,49 @@ final class BodyTests: XCTestCase {
         XCTAssertGreaterThan(changed, 5); for (x, k) in zip(was, Stat.allCases) { XCTAssertEqual(x, t.r.stats(a)[k], accuracy: 0.01) }
         // Matching edges make a gene stronger: the same genes in another order are worth something else.
         let sum = { (c: [String]) in BodyGenes.sum(c, 1).all }, some = Array(BodyGenes.choices.prefix(12)); var d = Dice(seed: 5); let worths = Set((0..<200).map { _ in "\(sum(BodyGenes.reshuffled(some, 12, &d)))" }); XCTAssertGreaterThan(worths.count, 20); XCTAssertNotNil(t.r.geneBoard(g)) }
+    func testInheritedResistanceTracksBothParents() throws {
+        let t = garden(), r = t.r, body = r.part(BodyDomain.self)
+        let a = try XCTUnwrap(r.create("human", at: [8, 8]) { $0.immunityGene = 0.2 })
+        let b = try XCTUnwrap(r.create("human", at: [9, 8]) { $0.immunityGene = 0.9 })
+        t.run(0.1)
+        var siblings = Set<Float>()
+        for _ in 0..<8 {
+            let child = try XCTUnwrap(body.child(a, b, r)), gene = r.immunityGene(child)
+            XCTAssertEqual(gene, 0.55, accuracy: 0.051); siblings.insert(gene)
+            XCTAssertTrue(r.immunity(child).reasons.contains { $0.0 == "Still growing" && $0.1 < 0 })
+        }
+        XCTAssertGreaterThan(siblings.count, 1)
+    }
+    func testFanFeverInFedAndStarvingVillages() throws {
+        func outbreak(_ food: Float) throws -> (health: Float, duration: Double) {
+            let t = Trial(seed: 73), r = t.r, illness = try XCTUnwrap(Illnesses.byStatus["sick"])
+            for law in Realm.lawBook { r.setLaw(law.id, ["gifts.illness", "hand.run.gifts"].contains(law.id)) }
+            let village = r.found(.village, "Mill") { $0.middle = [20, 20] }
+            var folk: [BodyID] = [], duration = 0.0
+            for i in 0..<12 {
+                let p: SIMD2<Float> = [20 + Float(i % 4), 20 + Float(i / 4)]
+                let id = try XCTUnwrap(r.create("human", at: p) { $0.born = -25; $0.isGrown = true; $0.nutrition = food; $0[.food] = food })
+                r.join(id, .village, village); folk.append(id)
+                XCTAssertTrue(r.part(GiftsDomain.self).infect(id, illness, r))
+                duration += try XCTUnwrap(r.souls[id]?.statuses[illness.status]) - r.time
+            }
+            t.run(15)
+            let health = folk.reduce(Float(0)) { $0 + (r.people.being($1)?.health ?? 0) }
+            t.run(110)
+            for id in folk where r.isAlive(id) {
+                XCTAssertTrue(r.has(id, illness.immunity)); XCTAssertFalse(r.part(GiftsDomain.self).infect(id, illness, r))
+            }
+            return (health, duration)
+        }
+        let full = try outbreak(0.95), hungry = try outbreak(0.03)
+        XCTAssertLessThan(full.duration, hungry.duration); XCTAssertGreaterThan(full.health, hungry.health)
+    }
+    func testABurningPersonRollsOnDryGround() throws {
+        let t = Trial(), r = t.r, id = try XCTUnwrap(r.create("human", at: [15, 15]))
+        r.afflict(id, "burning", for: 30); t.run(3)
+        XCTAssertTrue(r.isAlive(id)); XCTAssertFalse(r.has(status: "burning", id)); XCTAssertFalse(r.has(status: "wet", id))
+    }
+
     func testChildrenResembleTheirParents() { let t = garden(), a = t.r.create("human", at: [9, 9]) { $0.sex = .female; $0.traits = ["strong"] }!, b = t.r.create("human", at: [10, 9]) { $0.sex = .male; $0.traits = ["strong"] }!; let body = t.r.part(BodyDomain.self); t.run(0.1); let e = Lore.find(.trait, "strong")!; XCTAssertGreaterThan(e.inherited, 0)
         var n = 0, strays = 0; for _ in 0..<60 { let c = body.child(a, b, t.r)!; let s = t.r.souls[c]!; if s.traits.contains("strong") { n += 1 }; XCTAssertEqual(s.mother, a); XCTAssertEqual(s.father, b); XCTAssertEqual(s.generation, 1); XCTAssertFalse(s.isGrown); let look = t.r.people.being(c)!.look; if look != t.r.people.being(a)!.look, look != t.r.people.being(b)!.look { strays += 1 } }
         XCTAssertGreaterThan(Float(n) / 60, min(0.9, e.inherited)); XCTAssertEqual(strays, 0) }
@@ -76,7 +119,7 @@ final class BodyTests: XCTestCase {
         func barren() -> Trial { let t = Trial(); for law in ["gore.risen", "towns.found", "land.seeds", "sky.weather", "life.arrivals", "ruin.natural", "ruin.other"] { t.r.setLaw(law, false) }; return t }
         let u = barren(), b = u.r.create("human", at: [9, 9]) { $0.needs[Need.food.rawValue] = 0.05 }!; let events = watch(u, 110); XCTAssertFalse(u.r.isAlive(b)); XCTAssertEqual(events.first { $0.event == .died && $0.who == b }?.cause, .hunger)
         let v = barren(); v.r.laws["body.hunger"] = false; let c = v.r.create("human", at: [9, 9]) { $0.needs[Need.food.rawValue] = 0.05 }!; v.run(110); XCTAssertTrue(v.r.isAlive(c)) }
-    func testAGrudgeLeadsToAFight() { let t = garden(), a = t.r.create("human", at: [9, 9]) { $0.mood = -0.4 }!, b = t.r.create("human", at: [12, 9])!; t.r.setLaw("towns.found", false); t.run(1); for id in [a, b] { t.r.souls[id]!.traits = []; t.r.renew(id) }; t.r.feel(a, for: b, -0.9); let all = watch(t, 120)
+    func testAGrudgeLeadsToAFight() { let t = garden(), a = t.r.create("human", at: [9, 9]) { $0.mood = -0.4 }!, b = t.r.create("human", at: [12, 9])!; t.r.setLaw("towns.found", false); t.run(1); for id in [a, b] { t.r.souls[id]!.traits = []; t.r.renew(id) }; t.r.feel(a, for: b, -0.9); t.r.afflict(a, "angry", for: 20); let all = watch(t, 120)
         XCTAssertTrue(all.contains { [.hurt, .died].contains($0.event) && $0.who == b && $0.other == a }); XCTAssertTrue(t.r.isAlive(b), "a quarrel is not a murder") }
     func testACoupleHasAChild() { let t = garden(), a = t.r.create("human", at: [9, 9]) { $0.sex = .female }!, b = t.r.create("human", at: [10, 9]) { $0.sex = .male }!; t.r.setLaw("towns.found", false); t.run(1); for x in [a, b] { t.r.souls[x]!.traits = []; t.r.renew(x) }; t.r.fallInLove(a, b); XCTAssertEqual(t.r.souls[a]!.lover, b)
         var time = 0.0; while t.r.souls[a]?.children == 0, time < 300 { t.run(10); time += 10 }; XCTAssertGreaterThanOrEqual(living(t).count, 3, "\(t.r.souls[a]!) \(t.r.souls[b]!)"); let c = t.r.souls.first { $0.value.mother == a }; XCTAssertEqual(c?.value.father, b); XCTAssertEqual(t.r.souls[a]!.children, 1)
