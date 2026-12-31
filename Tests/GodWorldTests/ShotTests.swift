@@ -1,4 +1,5 @@
 import XCTest
+import AppKit
 import simd
 import VoxelEngine
 @testable import WorldSim
@@ -38,7 +39,7 @@ final class ShotTests: XCTestCase {
             var t = Tuning(); t.shot = shot; t.accuracy = skill; t.care = care
             w.tune(id, t); w.enlist(id, camp: camp); w.order(id, .stay); return id
         }
-        func beat(_ n: Int = 1) { for _ in 0..<n { w.step(.init(truth: Truth())) } }
+        func beat(_ n: Int = 1) { for _ in 0..<n { ground.tick(); w.step(.init(truth: Truth())) } }
         func wall(_ roof: Bool = false) {
             let block = Box(low: .zero, high: roof ? [64, 96, 4] : [5, 96, 25], color: 0xA87858, material: .wood)
             ground.apply([.define("shelter", [block]), .put(23, Instance(model: "shelter", position: roof ? [3.8, -1.5, 0.85] : [2.4, -1.5, 0]))])
@@ -67,6 +68,53 @@ final class ShotTests: XCTestCase {
             if mad { XCTAssertLessThan(w.being(front)!.health, 1); XCTAssertEqual(w.being(target)!.health, 1) }
             else { XCTAssertEqual(w.being(front)!.health, 1); XCTAssertLessThan(w.being(target)!.health, 1); XCTAssertGreaterThan(abs(w.being(gun)!.place.y), 0.2) }
         }
+    }
+
+    /// Side elevation of the volley; plan view of the rifle line. Draw the real
+    /// boxes without Metal so headless builders can keep the strip too.
+    func testStrip() throws {
+        guard let folder = ProcessInfo.processInfo.environment["CGC_STRIP"] else { throw XCTSkip("no pictures requested") }
+        let width = 1600, height = 480
+        let g = try XCTUnwrap(CGContext(data: nil, width: width, height: height, bitsPerComponent: 8, bytesPerRow: width * 4, space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue))
+        func rect(_ x: Float, _ y: Float, _ w: Float, _ h: Float, _ color: UInt32) {
+            g.setFillColor(red: CGFloat(color >> 16 & 255) / 255, green: CGFloat(color >> 8 & 255) / 255, blue: CGFloat(color & 255) / 255, alpha: 1)
+            g.fill(CGRect(x: CGFloat(x), y: CGFloat(y), width: CGFloat(w), height: CGFloat(h)))
+        }
+        g.setShouldAntialias(false); rect(0, 0, 1600, 480, 0x152435)
+        for bow in [true, false] {
+            let f = Field(), w = f.w
+            let back = f.person(0, shot: bow ? .arrow : .bullet), middle = f.person(0.65, shot: bow ? .arrow : nil), front = f.person(1.3, shot: bow ? .arrow : nil), foe = f.person(5.8, camp: 2)
+            let people = [back, middle, front, foe]
+            for id in people.prefix(bow ? 3 : 1) { w.order(id, .attack(foe)) }
+            var last = 0
+            for (column, step) in (bow ? [2, 9, 19, 29] : [1, 8, 11, 14]).enumerated() {
+                f.beat(step - last); last = step
+                let left = Float(400 * column), floor: Float = bow ? 271 : 100
+                rect(left + 2, bow ? 242 : 2, 396, 236, bow ? 0xB8DADB : 0x87AA7A)
+                if bow { rect(left + 2, 242, 396, floor - 242, 0x87AA7A) }
+                func paint(_ boxes: [Box], _ p: SIMD3<Float>, _ enemy: Bool = false) {
+                    for box in boxes.sorted(by: { bow ? $0.low.y > $1.low.y : $0.low.z < $1.low.z }) {
+                        let lo = box.low, size = box.high - lo
+                        var color = box.color
+                        if color == CrowdCostume.coat { color = enemy ? 0xC54032 : 0x225480 }
+                        if color == CrowdCostume.trousers { color = 0x3C3548 }
+                        let x = left + 37 + 56 * p.x + 1.56 * (enemy ? -box.high.x : lo.x)
+                        let y = floor + 56 * (bow ? p.z : p.y) + 1.56 * (bow ? lo.z : lo.y)
+                        rect(x, y, max(1, size.x * 1.56), max(1, (bow ? size.z : size.y) * 1.56), color)
+                    }
+                }
+                for id in people { let b = try XCTUnwrap(w.being(id)), pose: FiguresPeoples.Act = b.posture == .aiming ? .aim : b.posture == .running ? .run : .stand
+                    let model = FiguresPeoples.byKind[id == foe ? .orc : .civilian]!
+                    paint(FiguresPeoples.figure(model, .init(weapon: bow && id != foe ? .bow : .none), pose, 0).boxes, b.place, id == foe)
+                }
+                for m in w.folk.flying where m.row >= 0 {
+                    var clay = FiguresMonsters.Clay(); let phase = Int(w.store.columns.stride[Int(m.row)] >> 8)
+                    FiguresMonsters.flight(&clay, m.shot, phase * (bow ? 9 : 4) / 256); paint(clay.boxes, m.at)
+                }
+            }
+        }
+        let png = try XCTUnwrap(NSBitmapImageRep(cgImage: try XCTUnwrap(g.makeImage())).representation(using: .png, properties: [:]))
+        try png.write(to: URL(fileURLWithPath: folder).appendingPathComponent("shots.png"))
     }
 
     func testCover() {

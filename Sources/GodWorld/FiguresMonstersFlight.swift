@@ -8,8 +8,13 @@ extension FiguresMonsters {
     private static func tumbling(_ s: inout Clay, _ turn: Int, _ long: Float, _ thick: Float, _ c: UInt32, _ m: VoxelEngine.Material = .matte) -> P { let d: P = [[1, 0, 0], [0.7, 0, -0.7], [0, 0, -1], [-0.7, 0, -0.7]][turn] * long; s.rope(-d - thick / 2, d - thick / 2, [thick, thick, thick], c, m); return d }
     static func flight(_ s: inout Clay, _ shot: Shot, _ turn: Int) { let b = Float(turn & 1), a = Float(turn) * 0.39
         switch shot {
-        case .arrow: s.put(-7, 0, 0, 13, 1, 1, 0x9A6A3A, .wood); s.put(5, -1, -1, 2, 3, 3, steel, .metal); s.put(7, 0, 0, 2, 1, 1, 0xFFFFFF, .metal); s.put(-8, -1, 0, 4, 3, 1, second); s.put(-8, 0, -1, 4, 1, 3, 0xF7F2E4)
-        case .spear: s.put(-15, 0, 0, 26, 1, 1, 0xAD7841, .wood); s.put(10, -1, -1, 5, 3, 3, steel, .metal); s.put(15, 0, 0, 3, 1, 1, 0xFFFFFF, .metal)
+        case .arrow, .spear:
+            let angle = Float(turn - 4) * .pi / 9, u = P(cos(angle), 0, sin(angle)), length: Float = shot == .spear ? 15 : 8
+            let tail = -length * u, tip = length * u
+            s.rope(tail, tip, [1, 1, 1], 0x995D32, .wood)
+            s.rope(tip - u * 3 - 1, tip + u, [3, 3, 3], steel, .metal, to: [1, 1, 1])
+            s.rope(tip, tip + u * 2, [1, 1, 1], 0xFFFFFF, .metal)
+            if shot == .arrow { s.rope(tail - 1, tail + u * 3 - 1, [3, 3, 3], second, to: [1, 1, 1]); s.rope(tail, tail + u * 3, [1, 1, 1], 0xF7F2E4) }
         case .bullet: s.put(-6, 0, 0, 9, 1, 1, 0xFFE484, .metal); s.put(3, -1, 0, 2, 2, 1, 0xFFFFFF, .metal)
         case .shell: s.put(-5, -1, -1, 9, 3, 3, 0xAE7932, .metal); s.put(4, 0, 0, 2, 1, 1, 0xFFE484, .metal)
         case .bomb: s.ball(.zero, [4, 4, 4], 0x323242, .metal); s.put(-1, 0, 3, 2, 1, 3, 0xFF982C, glow: 220)

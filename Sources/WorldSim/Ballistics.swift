@@ -94,7 +94,7 @@ extension Folk {
             let b = goal + SIMD3(drift * time + miss, 0)
             if judge, let who = danger(f, i, j, side, a, b, time, kind.gravity, spread, blast) { obstacle = who; continue }
             var velocity = (b - a) / time; velocity.z += 0.5 * kind.gravity * time
-            if judge && j >= 0 || arc < 2 && kind.gravity > 0 {
+            if judge && (j >= 0 || arc < 2 && kind.gravity > 0) {
                 let steps = kind.gravity == 0 ? 1 : max(2, Int(ceil(time * 7)))
                 var last = a, blocked = false
                 for n in 1...steps { let dt = time * Float(n) / Float(steps)
@@ -150,8 +150,17 @@ extension Folk {
             m.at = from + delta * min(1, end)
             let done = met >= 0 || wall != nil || m.left == 0 || m.at.z < -40
             if m.row >= 0, c.generation[Int(m.row)] == m.generation, c.flags[Int(m.row)].contains(.alive) {
-                let i = Int(m.row); c.place[i] = [m.at.x, m.at.y]; c.height[i] = m.at.z; c.velocity[i] = [m.velocity.x, m.velocity.y]; c.stride[i] &+= 2600
-                if done { w.store.remove(BodyID(index: UInt32(i), generation: m.generation)) }
+                let i = Int(m.row), shaft = m.shot == .arrow || m.shot == .spear
+                let rests = shaft && wall != nil && met < 0
+                let centre = rests ? m.at - way * (m.shot == .arrow ? 0.17 : 0.34) : m.at
+                c.place[i] = [centre.x, centre.y]; c.height[i] = centre.z; c.velocity[i] = rests ? .zero : [m.velocity.x, m.velocity.y]
+                if shaft {
+                    let pitch = atan2(way.z, simd_length(SIMD2(way.x, way.y)))
+                    let frame = max(0, min(8, Int((pitch * 9 / Float.pi).rounded()) + 4))
+                    c.stride[i] = UInt16((2 * frame + 1) * 65536 / 18)
+                } else { c.stride[i] &+= 2600 }
+                if done { let id = BodyID(index: UInt32(i), generation: m.generation)
+                    if rests { embedded.append((id, f.step + 48)) } else { w.store.remove(id) } }
             }
             guard done else { flying[k] = m; k += 1; continue }
             flying.swapAt(k, flying.count - 1); flying.removeLast()

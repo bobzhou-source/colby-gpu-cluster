@@ -29,6 +29,7 @@ final class Folk {
     enum Due { static let blow: UInt8 = 1, shot: UInt8 = 2, way: UInt8 = 4, landed: UInt8 = 8, tread: UInt8 = 16, splash: UInt8 = 32, meal: UInt8 = 64, grip: UInt8 = 128 }
 
     weak var watch: (any ShotWatch)?
+    var embedded: [(id: BodyID, until: UInt64)] = []
     static let missiles = 512, cost = 9000
 
     let capacity: Int
@@ -84,6 +85,7 @@ final class Folk {
             if !errants[i].isHidden { c.flags[i].insert(.ordered); c.flags[i].remove([.lingering, .holding, .stray, .fighting]) }
             errants[i].nextPosture = c.posture[i]
             if !errants[i].isHidden, c.posture[i] != .dead, shape(i, c).radius > 0.56 { big[bigCount] = Int32(i); bigCount += 1 } }
+        if !embedded.isEmpty { embedded.removeAll { if $0.until > f.step { return false }; w.store.remove($0.id); return true } }
         guard count > 0 || !flying.isEmpty else { return }
         let v = turf.view, parts = (count + 127) / 128
         w.workers.run(parts) { [self] k in for n in k * 128..<min(count, k * 128 + 128) { decide(f, v, life, Int(mine[n])) } }
