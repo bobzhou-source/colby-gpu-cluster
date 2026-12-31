@@ -13,25 +13,27 @@ public final class LandDomain: Domain {
         /// Goes over all, keeps those for which `f` is true. What is added meanwhile waits for the next time.
         mutating func take() -> [Int32] { defer { list = [] }; for i in list { isIn[Int(i)] = false }; return list } }
     var water = Moving(), fires = Moving(), molten = Moving(), cells = Moving()
-    struct Kept: Codable { var drawing: [Int32] = [], drawn = 0, shape: [Int32] = [], stamp: Stamp?, told: [String: Double] = [:], counts: [Int] = .init(repeating: 0, count: Biome.allCases.count) }
+    struct Kept: Codable { var stamp: Stamp?, told: [String: Double] = [:], counts: [Int] = .init(repeating: 0, count: Biome.allCases.count) }
     struct Stamp: Codable { var width, depth: Int, tiles: Data }
     var kept = Kept()
     /// Of the pass over the map now under way.
     var tally = [Int](repeating: 0, count: Biome.allCases.count), trees = 0, burning = 0, wetland = 0
     /// Puffs of steam: where, since when.
     var puffs: [(at: SIMD2<Float>, since: Double)] = []
-    /// The middle of a smear: the ground the finger carries along.
-    var carried: [SIMD2<Int32>: Tile] = [:]
+    /// A smear: the ground the finger carries along, by its place under the brush. And the height a levelling began with.
+    var carried: [SIMD2<Int>: Tile] = [:], level = Tile()
+    /// Where trees stood a second ago, for those that bite back.
+    var stood: [Bool] = []
     public init() {}
 
     public func begin(_ r: Realm) { ready(r); Self.make(r.plan, &r.land)
         if r.plan.shape == .crater { let c = r.land.origin + SIMD2(Float(r.land.width), Float(r.land.depth)) / 2; found("ventsolder", at: c, r, isAwake: false) }
         for i in 0..<r.land.tiles.count { count(r.land[i]) }; settleCounts(r) }
-    private func ready(_ r: Realm) { let none = [Bool](repeating: false, count: r.land.tiles.count); for k in [\LandDomain.water, \.fires, \.molten, \.cells] { self[keyPath: k] = Moving(list: [], isIn: none) } }
+    private func ready(_ r: Realm) { let none = [Bool](repeating: false, count: r.land.tiles.count); for k in [\LandDomain.water, \.fires, \.molten, \.cells] { self[keyPath: k] = Moving(list: [], isIn: none) }; stood = none }
 
     public func step(_ r: Realm) { if water.isIn.count != r.land.tiles.count { ready(r) }
         let s = r.steps; if s % 3 == 0 { flow(r) }; if s % 6 == 1 { burn(r) }; if s % 10 == 2 { creep(r) }; if s % 15 == 4 { live(r) }
-        sweep(r); tread(r); vents(r); draw(r); hear(r)
+        sweep(r); tread(r); vents(r); hear(r); if s % 10 == 5 { homeland(r) }
         if !puffs.isEmpty { puffs.removeAll { r.time - $0.since > 1.2 } } }
 
     /// Once a second for each: the element it stands in, the bare soil under it, the plant beside it. Biomes and covers are the engine's.
