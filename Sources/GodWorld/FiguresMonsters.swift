@@ -36,6 +36,9 @@ enum FiguresMonsters {
                 for p in act.postures { var c = CrowdCostume(kind: a.kind.rawValue, posture: p.rawValue, frames: frames, cloth: a.cloth); c.fallen = p == .dead; c.edged = a.edged && act != .dead; c.blood = a.blood
                     // A belt at 0 keeps the engine from giving it a person's two legs.
                     for id in Set(frames.joined()) { c.joints[id] = SIMD3(0, act == .dead || act == .feed ? 255 : a.neck, 0) }; costumes.append(c) } } }
+        // Things in flight: the build is the shot, the phase turns it. No legs, no feet: the body's place is their middle.
+        let flights = Shot.allCases.map { shot in (0..<4).map { turn -> ModelID in let id = "realm.monsters.round.\(shot).\(turn)"; var c = Clay(); flight(&c, shot, turn); models.append(.define(id, c.boxes)); return id } }
+        for p in Act.allCases.flatMap(\.postures) { var c = CrowdCostume(kind: BodyKind.round.rawValue, posture: p.rawValue, frames: flights, cloth: [[0xF7F2E4, 0xD8604A]]); for id in Set(flights.joined()) { c.joints[id] = SIMD3(0, 255, 0) }; costumes.append(c) }
         return (models, costumes) }()
     static func figure(_ a: Monster, _ act: Act, _ beat: Int, _ build: Int) -> [Box] { var c = Clay(); a.shape(&c, act, beat, build)
         if act == .dead { switch a.falls { case .back: c.lieBack(); case .face: c.lieFace(); case .side: c.lay(); case .over: c.flip(); case .own: break } }; return c.boxes }
@@ -70,8 +73,10 @@ enum FiguresMonsters {
         private func chanceOf(_ k: Int) -> Float { FiguresMonsters.chance(k, 3) }
         /// Fire: tongues that lean and change with the beat. Hot in the middle.
         mutating func fire(_ x: Float, _ y: Float, _ z: Float, wide r: Float, tall h: Float, _ beat: Int, _ outer: UInt32 = 0xF2622A, _ inner: UInt32 = 0xFFD25A) { let l: Float = beat & 1 == 0 ? 1 : -1
-            put(x - r, y - r, z, r * 2, r * 2, h * 0.45, outer, glow: 200); put(x - r + (l > 0 ? 0 : r), y - r * 0.5, z + h * 0.4, r, r, h * 0.45, outer, glow: 200); put(x - r + (l > 0 ? r : 0), y - (l > 0 ? r : 0), z + h * 0.35, r, r, h * 0.3, outer, glow: 200); put(x + l * r * 0.4, y - 0.5, z + h * 0.75, 1, 1, h * 0.25, outer, glow: 200)
-            put(x - r * 0.5 + 0.5, y - r * 0.5, z, r + 0.5, r, h * 0.35, inner, glow: 240); put(x + r - 1, y - r * 0.5, z, 1.4, r, h * 0.3, inner, glow: 240) }
+            func tongue(_ x: Float, _ y: Float, _ r: Float, _ h: Float, _ way: Float, _ c: UInt32, _ g: UInt8) { let n = max(2, min(5, Int(h / 2))); for i in 0..<n { let u = Float(i) / Float(n), w = max(0.5, r * (1.05 - u * u * 1.1)), o = way * u * r * 0.7; put(x + o - w, y - o * 0.5 - w, z + h * u, w * 2, w * 2, h / Float(n) + 0.4, c, glow: g) } }
+            tongue(x, y, r, h, l, outer, 200); tongue(x - r * 0.7, y + l * r * 0.6, r * 0.6, h * 0.62, -l, outer, 200); tongue(x + r * 0.5, y - l * r * 0.8, r * 0.55, h * 0.5, l, outer, 200)
+            // The hot heart shows on the sides one sees.
+            let k = max(1, r * 0.45); tongue(x + r - k + 1, y, k, h * 0.42, 0, inner, 240); tongue(x, y + r - k + 1, k, h * 0.5, 0, inner, 240) }
         /// A wing on each side, leading edge first: `up` lifts the tips, negative lowers them. Spars between panels of skin.
         mutating func wings(_ x: Float, _ y: Float, _ z: Float, span: Float, chord: Float, up: Float, _ skin: UInt32, spar: UInt32, notched: Bool = true, back: Float = 0) { var i: Float = 0; while i < span { let u = i / span, lift = up * (u < 0.4 ? u * 1.5 : 0.6 + (u - 0.4) * 0.4 / 0.6) * span * 0.9
                 let deep = max(2, chord * (1 - u * 0.62) + (notched && Int(i / 2) % 3 == 1 ? -2 : 0)), rear = x - deep - back * u; pair(rear, y + i, z + lift, deep, 2, 1, Int(i / 2) % 3 == 0 ? spar : skin); pair(x - 1 - back * u, y + i, z + lift, 2, 2, 2, spar); i += 2 } }
@@ -111,7 +116,7 @@ enum FiguresMonsters {
             case .reel: lean = -3; nod = 1; swing = [3, -1]; d = [[A * 0.5, A * 0.4, A * 0.2], [A * 0.3, A * 0.5, -A * 0.1]]
             case .dead: swing = .zero; d = [[0, A * 0.6, -A * 0.5], [1, A * 0.3, A * 0.5]] }
             if arms == .ahead, act != .dead, act != .feed { let j = act == .walk || act == .run ? wave(beat) : Float(beat); d = [[A, -1, j], [A, -1, -j]]; if act == .strike { d = [[A, -1, [3, 0, -3][beat]], [A, -1, [3, 0, -3][beat]]] } }
-            if arms == .staff, act != .strike, act != .special, act != .dead { d[1] = [A * 0.6, 1, -A * 0.45] }
+            if arms == .staff, act != .strike, act != .special, act != .dead { d[1] = [1, 5, -A * 0.4] }
             if arms == .staff, act == .strike { d[1] = beat == 0 ? [0, 1, A * 0.5] : beat == 1 ? [A * 0.9, 0, 0] : [A * 0.8, 0, -A * 0.3]; d[0] = [A * 0.4, 0, -A * 0.5] }
             hip += rise
             let t = thick, hx = -(t / 2).rounded()
