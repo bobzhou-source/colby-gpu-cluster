@@ -35,6 +35,10 @@ final class ContractTests: XCTestCase {
         let later = t.r.found(.village, "Its own idea"); _ = t.r.undo()
         XCTAssertNil(t.r.groups[g]); XCTAssertNil(t.r.items[sword]); XCTAssertNil(t.r.clouds[c]); XCTAssertEqual(t.r.souls[a]?[.village], 0); XCTAssertEqual(t.r.souls[a]?.items[.weapon], nil); XCTAssertNotNil(t.r.groups[later], "the world's own village must stay"); XCTAssertNil(t.r.groups[later]?.ended) }
 
+    func testASurvivorsLoveFindsWhoeverComesBack() throws { let t = Trial(), a = t.r.create("human", at: [9, 9])!, b = t.r.create("human", at: [10, 9])!; t.r.souls[a]!.lover = b; t.r.souls[a]!.feelings[b] = 0.9
+        var s = Stroke("hand.none", at: [9, 9]); s.chosen = [a, b]; t.r.beforehand(s); t.r.harm(a, 1, .hand); t.r.erase(b); t.r.afterwards(s); _ = t.r.undo()
+        let back = try XCTUnwrap(t.r.souls.keys.first { $0 != a }); XCTAssertEqual(t.r.souls[a]?.lover, back); XCTAssertEqual(t.r.souls[a]?.feelings[back], 0.9) }
+
     /// Rows a world cannot do without: who is tied to nothing. The full book must pass at the end; until then this names what is missing.
     func testLonersAreFound() { let a = Entry(.trait, "x", "X", ""), b = Entry(.status, "burning", "", "") { $0.rules = [Rule(.always, if: [.ground(.water, above: 0)], .cure("wet"))] }; XCTAssertEqual(Lore.loners([a, b]).count, 2)
         let missing = Lore.entries.flatMap { $0.affects + $0.affectedBy }.filter { Lore.byKey[$0] == nil }; XCTAssertEqual(missing, [], "named but not written"); print("LONERS \(Lore.loners().count) of \(Lore.entries.count)"); Lore.loners().prefix(400).forEach { print("LONER", $0) } }
