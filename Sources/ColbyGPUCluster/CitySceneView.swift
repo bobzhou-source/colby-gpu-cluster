@@ -1059,6 +1059,7 @@ private struct CitySceneWorld: View { let store: ClusterStore, palette: AppPalet
         h.project = { p in listener.apply(IsoProjection.project(CGFloat(p.x), CGFloat(p.y), CGFloat(p.z))) }
         h.pan = { by in cameraFlight = nil; if navigation.drag == nil { navigation.drag = .zero }; navigation.panQuiet = 0; pan(by: by) }
         h.zoom = { zoomFromControl(by: $0) }
+        h.fit = { if let fittedCamera { moveCamera(to: fittedCamera, animated: !reduceMotion) } }
         h.fly = { visit(CGPoint(x: CGFloat($0.x), y: CGFloat($0.y)), height: 0) }
         h.middle = { let q = IsoProjection.unproject(listener.invert(CGPoint(x: viewportSize.width / 2, y: viewportSize.height / 2))); return .init(Float(q.x), Float(q.y)) }
         h.readyGrip = { navigation.grip = navigation.seen }

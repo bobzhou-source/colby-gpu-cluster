@@ -1,7 +1,7 @@
 import GodWorld
 import SwiftUI
 
-extension GodSession.Room { var title: String { switch self { case .page: "About"; case .list: "Lists"; case .chronicle: "Chronicle"; case .graphs: "Graphs"; case .laws: "Laws"; case .ages: "Ages"; case .shelf: "Worlds"; case .maker: "New world"; case .hatch: "Maintenance hatch"; case .basket: "Set up"; case .keys: "Keys"; case .start: "God Box" } }
+extension GodSession.Room { var title: String { switch self { case .page: "About"; case .list: "Lists"; case .chronicle: "Chronicle"; case .graphs: "Graphs"; case .laws: "Laws"; case .ages: "Ages"; case .shelf: "Worlds"; case .maker: "New world"; case .hatch: "Advanced"; case .basket: "Set up"; case .keys: "Keys"; case .start: "God Box" } }
     var hint: String { switch self { case .list: "Everyone and everything, sorted, and side by side."; case .chronicle: "What happened, year by year."; case .graphs: "The world in numbers."; case .laws: "The fuse box: what may happen at all."; case .ages: "The tower clock: which age comes when."; case .shelf: "Keep this world, or take another from the shelf."; case .maker: "Land, sea and seed for a new world."; case .hatch: "Stop single parts of the world. For the curious."; case .keys: "Everything the keyboard and the mouse can do."; default: "" } }
     static let shelfOrder: [Self] = [.list, .chronicle, .graphs, .laws, .ages, .shelf, .maker, .hatch, .keys] }
 
@@ -10,12 +10,16 @@ struct Empty: View { let title, line: String; var button: String?, deed: () -> V
 
 /// The window about one thing.
 struct PageRoom: View { let session: GodSession; @Environment(\.god) private var god
-    var body: some View { if let p = session.page { VStack(spacing: 0) { head(p); PageBody(page: p, tab: session.pageTab, pick: session.pickTab, open: { session.link($0) }, use: { session.use($0, $1) }) } } else { Empty(title: "Looking closer", line: "The desk is writing this page.") } }
+    var body: some View { Group {
+        if let p = session.page { VStack(spacing: 0) { head(p); PageBody(page: p, tab: session.pageTab, pick: session.pickTab, open: { session.link($0) }, use: { session.use($0, $1) }) } }
+        else { Empty(title: "Looking closer", line: "The desk is writing this page.") }
+    }.frame(maxWidth: .infinity, maxHeight: .infinity).overlay(alignment: .topTrailing) { SignButton("xmark", "Close") { session.close() }.padding(6) } }
     private func head(_ p: Page) -> some View { VStack(spacing: 8) { HStack(spacing: 10) {
             if let b = p.banner { BannerView(b, size: 34) } else if let k = p.portrait { Button { session.use("hand.poke") } label: { FigureView(kind: k, look: p.look, size: 44, isWalking: true).frame(width: 48, height: 48).background(god.raised, in: .rect(cornerRadius: 6)) }.buttonStyle(.plain).help("Poke").accessibilityLabel("Poke \(p.title)") }
             VStack(alignment: .leading, spacing: 1) { HStack(spacing: 5) { Text(p.title).font(.head).foregroundStyle(p.isTouched ? god.brass : god.ink).lineLimit(1); if p.isTouched { Image(systemName: "seal").font(.small).foregroundStyle(god.brass).help("You changed this one.").accessibilityLabel("You changed this one") } }; if !p.subtitle.isEmpty { Text(p.subtitle).font(.plain).foregroundStyle(god.soft).lineLimit(2) } }
-            Spacer(minLength: 0) }
+            Spacer(minLength: 28) }.padding(.top, 8)
         HStack(spacing: 2) { if session.trail.count > 1 { SignButton("arrow.uturn.backward", "Back to the page before") { session.goBack() } }
+            if session.chosenBeing != nil { Button("Chosen") { session.tab = .chosen }.buttonStyle(.desk) }
             if session.siblings.count > 1 { SignButton("chevron.left", "The one before") { session.sibling(-1) }; SignButton("chevron.right", "The next one") { session.sibling(1) } }
             Spacer(); if let s = p.subject { if s != .world { if case .tile = s {} else if case .cloud = s {} else { SignButton(p.isFavourite ? "star.fill" : "star", p.isFavourite ? "No longer a favourite" : "Make a favourite", isOn: p.isFavourite) { session.favourite(s) } } }; if case .being = s { SignButton("figure.walk.motion", "Follow", isOn: session.following) { session.follow() }; SignButton("gamecontroller", "Step into their shoes") { session.possess() } } }
             if let at = p.place { SignButton("scope", "Go there") { session.go(to: at) } } } }.padding(.horizontal, 12).padding(.bottom, 8).overlay(alignment: .bottom) { Rectangle().fill(god.line).frame(height: 1) } } }
@@ -28,7 +32,7 @@ struct BasketRoom: View { let session: GodSession; @State private var tab = ""; 
 
 /// All there are of one sort, and several of them side by side.
 struct ListRoom: View { let session: GodSession; @State private var query = ""; @State private var order = Order.given; @State private var isComparing = false; @Environment(\.god) private var god
-    enum Order: String, CaseIterable { case given = "As they come", name = "By name", value = "By number" }
+    enum Order: String, CaseIterable { case given = "Default order", name = "By name", value = "By number" }
     static let layers = Layer.allCases.filter { $0 != .none }
     static func sorted(_ l: [Page.Line], _ query: String, _ order: Order) -> [Page.Line] { let l = query.isEmpty ? l : l.filter { $0.label.localizedStandardContains(query) || $0.value.localizedStandardContains(query) }
         func number(_ s: String) -> Double { Double(s.prefix { $0.isNumber || $0 == "." || $0 == "-" || $0 == "," }.replacingOccurrences(of: ",", with: "")) ?? -.infinity }
@@ -54,12 +58,43 @@ struct CompareView: View { let session: GodSession, done: () -> Void; @Environme
                 Grid(alignment: .leading, horizontalSpacing: 10, verticalSpacing: 6) { GridRow { Text(""); ForEach(Array(pages.enumerated()), id: \.offset) { i, p in HStack(spacing: 4) { RoundedRectangle(cornerRadius: 2).fill(Color(rgb: Self.tones[i % Self.tones.count])).frame(width: 9, height: 9); Text(p.title).fontWeight(.semibold).lineLimit(2) } } }
                     ForEach(Self.rows(pages), id: \.label) { r in GridRow { Text(r.label).foregroundStyle(god.soft); ForEach(Array(r.values.enumerated()), id: \.offset) { Text($1).monospacedDigit() } } } }.font(.plain).foregroundStyle(god.ink) }.padding(12).frame(maxWidth: .infinity, alignment: .leading) } } } }
 
-struct ChronicleRoom: View { let session: GodSession; @State private var query = ""; @Environment(\.god) private var god
-    static func shown(_ h: [Happening], _ sections: Set<Happening.Section>, _ q: String) -> [Happening] { h.reversed().filter { sections.contains($0.section) && (q.isEmpty || $0.text.localizedStandardContains(q)) } }
-    var body: some View { let all = Self.shown(session.view.history, session.sections, query); VStack(spacing: 0) { VStack(spacing: 8) { SearchField(hint: "Find in the chronicle", text: $query)
-                Flow(gap: 4) { Button("All") { session.sections = Set(Happening.Section.allCases) }.buttonStyle(.desk(isOn: session.sections.count == Happening.Section.allCases.count)); ForEach(Happening.Section.allCases, id: \.self) { s in Button(s.rawValue) { session.sections = session.sections == [s] ? Set(Happening.Section.allCases) : [s] }.buttonStyle(.desk(isOn: session.sections == [s])) } } }.padding(12)
-            if all.isEmpty { Empty(title: "A blank page", line: "Nothing to report. Yet.") } else { ScrollView { LazyVStack(alignment: .leading, spacing: 0) { ForEach(Array(all.enumerated()), id: \.offset) { i, h in
-                Button { session.go(to: h.place); if let s = h.subject { session.open(s) } } label: { HStack(alignment: .firstTextBaseline, spacing: 8) { Text("\(Int(h.year))").monospacedDigit().foregroundStyle(god.soft).frame(width: 34, alignment: .trailing); RoundedRectangle(cornerRadius: 1.5).fill(Color(rgb: h.colour)).frame(width: 3, height: 13); Text(h.text).foregroundStyle(god.ink).multilineTextAlignment(.leading).fixedSize(horizontal: false, vertical: true); Spacer(minLength: 4); if h.place != nil || h.subject != nil { Image(systemName: "scope").font(.small).foregroundStyle(god.brass) } }.font(.plain).padding(.horizontal, 12).padding(.vertical, 5).contentShape(.rect) }.buttonStyle(.plain).disabled(h.place == nil && h.subject == nil) } } } } } } }
+struct ChronicleRoom: View {
+    @Bindable var session: GodSession
+    @State private var query = ""
+    @Environment(\.god) private var god
+    var body: some View {
+        let filter = session.chronicleFilter
+        let all = session.view.history.reversed().filter {
+            (filter == nil || $0.section.rawValue == filter) && (query.isEmpty || $0.text.localizedStandardContains(query))
+        }
+        VStack(spacing: 0) {
+            VStack(spacing: 8) {
+                SearchField(hint: "Find in the chronicle", text: $query)
+                FilterRow(names: Happening.Section.allCases.map(\.rawValue), selection: $session.chronicleFilter)
+            }.padding(12)
+            if all.isEmpty {
+                NoMatches(kind: "events", filter: filter, query: query) { session.chronicleFilter = nil; query = "" }
+            } else {
+                ScrollView {
+                    LazyVStack(alignment: .leading, spacing: 0) {
+                        ForEach(all.indices, id: \.self) { i in event(all[i]) }
+                    }.padding(.bottom, 12)
+                }.id([filter ?? "", query])
+            }
+        }
+    }
+    private func event(_ h: Happening) -> some View {
+        Button { session.go(to: h.place); if let s = h.subject { session.open(s) } } label: {
+            HStack(alignment: .firstTextBaseline, spacing: 8) {
+                Text("\(Int(h.year))").monospacedDigit().foregroundStyle(god.soft).frame(minWidth: 28, alignment: .trailing)
+                RoundedRectangle(cornerRadius: 1.5).fill(Color(rgb: h.colour)).frame(width: 3, height: 13)
+                Text(h.text).foregroundStyle(god.ink).multilineTextAlignment(.leading).fixedSize(horizontal: false, vertical: true)
+                Spacer(minLength: 4)
+                if h.place != nil || h.subject != nil { Image(systemName: "scope").font(.small).foregroundStyle(god.brass).help("Go to this event") }
+            }.font(.plain).padding(.horizontal, 12).padding(.vertical, 7).contentShape(.rect)
+        }.buttonStyle(.plain).disabled(h.place == nil && h.subject == nil).accessibilityIdentifier("event.\(h.section.rawValue)")
+    }
+}
 
 struct GraphsRoom: View { let session: GodSession; @State private var isRecent = false; @State private var picked: Set<String> = ["souls"]; @State private var query = ""; @Environment(\.god) private var god
     static func title(_ k: String) -> String { if k == "souls" { return "Everyone" }; let parts = k.split(separator: " ", maxSplits: 1); func name(_ s: Substring) -> String { Lore.find(.species, String(s))?.name ?? s.replacingOccurrences(of: ".", with: " ") }; let t = parts.count == 2 ? "\(parts[0]) \(name(parts[1]))" : name(Substring(k)); return t.prefix(1).uppercased() + t.dropFirst() }
@@ -74,14 +109,71 @@ struct GraphsRoom: View { let session: GodSession; @State private var isRecent =
         }.padding(12) } }
     private func fact(_ a: String, _ b: String) -> some View { HStack { Text(a).foregroundStyle(god.soft); Spacer(); Text(b).monospacedDigit().foregroundStyle(god.ink) }.font(.plain) } }
 
-struct LawsRoom: View { let session: GodSession, isHatch: Bool; @State private var query = ""; @Environment(\.god) private var god
-    init(session: GodSession, isHatch: Bool = false) { (self.session, self.isHatch) = (session, isHatch) }
-    static func groups(_ q: String, isHatch: Bool) -> [(name: String, laws: [Law])] { var order: [String] = [], by: [String: [Law]] = [:]; for l in Realm.lawBook where ["Hatch", "Maintenance hatch"].contains(l.group) == isHatch && (q.isEmpty || l.name.localizedStandardContains(q) || l.hint.localizedStandardContains(q)) { if by[l.group] == nil { order.append(l.group) }; by[l.group, default: []].append(l) }; return order.map { ($0, by[$0]!) } }
-    var body: some View { let g = Self.groups(query, isHatch: isHatch); VStack(spacing: 0) { HStack(spacing: 6) { SearchField(hint: "Find a law", text: $query); if !isHatch { Button("As at first") { for l in Realm.lawBook where !["Hatch", "Maintenance hatch"].contains(l.group) { session.setLaw(l.id, l.isOnAtFirst) } }.buttonStyle(.desk) } }.padding(12)
-            ScrollView { LazyVStack(alignment: .leading, spacing: 14) {
-                ForEach(g, id: \.name) { s in VStack(alignment: .leading, spacing: 4) { HStack { Text(s.name).font(.plain.weight(.semibold)).foregroundStyle(god.ink); Spacer(); Text("\(s.laws.lazy.filter { session.view.laws[$0.id] ?? $0.isOnAtFirst }.count) of \(s.laws.count) on").font(.small).monospacedDigit().foregroundStyle(god.soft) }
-                    ForEach(s.laws) { l in FuseRow(law: l, isOn: session.view.laws[l.id] ?? l.isOnAtFirst) { session.setLaw(l.id, $0) } } } } }.padding(.horizontal, 12).padding(.bottom, 12).frame(maxWidth: .infinity, alignment: .leading)
-                if g.isEmpty { Empty(title: "No such law", line: "It may be a law of nature. Those are not in the box.") } } } } }
+struct LawsRoom: View {
+    @Bindable var session: GodSession
+    var isHatch = false
+    @State private var query = ""
+    @State private var reset = false
+    @Environment(\.god) private var god
+    private static func groups(_ advanced: Bool) -> [(name: String, laws: [Law])] {
+        var names: [String] = [], by: [String: [Law]] = [:]
+        for l in Realm.lawBook where ["Hatch", "Maintenance hatch"].contains(l.group) == advanced {
+            let name = advanced ? "Advanced" : l.group
+            if by[name] == nil { names.append(name) }
+            by[name, default: []].append(l)
+        }
+        return names.map { ($0, by[$0]!) }
+    }
+    private static let standard = groups(false), advanced = groups(true)
+    private var selection: Binding<String?> { isHatch ? $session.advancedFilter : $session.lawFilter }
+    private func on(_ law: Law) -> Bool { session.view.laws[law.id] ?? law.isOnAtFirst }
+    var body: some View {
+        let groups = isHatch ? Self.advanced : Self.standard, filter = selection.wrappedValue
+        let shown = groups.compactMap { group -> (name: String, laws: [Law])? in
+            guard filter == nil || filter == "Changed" || filter == group.name else { return nil }
+            let laws = group.laws.filter { law in
+                (filter != "Changed" || on(law) != law.isOnAtFirst) &&
+                (query.isEmpty || law.name.localizedStandardContains(query) || law.hint.localizedStandardContains(query))
+            }
+            return laws.isEmpty ? nil : (group.name, laws)
+        }
+        VStack(spacing: 0) {
+            VStack(spacing: 8) {
+                HStack(spacing: 8) {
+                    SearchField(hint: "Find a law", text: $query)
+                    if !isHatch { Button("Reset laws") { reset = true }.buttonStyle(.desk).fixedSize() }
+                }
+                FilterRow(names: ["Changed"] + groups.map(\.name), selection: selection)
+            }.padding(12)
+            if shown.isEmpty {
+                NoMatches(kind: "laws", filter: filter, query: query) { query = ""; selection.wrappedValue = nil }
+            } else {
+                ScrollView {
+                    LazyVStack(alignment: .leading, spacing: 12) {
+                        ForEach(shown, id: \.name) { g in laws(g.name, g.laws) }
+                    }.padding(.horizontal, 12).padding(.bottom, 12)
+                }.id([filter ?? "", query])
+            }
+        }.confirmationDialog("Reset all laws to their defaults?", isPresented: $reset, titleVisibility: .visible) {
+            Button("Reset laws", role: .destructive) {
+                for group in Self.standard { for law in group.laws where on(law) != law.isOnAtFirst { session.setLaw(law.id, law.isOnAtFirst) } }
+            }
+            Button("Cancel", role: .cancel) {}
+        } message: { Text("This resets every group, including laws hidden by the current filter. Advanced settings stay as they are.") }
+    }
+    private func laws(_ name: String, _ laws: [Law]) -> some View {
+        VStack(alignment: .leading, spacing: 4) {
+            HStack {
+                Text(name).font(.plain.weight(.semibold)).accessibilityAddTraits(.isHeader)
+                Spacer()
+                Text("\(laws.count(where: { on($0) })) of \(laws.count) on").font(.small).foregroundStyle(god.soft)
+            }
+            ForEach(laws) { l in
+                FuseRow(law: l, isOn: on(l)) { session.setLaw(l.id, $0) }.accessibilityIdentifier("law.\(l.id)")
+            }
+        }
+    }
+}
 /// A fuse with its label: up and lit, or down and dark.
 struct FuseRow: View { let law: Law, isOn: Bool, flip: (Bool) -> Void; @Environment(\.god) private var god; @State private var isOver = false
     var body: some View { Button { flip(!isOn) } label: { HStack(spacing: 10) { ZStack(alignment: isOn ? .top : .bottom) { RoundedRectangle(cornerRadius: 3).fill(god.ground).frame(width: 18, height: 28); RoundedRectangle(cornerRadius: 2).fill(isOn ? god.brass : god.soft.opacity(0.6)).frame(width: 12, height: 12).padding(3) }.overlay(RoundedRectangle(cornerRadius: 3).strokeBorder(god.line)).animation(.easeOut(duration: 0.12), value: isOn)

@@ -16,6 +16,7 @@ public enum GodStart: Sendable { case city(WorldPlan), world(WorldPlan), kept(Ke
     /// Where a place in the world is on screen now.
     public var project: (SIMD3<Float>) -> CGPoint? = { _ in nil }
     public var pan: (CGSize) -> Void = { _ in }, zoom: (CGFloat) -> Void = { _ in }
+    public var fit: () -> Void = {}
     public var fly: (SIMD2<Float>) -> Void = { _ in }
     /// The middle of what is on screen.
     public var middle: () -> SIMD2<Float>? = { nil }
@@ -69,19 +70,36 @@ public struct Key: Equatable, Sendable { public enum Code: Equatable, Sendable {
     private(set) var held: Float = 0
 
     // Open.
-    public var tab: PowerTab? { didSet { if tab != nil { query = "" }; if tab != oldValue { candidate = nil } } }
+    public var tab: PowerTab? { didSet { if tab != nil { isSearching = false }; if tab != oldValue { candidate = nil } } }
     private(set) var candidate: Power?
+    var filters: [PowerTab: String] = [:] { didSet { candidate = nil } }
+    var query = "" { didSet { if oldValue != query { catalogue = false; candidate = nil } } }
+    var catalogue = false
+    var searchTab: String? { didSet { candidate = nil } }
+    var isSearching = false { didSet { if oldValue != isSearching { candidate = nil } } }
+    var browsing: Bool { tab != nil || isSearching }
+    private var origin: (query: String, filter: String?, catalogue: Bool)?
+    private var sourceGroup: String?
+    private(set) var sourceSetup: Int?
+    private(set) var needsGuide = true
+    func change() {
+        guard let power else { return }
+        if let origin {
+            search(); query = origin.query; searchTab = origin.filter; catalogue = origin.catalogue
+        } else {
+            filters[power.tab] = sourceGroup; tab = power.tab
+        }
+        candidate = power
+    }
+    func chooseResult() { if let p = candidate ?? results.first { take(p) } }
+    func showCatalogue() { query = ""; searchTab = nil; catalogue = true; candidate = nil }
     private func selectPower(_ by: Int) {
-        if tab == nil { tab = power?.tab ?? .land }
-        let choices = powers.filter { $0.tab == tab }
+        if !browsing { tab = power?.tab ?? .land }
+        let choices = isSearching ? results : drawerPowers(tab!)
         guard !choices.isEmpty else { return }
         let i = (candidate ?? power).flatMap(choices.firstIndex(of:)) ?? (by < 0 ? 0 : -1)
-        let p = choices[(i + by + choices.count) % choices.count]
-        candidate = p; isHidden = false; isSearching = false
-        say("\(p.name) — Return to choose. \(p.hint)")
+        candidate = choices[(i + by + choices.count) % choices.count]; isHidden = false
     }
-    var query = ""
-    var isSearching = false
     public private(set) var room: Room?
     private(set) var trail: [Subject] = []
     private(set) var pageTab = ""
@@ -92,7 +110,9 @@ public struct Key: Equatable, Sendable { public enum Code: Equatable, Sendable {
     public private(set) var layer = Layer.none
     var listed = Layer.kingdoms
     var marksShown: Set<Mark.Kind> = [.name, .king, .leader, .battle, .speech, .capture]
-    var sections = Set(Happening.Section.allCases)
+    var chronicleFilter: String?
+    var lawFilter: String?
+    var advancedFilter: String?
     var comparing: [Subject] = []
     private(set) var compared: [Subject: Page] = [:]
     private(set) var following = false
@@ -104,7 +124,7 @@ public struct Key: Equatable, Sendable { public enum Code: Equatable, Sendable {
     private(set) var worlds: [KeptWorld] = []
     private(set) var isSaving = false
     var note: String?
-    var life = Lifetime()
+    var life = Lifetime() { didSet { if life.used > oldValue.used { usedPower() } } }
 
     @ObservationIgnored private var painter = Painter()
     @ObservationIgnored private var gesture = Gesture.none
@@ -118,7 +138,9 @@ public struct Key: Equatable, Sendable { public enum Code: Equatable, Sendable {
     @ObservationIgnored private var before = 1.0
     @ObservationIgnored private var flight: Subject?
     @ObservationIgnored private var lastAim = SIMD2<Float>.zero
-    @ObservationIgnored private var changed = false
+    @ObservationIgnored private var changed = false {
+        didSet { if changed, needsGuide, power?.id.hasPrefix("city.") == true { usedPower() } }
+    }
     @ObservationIgnored private var pending: (KeptWorld, isAuto: Bool)?
     @ObservationIgnored private var saveAgain = false
     @ObservationIgnored private var after: (() -> Void)?
@@ -138,6 +160,7 @@ public struct Key: Equatable, Sendable { public enum Code: Equatable, Sendable {
         if let m = store?.stringArray(forKey: "godBox.marks") { marksShown = Set(m.compactMap(Mark.Kind.init)) }
         life = store?.data(forKey: "godBox.life").flatMap { try? JSONDecoder().decode(Lifetime.self, from: $0) } ?? Lifetime()
         usedBefore = life.used
+        needsGuide = life.used == 0 && store?.bool(forKey: "godBox.usedPower") != true
         if kept != nil { refreshWorlds() }
     }
     static let widest = 15
@@ -148,9 +171,24 @@ public struct Key: Equatable, Sendable { public enum Code: Equatable, Sendable {
     var isAnybodyChosen: Bool { !view.chosen.isEmpty || chosenBeing != nil }
     /// The being whose page is open.
     var chosenBeing: BodyID? { if case let .being(id)? = subject { id } else { nil } }
-    func groups(_ t: PowerTab) -> [(name: String, powers: [Power])] { var order: [String] = [], by: [String: [Power]] = [:]
-        for p in powers where p.tab == t { if by[p.group] == nil { order.append(p.group) }; by[p.group, default: []].append(p) }
-        return order.map { ($0, by[$0]!) } }
+    func groupNames(_ t: PowerTab) -> [String] {
+        var names: [String] = []
+        if t == .world { names.append("Menus") }
+        if t == .chosen { names += ["Pages", "Actions"] }
+        if t == .life, !view.setups.isEmpty, power(named: "hand.kept") != nil { names.append("Saved setups") }
+        for p in powers where p.tab == t && !names.contains(p.group) { names.append(p.group) }
+        return names
+    }
+    func drawerPowers(_ t: PowerTab) -> [Power] {
+        let group = filters[t]
+        return powers.filter { $0.tab == t && (group == nil || $0.group == group) }
+    }
+    var hits: [Power] { catalogue ? powers : found(query) }
+    var results: [Power] { matching(hits) }
+    func matching(_ hits: [Power]) -> [Power] {
+        guard let searchTab, hits.contains(where: { $0.tab.rawValue == searchTab }) else { return hits }
+        return hits.filter { $0.tab.rawValue == searchTab }
+    }
     /// By name first, then by what the hint says.
     func found(_ q: String) -> [Power] { let q = q.trimmingCharacters(in: .whitespaces); guard !q.isEmpty else { return recent.compactMap(power(named:)) }
         func rank(_ p: Power) -> Int? { p.name.range(of: q, options: [.caseInsensitive, .anchored, .diacriticInsensitive]) != nil ? 0 : p.name.localizedStandardContains(q) ? 1 : p.group.localizedStandardContains(q) || p.hint.localizedStandardContains(q) ? 2 : nil }
@@ -158,7 +196,13 @@ public struct Key: Equatable, Sendable { public enum Code: Equatable, Sendable {
     func power(named id: String) -> Power? { powers.first { $0.id == id } }
 
     /// Takes a power into the hand, or does it at once.
-    public func take(_ p: Power) {
+    public func take(_ p: Power) { take(p, setup: nil) }
+    func take(_ p: Power, setup: Int?) {
+        if p.use != .instant && p.use != .toggle {
+            origin = isSearching ? (query, searchTab, catalogue) : nil
+            sourceGroup = tab == p.tab ? filters[p.tab] : p.group
+            sourceSetup = setup
+        }
         remember(p); tool = .hand; drop(keepsPower: true)
         isSearching = false; tab = nil
         if room == .basket { room = nil }
@@ -172,7 +216,10 @@ public struct Key: Equatable, Sendable { public enum Code: Equatable, Sendable {
         if p.id == "sky.hold" { return view.ages.isHeld }
         if p.id.hasPrefix("tales.") { return view.switches.contains(String(p.id.dropFirst(6))) }
         return p.use == .toggle ? view.laws[p.id] ?? lasting.contains(p.id) : power?.id == p.id || host.cityPowers.contains(p) && host.cityState() == p.id }
-    private func use(_ p: Power) { if p.id.hasPrefix("city.") { changed = true; host.cityDeed(p.id, nil); return }
+    private func usedPower() {
+        if needsGuide { needsGuide = false; store?.set(true, forKey: "godBox.usedPower") }
+    }
+    private func use(_ p: Power) { usedPower(); if p.id.hasPrefix("city.") { changed = true; host.cityDeed(p.id, nil); return }
         var s = Stroke(p.id, at: pointer ?? host.middle() ?? middle, brush: brush); s.isLast = true; s.amount = p.takesAmount ? amount : 1; s.hit = subject; s.value = p.use == .toggle ? .switched(!isOn(p)) : nil; desk.wield(s); life.used += 1 }
     private var middle: SIMD2<Float> { usher.land.origin + SIMD2(Float(usher.land.width), Float(usher.land.depth)) / 2 }
     private func remember(_ p: Power) { recent.removeAll { $0 == p.id }; recent.insert(p.id, at: 0); recent = Array(recent.prefix(12)); store?.set(recent, forKey: "godBox.recent") }
@@ -278,6 +325,7 @@ public struct Key: Equatable, Sendable { public enum Code: Equatable, Sendable {
         case .escape: return back()
         case .enter:
             if k.option, let enlarge = host.enlarge { enlarge() }
+            else if isSearching { chooseResult() }
             else if let candidate { take(candidate) }
             else if let p = power ?? recent.first.flatMap(power(named:)), p.use == .instant || p.use == .toggle { take(p) } else { return false }
         case .tab: if !view.chosen.isEmpty { cycle(k.shift ? -1 : 1) } else { nextTab(k.shift ? -1 : 1) }
@@ -314,10 +362,12 @@ public struct Key: Equatable, Sendable { public enum Code: Equatable, Sendable {
         default: return false }
         return true }
     private func nudge(_ x: Int, _ y: Int) { following = false; host.pan(CGSize(width: -60 * x, height: -60 * y)) }
-    private func search() { if room != nil { close() }; isHidden = false; tab = nil; query = ""; isSearching = true }
+    func search() { if room != nil { close() }; isHidden = false; tab = nil; query = ""; catalogue = false; isSearching = true }
     private func nextTab(_ by: Int) { let all = tabs; guard !all.isEmpty else { return }; tab = tab.flatMap(all.firstIndex(of:)).map { all[($0 + by + all.count) % all.count] } ?? all[0] }
     /// One step back: the first of two, the power, the loop, the window, the drawer. False: nothing was open.
-    public func back() -> Bool { if first != nil { first = nil; usher.forget() } else if power != nil || tool != .hand { drop(); tool = .hand } else if following { following = false } else if room != nil { close() } else if !view.chosen.isEmpty { desk.choose([]) } else if isSearching { isSearching = false } else if tab != nil { tab = nil } else if isHidden { isHidden = false } else { return false }; return true }
+    public func back() -> Bool {
+        if isSearching { if query.isEmpty { isSearching = false } else { query = "" } }
+        else if first != nil { first = nil; usher.forget() } else if power != nil || tool != .hand { drop(); tool = .hand } else if following { following = false } else if room != nil { close() } else if !view.chosen.isEmpty { desk.choose([]) } else if tab != nil { tab = nil } else if isHidden { isHidden = false } else { return false }; return true }
 
     // MARK: In somebody's shoes
 
@@ -371,6 +421,7 @@ public struct Key: Equatable, Sendable { public enum Code: Equatable, Sendable {
     func use(_ power: String, _ v: Value? = nil) { if room == .basket { if let v { fill(power, v) }; return }; var s = Stroke(power, at: page?.place ?? pointer ?? middle, hit: subject, value: v); s.isLast = true; desk.wield(s); life.used += 1 }
     func favourite(_ s: Subject) { changed = true; desk.wield(Stroke("hand.favourite", hit: s)) }
     func go(to p: SIMD2<Float>?) { if let p { following = false; host.fly(p) } }
+    func fit() { following = false; host.fit() }
     func compare(_ s: Subject) { if let i = comparing.firstIndex(of: s) { comparing.remove(at: i); compared[s] = nil } else if comparing.count < 6 { comparing.append(s) } }
 
     // MARK: Time and laws
