@@ -52,18 +52,24 @@ import GodWorld
         let powers = Realm.powers + Self.city
         inventory(powers)
         let ids = Set(powers.map(\.id))
+        for (id, rows) in PowerArt.controls {
+            XCTAssertEqual(rows.count, 24, id)
+            XCTAssertTrue(rows.allSatisfy { $0.count == 24 && $0.allSatisfy { PowerArt.palette[$0] != nil } }, id)
+        }
         for (id, rows) in PowerArt.art {
             XCTAssertTrue(ids.contains(id), "Unknown power: \(id)")
-            XCTAssertEqual(rows.count, 16, id)
-            XCTAssertTrue(rows.allSatisfy { $0.count == 16 && $0.allSatisfy { Icon.palette[$0] != nil } }, id)
+            let palette = rows.count == 24 ? PowerArt.palette : Icon.palette
+            XCTAssertTrue(rows.count == 24 || rows.count == 16, id)
+            XCTAssertTrue(rows.allSatisfy { $0.count == rows.count && $0.allSatisfy { palette[$0] != nil } }, id)
         }
         var seen: [Data: String] = [:]
         for power in powers {
-            let picture = PowerPicture(power)
+            let picture = PowerPicture(power, size: 28)
             if picture.kind == nil {
                 let rows = picture.rows
                 XCTAssertNotEqual(rows, Art.tab(power.tab), power.id)
-                XCTAssertTrue(rows.allSatisfy { $0.count == rows.first?.count && $0.allSatisfy { Icon.palette[$0] != nil } }, power.id)
+                let palette = rows.count == 24 ? PowerArt.palette : Icon.palette
+                XCTAssertTrue(rows.allSatisfy { $0.count == rows.first?.count && $0.allSatisfy { palette[$0] != nil } }, power.id)
             }
             let renderer = ImageRenderer(content: picture.frame(width: 32, height: 32))
             renderer.scale = 2
@@ -83,7 +89,7 @@ import GodWorld
                         GridRow {
                             ForEach(page[(row * 8)..<min(row * 8 + 8, page.count)]) { p in
                                 VStack(spacing: 3) {
-                                    PowerPicture(p).frame(height: 32)
+                                    PowerPicture(p, size: 28).frame(height: 36)
                                     Text(p.name).font(.system(size: 11)).lineLimit(2).multilineTextAlignment(.center)
                                         .fixedSize(horizontal: false, vertical: true)
                                         .frame(width: 110, height: 29, alignment: .top)
@@ -92,7 +98,8 @@ import GodWorld
                         }
                     }
                 }.padding(8).foregroundStyle(dark ? Color.white : .black)
-                    .background(dark ? Color(white: 0.14) : Color(white: 0.94))
+                    .background(Color(rgb: dark ? 0x2D2B28 : 0xF2EEE2))
+                    .environment(\.displayScale, 2)
                     .environment(\.colorScheme, dark ? .dark : .light)
                 let renderer = ImageRenderer(content: grid)
                 renderer.scale = 2
