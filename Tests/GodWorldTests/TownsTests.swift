@@ -136,13 +136,27 @@ final class TownsTests: XCTestCase {
         }
     }
 
-    /// An age in which nothing ripens.
-    private func darken(_ t: Trial) throws { t.r.setAge(try XCTUnwrap(Age.allCases.first { $0.climate.crops <= 0 })) }
+    /// An age in which wheat ripens only after the shelves are empty.
+    private func darken(_ t: Trial) throws { t.r.setAge(.yellowSign); XCTAssertGreaterThan(48 / Double(Age.yellowSign.climate.crops), 2 * Realm.year) }
     func testNobodySowsInAnAgeWithoutHarvest() throws {
         let (t, v, _) = shores(), r = t.r, d = towns(t), town = try XCTUnwrap(d.towns[v]); d.survey(town, r); town.wantFields = 20
         let folk = d.people(v, r); for id in folk { r.souls[id]!.job = "farmer" }
         XCTAssertEqual(d.pursue("towns.farmer", folk[0], r), .going)
+        t.r.setAge(.blackout); XCTAssertEqual(d.pursue("towns.farmer", folk[2], r), .going, "a slow harvest is still a harvest")
         try darken(t); XCTAssertEqual(d.pursue("towns.farmer", folk[1], r), .failed)
+    }
+    func testABandWithEmptyShelvesStillBuildsRoofsForAll() throws {
+        let t = country(), r = t.r, d = towns(t), folk = band(t, 12, 30, 30), v = try XCTUnwrap(d.settle(folk[0], at: [32.5, 32.5], r)); for id in folk.dropFirst() { r.join(id, .village, v) }
+        // They live from hand to mouth: nobody starves, and nothing is ever left on the shelf.
+        live(t, 240) { _ in for g in Good.allCases where g.isFood || g == .grain { r.groups[v]?.goods[g] = nil }; for id in folk { r.souls[id]?[.food] = 1 } }
+        let outside = folk.filter { id in r.isAlive(id) && !(r.souls[id].map { d.works($0.home, r) } ?? false) }; XCTAssertTrue(outside.isEmpty, "\(outside.count) still sleep outside"); tell(t, "roofs")
+    }
+    func testNobodyIsPutOutOfBedWhileAsleep() throws {
+        let (t, v, _) = shores(), r = t.r, d = towns(t), town = try XCTUnwrap(d.towns[v]); d.survey(town, r)
+        let house = try XCTUnwrap(d.raise("house", try XCTUnwrap(d.spot("house", town, r)), v, done: 1, r)), id = try XCTUnwrap(d.people(v, r).first)
+        d.enter(id, house, "towns.sleep", r); r.souls[id]!.statuses["asleep"] = r.time + 30; r.souls[id]!.urge = "gifts.helpless"
+        d.tidy(r); XCTAssertEqual(r.people.being(id)?.isIndoors, true)
+        r.souls[id]!.statuses["asleep"] = nil; d.tidy(r); XCTAssertEqual(r.people.being(id)?.isIndoors, false)
     }
     func testAnEmptyStoreSendsHandsToWhereFoodIs() throws {
         let (t, v, _) = shores(), r = t.r, d = towns(t), town = try XCTUnwrap(d.towns[v]); d.survey(town, r); try darken(t); r.groups[v]!.goods = [:]; d.hire(town, r)

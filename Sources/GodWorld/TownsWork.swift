@@ -7,8 +7,12 @@ import WorldSim
 
 extension TownsDomain {
     public func pursue(_ urge: UrgeID, _ id: BodyID, _ r: Realm) -> Pursuit { guard let s = r.souls[id], let p = r.place(id) else { return .failed }
-        // Called to work: the trade itself does the rest, ahead of whatever else the day had planned.
-        if urge == "towns.needed" { let trade = "towns." + s.job; guard towns[s[.village]]?.needed.contains(s.job) == true, !s.hushed.contains(trade), pursue(trade, id, r) == .going else { return .failed }; r.souls[id]!.urge = trade; r.souls[id]!.task = Lore.urge[trade]?.name ?? ""; return .going }
+        // Called to work: the trade does the steps, but the call stands until the work is done, night falls or the eyes close. Courting can wait, food and fear cannot.
+        if urge == "towns.needed" { let trade = "towns." + s.job; guard towns[s[.village]]?.needed.contains(s.job) == true, !r.isNight, s[.sleep] > 0.1, !s.hushed.contains(trade) else { return .failed }
+            let out = pursue(trade, id, r); guard out == .going, r.souls[id]?.urge == urge else { return out }
+            r.souls[id]!.task = Lore.urge[trade]?.name ?? ""
+            // A chase keeps the quicker beat of a fight.
+            if s.job == "hunter" { r.souls[id]!.urge = trade }; return out }
         let old = doing[id], isNew = old?.urge != urge; var d = Doing(urge: urge, began: r.time, seen: r.time)
         if let old, !isNew { d = old } else if let was = paused[id], was.urge == urge { d = was } else if Self.trades.contains(urge) { d.pace = Double(max(0.25, r.knack(id, String(urge.dropFirst(6))))) }
         // What was laid down for a while goes on where it stopped.
@@ -30,6 +34,8 @@ extension TownsDomain {
     /// Works on the spot for a while; true when the time is up.
     private func busy(_ seconds: Double, _ d: inout Doing, _ r: Realm) -> Bool { if d.until == 0 { d.until = r.time + seconds / d.pace; return false }; if r.time < d.until { return false }; d.until = 0; return true }
     private func carry(_ id: BodyID, _ g: Good, _ n: Int) { if let l = loads[id], l.good == g { loads[id]!.count += n } else { loads[id] = Load(good: g, count: n) } }
+    /// Everybody's own place around the fire.
+    private func circle(_ fire: Ref, _ id: BodyID, _ v: Ref, _ r: Realm) -> SIMD2<Float> { let turn = Float(Dice.hash(UInt64(id.index), UInt64(v)) % 64) / 32 * .pi; return (r.structures[fire]?.middle ?? .zero) + SIMD2(cos(turn), sin(turn)) * (1.5 + Float(id.index % 3) * 0.8) }
     /// Brings what is carried to the nearest store.
     private func bring(_ id: BodyID, _ t: Town, _ p: SIMD2<Float>, _ r: Realm) -> Pursuit { guard let l = loads[id] else { return .done }; guard let s = nearest(t.builds.filter { s in r.structures[s].map { ["store", "hall", "fire", "mill"].contains($0.kind) && $0.health > 0 && $0.done >= 1 } ?? false }, p, r) else { return .failed }
         guard walk(id, door(s, r), r) else { return .going }; stock(t.id, l.good, l.count, r); loads[id] = nil; earn(id, 1, r); r.tell(Tiding(.gave, id, at: p, amount: Float(l.count), word: l.good.rawValue, subject: .group(t.id))); return .done }
@@ -58,12 +64,15 @@ extension TownsDomain {
         /// To a tile of a list, some work there, again and again until the arms are full.
         func pick(_ list: [Int], _ seconds: Double, full: Int, where ok: @escaping (Int) -> Bool, _ get: (Int) -> Void) -> Pursuit { if d.phase == 9 || (loads[id]?.count ?? 0) >= full { release(id, &d); d.phase = 9; return bring(id, t, p, r) }
             if d.tile < 0 { guard let i = nearest(list, p, r, where: ok) else { if loads[id] == nil { return .failed }; d.phase = 9; return .going }; take(i, id, &d) }; guard ok(d.tile) else { release(id, &d); return .going }; guard walk(id, r.land.middle(d.tile), within: 1.05, r) else { if r.time - d.began > 60 { d.phase = 9 }; return .going }; guard busy(seconds, &d, r) else { return .going }; get(d.tile); release(id, &d)
-            if let load = loads[id], load.good.isFood && food(v, r) == 0 || load.good == .wood && (r.groups[v]?.goods[.wood] ?? 0) < 3 { d.phase = 9 }
+            if let load = loads[id], load.good.isFood && food(v, r) == 0 || load.good == .wood && ((r.groups[v]?.goods[.wood] ?? 0) < 3 || t.needed.contains("woodcutter")) { d.phase = 9 }
             return .going }
         switch urge {
         case "towns.eat": guard let g = meal(for: id, s, v, r) else { return .failed }; if d.thing == 0 { d.thing = nearest(t.builds.filter { s in works(s, r) && ["store", "hall", "fire", "bakery", "market"].contains(r.structures[s]!.kind) }, p, r) ?? 0 }; guard d.thing != 0 else { return .failed }; guard walk(id, door(d.thing, r), within: 1.2, r) else { return .going }; guard busy(1.5, &d, r) else { return .going }
             r.groups[v]!.goods[g]! -= 1; if s.loot > 0, s.isGrown, s.office.isEmpty, s.needs[Need.food.rawValue] > 0.15 { r.souls[id]!.loot -= 1; r.groups[v]!.money += 1 }; eat(id, g, p, r); return .done
-        case "towns.sleep", "towns.nap": if d.thing == 0 { d.thing = s.home }; guard d.thing != 0, works(d.thing, r) else { return .failed }; if d.phase == 0 { guard walk(id, door(d.thing, r), r) else { return r.time - d.began > 60 ? .failed : .going }; enter(id, d.thing, urge, r); d.phase = 1; if r.thinker != nil { r.afflict(id, "asleep", for: 30) } }
+        case "towns.sleep", "towns.nap": if d.thing == 0 { d.thing = works(s.home, r) ? s.home : find("fire", t, near: p, r) ?? 0 }; guard d.thing != 0, works(d.thing, r) else { return .failed }; if d.phase == 0 {
+                // Without a roof they lie down around the fire, where it is warm and the others are.
+                if r.structures[d.thing]!.kind == "fire" { guard walk(id, circle(d.thing, id, v, r), r) || r.time - d.began > 20 else { return .going }; r.people.order(id, .sleep) } else { guard walk(id, door(d.thing, r), r) else { return r.time - d.began > 60 ? .failed : .going }; enter(id, d.thing, urge, r) }
+                d.phase = 1; if r.thinker != nil { r.afflict(id, "asleep", for: 30) } }
             if r.thinker == nil { r.souls[id]!.needs[Need.sleep.rawValue] = min(1, s.needs[Need.sleep.rawValue] + 0.012) }; let isMorning = urge == "towns.nap" ? r.isNight : !r.isNight; return s.needs[Need.sleep.rawValue] >= 0.98 || isMorning && s.needs[Need.sleep.rawValue] > 0.5 ? .done : .going
         case "towns.mend": return find("infirmary", t, near: p, r) != nil ? into("infirmary", 12) : s.home != 0 && works(s.home, r) ? { d.thing = s.home; return into("house", 12) { r.mend(id, 10) } }() : .failed
         case "towns.warm": if d.thing == 0, s.home != 0, works(s.home, r) { d.thing = s.home }; return d.thing != 0 && r.structures[d.thing]?.kind != "fire" ? into("house", 9) : beside("fire", 9) {}
@@ -71,8 +80,8 @@ extension TownsDomain {
         case "towns.study": return into("library", 10) { r.tell(Tiding(.learned, id, at: p)); r.souls[id]!.experience += 3 }
         case "towns.train": return beside("dummy", 6) { r.souls[id]!.experience += 2; if r.dice.roll() < 0.05 { r.batter(d.thing, 0.15, by: id) } }
         case "towns.sit": return beside("fire", 8 + Double(r.dice.below(6))) { r.souls[id]!.needs[Need.company.rawValue] = min(1, s.needs[Need.company.rawValue] + 0.3); if let o = near(p, 2.5, r).first(where: { $0 != id }) { r.feel(id, for: o, 0.05); r.tell(Tiding(.talked, id, by: o, at: p)) } }
-        case "towns.feast": if d.thing == 0 { guard let f = find("fire", t, near: p, r) else { return .failed }; d.thing = f }; guard let fire = r.structures[d.thing] else { return .failed }; let turn = Float(Dice.hash(UInt64(id.index), UInt64(v)) % 64) / 32 * .pi
-            guard walk(id, fire.middle + SIMD2(cos(turn), sin(turn)) * (1.5 + Float(id.index % 3) * 0.8), within: 0.9, r) || r.time - d.began > 20 else { return .going }; guard busy(9, &d, r) else { return .going }; r.souls[id]!.needs[Need.company.rawValue] = min(1, s.needs[Need.company.rawValue] + 0.4)
+        case "towns.feast": if d.thing == 0 { guard let f = find("fire", t, near: p, r) else { return .failed }; d.thing = f }; guard r.structures[d.thing] != nil else { return .failed }
+            guard walk(id, circle(d.thing, id, v, r), within: 0.9, r) || r.time - d.began > 20 else { return .going }; guard busy(9, &d, r) else { return .going }; r.souls[id]!.needs[Need.company.rawValue] = min(1, s.needs[Need.company.rawValue] + 0.4)
             if r.isLaw("body.hunger"), s.needs[Need.food.rawValue] < 0.95, let g = meal(for: id, s, v, r) { r.groups[v]!.goods[g]! -= 1; eat(id, g, p, r) }; if let o = near(p, 2.5, r).first(where: { $0 != id }) { r.feel(id, for: o, 0.06) }; return .done
         case "towns.drink": if d.thing == 0 { let gifts = r.part(GiftsDomain.self); guard let w = nearest(t.builds.filter { b in guard let x = r.structures[b], x.kind == "well", works(b, r) else { return false }; return r.land.index(x.middle).map { !gifts.isBad($0, for: v, r) } ?? true }, p, r) else { return .failed }; d.thing = w }; return beside("well", 3) { r.souls[id]!.puff = 1; r.souls[id]!.spark = min(1, s.spark + 0.3); r.cheer(id, 0.03, "Cold, and free.") }
         case "towns.shop": guard s.loot >= 5 else { return .failed }; return beside("market", 6) { let treats: [Good] = [.sweets, .tea, .coffee, .honey, .cloth, .fruit]; let g = r.groups[v]!.goods; guard let x = treats.first(where: { g[$0, default: 0] > 2 && $0.price <= s.loot }) else { return }; r.groups[v]!.goods[x]! -= 1; r.groups[v]!.money += x.price; r.souls[id]!.loot -= x.price; r.cheer(id, 0.12, "Bought myself something nice."); if x.isFood { eat(id, x, p, r) } }
@@ -80,7 +89,10 @@ extension TownsDomain {
         case "towns.claim": if d.tile < 0 { guard t.zone.count < 170 + Int(Double(people(v, r).count) * 16 * (custom(v, "claims", r) ?? 1)) else { return .failed }; let m = r.groups[v]!.middle; guard let i = t.edge.filter({ !r.land[$0].isBuilt }).map({ ($0, simd_distance(r.land.middle($0), m) + r.dice.roll() * 3) }).min(by: { $0.1 < $1.1 })?.0 else { return .failed }; d.tile = i }
             guard walk(id, r.land.middle(d.tile), within: 1.2, r) else { return .going }; guard busy(2, &d, r) else { return .going }; let before = t.zone.count; grant(v, around: d.tile, 2, r); if t.zone.count > before { r.tell(Tiding(.claimed, id, at: p, amount: Float(t.zone.count - before), subject: .group(v))); r.souls[id]!.experience += 1 }; d.tile = -1; return .done
         case "towns.quench": return quench(id, p, t, &d, r)
-        case "towns.builder": return hammer(id, p, t, &d, r)
+        case "towns.builder":
+            // Where the forest stands up to the fire, a house begins with an axe.
+            if d.thing == 0, loads[id]?.good == .wood || !t.grove.isEmpty && !isOpen(t, r), find("fire", t, near: p, r) != nil { return pick(t.grove, 3, full: 12) { Self.stands(r.land[$0]) } _: { i in let isTree = r.land[i].growth == .tree; r.land.edit(i) { $0.growth = .none; $0.stage = 0 }; if isTree { carry(id, .wood, 3); r.tell(Tiding(.harvested, id, at: r.land.middle(i), word: "tree")) } } }
+            return hammer(id, p, t, &d, r)
         case "towns.farmer": return farm(id, s, p, t, &d, r)
         case "towns.woodcutter": return pick(t.trees, 3, full: 12) { i in let g = r.land[i]; return g.growth == .tree && g.stage >= 100 && !g.isBuilt } _: { i in carry(id, .wood, r.land[i].stage >= 200 ? 4 : 3); r.land.edit(i) { $0.stage = 0; if $0.biome == .none { $0.growth = .tree } else { $0.growth = .none } }; r.tell(Tiding(.harvested, id, at: r.land.middle(i), word: "tree")) }
         case "towns.gatherer": return pick(t.fruit, 2, full: 8) { i in [.fruit, .mushroom].contains(r.land[i].growth) } _: { i in let isMushroom = r.land[i].growth == .mushroom, g: Good = isMushroom ? .mushrooms : i % 2 == 0 ? .fruit : .berries; if let c = loads[id], c.good != g { stock(v, c.good, c.count, r); loads[id] = nil }; carry(id, g, 3); r.land.edit(i) { $0.growth = isMushroom ? .none : .bush; $0.stage = 0 }; r.tell(Tiding(.harvested, id, at: r.land.middle(i), word: g.rawValue)) }
@@ -133,9 +145,11 @@ extension TownsDomain {
         return all.filter { x in x.from.allSatisfy { g[$0.key, default: 0] >= $0.value + ($0.key == .grain ? 2 : 0) } && g[x.to, default: 0] < 40 }.min { g[$0.to, default: 0] * $0.to.price < g[$1.to, default: 0] * $1.to.price } }
 
     // MARK: Trades with more steps
+    /// Whether seed is worth throwing in this age. The shelves hold two years of bread: what ripens later than that feeds nobody in time, and the grain is better eaten.
+    func sows(_ r: Realm) -> Bool { let crops = r.age.climate.crops; return crops > 0 && 48 / Double(crops) < 2.5 * Realm.year }
     private func farm(_ id: BodyID, _ s: Soul, _ p: SIMD2<Float>, _ t: Town, _ d: inout Doing, _ r: Realm) -> Pursuit { let v = t.id; if d.phase == 9 || loads[id].map({ $0.count >= 16 || $0.good != .grain }) == true { release(id, &d); d.phase = 9; return bring(id, t, p, r) }
-        // Nobody throws seed on ground where nothing comes up in this age.
-        let crops = r.age.climate.crops > 0; func isRipe(_ i: Int) -> Bool { let g = r.land[i]; return g.cover == .field && g.growth == .wheat && g.stage >= 200 }; func isBare(_ i: Int) -> Bool { let g = r.land[i]; return crops && g.cover == .field && g.growth != .wheat && g.isFirm && !g.isIced }
+        // Nobody throws seed on ground where it will not ripen in time.
+        let crops = sows(r); func isRipe(_ i: Int) -> Bool { let g = r.land[i]; return g.cover == .field && g.growth == .wheat && g.stage >= 200 }; func isBare(_ i: Int) -> Bool { let g = r.land[i]; return crops && g.cover == .field && g.growth != .wheat && g.isFirm && !g.isIced }
         if d.tile < 0 { guard let i = nearest(t.fields, p, r, where: isRipe) ?? nearest(t.fields, p, r, where: isBare) ?? (crops && t.fields.count < t.wantFields ? t.tillable.first { taken[$0] == nil && r.land[$0].isFertile && r.land.owner[$0] == v } : nil) else { if loads[id] == nil { return .failed }; d.phase = 9; return .going }; take(i, id, &d) }
         guard walk(id, r.land.middle(d.tile), within: 0.8, r) else { return .going }; guard busy(1, &d, r) else { return .going }; let i = d.tile; if isRipe(i) { let sheaf = s.traits.contains("greenheels") ? 6 : 4; carry(id, .grain, sheaf); t.sheaves += sheaf; if food(v, r) == 0 { d.phase = 9 }; r.tell(Tiding(.harvested, id, at: r.land.middle(i), word: "grain")) } else { guard r.land[i].isFirm, !r.land[i].isBuilt else { release(id, &d); return .going }; if r.land[i].cover != .field { t.fields.append(i); t.tillable.removeAll { $0 == i } } }
         t.rich.remove(i); if r.groups[v]!.goods[.manure, default: 0] > 0, crops, r.dice.roll() < 0.5 { r.groups[v]!.goods[.manure]! -= 1; t.rich.insert(i) }; r.land.edit(i) { $0.cover = .field; $0.depth = 1; $0.char = 0; $0.growth = crops ? .wheat : .none; $0.stage = 0 }; release(id, &d); return .going }

@@ -13,6 +13,8 @@ final class Town { let id: Ref; var beat: Int
     var got: Float = 0, needed = Set<String>(), roofers = 0
     /// Sheaves brought in since the last feast; no site left for a house.
     var sheaves = 0, isFull = false
+    /// Trees in the way of the next house; when the cry of fire last went up.
+    var grove: [Int] = [], cried = -99.0
     init(_ id: Ref) { self.id = id; beat = Int(id % 5) } }
 /// What somebody is at right now, for one urge.
 struct Doing { var urge: UrgeID, began, seen: Double, tile = -1, thing: Ref = 0, body: BodyID?, phase = 0, until = 0.0
@@ -177,6 +179,15 @@ public final class TownsDomain: Domain {
             let low = l.middle(c) - 0.5
             if r.people.isFree(low, low + SIMD2(Float(b.size.x), Float(b.size.y))) { best = (n, c) } }
         return best?.1 }
+    static func stands(_ t: Tile) -> Bool { !t.isBuilt && (t.growth == .tree || t.growth == .fruit) }
+    /// No clearing left: the trees on and around the site near the fire that takes the fewest strokes of the axe.
+    func grove(_ kind: String, _ t: Town, _ r: Realm) -> [Int] { guard let b = Blueprint.all[kind] else { return [] }; let l = r.land, w = l.width, mid = r.groups[t.id]!.middle; var best: (Float, [Int])?
+        next: for c in t.zone { guard l[c].takesHouse, let tiles = plot(c, b.size, r) else { continue }; var low = Int8.max, high = Int8.min
+            for i in tiles { guard l.owner[i] == t.id, l[i].takesHouse, !l[i].isOre else { continue next }; low = min(low, l[i].rise); high = max(high, l[i].rise) }
+            guard Int(high) - Int(low) < 4 else { continue }; var trees: [Int] = []; let x = c % w, y = c / w
+            for q in max(0, y - 1)...min(l.depth - 1, y + b.size.y) { for p in max(0, x - 1)...min(w - 1, x + b.size.x) { let i = q * w + p; if l[i].isBuilt { continue next }; if Self.stands(l[i]) { trees.append(i) } } }
+            guard !trees.isEmpty else { continue }; let n = Float(trees.count) + simd_distance(l.middle(c), mid) * 0.6; if n < best?.0 ?? .infinity { best = (n, trees) } }
+        return best?.1 ?? [] }
 
     // MARK: Keeping
     struct Kept: Codable { var boats: [Ref: Boat], journeys: [Journey], loads: [BodyID: Load], shoals: [Int: Float], origin: [BodyID: Ref]? }
