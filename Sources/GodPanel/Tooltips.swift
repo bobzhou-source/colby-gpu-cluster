@@ -219,7 +219,7 @@ private struct TipLayer: View {
             guard source != nil else {
                 if showing { warmUntil = .now + 0.18 }; showing = false; return
             }
-            if !showing && warmUntil < .now { try? await Task.sleep(for: .milliseconds(340)) }
+            if !showing && warmUntil < .now { try? await Task.sleep(for: .milliseconds(120)) }
             if !Task.isCancelled { showing = true }
         }
     }

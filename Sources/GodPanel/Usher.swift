@@ -13,7 +13,7 @@ public final class Usher: Companion, @unchecked Sendable { // everything that ch
     struct Touch { var stroke: Stroke, seat: Seat?, reach: Float, part: Part, singular: Bool }
     struct Look { var at: SIMD2<Float>, seat: Seat?, reach: Float, answer: @Sendable (Subject?) -> Void }
     struct Loop { var corners: [SIMD2<Float>], seats: [Seat]?, answer: @Sendable ([BodyID]) -> Void }
-    private struct Box { var touches: [Touch] = [], looks: [Look] = [], loops: [Loop] = [], first: Subject?, watched: BodyID?, place: SIMD3<Float>?, dots: [SIMD2<Float>] = [], wantsDots = false
+    private struct Box { var touches: [Touch] = [], looks: [Look] = [], loops: [Loop] = [], first: Subject?, watched: BodyID?, place: SIMD3<Float>?
         var hover: (Stroke, Seat?)?
     }
     private let box = OSAllocatedUnfairLock(uncheckedState: Box())
@@ -35,11 +35,8 @@ public final class Usher: Companion, @unchecked Sendable { // everything that ch
     func watch(_ id: BodyID?) { box.withLockUnchecked { if $0.watched != id { ($0.watched, $0.place) = (id, nil) } } }
     /// Where the one that is watched is now. Nil once it is gone.
     public var place: SIMD3<Float>? { box.withLockUnchecked { $0.place } }
-    /// Everybody's place for the small map, renewed once a second while somebody asks.
-    func dots(_ wanted: Bool) -> [SIMD2<Float>] { box.withLockUnchecked { $0.wantsDots = wanted; return $0.dots } }
 
     public var haste: Double { desk.haste }
-    private var beats = 0
     /// Finds out who was meant and hands every stroke on.
     func sort(_ people: any Populace) {
         var (touches, looks, loops, first) = box.withLockUnchecked { b in
@@ -64,11 +61,10 @@ public final class Usher: Companion, @unchecked Sendable { // everything that ch
         }
         box.withLockUnchecked { b in if first != before { b.first = first } }
         (touches, looks, loops) = ([], [], []) }
-    public func step(_ people: any Populace, truth: Truth, events: [SimEvent], dt: Double) -> CompanionNews { sort(people); beats += 1
-        let (watched, wantsDots) = box.withLockUnchecked { ($0.watched, $0.wantsDots) }
+    public func step(_ people: any Populace, truth: Truth, events: [SimEvent], dt: Double) -> CompanionNews { sort(people)
+        let watched = box.withLockUnchecked { $0.watched }
         let news = desk.step(people, truth: truth, events: events, dt: dt), place = watched.flatMap { people.being($0) }?.place
-        let dots = wantsDots && beats % 30 == 1 ? (0..<people.rows).compactMap { r in people.being(r).flatMap { $0.isDead || $0.isIndoors ? nil : SIMD2($0.place.x, $0.place.y) } } : nil
-        box.withLockUnchecked { b in if b.watched == watched { b.place = place }; if let dots { b.dots = dots } }
+        box.withLockUnchecked { b in if b.watched == watched { b.place = place } }
         return news }
     private func meet(_ people: any Populace, _ p: SIMD2<Float>, _ seat: Seat?, _ reach: Float) -> BodyID? {
         if let seat {

@@ -2,6 +2,18 @@ import GodWorld
 import SwiftUI
 import WorldSim
 
+private struct PanelFrames: PreferenceKey {
+    static var defaultValue: [Anchor<CGRect>] { [] }
+    static func reduce(value: inout [Anchor<CGRect>], nextValue: () -> [Anchor<CGRect>]) {
+        value.append(contentsOf: nextValue())
+    }
+}
+extension View {
+    func reservesMapSpace() -> some View {
+        anchorPreference(key: PanelFrames.self, value: .bounds) { [$0] }
+    }
+}
+
 /// The desk of the god: clock, drawers of powers, map and windows over the scene. It speaks only to the `Desk`, through its session.
 public struct GodPanel: View { @Bindable var session: GodSession; let theme: GodTheme
     @State private var over: Power?
@@ -10,35 +22,41 @@ public struct GodPanel: View { @Bindable var session: GodSession; let theme: God
             ZStack(alignment: .topLeading) {
                 if session.isHidden { SignButton("rectangle.bottomthird.inset.filled", "Show the desk (H)") { session.isHidden = false }.background(theme.surface, in: .rect(cornerRadius: 8)).padding(10).frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomTrailing) }
                 else { desk(g.size, isLarge).environment(\.wideDesk, isLarge) } } }.tipLayer(session).environment(\.god, theme).font(.plain).monospacedDigit().foregroundStyle(theme.ink).tint(theme.brass)
+            .overlayPreferenceValue(PanelFrames.self) { panels in
+                GeometryReader { proxy in
+                    Color.clear.onChange(of: panels.map { proxy[$0].insetBy(dx: -4, dy: -4) }, initial: true) { _, rects in
+                        session.panelRects = rects
+                    }
+                }.allowsHitTesting(false)
+            }
             .task(id: ObjectIdentifier(session)) { while !Task.isCancelled { session.tick(); try? await Task.sleep(for: .milliseconds(50)) } } }
     private func desk(_ size: CGSize, _ isLarge: Bool) -> some View {
         let room = session.browsing ? nil : session.room
         return VStack(spacing: 0) {
             ZStack(alignment: .topTrailing) {
                 HStack(alignment: .top, spacing: 6) {
-                    ClockPlate(session: session).plate(theme)
+                    ClockPlate(session: session).plate(theme).reservesMapSpace()
                     Spacer(minLength: 0)
                     VStack(alignment: .trailing, spacing: 8) {
-                        ToolPlate(session: session).plate(theme)
-                        HStack(alignment: .top, spacing: 8) {
-                            if session.showsMap && room == nil && !session.browsing {
-                                MapPlate(session: session, width: isLarge ? 232 : 190).plate(theme)
-                            }
-                            ZoomPlate(session: session).plate(theme)
-                        }
+                        ToolPlate(session: session).plate(theme).reservesMapSpace()
+                        ZoomPlate(session: session).plate(theme).reservesMapSpace()
                     }
                 }.padding(8)
+                if session.showsMap && room == nil && !session.browsing {
+                    MapPlate(session: session, width: min(460, size.width - 76)).plate(theme).reservesMapSpace()
+                        .padding(.top, isLarge ? 54 : 78).padding(.trailing, 50)
+                }
                 if let room {
                     window(room).frame(maxWidth: isLarge ? (session.book == nil ? 448 : 660) : .infinity)
-                        .plate(theme).padding(.top, isLarge ? 56 : 76).padding(.bottom, 8)
+                        .plate(theme).reservesMapSpace().padding(.top, isLarge ? 56 : 76).padding(.bottom, 8)
                         .padding(.leading, 8).padding(.trailing, 50)
                 }
             }.frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topTrailing)
             if isLarge || room == nil {
-                if !session.view.driven.isEmpty { DrivePlate(session: session).padding(10).frame(maxWidth: .infinity).background(theme.surface) }
+                if !session.view.driven.isEmpty { DrivePlate(session: session).padding(10).frame(maxWidth: .infinity).background(theme.surface).reservesMapSpace() }
                 else {
                     PowerDesk(session: session, width: min(size.width, 980), isLarge: isLarge, over: $over)
-                        .frame(maxWidth: .infinity).background(theme.surface).overlay(alignment: .top) { Rectangle().fill(theme.line).frame(height: 1) }
+                        .frame(maxWidth: .infinity).background(theme.surface).overlay(alignment: .top) { Rectangle().fill(theme.line).frame(height: 1) }.reservesMapSpace()
                 }
             }
         }.overlay(alignment: .topLeading) {
@@ -50,25 +68,23 @@ public struct GodPanel: View { @Bindable var session: GodSession; let theme: God
                 VStack(spacing: 0) {
                     if dragging { QuickTools(session: session, over: $over).background(theme.surface) }
                     FamilyPicker(session: session, family: family, available: CGSize(width: size.width, height: size.height - keep - (dragging ? 34 : 0)))
-                }.padding(.bottom, keep).id(family.id)
+                }.reservesMapSpace().padding(.bottom, keep).id(family.id)
             }
         }
     }
     private func window(_ r: GodSession.Room) -> some View { VStack(spacing: 0) {
-        if r == .basket || r == .start {
+        if r == .basket {
             HStack(spacing: 8) {
-                if r == .basket, let p = session.power { PowerPicture(p, size: 20) }
-                else { PixelIcon(rows: r == .start ? Art.tab(.world) : Art.room(r), size: 24) }
-                Text(r == .basket ? session.power?.name ?? r.title : r.title).font(.head).foregroundStyle(theme.ink)
+                if let p = session.power { PowerPicture(p, size: 20) }
+                Text(session.power?.name ?? "Set up").font(.head).foregroundStyle(theme.ink)
                 Spacer()
-                if r == .basket { Button("Paint with it") { session.shut() }.buttonStyle(.desk(isOn: true)) }
-                if r != .start { Button("Close") { session.close() }.buttonStyle(.desk) }
+                Button("Paint with it") { session.shut() }.buttonStyle(.desk)
+                Button("Close") { session.close() }.buttonStyle(.desk)
             }.padding(.leading, 12).padding(.trailing, 6).padding(.vertical, 6).background(theme.raised.opacity(0.5))
         }
         Group {
             switch r {
             case .page: PageRoom(session: session)
-            case .start: ShelfRoom(session: session, isStart: true)
             case .basket: BasketRoom(session: session)
             default: BookView(session: session)
             }
@@ -111,65 +127,76 @@ struct ZoomPlate: View { let session: GodSession
 }
 struct MapPlate: View { let session: GodSession, width: CGFloat; @Environment(\.god) private var god
     static let marks: [(Mark.Kind, String)] = [(.name, "Names"), (.king, "Kings"), (.leader, "Leaders"), (.army, "Armies"), (.battle, "Battles"), (.boat, "Boats"), (.plot, "Plots"), (.favourite, "Favourites"), (.mood, "Moods"), (.task, "What they do"), (.speech, "Talk"), (.coin, "Trade"), (.arrow, "Where they go"), (.species, "Species"), (.status, "Conditions"), (.capture, "Captures"), (.love, "Love"), (.family, "Families"), (.fight, "Fights")]
-    static let groups: [(title: String, icon: String, layers: [Layer], marks: [Mark.Kind])] = [
-        ("Land", "mountain.2", [.none, .biomes, .warmth, .sickness], [.name, .boat, .coin, .arrow]),
-        ("People", "person.2", [.crowds, .families, .cultures, .religions, .languages], [.mood, .task, .speech, .species, .status]),
-        ("Realms", "crown", [.kingdoms, .villages, .alliances, .clans], [.king, .leader, .plot, .capture]),
-        ("Conflict", "shield", [.armies, .wars, .plots], [.army, .battle, .fight]),
-        ("Mine", "star", [.favourites, .beings, .makes], [.favourite, .love, .family])
+    static let groups: [(title: String, icon: String, layers: [Layer])] = [
+        ("Land", "mountain.2", [.biomes, .warmth, .sickness]),
+        ("People", "person.2", [.crowds, .families, .cultures, .religions, .languages]),
+        ("Kingdoms", "crown", [.kingdoms, .villages, .alliances, .clans]),
+        ("Conflict", "shield", [.armies, .wars, .plots]),
+        ("Mine", "star", [.favourites, .beings, .makes])
     ]
-    @State private var testingMarks = false
-    private var expanded: Int? { get { session.mapGroup } nonmutating set { session.mapGroup = newValue } }
-    private var active: Int { Self.groups.firstIndex { $0.layers.contains(session.layer) } ?? 0 }
-    private func name(_ layer: Layer) -> String { layer == .none ? "Plain" : layer.rawValue }
+    @State private var signs = false
     var body: some View {
         VStack(spacing: 4) {
-            MapView(session: session, width: width)
-                .overlay(alignment: .topLeading) {
-                    Text(name(session.layer)).font(.small.weight(.semibold)).padding(4)
-                        .background(god.surface.opacity(0.9), in: .rect(cornerRadius: 4)).allowsHitTesting(false)
-                }
-                .overlay(alignment: .bottomTrailing) {
-                    Button(testingMarks ? "Layers" : "Marks") { testingMarks.toggle(); expanded = nil }
-                        .buttonStyle(.desk(isOn: testingMarks)).deskID("Map mode")
-                }
             HStack(spacing: 2) {
                 ForEach(Self.groups.indices, id: \.self) { i in
-                    let group = Self.groups[i], on = expanded == i || (expanded == nil && !testingMarks && active == i)
-                    Button { expanded = expanded == i ? nil : i } label: {
-                        Image(systemName: group.icon).font(.system(size: 14)).foregroundStyle(on ? god.brass : god.ink)
-                            .frame(maxWidth: .infinity, minHeight: 28)
-                            .background(on ? god.brass.opacity(0.18) : god.raised, in: .rect(cornerRadius: 5)).contentShape(.rect)
-                    }.buttonStyle(.plain).accessibilityLabel(group.title).deskTip(group.title, testingMarks ? "Choose which marks appear." : group.layers.map(name).joined(separator: " · ")).deskID("map.\(group.title)")
-                        .accessibilityAddTraits(on ? .isSelected : [])
+                    let g = Self.groups[i]
+                    group(g.title, g.icon, !signs && g.layers.contains(session.layer)) {
+                        if !signs && g.layers.contains(session.layer) { session.show(.none) }
+                        else { session.show(session.lastLayers[i] ?? g.layers[0]) }
+                        signs = false
+                    }.deskTip(g.title, g.layers.map(\.rawValue).joined(separator: " · "), action: "Click again to turn off.")
                 }
+                group("Signs", "flag", signs) { signs.toggle() }.deskTip("Signs", "Choose the names and signs that float above the world.")
             }
-            if let expanded {
-                let group = Self.groups[expanded]
+            if signs {
                 Flow(gap: 3) {
-                    if testingMarks {
-                        ForEach(group.marks, id: \.self) { k in
-                            let on = session.marksShown.contains(k)
-                            option(Self.marks.first { $0.0 == k }!.1, on) { session.setMark(k, !on) }
-                        }
-                        if expanded == 4, let p = session.power(named: "tales.unknown") {
-                            option(p.name, session.isOn(p)) { session.take(p) }
-                        }
-                    } else {
-                        ForEach(group.layers, id: \.self) { l in
-                            option(name(l), l == session.layer) { session.show(l); self.expanded = nil }
-                        }
+                    ForEach(Self.marks, id: \.0) { k, title in
+                        let on = session.marksShown.contains(k)
+                        option(title, on, check: true) { session.setMark(k, !on) }
+                    }
+                    if let p = session.power(named: "tales.unknown") {
+                        option(p.name, session.isOn(p), check: true) { session.take(p) }
                     }
                 }
+            } else if let i = session.mapGroup {
+                HStack(spacing: 2) {
+                    ForEach(Self.groups[i].layers, id: \.self) { layer in
+                        option(layer.rawValue, session.layer == layer) { session.show(layer == session.layer ? .none : layer) }
+                    }
+                }
+                if let scale = Self.scales[session.layer] {
+                    HStack(spacing: 14) {
+                        ForEach(scale, id: \.0) { word, colour in
+                            HStack(spacing: 4) { Rectangle().fill(Color(rgb: colour)).frame(width: 11, height: 8); Text(word) }
+                        }
+                    }.font(.small)
+                }
             }
-        }.frame(width: width).padding(8)
+        }.frame(width: width).padding(5)
     }
-    private func option(_ title: String, _ on: Bool, _ deed: @escaping () -> Void) -> some View {
+    static let scales: [Layer: [(String, UInt32)]] = [
+        .warmth: [("Cold", 0x1E87FF), ("Mild", 0xE6EBFF), ("Hot", 0xFF1E00)],
+        .crowds: [("Few", 0x503C40), ("Some", 0xA76E40), ("Crowded", 0xFFA040)],
+        .sickness: [("Exposed", 0x9BD45A), ("Tainted", 0x4E9A45), ("Sick", 0xD1493F)]
+    ]
+    private func group(_ title: String, _ icon: String, _ on: Bool, _ action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            VStack(spacing: 2) {
+                Image(systemName: icon).font(.system(size: 14)).frame(height: 16)
+                Text(title).font(.system(size: 11, weight: .medium)).fontWidth(.condensed).lineLimit(1)
+            }.foregroundStyle(on ? god.brass : god.ink).frame(maxWidth: .infinity, minHeight: 38)
+                .background(on ? god.brass.opacity(0.15) : god.raised, in: .rect(cornerRadius: 5)).contentShape(.rect)
+        }.buttonStyle(.plain).deskID("map.group.\(title)").accessibilityAddTraits(on ? .isSelected : [])
+    }
+    private func option(_ title: String, _ on: Bool, check: Bool = false, _ deed: @escaping () -> Void) -> some View {
         Button(action: deed) {
-            Text(title).font(.small).foregroundStyle(on ? god.brass : god.ink)
-                .padding(.horizontal, 6).frame(minHeight: 24)
-                .background(on ? god.brass.opacity(0.18) : god.raised, in: .rect(cornerRadius: 5)).contentShape(.rect)
-        }.buttonStyle(.plain).deskID("map.\(title)").deskTip(title, testingMarks ? (on ? "Click to hide these marks." : "Click to show these marks.") : "Colour the map by this layer.").accessibilityAddTraits(on ? .isSelected : [])
+            HStack(spacing: 3) {
+                if check { Image(systemName: on ? "checkmark.square.fill" : "square") }
+                Text(title).lineLimit(1)
+            }.font(.system(size: 11, weight: on ? .semibold : .regular)).padding(.horizontal, 5)
+                .frame(minHeight: 24).background(on ? god.raised : .clear, in: .rect(cornerRadius: 5)).contentShape(.rect)
+        }.buttonStyle(.plain).deskID("map.\(title)").accessibilityAddTraits(on ? .isSelected : [])
+            .deskTip(title, check ? (on ? "Hide these signs." : "Show these signs.") : "Colour the land by this layer.")
     }
 }
 struct DrivePlate: View { let session: GodSession; @Environment(\.god) private var god
