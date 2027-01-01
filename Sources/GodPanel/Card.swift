@@ -171,7 +171,9 @@ private struct CardContent: View {
                     HStack(spacing: 3) {
                         if let age = facts.age {
                             let words = facts.stage ?? String(age)
-                            Text(facts.home == nil ? "\(facts.kind), \(words)" : "\(words), from").foregroundStyle(god.soft)
+                            // A beast without a name already says its kind in the title.
+                            let alone = facts.stage ?? (age == 1 ? "1 year old" : "\(age) years old")
+                            Text(facts.home != nil ? "\(words), from" : facts.kind.isEmpty ? alone : "\(facts.kind), \(words)").foregroundStyle(god.soft)
                         }
                         else if !facts.kind.isEmpty { Text(facts.kind).foregroundStyle(god.soft) }
                         if let home = facts.home, let link = home.link {
