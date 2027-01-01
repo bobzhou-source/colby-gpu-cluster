@@ -124,7 +124,7 @@ public final class GiftsDomain: Domain {
         return best
     }
     private func mobile(_ id: BodyID, _ s: Soul, _ r: Realm) -> Bool {
-        !s.isEgg && !r.held.contains(id) && !r.driven.contains(id) && !s.hushed.contains("gifts.douse") &&
+        !s.isEgg && s.statuses["mindless"] == nil && !r.held.contains(id) && !r.driven.contains(id) && !s.hushed.contains("gifts.douse") &&
         !["stunned", "frozen", "snared", "petrified", "held", "rooting", "staked", "basketed"].contains { s.statuses[$0] != nil }
     }
     func escapeFire(_ id: BodyID, from source: SIMD2<Float>, _ r: Realm) {
