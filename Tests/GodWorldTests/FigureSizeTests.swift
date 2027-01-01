@@ -5,6 +5,23 @@ import XCTest
 @testable import GodWorld
 
 final class FigureSizeTests: XCTestCase {
+    func testNearbySizesPublishOneCutForPickingAndRendering() {
+        var a = CrowdBody(), b = CrowdBody()
+        a.size = 37; b.size = 40
+        XCTAssertEqual(a.size, b.size)
+        XCTAssertEqual(a.size, FigureSize.code(1.18))
+        b.size = 33
+        XCTAssertEqual(b.size, 0)
+    }
+
+    func testRunningVampireUsesTheBatEnvelopeAboveGround() {
+        let flying = BodyRoom(.vampire, size: 1.375, posture: .running), bat = BodyRoom(.bat)
+        XCTAssertEqual(flying.height, bat.height)
+        XCTAssertEqual(flying.radius, bat.radius)
+        XCTAssertEqual(flying.offset * 64, 20)
+        XCTAssertEqual(BodyRoom(.vampire).offset, 0)
+    }
+
     func testGrowingAddsRowsWithoutMultiplyingPixelsOrLosingFineFeatures() {
         let body = [Box(low: [-2, -2, 0], high: [2, 2, 9], color: 1, material: .matte),
                     Box(low: [-3, -4, 9], high: [3, 4, 17], color: 2, material: .matte),

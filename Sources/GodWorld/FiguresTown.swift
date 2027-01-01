@@ -25,7 +25,7 @@ extension Figures {
                 default: posture
                 }
                 let source = sources.first { $0.posture == base.rawValue }!
-                var c = source; c.posture = posture.rawValue; c.frames = []
+                var c = source; c.posture = posture.rawValue; c.frames = []; c.shines = true
                 for side in 0..<(posture == .dead ? 2 : 1) {
                     for wear in P.Wear.all {
                         let cut = wear.style + side * (source.frames.count / 2)
