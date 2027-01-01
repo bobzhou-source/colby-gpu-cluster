@@ -299,6 +299,36 @@ import XCTest
         XCTAssertGreaterThanOrEqual(r.members[village.id]?.count ?? 0, 2)
         XCTAssertEqual(r.hour, 8, accuracy: 0.1)
     }
+    func testOpeningAWorldAddsLivingSpeciesWithoutDiscoveringTheirTraits() throws {
+        let trial = Trial(), r = trial.r
+        let fox = try XCTUnwrap(r.create("foxSpirit", at: [22, 22]))
+        let trait = try XCTUnwrap(Lore.all(.trait).first).id
+        r.gain(fox, trait)
+        trial.run(0.2) // The birth has already happened and is not replayed on load.
+        let notebook = r.part(TalesDomain.self)
+        notebook.found = ["species.elf"]
+        let before = r.history.map(\.text)
+        let copy = Sitting(opening: try r.saved())
+        copy.beat(1)
+        let loaded = try XCTUnwrap(copy.desk.realm)
+        let found = loaded.part(TalesDomain.self).found
+        XCTAssertTrue(found.contains("species.foxSpirit"))
+        XCTAssertTrue(found.contains("species.elf"))
+        XCTAssertFalse(found.contains("trait." + trait))
+        XCTAssertEqual(loaded.history.map(\.text), before)
+    }
+    func testNumbersDistinguishMonthlyBirthsFromLifetimeTotalsWithoutInternalSnapshots() {
+        let t = Trial(), r = t.r
+        var view = Desk.View()
+        view.counts = ["event.born": 30, "told.born": 28, "event.died": 9, "died": 10, "event.hurt": 9_800]
+        view.page = r.page(.world)
+        let metrics = GraphsRoom.metrics(view)
+        XCTAssertEqual(metrics.prefix(6).map(\.name), ["People", "Villages", "Animals", "Births", "Deaths", "Wars started"])
+        XCTAssertEqual(metrics.first { $0.name == "Deaths" }?.value, 10)
+        XCTAssertEqual(metrics.filter { $0.name == "Deaths" }.count, 1)
+        XCTAssertTrue(metrics.contains { $0.name == "Births last month" })
+        XCTAssertFalse(metrics.contains { $0.id.hasPrefix("told.") })
+    }
     func testGraphKeepsCalendarAcrossSaveAndLoadsOlderWorld() throws {
         let s = Sitting(); s.beat()
         let realm = try XCTUnwrap(s.desk.realm)
@@ -492,7 +522,7 @@ import XCTest
     func testGraphNamesUseTheSameWordsAsTheWorld() {
         XCTAssertEqual(Desk.View.countTitle("foxSpirit"), "Fox spirit")
         XCTAssertEqual(Desk.View.countTitle("caught.fanfever"), "Cases of Fan fever")
-        XCTAssertEqual(Desk.View.countTitle("event.warBegan"), "War began")
+        XCTAssertEqual(Desk.View.countTitle("event.warBegan"), "Wars started")
     }
     func testUnnamedBeingUsesItsSpeciesLabelEverywhere() throws {
         let t = Trial(), r = t.r, tales = r.part(TalesDomain.self)
@@ -690,7 +720,10 @@ import XCTest
             v.history.append(Happening(year: 41.3, text: "Ada Fennel brought her cat home.", colour: 0x4E9A45, place: [22, 23], section: .favourites, subject: .being(ids[1]), portrait: BodyKind.elf.rawValue))
             v.sampleYears = (0..<40).map { Double($0 + 3) }
             v.ages.now = 2
-            func wave(_ a: Int, _ b: Double) -> [Int] { (0..<40).map { (i: Int) -> Int in let x = Double(i), y: Double = 9 * sin(x / 3); return a + Int(x * b + y) } }; v.statistics = ["souls": wave(40, 3), "born": wave(12, 1.3), "died": wave(10, 0.7), "villages": wave(10, 0.2)]; v.counts = ["souls": 164, "born": 63, "died": 38, "villages": 5]
+            func wave(_ a: Int, _ b: Double) -> [Int] { (0..<40).map { (i: Int) -> Int in let x = Double(i), y: Double = 9 * sin(x / 3); return a + Int(x * b + y) } }
+            v.statistics = ["souls": wave(40, 3), "event.born": wave(12, 1.3), "died": wave(10, 0.7)]
+            v.counts = ["souls": 164, "event.born": 63, "died": 38, "event.warBegan": 5,
+                        "event.hurt": 2180, "event.ate": 1400, "told.born": 60, "event.died": 37]
             let places: [(String, String, UInt32, Float)] = [("Maple Hollow", "84 souls", 0xD1493F, 1), ("Kingdom of Low Bridges", "51 souls", 0x3E7BD1, 0.6), ("The Orchard League", "29 souls", 0xE88A3A, 0.35), ("Tidefolk of the Outfall", "12 souls", 0x5FC9D6, 0.14)]
             v.list = places.enumerated().map { i, p in
                 var line = Page.Line(p.0, p.1, bar: p.3, colour: p.2, link: .group(UInt32(i + 1)))
@@ -828,6 +861,16 @@ import XCTest
             try room(n) { s in
                 Self.now.visit(r)
                 if r == .list { Self.now.list(.kingdoms) }
+                if r == .graphs {
+                    let points = (0..<40).map { Float($0) }
+                    let history: Page.Block = .graph([
+                        ("People", 0x3E7BD1, points.map { 32 + $0 * 2 }),
+                        ("Animals", 0x4E9A45, points.map { 15 + $0 }),
+                        ("Villages", 0xE88A3A, points.map { 2 + ($0 / 12).rounded(.down) })
+                    ])
+                    let page = Page(.world, "Maple Hollow", "", [.init("Over the years", tab: "Numbers", blocks: [history])])
+                    s.desk.mail.withLockUnchecked { $0.view.page = page }; Self.now.refresh()
+                }
                 if r == .album || r == .ages {
                     let trial = Trial(side: 64), realm = trial.r
                     realm.part(TalesDomain.self).learn(["species.human", "species.dog", "species.elf", "species.frog"], realm)

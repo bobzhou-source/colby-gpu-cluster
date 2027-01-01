@@ -164,16 +164,44 @@ extension Realm {
 }
 
 extension Desk.View {
+    private static let countNames = [
+        "souls": "All creatures", "died": "Deaths", "found": "Album discoveries", "spawned": "Creatures you placed",
+        "stocked": "Wildlife you added", "elders": "Notable elders lost", "moves": "Combat moves", "critical": "Critical hits",
+        "spells": "Spells cast", "learned": "Spells learned", "read": "Books read", "rites": "Kingdom rituals",
+        "made": "Gear crafted", "broken": "Gear broken", "mended": "Gear repaired", "plots": "Plots completed",
+        "presents": "Gifts given", "erased": "Creatures erased", "nests fell": "Nests destroyed",
+        "land.water": "Water tiles", "land.trees": "Trees", "land.fires": "Burning tiles",
+        "died.age": "Old age deaths", "died.burn": "Fire deaths", "died.frost": "Cold deaths", "died.hunger": "Starvation deaths",
+        "died.hand": "Killed by your hand", "died.etch": "Acid deaths", "died.drained": "Drained of blood",
+        "died.shock": "Electric shock deaths", "died.crush": "Crushed to death", "died.blast": "Explosion deaths"
+    ]
+    private static let eventNames = [
+        "born": "Births", "hatched": "Eggs hatched", "grew": "Came of age", "died": "Deaths", "killed": "Kills",
+        "hurt": "Injuries", "bitten": "Bites", "drained": "Blood feedings", "maimed": "Limbs lost", "healed": "Healings",
+        "ate": "Meals eaten", "starved": "Times starved", "slept": "Naps taken", "woke": "Times woken", "talked": "Conversations",
+        "befriended": "Friendships made", "fellInLove": "Times in love", "mated": "Matings", "betrayed": "Betrayals",
+        "stole": "Thefts", "gave": "Gifts and trades", "learned": "Lessons learned", "levelled": "Levels gained",
+        "converted": "Conversions", "turned": "Transformations", "evolved": "Evolutions", "crowned": "Coronations",
+        "dethroned": "Rulers deposed", "founded": "Groups founded", "joined": "Groups joined", "left": "Groups left",
+        "ended": "Groups dissolved", "warBegan": "Wars started", "warEnded": "Wars ended", "battle": "Battles",
+        "captured": "Captures", "rebelled": "Rebellions", "plotted": "Plots started", "foiled": "Plots foiled",
+        "rite": "Rituals performed", "spell": "Spells cast", "built": "Structures built", "ruined": "Structures lost",
+        "burnt": "Things burned", "flooded": "Floods", "frozen": "Times frozen", "thawed": "Thaws", "sprouted": "New sprouts",
+        "blast": "Explosions", "struck": "Lightning strikes", "disaster": "Disasters", "aged": "Age changes", "ruled": "Rulings",
+        "dawn": "Sunrises", "dusk": "Sunsets", "fullMoon": "Full moons", "bloodMoon": "Blood moons", "month": "Months passed",
+        "year": "Years passed", "possessed": "Times you took control", "touched": "Touches by hand", "buried": "Burials",
+        "feasted": "Feasts", "hunted": "Hunts", "discovered": "Discoveries", "harvested": "Harvests", "made": "Items made",
+        "claimed": "Land claims"
+    ]
     public static func countTitle(_ key: String) -> String {
-        if key == "souls" { return "Everyone" }
+        if let name = countNames[key] { return name }
         guard let dot = key.firstIndex(of: ".") else { return Words.species(key) }
         let id = String(key[key.index(after: dot)...])
         switch key[..<dot] {
         case "land": return "Land: " + Words.name(.biome, id)
         case "caught": return "Cases of " + Words.name(.illness, id)
-        case "died": return "Died of " + Words.plain(id)
-        case "event": return Words.title(id)
-        case "told": return Words.title(id) + " at last count"
+        case "died": return "Deaths by " + Words.plain(id)
+        case "event": return eventNames[id] ?? Words.title(id)
         default: return Words.title(key.replacingOccurrences(of: ".", with: " "))
         }
     }
