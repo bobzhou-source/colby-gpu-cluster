@@ -23,7 +23,8 @@ struct BookView: View {
         VStack(alignment: .leading, spacing: 0) {
             HStack(alignment: .top, spacing: wide ? 2 : 0) {
                 if session.room == .keys || session.room == .hatch || session.room == .maker {
-                    SignButton("chevron.left", "Back", hint: "Esc") { session.goBack() }
+                    Button { session.goBack() } label: { Label("Back", systemImage: "chevron.left") }
+                        .buttonStyle(.desk).deskID("Back")
                     PixelTitle(session.room!.title).padding(.top, 6).padding(.leading, 8)
                 } else {
                     ForEach(Self.tabs, id: \.self) { tab in
@@ -62,7 +63,7 @@ struct FirstHints: View {
     @Environment(\.god) private var god
     @State private var step = 3
     private static let prompts = ["Point at somebody", "Pick a power and use it", "Speed up time here"]
-    private static let key = "godBox.hintStep"
+    static let key = "godBox.hintStep"
     var body: some View {
         GeometryReader { g in
             if Self.prompts.indices.contains(step), session.room == nil, !session.isHidden, !session.isSearching,
@@ -74,10 +75,10 @@ struct FirstHints: View {
                 let x = min(g.size.width - width - 8, max(8, target.x - width / 2))
                 let below = above || target.y < 110
                 HStack(spacing: 4) {
-                    Text(Self.prompts[step]).font(.plain).fixedSize()
+                    Text(Self.prompts[step]).font(.plain).fixedSize().deskID("hint.\(step)")
                     Spacer(minLength: 0)
                     Button("Skip") { advance(3) }.buttonStyle(.plain).foregroundStyle(god.soft)
-                        .frame(minWidth: 32, minHeight: 28).accessibilityLabel("Skip hints")
+                        .frame(minWidth: 32, minHeight: 28).accessibilityLabel("Skip hints").deskID("Skip hints")
                 }.foregroundStyle(god.ink).padding(.horizontal, 12).frame(width: width, height: 40)
                     .plate(god, corners: false)
                     .overlay(alignment: .topLeading) {
@@ -89,14 +90,16 @@ struct FirstHints: View {
         }
         .onAppear { if let store = session.store { step = store.integer(forKey: Self.key) } }
         .onChange(of: session.view.hoverFact?.subject) { _, s in if step == 0, case .being = s { advance(1) } }
-        .onChange(of: session.life.used) { before, after in if step == 1, after > before, session.power != nil { advance(2) } }
+        .onChange(of: session.life.used) { before, after in
+            if step == 1, after > before, session.room == nil { advance(session.speed > 1 ? 3 : 2) }
+        }
         .onChange(of: session.speed) { before, after in if step == 2, after > max(1, before) { advance(3) } }
     }
     private func firstPerson(in size: CGSize) -> CGPoint? {
         var point: CGPoint?
         session.host.crowd? { _, body, feet in
             guard point == nil, body.kind == BodyKind.civilian.rawValue else { return }
-            guard let p = session.host.project(feet) else { return }
+            guard let p = session.host.project(feet + SIMD3(0, 0, 1.8)) else { return }
             if (36...max(36, size.width - 36)).contains(p.x), p.y > 64, p.y < size.height - 130 { point = p }
         }
         return point ?? CGPoint(x: size.width / 2, y: size.height / 2)
@@ -500,7 +503,7 @@ struct ChronicleRoom: View {
         let linked = h.place != nil || h.subject != nil
         return Button { h.visit(in: session) } label: {
             HStack(spacing: 12) {
-                portrait(h).frame(width: 40, height: 40).accessibilityHidden(true)
+                NewsPortrait(session: session, event: h, size: 40).frame(width: 40, height: 40).accessibilityHidden(true)
                 VStack(alignment: .leading, spacing: 2) {
                     Text(h.text).font(.plain.weight(.semibold)).foregroundStyle(god.ink)
                     Text(dateline(h)).font(.small).foregroundStyle(god.soft)
@@ -515,26 +518,6 @@ struct ChronicleRoom: View {
         }.buttonStyle(.plain).disabled(!linked).deskID("event.\(h.section.rawValue)")
             .accessibilityHint(linked ? "Go to this event" : "")
             .overlay(alignment: .bottom) { god.line.frame(height: 1) }
-    }
-    @ViewBuilder private func portrait(_ h: Happening) -> some View {
-        if let raw = h.portrait, let kind = BodyKind(rawValue: raw) {
-            FigureView(kind: kind, look: h.look ?? 0, size: 40, coat: h.coat ?? 0, metal: h.metal ?? 0)
-        } else if let flag = h.banner { BannerView(flag, size: 40) }
-        else {
-            let tool = switch h.section {
-            case .rulers: "states.crown"
-            case .favourites: "hand.favourite"
-            case .places: "hand.village"
-            case .wars: "states.war"
-            case .houses: "towns.found"
-            case .beliefs: "states.dust.faith"
-            case .horrors: "hand.spawn.zombie"
-            case .disasters: "ruin.meteor"
-            case .god: "hand.magnet"
-            }
-            if let p = session.power(named: tool) { PowerPicture(p, size: 40) }
-            else { PixelIcon(rows: Art.room(.chronicle), size: 40) }
-        }
     }
 }
 
