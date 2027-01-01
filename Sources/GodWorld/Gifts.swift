@@ -19,7 +19,7 @@ public final class GiftsDomain: Domain {
     /// What is being made and not finished; whose things lie about; and who is carrying one of them home.
     var works: [BodyID: Work] = [:], dropped: [Ref: Dropped] = [:], packs: [Ref: BodyID] = [:]
     struct Work: Codable { var urge: UrgeID, left, last: Double }
-    struct Dropped: Codable { var who: BodyID?, name: String, village: Ref }
+    struct Dropped: Codable { var who: BodyID? = nil; var name: String; var village: Ref }
     var outbreaks: [String: Outbreak] = [:], ill: [StatusID: Int] = [:], counting: [StatusID: Int] = [:]
     var puffs: [(Plume, Double)] = [], plumeCount: UInt64 = 0, shown: [BodyID] = [], showing: [BodyID] = []
     var away: [Away] = [], tossed = 0
