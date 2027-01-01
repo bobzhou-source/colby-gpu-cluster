@@ -184,6 +184,7 @@ public final class TalesDomain: Domain {
 
     // MARK: Lists and maps
     private static let kindOf: [Layer: GroupKind] = [.kingdoms: .kingdom, .villages: .village, .alliances: .alliance, .clans: .clan, .cultures: .culture, .religions: .religion, .languages: .language, .families: .family, .makes: .make, .armies: .army, .wars: .war, .plots: .plot, .books: .book]
+    public static func layer(for kind: GroupKind) -> Layer? { kindOf.first { $0.value == kind }?.key }
     private func line(_ id: BodyID, _ r: Realm, _ value: String? = nil, _ bar: Float? = nil) -> Page.Line {
         let soul = r.souls[id]!
         var line = Page.Line(name(id, r), value ?? "\(soul.renown)", bar: bar, colour: r.groups[soul[.kingdom]]?.banner.colour, link: .being(id))
