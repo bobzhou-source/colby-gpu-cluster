@@ -209,7 +209,7 @@ final class HandTests: XCTestCase {
         h.pad.pinch(at: p, magnification: 0, phase: .ended); h.step()
         XCTAssertEqual(zooms, 1); XCTAssertEqual(pan, .zero)
         XCTAssertEqual(s.desk.aim.land.tiles, before)
-        h.send(.leftMouseDown, p); h.send(.leftMouseDragged, q)
+        h.send(.leftMouseDown, q); h.send(.leftMouseDragged, CGPoint(x: q.x + 64, y: q.y))
         wheel(.began); h.pad.pinch(at: q, magnification: 0.25, phase: .began)
         wheel(.ended); h.pad.pinch(at: q, magnification: 0, phase: .ended)
         h.send(.leftMouseUp, q); h.step()
@@ -223,6 +223,9 @@ final class HandTests: XCTestCase {
         XCTAssertEqual(pan, after); XCTAssertEqual(s.pointerAt, p)
         let animal = try XCTUnwrap(h.people.bodies.last?.b)
         XCTAssertLessThan(simd_distance(SIMD2(animal.place.x,animal.place.y), h.centre), 0.05)
+        s.host.spot = { _ in nil }
+        h.send(.leftMouseDown, p); h.send(.leftMouseDragged, q); h.send(.leftMouseDragged, p); h.send(.leftMouseUp, p)
+        XCTAssertEqual(pan, after)
         h.pad.wheel(at: q, delta: CGSize(width: 0,height: 1), precise: false, shift: true, phase: [], momentum: [])
         XCTAssertNotEqual(pan, after); XCTAssertEqual(zooms, 1)
     }
@@ -230,6 +233,7 @@ final class HandTests: XCTestCase {
     func testSpawnHoverNeverPointsToAWanderingMember() throws {
         let t = Trial(), r = t.r, hand = r.part(HandDomain.self)
         let a = try XCTUnwrap(r.create("sheep", at: [12,12]))
+        r.part(BodyDomain.self).welcome(a, r)
         let make = try XCTUnwrap(r.souls[a]?[.make])
         let stroke = Stroke("hand.spawn.sheep", at: [13,12])
         r.groups[make]?.middle = [45,45]

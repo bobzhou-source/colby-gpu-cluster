@@ -272,11 +272,12 @@ public struct Key: Equatable, Sendable { public enum Code: Equatable, Sendable {
     public func down(_ at: CGPoint, shift: Bool = false) { let spot = pointed(at); pointerAt = at; pointer = spot?.ground; lastSeat = spot?.seat
         if !view.driven.isEmpty { act(.strike); return }
         if room == .basket { say("Choose Paint with it first."); return }
-        if shift && power == nil || tool == .loop { gesture = .loop; trace = [at]; loop = spot.map { [$0.ground] } ?? []; return }
-        guard let p = power, let spot else {
+        if power == nil, shift || tool == .loop { gesture = .loop; trace = [at]; loop = spot.map { [$0.ground] } ?? []; return }
+        guard let p = power else {
             if let spot, let seat = spot.seat { host.readyGrip(seat, spot.feet ?? SIMD3(spot.ground, spot.height)) }
             gesture = .press(at, spot); return
         }
+        guard let spot else { return }
         if p.requiresPerson(second: first != nil), spot.seat == nil, view.chosen.isEmpty { return }
         switch p.use {
         case .pair: gesture = .pair(at)
