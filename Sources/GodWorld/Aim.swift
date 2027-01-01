@@ -139,6 +139,7 @@ public struct AimWorld: Sendable {
     public struct Face: Sendable {
         public let id: BodyID, name, species: String, place: SIMD3<Float>
         public let dead, indoors, resists, favourite, danger: Bool
+        public let kind: BodyKind, look: UInt16, health: Float, village: Ref
         public var giant: Bool { LifeDomain.giants.contains(species) }
     }
     public struct Site: Sendable {
@@ -149,6 +150,7 @@ public struct AimWorld: Sendable {
     }
     struct Directory: Sendable {
         var people: [Int: Face] = [:], sites: [Ref: Site] = [:]
+        var groups: [Ref: (name: String, kind: GroupKind, middle: SIMD2<Float>)] = [:]
         var villages: [Ref: (String, SIMD2<Float>, Ref, Int)] = [:]
         var items: [Ref: (String, Float, Item.Holder, Bool)] = [:]
         var favourites: [Subject] = []
@@ -160,7 +162,7 @@ public struct AimWorld: Sendable {
                 let dead = b.isDead || !r.isAlive(id)
                 let danger = s.isFavourite && !dead && (b.health < 0.5 || s.statuses["burning"] != nil || s.statuses["bleeding"] != nil || s.statuses["starving"] != nil)
                 let resists = s.traits.contains("strongminded") || (r.builds[id]?.stats[.will] ?? Lore.find(.species, s.species)?.add[.will] ?? 0) >= 10
-                people[Int(id.index)] = Face(id: id, name: s.displayName, species: s.species, place: b.place, dead: dead, indoors: b.isIndoors, resists: resists, favourite: s.isFavourite, danger: danger)
+                people[Int(id.index)] = Face(id: id, name: s.displayName, species: s.species, place: b.place, dead: dead, indoors: b.isIndoors, resists: resists, favourite: s.isFavourite, danger: danger, kind: b.kind, look: b.look, health: b.health, village: s[.village])
             }
             favourites = people.values.filter(\.favourite).map(\.id).sorted().map(Subject.being)
             let t = r.part(TownsDomain.self)
@@ -180,8 +182,10 @@ public struct AimWorld: Sendable {
                                  occupied: t.occupants[id]?.isEmpty == false || t.boats[id]?.riders.isEmpty == false,
                                  town: town, fireBlock: fire)
             }
-            for (id, g) in r.groups where g.kind == .village && g.ended == nil {
-                villages[id] = (g.name, g.middle, g.parent, g.goods[.grain] ?? 0)
+            for (id, g) in r.groups where g.ended == nil {
+                let centre = g.middle == .zero ? g.leader.flatMap { r.place($0) } ?? g.middle : g.middle
+                groups[id] = (g.name, g.kind, centre)
+                if g.kind == .village { villages[id] = (g.name, g.middle, g.parent, g.goods[.grain] ?? 0) }
             }
             for (id, i) in r.items { items[id] = (i.name, i.wear, i.holder, i.isClingy) }
             favourites += r.groups.compactMap { $0.value.isFavourite ? $0.key : nil }.sorted().map(Subject.group)
@@ -203,6 +207,29 @@ public struct AimWorld: Sendable {
     }
     public func face(_ id: BodyID) -> Face? { names.people[Int(id.index)].flatMap { $0.id == id ? $0 : nil } }
     public func site(_ id: Ref) -> Site? { names.sites[id] }
+    public func groupPlace(_ id: Ref) -> SIMD2<Float>? { names.groups[id]?.middle }
+    public func groupKind(_ id: Ref) -> GroupKind? { names.groups[id]?.kind }
+    public func sameKind(as subject: Subject) -> [Subject] {
+        switch subject {
+        case let .being(id): return names.people.values.filter { $0.species == face(id)?.species }.map(\.id).sorted().map(Subject.being)
+        case let .group(id): return names.groups.compactMap { $0.value.kind == groupKind(id) ? $0.key : nil }.sorted().map(Subject.group)
+        case let .structure(id): return names.sites.values.filter { $0.kind == site(id)?.kind }.map(\.id).sorted().map(Subject.structure)
+        case .item: return names.items.keys.sorted().map(Subject.item)
+        default: return []
+        }
+    }
+    public func matchingNames(_ query: String) -> [Page.Line] {
+        guard !query.isEmpty else { return [] }
+        var results: [Page.Line] = []
+        for face in names.people.values where face.name.localizedStandardContains(query) {
+            let kind = Lore.species[face.species]?.isSapient == true ? "People" : "Animals"
+            results.append(Page.Line(kind, face.name, link: .being(face.id)))
+        }
+        for (id, g) in names.groups where (g.kind == .kingdom || g.kind == .village) && g.name.localizedStandardContains(query) {
+            results.append(Page.Line(g.kind == .kingdom ? "Kingdoms" : "Villages", g.name, link: .group(id)))
+        }
+        return results.sorted { ($0.value.count, $0.value, $0.label) < ($1.value.count, $1.value, $1.label) }
+    }
     public func site(at p: SIMD2<Float>) -> Site? {
         names.sites.values.lazy.filter { all(p .>= $0.low) && all(p .< $0.high) }.min { $0.id < $1.id }
     }
