@@ -201,7 +201,7 @@ private func pinned<T>(_ dayFraction: Double, dayOfYear: Double = CityPalette.mi
                 case "--view":
                     if !["whole", "village", "fight", "boat"].contains(value) { _ = try Self.point(value) }
                     views.append(value)
-                case "--render-god", "--kept", "--city-date", "--city-size", "--city-scale", "--city-camera-scale", "--city-scenario", "--years", "--steps", "--frames", "--step", "--hour": break
+                case "--render-god", "--kept", "--city-date", "--city-size", "--city-scale", "--city-camera-scale", "--city-scenario", "--years", "--audit", "--steps", "--frames", "--step", "--hour": break
                 default: throw ArgumentError("Unknown render-god option: \(key)")
                 }
             }
@@ -212,7 +212,7 @@ private func pinned<T>(_ dayFraction: Double, dayOfYear: Double = CityPalette.mi
             guard let years = Double(o.values["--years"] ?? "0"), (0...10000).contains(years),
                   (1...8192).contains(o.size.width * o.renderScale), (1...8192).contains(o.size.height * o.renderScale),
                   (o.cameraScale ?? 1) <= 100 else { throw ArgumentError("Invalid years, size or scale") }
-            advance = try Int((years * Realm.year / SimDriver.dt).rounded()) + integer("--steps", o.values["--steps"] ?? "0", 0...10000000)
+            advance = try Int((years * Realm.secondsPerYear / SimDriver.dt).rounded()) + integer("--steps", o.values["--steps"] ?? "0", 0...10000000)
             frames = try integer("--frames", o.values["--frames"] ?? "1", 1...100000)
             step = try integer("--step", o.values["--step"] ?? "1", 1...100000)
             if deskTicks > 0, frames != 1 || views.count != 1 { throw ArgumentError("--desk-bench needs one frame and one view") }
@@ -295,6 +295,8 @@ private func pinned<T>(_ dayFraction: Double, dayOfYear: Double = CityPalette.mi
         }
         tick(0)
         applyPowers()
+        if o.values["--audit"] != nil { desk.startAudit(); desk.sampleAudit() }
+        let halfYear = Int((Realm.secondsPerYear / SimDriver.dt / 2).rounded())
         guard desk.view.width > 0 else { throw ArgumentError("God Box simulation did not start") }
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         for frame in 0..<g.frames {
@@ -302,7 +304,9 @@ private func pinned<T>(_ dayFraction: Double, dayOfYear: Double = CityPalette.mi
             while n > 0 {
                 var k = frame == 0 && n > 30 ? 10 : 1
                 if let next = schedule.last { k = min(k, next - elapsed) }
+                if o.values["--audit"] != nil { k = min(k, halfYear - elapsed % halfYear) }
                 tick(k); n -= k; elapsed += k
+                if elapsed % halfYear == 0 { desk.sampleAudit() }
                 applyPowers()
             }
             var subjects: Subjects?
@@ -321,6 +325,7 @@ private func pinned<T>(_ dayFraction: Double, dayOfYear: Double = CityPalette.mi
                     guard desk.view.page?.subject == session.subject else { throw ArgumentError("Inspector page unavailable") }
                 }
             }
+            if frame == 0, let file = o.values["--audit"] { try desk.auditReport().write(to: URL(fileURLWithPath: file)) }
             let view = desk.view, time = clock.withLock { $0 }, p = publish(o.date + Double(frame * g.step) * SimDriver.dt)
             feed.veil = view.veil
             _ = stage.lay(feed.veil)
