@@ -1138,10 +1138,16 @@ struct CityPlaceArt: PlaceArt {
   }
   func ferryLamp(_ foot: XYZ, yaw: UInt8) -> Light {
     let socket = Boat.ferryLanternSocket, density = Float(Scale.density(Boat.scale))
-    let d = Boat.worldOffset(CGFloat(socket.x), CGFloat(socket.y), angle: Int(yaw) / 16)
+    let d = Boat.worldOffset(CGFloat(socket.x), CGFloat(socket.y), angle: Int(yaw & 15))
     let point = foot + XYZ(Float(d.dx), Float(d.dy), socket.z / density)
     let lamp = CityVoxelVehicles.ferryLantern(at: point)
     return Light(position: point, color: lamp.color, radius: lamp.radius / Float(Scale.groundTexelsPerWorldUnit), intensity: lamp.intensity)
+  }
+  func ferrySeat(_ index: Int, at foot: XYZ, yaw: UInt8) -> (at: XYZ, heading: UInt8)? {
+    let seats = CityPathGraph.Watercraft.passengers
+    guard seats.indices.contains(index) else { return nil }
+    let seat = seats[index], p = seat.anchor(center: .zero, heading: CityVoxelStack.heading(angleStep: Int(yaw)), water: 0)
+    return (foot + XYZ(Float(p.x), Float(p.y), Float(p.z)), (yaw &<< 4) &+ (seat.sternFacing ? 128 : 0))
   }
   func stroke(_ seconds: Double) -> Int { Boat.stroke(seconds) }
   func sapling(_ variant: Int) -> [VoxelEngine.Box] {
@@ -1179,9 +1185,7 @@ struct CityPlaceArt: PlaceArt {
       ward.magnify(by: Float(Scale.texels(2)) / Float(2 * CityVoxelCivic.Hospital.halfLength))
       return ward.engineBoxes(lamps: CityVoxelCivic.hospitalEmission(night: lit ? 1 : 0, powered: lit))
     case "ferryBoat", "tradeBoat":
-      let port = kind == "ferryBoat" && load > 0 ? CityVoxelActors(crowd: .visitor, .wait, seed: 1) : nil
-      let starboard = kind == "ferryBoat" && load > 1 ? CityVoxelActors(crowd: .visitor, .wait, seed: 4) : nil
-      stack = .sculpt(Boat.boardedFerry(lit: lit, port: port, starboard: starboard, trim: 0)) { s in
+      stack = .sculpt(Boat.boardedFerry(lit: lit, port: nil, starboard: nil, trim: 0)) { s in
         if kind == "tradeBoat" {
           let z = Int(Boat.scale) * Boat.ferryDeckTexels
           for i in 0..<load { Props.packedCrate(&s, x: -56 + 8 * i, y: -4, z: z, size: 8) }

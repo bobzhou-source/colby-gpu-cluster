@@ -4,6 +4,28 @@ import VoxelEngine
 @testable import WorldSim
 
 final class CoreTests: XCTestCase {
+    func testRealRiderUsesOwnRowWithoutLeavingHiding() throws {
+        let w = world(BoxWorld())
+        let id = try XCTUnwrap(w.reopen(.orc, at: [40, 23, 0], look: 0x04B8, health: 1))
+        w.hide(id, true)
+        w.aboard(id, at: [21, 33, 1], yaw: 64)
+        var rows = Array(repeating: CrowdBody(), count: 8000)
+        func rider() -> CrowdBody {
+            _ = rows.withUnsafeMutableBufferPointer { w.writeCrowd(into: $0) }
+            return rows[Int(id.index)]
+        }
+        let b = rider()
+        XCTAssertEqual(b.kind, BodyKind.orc.rawValue)
+        XCTAssertEqual(b.look, 0x04B8)
+        XCTAssertEqual([b.x, b.y, b.z], [1344, 2112, 64])
+        XCTAssertEqual(b.yaw, 64)
+        XCTAssertTrue(try XCTUnwrap(w.being(id)).isIndoors)
+        w.clearDeck()
+        XCTAssertEqual(rider().generation, 0)
+        w.hide(id, false)
+        XCTAssertNotEqual(rider().generation, 0)
+    }
+
     func testAHandleNeverNamesALaterBody() {
         let store = Store(capacity: 512), draw = Keyed(seed: 7)
         var held: [BodyID] = [], gone: [BodyID] = [], seen = Set<BodyID>()

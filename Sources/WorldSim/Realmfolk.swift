@@ -137,6 +137,7 @@ extension CrowdWorld: Populace {
             let g = c.generation[i]; life.minds[i] = Mind(); life.minds[i].generation = g; life.minds[i].post = c.place[i]; c.kind[i] = .civilian; c.health[i] = 255; c.flags[i] = .alive; c.posture[i] = .standing; c.velocity[i] = .zero; c.lift[i] = 0; c.timer[i] = 0
             if hasDoor(i) { goIn(i) } else { frame.settle(i) } }
         for m in folk.flying where m.row >= 0 { store.remove(BodyID(index: UInt32(m.row), generation: m.generation)) }
+        clearDeck()
         folk.end() }
 
     // MARK: Coming, going, changing

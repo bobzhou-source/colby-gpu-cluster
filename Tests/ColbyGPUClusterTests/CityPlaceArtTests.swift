@@ -59,6 +59,16 @@ final class CityPlaceArtTests: XCTestCase {
         XCTAssertNil(art.blast(at: .zero, id: 1, age: 0.4, energy: 27))
     }
 
+    func testFerryQuarterTurnAndPassengerLimit() throws {
+        let a = art.ferryLamp(.zero, yaw: 0).position, b = art.ferryLamp(.zero, yaw: 4).position
+        XCTAssertEqual(b.x, -a.y, accuracy: 0.0001)
+        XCTAssertEqual(b.y, a.x, accuracy: 0.0001)
+        XCTAssertEqual(try XCTUnwrap(art.ferrySeat(0, at: .zero, yaw: 4)).heading, 64)
+        XCTAssertEqual(try XCTUnwrap(art.ferrySeat(1, at: .zero, yaw: 4)).heading, 192)
+        XCTAssertNil(art.ferrySeat(2, at: .zero, yaw: 4))
+        XCTAssertEqual(art.prop("ferryBoat", variant: 0, lit: false, load: 2), art.prop("ferryBoat", variant: 0, lit: false, load: 0))
+    }
+
     func testHelmedBoatsNeverSwapHullOnChangingPosture() throws {
         var models: [ModelID: [VoxelEngine.Box]] = [:]
         for case let .define(id, boxes) in Figures.boats(art) { models[id] = boxes }

@@ -7,6 +7,7 @@ import WorldSim
 public protocol PlaceArt {
     func tree(_ biome: Biome, variant: Int) -> (boxes: [Box], scale: Float)
     func ferryLamp(_ foot: SIMD3<Float>, yaw: UInt8) -> Light
+    func ferrySeat(_ index: Int, at foot: SIMD3<Float>, yaw: UInt8) -> (at: SIMD3<Float>, heading: UInt8)?
     func stroke(_ seconds: Double) -> Int
     func sapling(_ variant: Int) -> [Box]
     func shrub(_ variant: Int) -> [Box]
@@ -71,6 +72,18 @@ public final class Picture {
         } else { redo = r.land.drain().map(Int.init) }
         if !redo.isEmpty { ground(r, redo, blood) }
         if whole || !redo.isEmpty && r.steps == lastDraw || r.steps % 4 == 0 || r.structures.count != lastStructureCount { stand(r) } else { sail(r) }
+        if let world = r.people as? CrowdWorld, let art = r.placeArt {
+            world.clearDeck()
+            for ref in boatsAfloat {
+                guard let boat = built[ref], boat.look.kind == "ferryBoat", let riders = r.part(TownsDomain.self).boats[ref]?.riders else { continue }
+                var index = 0
+                for id in riders where r.isAlive(id) {
+                    guard let seat = art.ferrySeat(index, at: boat.at, yaw: boat.yaw) else { break }
+                    world.aboard(id, at: seat.at, yaw: seat.heading)
+                    index += 1
+                }
+            }
+        }
         if changedFeet && !reopening { (r.people as? CrowdWorld)?.clearObstacles() }
         changedFeet = false
         lastDraw = r.steps; whole = false }
@@ -242,7 +255,7 @@ public final class Picture {
                 boatsAfloat.append(ref)
                 if let vessel = r.part(TownsDomain.self).boats[ref] {
                     if x.kind == "fishingBoat", vessel.path.count > 1, let art = r.placeArt { l.seed = 1 + art.stroke(r.seconds) }
-                    if x.kind == "ferryBoat" { l.extra = min(2, vessel.riders.count) }
+                    if x.kind == "ferryBoat" { l.extra = 0 }
                 }
             }
             if !whole, let o = old, o.look == l, o.lit == lit { if o.at != at || o.yaw != yaw { move(r, ref, at, yaw) }; continue }
