@@ -304,7 +304,8 @@ public enum BookTab: String, CaseIterable, Sendable {
         let i = (candidate ?? power).flatMap(choices.firstIndex(of:)) ?? (by < 0 ? 0 : -1)
         candidate = choices[(i + by + choices.count) % choices.count]; isHidden = false
     }
-    public private(set) var room: Room?
+    public private(set) var room: Room? { didSet { if room != oldValue { confirmation = nil } } }
+    var confirmation: DeskConfirmation?
     private(set) var lastBook: BookTab = .story
     var bookDetail: String?
     var bookQuery = ""
@@ -465,6 +466,15 @@ public enum BookTab: String, CaseIterable, Sendable {
 
     /// Every button of the strip, in its fixed place.
     @ObservationIgnored private(set) lazy var families = Families.all(powers)
+    /// A power's original catalogue tab is not necessarily where the player can find it.
+    @ObservationIgnored private lazy var destinations: [String: String] = {
+        var result = Families.elsewhere
+        for family in families {
+            for id in family.members { result[id] = family.tab.trayName }
+        }
+        return result
+    }()
+    func destination(_ power: Power) -> String { destinations[power.id] ?? power.tab.trayName }
     @ObservationIgnored private lazy var byID = Dictionary(uniqueKeysWithValues: powers.map { ($0.id, $0) })
     var tabs: [PowerTab] { [.land, .nature, .life, .peoples, .ruin, .gifts, .chosen, .world].filter { t in t == .chosen || t == .world || families.contains { $0.tab == t } } }
     var isAnybodyChosen: Bool { !view.chosen.isEmpty || chosenBeing != nil }
@@ -490,24 +500,25 @@ public enum BookTab: String, CaseIterable, Sendable {
         return shown
     }
     /// Broad searches offer every match by family, including powers normally reached through a room.
-    func searchGroups(_ matches: [Power]) -> [PowerTab: [PowerFamily]] {
+    func searchGroups(_ matches: [Power]) -> [String: [PowerFamily]] {
         let ids = Set(matches.map(\.id))
-        var groups: [PowerTab: [PowerFamily]] = [:]
+        var groups: [String: [PowerFamily]] = [:]
         for f in families {
             let members = f.members.filter(ids.contains)
             if !members.isEmpty {
-                groups[f.tab, default: []].append(PowerFamily(id: f.id, tab: f.tab, name: f.name, line: f.line, members: members))
+                groups[f.tab.trayName, default: []].append(PowerFamily(id: f.id, tab: f.tab, name: f.name, line: f.line, members: members))
             }
         }
         let other = Dictionary(grouping: matches.filter { Families.elsewhere[$0.id] != nil }) { Families.elsewhere[$0.id]! }
         for name in other.keys.sorted() {
-            groups[.world, default: []].append(PowerFamily(id: name, tab: .world, name: name, line: "", members: other[name]!.map(\.id)))
+            groups[name] = [PowerFamily(id: name, tab: .world, name: name, line: "", members: other[name]!.map(\.id))]
         }
         return groups
     }
     func matching(_ hits: [Power]) -> [Power] {
-        guard let searchTab, hits.contains(where: { $0.tab.rawValue == searchTab }) else { return hits }
-        return hits.filter { $0.tab.rawValue == searchTab }
+        guard let searchTab else { return hits }
+        let matches = hits.filter { destination($0) == searchTab }
+        return matches.isEmpty ? hits : matches
     }
     /// By name first, then by what the hint says.
     func found(_ q: String) -> [Power] { let q = q.trimmingCharacters(in: .whitespaces); guard !q.isEmpty else { return recent.lazy.compactMap { self.power(named: $0) }.prefix(8).map { $0 } }
@@ -627,6 +638,7 @@ public enum BookTab: String, CaseIterable, Sendable {
         return spot
     }
     public func down(_ at: CGPoint, shift: Bool = false, option: Bool = false, clicks: Int = 1) {
+        guard confirmation == nil else { return }
         if wheel != nil { pressWheel(at); return }
         guard !acting || grip != nil else { return }
         if grip == nil, view.driven.isEmpty {
@@ -713,6 +725,7 @@ public enum BookTab: String, CaseIterable, Sendable {
         case let .inspect(origin): if let origin { look(there: origin, details: power != nil || view.chosen.count > 1 || !view.driven.isEmpty) }
         case .pan, .none: break } }
     public func rightDown(_ at: CGPoint) {
+        guard confirmation == nil else { return }
         if wheel != nil { wheel = nil; return }
         guard !acting else { return }
         let spot = pointed(at, inspecting: true)
@@ -784,6 +797,10 @@ public enum BookTab: String, CaseIterable, Sendable {
     // MARK: Keys
 
     public func key(_ k: Key, isDown: Bool = true) -> Bool {
+        if isDown, confirmation != nil {
+            if k.code == .escape { confirmation = nil }
+            return true
+        }
         if !isDown, k.code == .char("v") || k.code == .char("V"), quick.erasing {
             if acting { quick.restoreOnRelease = true } else { endErase() }; return true
         }
@@ -866,6 +883,7 @@ public enum BookTab: String, CaseIterable, Sendable {
     private func nextTab(_ by: Int) { let all = tabs; guard !all.isEmpty else { return }; tab = tab.flatMap(all.firstIndex(of:)).map { all[($0 + by + all.count) % all.count] } ?? all[0] }
     /// One step back: the first of two, the power, the loop, the window, the drawer. False: nothing was open.
     public func back() -> Bool {
+        if confirmation != nil { confirmation = nil; return true }
         if wheel != nil { wheel = nil; return true }
         if grip != nil || giving != nil { drop() }
         else if isHidden { isHidden = false }

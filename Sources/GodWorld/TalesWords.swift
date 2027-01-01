@@ -138,12 +138,14 @@ extension Realm {
             }
         case let .structure(id):
             guard let b = structures[id] else { c.isGone = true; break }
+            c.objectKind = b.kind
             c.home = group(b.group, "Owner")
             c.now = b.health <= 0 ? "A ruin." : b.fire > 0 ? "On fire." : b.done < 1 ? "Being built: \(Int(b.done * 100))%." : page.subtitle
             c.meters = [.init("Condition", "\(Int(b.health * 100))%", bar: b.health)]
             c.links = b.residents.prefix(3).compactMap { person($0, "Lives here") }
         case let .item(id):
             guard let x = items[id] else { c.isGone = true; break }
+            c.objectKind = x.kind
             c.kind = Words.name(.material, x.material)
             c.now = [line("Rarity")?.value, Words.name(.item, x.kind)].compactMap { $0 }.joined(separator: " · ")
             for quality in x.qualities.keys.sorted() { c.now += " · " + Words.name(.quality, quality) }

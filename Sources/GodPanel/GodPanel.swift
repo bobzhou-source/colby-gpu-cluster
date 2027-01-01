@@ -24,7 +24,14 @@ public struct GodPanel: View { @Bindable var session: GodSession; let theme: God
                 if session.isHidden {
                     if session.showReturn { SignButton("rectangle.bottomthird.inset.filled", "Show the desk (H)") { session.isHidden = false }.padding(8).frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomTrailing) }
                 }
-                else { desk(g.size).environment(\.wideDesk, isLarge) } } }.tipLayer(session).environment(\.god, theme).font(.plain).monospacedDigit().foregroundStyle(theme.ink).tint(theme.brass)
+                else { desk(g.size).environment(\.wideDesk, isLarge) }
+            }
+        }.tipLayer(session)
+            .disabled(session.confirmation != nil).accessibilityHidden(session.confirmation != nil)
+            .overlay {
+                if let request = session.confirmation { ConfirmationPlate(session: session, request: request) }
+            }
+            .environment(\.god, theme).font(.plain).monospacedDigit().foregroundStyle(theme.ink).tint(theme.brass)
             .overlayPreferenceValue(PanelFrames.self) { panels in
                 GeometryReader { proxy in
                     Color.clear.onChange(of: panels.map { proxy[$0].insetBy(dx: -4, dy: -4) }, initial: true) { _, rects in
@@ -118,6 +125,54 @@ public struct GodPanel: View { @Bindable var session: GodSession; let theme: God
             }
         }.frame(maxWidth: .infinity)
     } }
+}
+
+/// Only book and setup actions ask a question. Destructive powers still use the hold gesture.
+enum DeskConfirmation {
+    case delete(KeptWorld), leave, rules, removeSetup(String), clearBasket(resetName: () -> Void)
+    var copy: (title: String, detail: String, action: String) {
+        switch self {
+        case .delete(let world): ("Delete this world?", "\(world.name) · Year \(Int(world.year))\nThis saved world cannot be brought back.", "Delete world")
+        case .leave: ("Leave without saving?", "You will lose all changes since the last successful save.", "Leave without saving")
+        case .rules: ("Reset the rules?", "All rules return to their defaults, even those hidden by the filter. Advanced rules stay as they are.", "Reset rules")
+        case .removeSetup: ("Remove this setup?", "This removes it from your saved setups.", "Remove setup")
+        case .clearBasket: ("Clear these choices?", "Saved setups stay as they are.", "Clear setup")
+        }
+    }
+}
+
+extension GodSession {
+    func confirm() {
+        guard let request = confirmation else { return }
+        confirmation = nil
+        switch request {
+        case .delete(let world): delete(world)
+        case .leave: leaveAnyway()
+        case .rules: LawsRoom.resetRules(self)
+        case .removeSetup(let power): use(power)
+        case .clearBasket(let resetName): emptyBasket(); resetName()
+        }
+    }
+}
+
+private struct ConfirmationPlate: View {
+    let session: GodSession, request: DeskConfirmation
+    @Environment(\.god) private var god
+    var body: some View {
+        let copy = request.copy
+        ZStack {
+            Color.black.opacity(0.48).contentShape(.rect).onTapGesture { session.confirmation = nil }
+            VStack(alignment: .leading, spacing: 12) {
+                PixelTitle(copy.title).accessibilityAddTraits(.isHeader)
+                Text(copy.detail).fixedSize(horizontal: false, vertical: true)
+                HStack(spacing: 8) {
+                    Spacer(minLength: 0)
+                    Button("Cancel") { session.confirmation = nil }.buttonStyle(.desk()).keyboardShortcut(.cancelAction).deskID("Cancel")
+                    Button(copy.action, role: .destructive) { session.confirm() }.buttonStyle(.desk(isBad: true)).deskID(copy.action)
+                }
+            }.padding(14).frame(width: 336).plate(god).contentShape(.rect)
+        }
+    }
 }
 
 struct ClockPlate: View {
@@ -365,7 +420,7 @@ struct PowerDesk: View {
             }
             HStack(spacing: 0) {
                 ForEach(session.tabs, id: \.self) { t in
-                    tab(t == .chosen ? "Hand" : t == .world ? "City" : t.rawValue, Art.tab(t), isOn: session.tab == t && !session.isSearching && session.choosing == nil) { session.browse(t) }
+                    tab(t.trayName, Art.tab(t), isOn: session.tab == t && !session.isSearching && session.choosing == nil) { session.browse(t) }
                 }
                 tab("Search", Art.search, isOn: session.isSearching && session.choosing == nil) {
                     if session.isSearching { session.isSearching = false } else { session.search() }
@@ -384,8 +439,7 @@ struct PowerDesk: View {
     }
     private var search: some View {
         let hits = session.hits, matches = session.matching(hits)
-        let tabs = Set(hits.map(\.tab))
-        let names = PowerTab.allCases.filter(tabs.contains).map(\.rawValue)
+        let names = Set(hits.lazy.map { session.destination($0) }).sorted()
         return VStack(spacing: 0) {
             if session.choosing == nil {
                 HStack(spacing: 6) {
@@ -476,8 +530,8 @@ private struct SearchFamilies: View {
     var body: some View {
         Menu("All \(matches.count) results") {
             let groups = session.searchGroups(matches)
-            ForEach(PowerTab.allCases.filter { groups[$0] != nil }, id: \.self) { tab in
-                Menu(tab == .chosen ? "Hand" : tab.rawValue) {
+            ForEach(groups.keys.sorted(), id: \.self) { tab in
+                Menu(tab) {
                     ForEach(groups[tab]!) { f in
                         if f.single {
                             let p = session.variant(f)
@@ -510,9 +564,9 @@ private struct PowerGrid: View {
             if let f { session.take(f) } else { session.take(q) }
         } label: {
             VStack(spacing: 0) {
-                NamedPicture(power: q, name: f?.name ?? Families.short(q), height: height - (session.isSearching ? 14 : 0), walking: hover)
+                NamedPicture(power: q, name: f?.name ?? Families.short(q), height: height - (session.isSearching ? 18 : 0), walking: hover)
                 if session.isSearching {
-                    Text(q.tab == .chosen ? "Hand" : q.tab == .world ? "City" : q.tab.rawValue).font(.buttonName).foregroundStyle(god.soft).frame(height: 14)
+                    Text(session.destination(q)).font(.buttonName).foregroundStyle(god.soft).frame(height: 16).padding(.bottom, 2)
                 }
             }
                 .overlay(alignment: .topTrailing) {

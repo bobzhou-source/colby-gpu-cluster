@@ -189,6 +189,11 @@ private struct CardContent: View {
             Button { session.use("hand.poke") } label: {
                 FigureView(kind: kind, look: page.look, size: 48, coat: page.coat, metal: page.metal)
             }.buttonStyle(.plain).deskTip("Poke", page.title).accessibilityLabel("Poke \(page.title)")
+        } else if case .item? = page.subject, let id = facts.objectKind, let rows = GearArt.picture(.item, id) {
+            PixelIcon(rows: rows, size: 40).frame(width: 48, height: 48)
+        } else if case .structure? = page.subject, let id = facts.objectKind,
+                  let power = session.power(named: "towns.raise." + id) ?? session.power(named: "life.place." + id) {
+            PowerPicture(power, size: 48)
         } else { Monogram(name: page.title, size: 44) }
     }
     @ViewBuilder private var reading: some View {

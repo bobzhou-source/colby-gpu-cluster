@@ -1,5 +1,9 @@
 import GodWorld
 
+extension PowerTab {
+    var trayName: String { self == .chosen ? "Hand" : self == .world ? "City" : rawValue }
+}
+
 struct PowerFamily: Identifiable, Sendable {
     let id: String, tab: PowerTab, name, line: String, members: [String]
     var single: Bool { members.count == 1 }

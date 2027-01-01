@@ -195,7 +195,6 @@ struct BasketRoom: View {
     let session: GodSession
     @State private var tab = ""
     @State private var name = ""
-    @State private var resetting = false
     @Environment(\.god) private var god
     var body: some View {
         if let p = session.basketPage {
@@ -207,13 +206,10 @@ struct BasketRoom: View {
                     let title = name.trimmingCharacters(in: .whitespacesAndNewlines)
                     Button("Save") { session.keepBasket(as: title); name = "" }.buttonStyle(.desk)
                         .disabled(title.isEmpty).deskTip("Save setup", "Find it again among your saved setups.")
-                    Button("Clear") { resetting = true }.buttonStyle(.desk)
+                    Button("Clear") { session.confirmation = .clearBasket { [draft = $name] in draft.wrappedValue = "" } }.buttonStyle(.desk)
                         .disabled(session.power.flatMap { session.baskets[$0.id] }?.isEmpty ?? true)
                 }.padding(10).overlay(alignment: .top) { Rectangle().fill(god.line).frame(height: 1) }
-            }.confirmationDialog("Clear these choices?", isPresented: $resetting, titleVisibility: .visible) {
-                Button("Clear setup", role: .destructive) { session.emptyBasket(); name = "" }
-                Button("Cancel", role: .cancel) {}
-            } message: { Text("Saved setups stay as they are.") }
+            }
         } else { Empty(title: "Ready to paint", line: "This power needs no setup. Choose Paint to use it on the ground.") }
     }
     private func gear(_ page: Page) -> some View {
@@ -747,7 +743,6 @@ struct GraphsRoom: View {
 struct LawsRoom: View {
     @Bindable var session: GodSession
     var isHatch = false
-    @State private var reset = false
     @State private var showsAdvanced = false
     @Environment(\.god) private var god
     private static func groups(_ advanced: Bool) -> [(name: String, laws: [Law])] {
@@ -760,6 +755,13 @@ struct LawsRoom: View {
         return names.map { ($0, by[$0]!) }
     }
     private static let standard = groups(false), advanced = groups(true)
+    static func resetRules(_ session: GodSession) {
+        for group in standard {
+            for law in group.laws where (session.view.laws[law.id] ?? law.isOnAtFirst) != law.isOnAtFirst {
+                session.setLaw(law.id, law.isOnAtFirst)
+            }
+        }
+    }
     private var selection: Binding<String?> { isHatch ? $session.advancedFilter : $session.lawFilter }
     private func on(_ law: Law) -> Bool { session.view.laws[law.id] ?? law.isOnAtFirst }
     var body: some View {
@@ -778,7 +780,7 @@ struct LawsRoom: View {
                 HStack(spacing: 8) {
                     SearchField(hint: "Find a rule", text: $session.bookQuery)
                     if !isHatch {
-                        Button("Reset rules") { reset = true }.buttonStyle(.desk).fixedSize()
+                        Button("Reset rules") { session.confirmation = .rules }.buttonStyle(.desk).fixedSize()
                             .disabled(!Self.standard.contains { $0.laws.contains { on($0) != $0.isOnAtFirst } })
                     }
                 }
@@ -799,12 +801,7 @@ struct LawsRoom: View {
                     }.padding(.horizontal, 14).padding(.bottom, 14)
                 }.id([filter ?? "", query])
             }
-        }.confirmationDialog("Reset the rules?", isPresented: $reset, titleVisibility: .visible) {
-            Button("Reset rules", role: .destructive) {
-                for group in Self.standard { for law in group.laws where on(law) != law.isOnAtFirst { session.setLaw(law.id, law.isOnAtFirst) } }
-            }
-            Button("Cancel", role: .cancel) {}
-        } message: { Text("All rules except Advanced will return to their defaults, including any hidden by the filter.") }
+        }
     }
     private func laws(_ name: String, _ laws: [Law]) -> some View {
         VStack(alignment: .leading, spacing: 4) {
@@ -977,7 +974,6 @@ private struct WorldLines: View {
     let session: GodSession
     let tab: String
     var include: (Page.Line) -> Bool = { _ in true }
-    @State private var discarding: Page.Line?
     var body: some View {
         if let p = session.view.page, p.subject == .world {
             ForEach(p.sections.filter { $0.tab == tab }, id: \.title) { s in
@@ -987,16 +983,13 @@ private struct WorldLines: View {
                             if include(lines[j]) {
                                 let line = lines[j]
                                 LineView(line: line, open: session.link) { power, value in
-                                    if power.hasPrefix("hand.world.keptDrop.") { discarding = line }
+                                    if power.hasPrefix("hand.world.keptDrop.") { session.confirmation = .removeSetup(power) }
                                     else { session.use(power, value) }
                                 }
                             }
                         }
                     }
                 }
-            }.confirmationDialog("Remove this saved setup?", isPresented: Binding(get: { discarding != nil }, set: { if !$0 { discarding = nil } }), titleVisibility: .visible) {
-                Button("Remove setup", role: .destructive) { if let power = discarding?.power { session.use(power) } }
-                Button("Cancel", role: .cancel) {}
             }
         }
     }
@@ -1004,8 +997,6 @@ private struct WorldLines: View {
 
 struct ShelfRoom: View {
     let session: GodSession
-    @State private var gone: KeptWorld?
-    @State private var leaving = false
     @State private var renaming: UUID?
     @State private var name = ""
     @Environment(\.god) private var god
@@ -1029,7 +1020,7 @@ struct ShelfRoom: View {
                             if let backup = session.backup {
                                 Button("Open backup · Year \(Int(backup.year))") { session.reopen(backup, recovering: true) }.buttonStyle(.desk)
                             }
-                            if session.isStuck { Button("Leave without saving") { leaving = true }.buttonStyle(.desk(isBad: true)) }
+                            if session.isStuck { Button("Leave without saving") { session.confirmation = .leave }.buttonStyle(.desk(isBad: true)) }
                             Button("Dismiss") { session.forgive() }.buttonStyle(.desk)
                         }
                     }
@@ -1064,14 +1055,6 @@ struct ShelfRoom: View {
                 }
             }.padding(.horizontal, 10).padding(.vertical, 12)
         }
-        .confirmationDialog("Delete \(gone?.name ?? "")?", isPresented: Binding(get: { gone != nil }, set: { if !$0 { gone = nil } }), titleVisibility: .visible, presenting: gone) { w in
-            Button("Delete world", role: .destructive) { session.delete(w) }
-            Button("Cancel", role: .cancel) {}
-        } message: { _ in Text("This saved world cannot be brought back.") }
-        .confirmationDialog("Leave without saving?", isPresented: $leaving, titleVisibility: .visible) {
-            Button("Leave without saving", role: .destructive) { session.leaveAnyway() }
-            Button("Cancel", role: .cancel) {}
-        } message: { Text("You will lose everything since the last successful save.") }
     }
     private func card(_ w: KeptWorld) -> some View {
         VStack(alignment: .leading, spacing: 4) {
@@ -1098,7 +1081,7 @@ struct ShelfRoom: View {
                     Menu("More") {
                         Button("Rename") { name = w.name; renaming = w.id }
                         Button("Duplicate") { session.duplicate(w) }
-                        Button("Delete", role: .destructive) { gone = w }
+                        Button("Delete", role: .destructive) { session.confirmation = .delete(w) }
                     }.fixedSize().disabled(session.isSaving).accessibilityLabel("More for \(w.name)")
                 }
             }

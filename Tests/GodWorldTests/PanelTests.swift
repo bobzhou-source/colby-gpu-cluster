@@ -140,6 +140,11 @@ import XCTest
         let p = try XCTUnwrap(g.power(named: "hand.spawn.hazmat"))
         let family = try XCTUnwrap(g.family(of: p))
         XCTAssertEqual(Set(GodSession.gridOrder(family).prefix(7)), Set(GodSession.cityCrew.keys))
+        let choices = [p, try XCTUnwrap(g.power(named: "hand.village"))]
+        g.searchTab = "Life"
+        XCTAssertEqual(g.matching(choices), [p])
+        XCTAssertEqual(g.searchGroups(choices)["Life"]?.flatMap(\.members), [p.id])
+        g.searchTab = nil
         for (query, id) in [("hazmat", "hazmat"), ("hazmat crew", "hazmat"), ("soldier", "rifle"), ("medic", "medic"), ("firefighter", "firefighter"), ("technician", "worker"), ("townsfolk", "human"), ("heavy soldier", "heavy")] {
             XCTAssertEqual(g.found(query).first?.id, "hand.spawn." + id, query)
         }
@@ -644,7 +649,21 @@ import XCTest
     func testLeavingKeepsTheWorldFirst() async throws { let s = Sitting(); s.beat(); s.session.leave(); XCTAssertEqual(s.left, 1, "nothing happened here, so nothing is kept"); XCTAssertTrue(s.shelf.list().isEmpty)
         s.take("t.paint"); s.drag([(10, 10)]); s.session.leave(); XCTAssertEqual(s.left, 1); for _ in 0..<40 where s.left == 1 { s.beat(2); s.session.tick(); try await Task.sleep(for: .milliseconds(20)) }
         XCTAssertEqual(s.left, 2); XCTAssertNotNil(s.shelf.list().first?.autosaveOf); try? FileManager.default.removeItem(at: s.shelf.folder) }
-    func testAWorldThatCannotBeKeptIsNotLeftUnasked() { let s = Sitting(); s.take("t.paint"); s.drag([(10, 10)]); s.session.leave(); for _ in 0..<130 { s.session.tick() }; XCTAssertEqual(s.left, 0); XCTAssertTrue(s.session.isStuck); XCTAssertEqual(s.session.room, .shelf); s.session.leaveAnyway(); XCTAssertEqual(s.left, 1) }
+    func testAWorldThatCannotBeKeptIsNotLeftUnasked() {
+        let s = Sitting(), g = s.session
+        s.take("t.paint"); s.drag([(10, 10)]); g.leave()
+        for _ in 0..<130 { g.tick() }
+        XCTAssertTrue(g.isStuck); XCTAssertEqual(g.room, .shelf)
+        g.confirmation = .leave
+        XCTAssertTrue(g.key(Key(.char("/"))))
+        XCTAssertFalse(g.isSearching)
+        XCTAssertTrue(g.key(Key(.escape)))
+        g.confirm()
+        XCTAssertEqual(s.left, 0); XCTAssertTrue(g.isStuck); XCTAssertEqual(g.room, .shelf)
+        g.confirmation = .leave
+        g.confirm(); g.confirm()
+        XCTAssertEqual(s.left, 1)
+    }
     func testTheShelfKeepsTenOfItsOwnAndPassesOverRubbish() throws { let s = Shelf(folder: FileManager.default.temporaryDirectory.appending(path: "god-\(UUID().uuidString)")); defer { try? FileManager.default.removeItem(at: s.folder) }
         var mine = KeptWorld(name: "Mine", date: .now, year: 3, souls: 9, age: .smog, shape: .city); try s.save(mine, city: Data([1, 2]), world: Data([3])); XCTAssertEqual(try s.open(mine).city, Data([1, 2]))
         for i in 0..<13 { var w = KeptWorld(name: "\(i)", date: .now + Double(i), year: 0, souls: 0, age: .morning, shape: .valley); w.autosaveOf = mine.id; try s.save(w, city: nil, world: Data([UInt8(i)])) }
@@ -853,11 +872,22 @@ import XCTest
             Self.now.refresh(); Self.now.visit(.chronicle)
         }
         try room("empty-worlds") { _ in Self.now.visit(.shelf) }
+        try room("confirm-rules") { s in
+            let rule = try XCTUnwrap(Realm.lawBook.first { !["Hatch", "Maintenance hatch"].contains($0.group) })
+            s.desk.mail.withLockUnchecked { $0.view.laws[rule.id] = !rule.isOnAtFirst }
+            Self.now.refresh(); Self.now.visit(.laws); Self.now.confirmation = .rules
+        }
+        try room("confirm-leave") { _ in
+            Self.now.leave()
+            for _ in 0..<130 { Self.now.tick() }
+            XCTAssertTrue(Self.now.isStuck)
+            Self.now.confirmation = .leave
+        }
         for step in 0..<3 { try room("hint-\(step)", hint: step) { _ in } }
         try room("old-save") { _ in
             Self.now.couldNotOpen(nil, reason: "This file was saved by a newer version.", atStartup: true)
         }
-        try room("shelf") { s in
+        func shelf(_ s: Sitting) throws {
             let shapes: [WorldPlan.Shape] = [.valley, .islands, .ring]
             for (i, n) in ["Maple Hollow", "The Wet One", "Goats Only"].enumerated() {
                 var plan = WorldPlan(); plan.shape = shapes[i]; plan.seed = UInt64(42 + i)
@@ -869,6 +899,12 @@ import XCTest
             }
             Self.now.visit(.shelf)
         }
+        try room("shelf", shelf)
+        try room("confirm-delete") { s in
+            try shelf(s)
+            let target = try XCTUnwrap(Self.now.worlds.first { $0.name == "The Wet One" })
+            Self.now.confirmation = .delete(target)
+        }
         try room("basket") { _ in if let p = Realm.powers.first(where: { $0.use == .basket && Realm.setUp($0.id, nil) != nil }) { Self.now.take(p) } else { Self.now.take(Sitting.powers[7]) } }
         try room("driving") { s in
             guard case let .being(id)? = s.desk.view.page?.subject else { return XCTFail("Missing person") }
@@ -878,19 +914,24 @@ import XCTest
     private static var now: GodSession!
     /// Pin the production card to actual controls, with the same placement as a resting pointer.
     func testTooltips() throws {
-        let size = CGSize(width: 760, height: 560)
-        let s = Sitting(), ids = Self.fill(s), theme = Self.dark
+        let s = Sitting(), ids = Self.fill(s)
         let session = GodSession(desk: s.desk, host: s.session.host, powers: Realm.powers, store: nil)
         session.refresh()
-        let world = Whole(session: session, theme: theme)
         func picture(_ name: String, _ tip: DeskTip, on key: String? = nil) throws {
-            let view = world.overlayPreferenceValue(DeskBounds.self) { positions in
-                GeometryReader { proxy in
-                    let rect = key.flatMap { positions[$0] }.map { proxy[$0] } ?? CGRect(x: 350, y: 225, width: 60, height: 58)
-                    TipPlacement(target: rect) { TipCard(tip: tip) }
-                }.environment(\.god, theme)
+            for (label, size) in [("small", CGSize(width: 460, height: 390)), ("minimum", CGSize(width: 760, height: 560)), ("large", CGSize(width: 1200, height: 800))] {
+                for dark in [true, false] {
+                    let tag = label + (dark ? "-dark" : label == "minimum" ? "" : "-light")
+                    let theme = dark ? Self.dark : Self.light
+                    let view = Whole(session: session, theme: theme).overlayPreferenceValue(DeskBounds.self) { positions in
+                        GeometryReader { proxy in
+                            let center = CGRect(x: size.width / 2 - 30, y: size.height / 2 - 55, width: 60, height: 58)
+                            let rect = key.flatMap { positions[$0] }.map { proxy[$0] } ?? center
+                            TipPlacement(target: rect) { TipCard(tip: tip) }
+                        }.environment(\.god, theme)
+                    }
+                    try shoot("\(tag)-tip-\(name)", view, size, dark: dark)
+                }
             }
-            try shoot("tip-" + name, view, size, dark: true)
         }
         let soil = try XCTUnwrap(session.power(named: "land.soil"))
         session.tab = .land
