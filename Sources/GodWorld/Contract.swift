@@ -282,6 +282,7 @@ public struct Page: Sendable {
     public struct Summary: Sendable {
         public var kind = "", age: Int?, home: Line?, now = "", wants = "", meters: [Line] = [], links: [Line] = [], traits: [Cell] = []
         public var isDead = false, isGone = false
+        public var stage: String?
         public init() {}
     }
     public var summary = Summary()

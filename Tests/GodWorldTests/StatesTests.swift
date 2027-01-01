@@ -28,6 +28,14 @@ final class Vale { let t: Trial, r: Realm, s: StatesDomain; var d: Dice, spots: 
     func said(_ x: String) -> Bool { r.history.contains { $0.text.contains(x) } } }
 
 final class StatesTests: XCTestCase {
+    func testNewNamesKeepWordBoundariesAndLimitRepeatedLetters() {
+        var d = Dice(seed: 4)
+        let sounds = Sounds.sets[0]
+        XCTAssertEqual(Naming.make(["Treswall", "*mirror"], sounds, &d), "Treswall Llawsert")
+        XCTAssertEqual(Naming.make(["Haaaall", "*space", "Fennnn"], sounds, &d), "Haall Fenn")
+        XCTAssertEqual(Naming.make(["Maple", "Hollow"], sounds, &d), "Maple Hollow")
+        XCTAssertEqual(Naming.make(["<word>", "<word>"], sounds, &d).split(separator: " ").count, 2)
+    }
     func testAVillageBecomesAKingdomWithKingWordsAndWays() { let w = Vale(), v = w.village(12, 30, 30); w.t.run(2); let k = w.r.groups[v]!.parent; XCTAssertNotEqual(k, 0); guard let king = w.s.ruler(k, w.r) else { return XCTFail("no king") }
         XCTAssertEqual(w.r.souls[king]!.office, "king"); XCTAssertFalse(w.r.souls[king]!.name.isEmpty); for x in [GroupKind.culture, .language, .clan] { XCTAssertNotEqual(w.r.souls[king]![x], 0, "\(x)") }; for g in [v, k] { XCTAssertFalse(w.r.groups[g]!.name.isEmpty); XCTAssertFalse(w.r.groups[g]!.motto.isEmpty); XCTAssertNotEqual(w.r.groups[g]!.banner, Banner()) }; w.t.run(1); XCTAssertEqual(w.r.members[k]!.count, 12) }
 

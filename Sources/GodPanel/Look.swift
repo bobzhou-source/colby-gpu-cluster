@@ -162,7 +162,7 @@ struct ToolCell<Picture: View>: View {
         Button(action: action) {
             VStack(spacing: 0) {
                 picture.frame(width: 48, height: 48).opacity(enabled ? 1 : 0.35)
-                Text(name).font(.buttonName).lineLimit(1).frame(height: 14)
+                Text(name).font(.buttonName).lineLimit(1).minimumScaleFactor(0.9).padding(.horizontal, 4).frame(height: 14)
             }.frame(maxWidth: .infinity)
         }.buttonStyle(PixelButton(isOn: isOn, height: 64, inset: 0)).accessibilityLabel(name)
     }

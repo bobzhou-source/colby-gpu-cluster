@@ -359,6 +359,18 @@ import XCTest
         try w.press("filter.Wars")
         XCTAssertEqual(w.ids("event."), ["event.Wars"])
     }
+    func testNewbornCanSingWithoutTheCardDrawingEveryRelative() throws {
+        let t = Trial(), r = t.r
+        let parent = try XCTUnwrap(r.create("human", at: [15, 16]) { $0.born = -26 })
+        let child = try XCTUnwrap(r.create("human", at: [12, 12]) {
+            $0.born = r.years - 0.7; $0.isGrown = false; $0.mother = parent; $0.task = "Singing"
+        })
+        r.watched = .being(child)
+        let summary = r.page(.being(child)).summary
+        XCTAssertEqual(summary.stage, "Newborn")
+        XCTAssertTrue(summary.links.contains { $0.link == .being(parent) })
+        XCTAssertFalse(r.part(TalesDomain.self).marks(r).contains { $0.kind == .family })
+    }
     func testShortCardHugsItsContentsAndLeavesTheSubjectVisible() throws {
         let s = Sitting(), who = s.add(10, 10, .cat), g = s.session
         let target = CGPoint(x: 280, y: 224)

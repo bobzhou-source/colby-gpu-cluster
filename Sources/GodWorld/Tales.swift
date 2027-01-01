@@ -19,7 +19,7 @@ public final class TalesDomain: Domain {
     public static let name = "tales", group = "On the map"
     /// What the small marks show; each a switch.
     static let shown: [(id: String, name: String, line: String, icon: [String])] = [
-        ("threads", "Family threads", "Whoever's window is open: lines to its love, home, parents and best friend.", ["r......r", ".r....r.", "..r..r..", "...rr...", "...rr...", "..r..r..", ".r....r.", "r......r"]),
+        ("threads", "Family threads", "Point at a link on a card to see where that person or place is.", ["r......r", ".r....r.", "..r..r..", "...rr...", "...rr...", "..r..r..", ".r....r.", "r......r"]),
         ("names", "Names", "Name tags, as at a conference.", ["........", "wwwwwwww", "wkkwkkkw", "wwwwwwww", "wkkkkwkw", "wwwwwwww", "........", "........"]),
         ("moods", "Moods", "Who is happy, and who would rather not say.", ["..yyyy..", ".yyyyyy.", "yykyykyy", "yyyyyyyy", "ykyyyyky", "yykkkkyy", ".yyyyyy.", "..yyyy.."]),
         ("tasks", "What they are doing", "At least officially.", ["......nn", ".....nn.", "gg..nn..", ".ggnn...", "..ggn...", ".nngg...", "nn..gg..", "n....gg."]),
@@ -262,9 +262,6 @@ public final class TalesDomain: Domain {
 
     // MARK: Marks
     public func marks(_ r: Realm) -> [Mark] { var out: [Mark] = []; func above(_ id: BodyID, _ h: Float = 1.5) -> SIMD3<Float>? { r.people.being(id).map { $0.place + SIMD3(0, 0, h * (r.build(id)?.stature ?? 1)) } }
-        if on.contains("threads"), case let .being(id)? = r.watched, let s = r.souls[id], let p = above(id, 0.8) { func to(_ o: BodyID?, _ k: Mark.Kind, _ c: UInt32, _ t: String) { if let o, o != id, let q = above(o, 0.8) { out.append(Mark(k, at: p, text: t, colour: c, to: q)) } }
-            to(s.lover, .love, 0xD1493F, "love"); to(s.friend, .arrow, 0x5FC9D6, "best friend"); to(s.mother, .family, 0xE889B5, "mother"); to(s.father, .family, 0x3E7BD1, "father"); if let b = r.structures[s.home] { out.append(Mark(.arrow, at: p, text: "home", colour: 0xF3CF55, to: SIMD3(b.middle, 1))) }
-            if s[.family] != 0 { for o in (r.members[s[.family]] ?? []).prefix(12) where ![s.mother, s.father, s.lover].contains(o) { to(o, .family, 0x9BD45A, "") } } }
         if on.contains("lights") { for id in r.souls.compactMap({ $0.value.isFavourite ? $0.key : nil }).sorted() { if let p = above(id, 1.8), out.count < 60 { out.append(Mark(.favourite, at: p, text: name(id, r), colour: 0xF3CF55)) } } }
         let kinds = on.intersection(["names", "moods", "tasks", "kinds", "statuses"]); if !kinds.isEmpty { let first = r.loop.isEmpty ? r.souls.keys.sorted { let a = r.souls[$0]!, b = r.souls[$1]!; return (a.isFavourite ? 1 : 0, a.office.isEmpty ? 0 : 1, a.renown, $1) > (b.isFavourite ? 1 : 0, b.office.isEmpty ? 0 : 1, b.renown, $0) } : r.loop
             for id in first.lazy.filter({ r.isAlive($0) && !r.held.contains($0) }).prefix(80) { guard let s = r.souls[id], var p = above(id, 1.6) else { continue }; func put(_ k: Mark.Kind, _ t: String, _ c: UInt32) { if !t.isEmpty { out.append(Mark(k, at: p, text: t, colour: c)); p.z += 0.5 } }

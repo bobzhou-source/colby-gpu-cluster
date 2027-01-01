@@ -12,7 +12,7 @@ struct NamedPicture: View {
                 Text(name).fixedSize()
                 Text(shortName).fixedSize()
                 Text(shortName).lineLimit(1).minimumScaleFactor(0.9)
-            }.font(.buttonName).frame(height: 14)
+            }.font(.buttonName).padding(.horizontal, 4).frame(height: 14)
         }.frame(maxWidth: .infinity).frame(height: height)
     }
 
@@ -33,7 +33,9 @@ struct NamedPicture: View {
         "Capybarafolk": "Capybara", "Scorpionfolk": "Scorpion", "Townsfolk": "Villager",
         "Piranha folk": "Piranha", "Hippopotamus": "Hippo", "Blood moon": "Red moon",
         "Infestations": "Pests", "Fire spirit": "Flame", "Plague doctor": "Doctor",
-        "Blacksmith": "Smith", "Earthquake": "Quake", "Night rider": "Rider"
+        "Blacksmith": "Smith", "Earthquake": "Quake", "Night rider": "Rider",
+        "Gift sleigh": "Sleigh", "Calamities": "Disasters", "Magnifier": "Lens", "Invasions": "Raiders",
+        "Necromancer": "Necromage"
     ]
 }
 

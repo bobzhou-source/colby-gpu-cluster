@@ -45,7 +45,7 @@ extension RuinDomain {
         p("gust", "Toys", "Gust", "Hold to breathe in, let go to breathe out.", .hold, "..www.../.....w../wwwww.w./......w./wwwwwww./......../.wwwww../......w."),
         p("marble", "Toys", "Marble", "From some larger desk. Pull back and let go.", .sling, "..cccc../.cwbbbc./cwbbpbbc/cbbppbbc/cbpppbbc/cbbbbbbc/.cbbbbc./..cccc.."),
         p("glass", "Toys", "Magnifying glass", "Hold it still over something. The sun does the rest.", .hold, "..GGG.../.GcccG../GcwcccG./GccccyG./GcccyyG./.GcccG../..GGGnn./......nn"),
-        p("sleigh", "Toys", "Delivery sleigh", "Presents for everybody. One in three ticks.", .click, "......r./r....rr./rr..rrr./rrrrrrr./rwrwrwr./.rrrrr../y.y..y.y/.yyyyyy."),
+        Power("ruin.sleigh", .gifts, "Toys", "Delivery sleigh", "Drops coins, sweets and cloth. About one parcel in three explodes.", .click, icon: pic("......r./r....rr./rr..rrr./rrrrrrr./rwrwrwr./.rrrrr../y.y..y.y/.yyyyyy.")),
         p("wake", "Toys", "Wake it up", "Trees and houses that would rather walk.", .click, "...ee.../..eeee../.eekeke./.eeeeee./..eeee../...nn.../..nnnn../.n....n."),
         p("fate", "Disasters", "Whatever comes", "Lets the world choose.", .instant, "wwwwwwww/wkwwwwkw/wwwwwwww/wwwkkwww/wwwkkwww/wwwwwwww/wkwwwwkw/wwwwwwww"),
         p("bandits", "Disasters", "Ash bandits", "They came through the smog and would like your things.", .click, "..kkkk../.kkkkkk./.kwkkwk./.rrrrrr./.rrrrrr./..rrrr../...rr.../........"),

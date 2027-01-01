@@ -117,14 +117,14 @@ private func pinned<T>(_ dayFraction: Double, dayOfYear: Double = CityPalette.mi
     /// --render-god DIR [--kept FILE | --seed N --side N --shape islands] [--years Y --steps N --hour H --city-date EPOCH]
     /// [--law id=on|off ...] [--at-step N --radius R --amount N --power id@x,y ...]
     /// [--view whole|x,y[,z]|village|fight|boat ...] [--layer kingdoms] [--inspect Body]
-    /// [--desk] [--desk-state map|world|tray:Land|card:nearest|card:NAME|wheel:nearest] [--light]
+    /// [--desk] [--desk-state map|world[:TAB]|tray:Land|card:nearest|card:NAME|wheel:nearest] [--light]
     /// [--frames N --step N --city-size WxH --city-scale N --city-camera-scale N --city-scenario colby]
     /// Positions are world coordinates, not tile indices. An explicit hour pins the lighting, not the simulation.
     private struct GodOptions {
         var plan = WorldPlan(), views = [String](), strokes = [Int: [Stroke]](), layer = Layer.none
         var inspector: String?
         enum DeskState {
-            case plain, map, world, tray(PowerTab), card(String), wheel
+            case plain, map, world(BookTab), tray(PowerTab), card(String), wheel
             var needsResidents: Bool {
                 switch self { case .card(let who): return who.lowercased() == "nearest"; case .wheel: return true; default: return false }
             }
@@ -133,7 +133,14 @@ private func pinned<T>(_ dayFraction: Double, dayOfYear: Double = CityPalette.mi
                 let rest = parts.count == 2 ? String(parts[1]) : ""
                 switch value.lowercased() {
                 case "map": self = .map
-                case "world": self = .world
+                case "world": self = .world(.story)
+                case let s where s.hasPrefix("world:"):
+                    let aliases: [String: BookTab] = ["list": .who, "who": .who, "graphs": .numbers, "laws": .rules,
+                                                      "shelf": .worlds, "maker": .newWorld, "new": .newWorld]
+                    guard let tab = aliases[rest.lowercased()] ?? BookTab.allCases.first(where: { $0.rawValue.lowercased() == rest.lowercased() }) else {
+                        throw ArgumentError("Unknown book tab: \(rest)")
+                    }
+                    self = .world(tab)
                 case "wheel:nearest": self = .wheel
                 case let s where s.hasPrefix("card:") && !rest.isEmpty: self = .card(rest)
                 case let s where s.hasPrefix("tray:"):
@@ -370,7 +377,14 @@ private func pinned<T>(_ dayFraction: Double, dayOfYear: Double = CityPalette.mi
         switch state {
         case .plain: break
         case .map: session.showsMap = true
-        case .world: session.book = .story
+        case let .world(tab):
+            session.book = tab
+            // A paused desk publishes the requested list or page once every eight beats.
+            if tab == .who { for _ in 0..<8 { tick(0) } }
+            if [.ages, .numbers, .album, .worlds].contains(tab) {
+                for _ in 0..<8 where desk.view.page?.subject != .world { tick(0) }
+            }
+            session.refresh()
         case let .tray(tab): session.tab = tab
         case let .card(name):
             let target: Subject

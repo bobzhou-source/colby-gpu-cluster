@@ -42,8 +42,10 @@ extension Realm {
             guard let x = souls[id] else { c.isGone = true; break }
             c.kind = x.displayKind
             c.age = max(0, Int(years - x.born))
+            if c.age == 0 { c.stage = x.isEgg ? "Egg" : x.isGrown ? "Under a year old" : "Newborn" }
             c.home = group(x[.village], "Home")
             c.links = [person(x.lover, "Loves"), person(x.mother, "Mother"), person(x.father, "Father")].compactMap { $0 }
+            if let friend = person(x.friend, "Best friend"), !c.links.contains(where: { $0.link == friend.link }) { c.links.append(friend) }
             if let family = members[x[.family]] {
                 for member in family where member != id && member != x.lover {
                     guard let relation = souls[member], relation.mother == id || relation.father == id else { continue }
@@ -54,6 +56,7 @@ extension Realm {
             if c.isDead {
                 if let body = part(GoreDomain.self).remains.first(where: { $0.body == id }) {
                     c.age = max(0, Int(body.died - x.born))
+                    if c.age == 0 { c.stage = "Under a year old" }
                     c.now = "Died " + GoreDomain.word(body.cause) + " in " + Words.date(body.died) + "."
                     if let killer = person(body.killer, "Killed by") { c.links.append(killer) }
                 } else { c.now = "Died." }
