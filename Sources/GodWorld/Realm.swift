@@ -46,6 +46,7 @@ public final class Realm {
     }
     /// Only valid during `begin`, `step`, `wield` and `describe`.
     public internal(set) unowned var people: any Populace
+    var landings: [Impact] = [], hulls: [InstanceID: Ref] = [:]
     public internal(set) var truth = Truth(), events: [SimEvent] = []
     /// What was told in the step before, and what is told now.
     public internal(set) var tidings: [Tiding] = []; var told: [Tiding] = []
@@ -83,7 +84,7 @@ public final class Realm {
 
     public init(land: Land, people: any Populace, plan: WorldPlan) {
         (self.land, self.people, self.plan) = (land, people, plan); dice = Dice(seed: plan.seed); laws = Dictionary(uniqueKeysWithValues: Self.lawBook.map { ($0.id, $0.isOnAtFirst) })
-        parts = Self.kinds.map { $0.init() }; byName = Dictionary(uniqueKeysWithValues: parts.map { (type(of: $0).name, $0) }); refreshUrges() }
+        parts = Self.kinds.map { $0.init() }; byName = Dictionary(uniqueKeysWithValues: parts.map { (type(of: $0).name, $0) }); refreshUrges(); (people as? CrowdWorld)?.seeShots(self) }
     /// Another part, when an event will not do: `r.part(LandDomain.self)`.
     public func part<D: Domain>(_ d: D.Type) -> D { byName[d.name] as! D }
 
@@ -260,7 +261,7 @@ public final class Realm {
         subframe += 1
         if subframe == Self.framesPerTick { subframe = 0; step(dt); return }
         simulating = true; defer { simulating = false }
-        hear()
+        resolveShots(); hear()
         if laws["hand.run.land"] != false { part(LandDomain.self).physics(self) }
         if laws["hand.run.gifts"] != false { part(GiftsDomain.self).physics(self) }
         if laws["hand.run.life"] != false { part(LifeDomain.self).command(self) }
@@ -270,6 +271,7 @@ public final class Realm {
     }
     func step(_ dt: Double) { simulating = true; defer { simulating = false }; time += dt; steps += 1; tidings = told; told = []
         var start: UInt64 = 0
+        resolveShots()
         live(dt)
         
         for p in parts where laws["hand.run." + type(of: p).name] ?? true {
@@ -365,13 +367,19 @@ public final class Realm {
     private func swap(_ i: Item, _ m: [BodyID: BodyID]) -> Item { guard case let .being(x) = i.holder, let y = m[x] else { return i }; var i = i; i.holder = .being(y); return i }
 
     // MARK: Keeping
-    struct Saved: Codable { var format: Int, plan: WorldPlan, time: Double, nights: Int, dice: Dice, age: Age, ages: AgeClock, laws: [String: Bool], tiles, owner: Data, origin: SIMD2<Float>, width, depth: Int, history: [Happening], nextRef: Ref, beings: [Kept], groups: [Ref: Group], items: [Ref: Item], structures: [Ref: Structure], clouds: [Ref: Cloud], wars: [SIMD2<Ref>], counts: [String: Int], parts: [String: Data], clock: Clock?, pending: [Tiding]?, statistics: [String: [Int]]?, membership: [Ref: [BodyID]]? }
+    struct Saved: Codable { var format: Int, plan: WorldPlan, time: Double, nights: Int, dice: Dice, age: Age, ages: AgeClock, laws: [String: Bool], tiles, owner: Data, origin: SIMD2<Float>, width, depth: Int, history: [Happening], nextRef: Ref, beings: [Kept], groups: [Ref: Group], items: [Ref: Item], structures: [Ref: Structure], clouds: [Ref: Cloud], wars: [SIMD2<Ref>], counts: [String: Int], parts: [String: Data], clock: Clock?, pending: [Tiding]?, statistics: [String: [Int]]?, membership: [Ref: [BodyID]]?, shots: [SavedShot<BodyID, Impact>]?, landings: [Impact]? }
     struct Clock: Codable { var steps: UInt64, night, full, blood: Bool, subframe: UInt64?, sunrise: Double? }
-    struct Kept: Codable { var id: BodyID, kind: UInt8, look: UInt16, at: SIMD3<Float>, health: Float, soul: Soul }
+    struct Kept: Codable { var id: BodyID, kind: UInt8, look: UInt16, at: SIMD3<Float>, health: Float, soul: Soul, flight: UInt8?, velocity: SIMD3<Float>? }
     /// Numbers of bodies change when a world is opened again: parts translate theirs by this in `load`.
     public internal(set) var reborn: [BodyID: BodyID] = [:]
-    func saved(statistics: [String: [Int]]? = nil) throws -> Data { let beings = souls.keys.sorted().compactMap { id in people.being(id).map { Kept(id: id, kind: $0.kind.rawValue, look: $0.look, at: $0.place, health: $0.health, soul: souls[id]!) } }
-        return try PropertyListEncoder.binary.encode(Saved(format: Self.format, plan: plan, time: time, nights: nights, dice: dice, age: age, ages: ages, laws: laws, tiles: land.tiles.withUnsafeBytes { Data($0) }, owner: land.owner.withUnsafeBytes { Data($0) }, origin: land.origin, width: land.width, depth: land.depth, history: history, nextRef: nextRef, beings: beings, groups: groups, items: items, structures: structures, clouds: clouds, wars: wars.sorted { ($0.x, $0.y) < ($1.x, $1.y) }, counts: counts, parts: Dictionary(uniqueKeysWithValues: try parts.map { (type(of: $0).name, try $0.save(self)) }), clock: Clock(steps: steps, night: wasNight, full: wasFull, blood: isBloodMoon, subframe: subframe, sunrise: sunrise), pending: told, statistics: statistics, membership: members)) }
+    func saved(statistics: [String: [Int]]? = nil) throws -> Data {
+        let crowd = people as? CrowdWorld
+        let shots: [SavedShot<BodyID, Impact>]? = crowd?.saveShots(identity: { $0 }, effect: { ($0 as! Delivery).impact })
+        let beings = souls.keys.sorted().compactMap { id in people.being(id).map { b in
+            let flight = crowd?.airborne(id)
+            return Kept(id: id, kind: b.kind.rawValue, look: b.look, at: b.place, health: b.health, soul: souls[id]!, flight: flight, velocity: flight == nil ? nil : b.velocity)
+        } }
+        return try PropertyListEncoder.binary.encode(Saved(format: Self.format, plan: plan, time: time, nights: nights, dice: dice, age: age, ages: ages, laws: laws, tiles: land.tiles.withUnsafeBytes { Data($0) }, owner: land.owner.withUnsafeBytes { Data($0) }, origin: land.origin, width: land.width, depth: land.depth, history: history, nextRef: nextRef, beings: beings, groups: groups, items: items, structures: structures, clouds: clouds, wars: wars.sorted { ($0.x, $0.y) < ($1.x, $1.y) }, counts: counts, parts: Dictionary(uniqueKeysWithValues: try parts.map { (type(of: $0).name, try $0.save(self)) }), clock: Clock(steps: steps, night: wasNight, full: wasFull, blood: isBloodMoon, subframe: subframe, sunrise: sunrise), pending: told, statistics: statistics, membership: members, shots: shots, landings: landings)) }
     static func read(_ d: Data) throws -> (Saved, Land) { let s = try PropertyListDecoder().decode(Saved.self, from: d); guard s.depth > 0, s.width > 0, s.width <= s.tiles.count / MemoryLayout<Tile>.stride / s.depth else { throw CocoaError(.fileReadCorruptFile) }; let n = s.width * s.depth
         guard s.format == format, s.tiles.count == n * MemoryLayout<Tile>.stride, s.owner.count == n * 4 else { throw CocoaError(.fileReadCorruptFile) }
         let tiles = [Tile](unsafeUninitializedCapacity: n) { b, c in s.tiles.copyBytes(to: UnsafeMutableRawBufferPointer(b)); c = n }
@@ -398,6 +406,11 @@ public final class Realm {
         for (id, x) in souls where x[.kingdom] != 0 { people.enlist(id, camp: UInt16(truncatingIfNeeded: x[.kingdom])) }
         for p in parts { if let d = s.parts[type(of: p).name] { try p.load(d, self) } }
         for i in history.indices { if case let .being(id)? = history[i].subject { history[i].subject = now(id).map(Subject.being) } }
+        landings = (s.landings ?? []).map { $0.remap(reborn) }
+        if let crowd = people as? CrowdWorld {
+            for b in s.beings { if let id = reborn[b.id], let velocity = b.velocity, let pose = b.flight { crowd.resumeThrow(id, velocity: velocity, posture: pose) } }
+            crowd.resumeShots(s.shots ?? [], identity: { self.reborn[$0] }, effect: { Delivery(realm: self, impact: $0.remap(self.reborn)) })
+        }
         told = (s.pending ?? []).map { var t = $0; t.who = now(t.who); t.other = now(t.other); if case let .being(id)? = t.subject { t.subject = now(id).map(Subject.being) }; return t } }
 }
 extension PropertyListEncoder { static var binary: PropertyListEncoder { let e = PropertyListEncoder(); e.outputFormat = .binary; return e } }

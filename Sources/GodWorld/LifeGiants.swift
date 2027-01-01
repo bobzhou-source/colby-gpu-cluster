@@ -39,10 +39,19 @@ extension LifeDomain {
     private func crush(_ id: BodyID, _ p: SIMD2<Float>, _ reach: Float, _ harm: Float, _ share: Float, _ r: Realm) { var under: [BodyID] = []; r.people.near(p, reach) { b in if b.id != id, !b.isDead, beasts[b.id] == nil, walks[b.id] == nil, liking(id, b.id, r) < 0.3 { under.append(b.id) }; return true }
         for x in under { if let q = r.place(x) { r.people.launch(x, SIMD3(direction(q - p) * 3, 2.5)) }; r.harm(x, harm, .crush, by: id) }; for s in r.structures.values.filter({ $0.health > 0 && simd_distance(simd_clamp(p, $0.low, $0.high), p) < reach }).sorted(by: { $0.id < $1.id }) { r.batter(s.id, share, by: id) }
         for i in r.land.under(p, Brush(radius: Int(reach / 2))) where r.land[i].growth.isPlant && r.land[i].growth != .grass { r.land.edit(i) { $0.growth = .none; $0.stage = 0; $0.cover = $0.cover == .none ? .tracks : $0.cover } } }
-    private func scorch(_ p: SIMD2<Float>, _ d: Int, _ fire: UInt8, _ r: Realm) { for i in r.land.under(p, Brush(radius: d)) where !r.land[i].soil.isSea { r.land.edit(i) { $0.fire = max($0.fire, $0.growth.isPlant || $0.isBuilt ? fire : fire / 3); $0.heat = min(92, max(0, $0.heat)) + 8 } } }
+    func scorch(_ p: SIMD2<Float>, _ d: Int, _ fire: UInt8, _ r: Realm) { for i in r.land.under(p, Brush(radius: d)) where !r.land[i].soil.isSea { r.land.edit(i) { $0.fire = max($0.fire, $0.growth.isPlant || $0.isBuilt ? fire : fire / 3); $0.heat = min(92, max(0, $0.heat)) + 8 } } }
     /// A line of heat from its mouth to there.
-    private func ray(_ id: BodyID, _ to: SIMD2<Float>, _ harm: Float, _ r: Realm) { guard let me = r.people.being(id), r.time >= ready[id] ?? 0 else { return }; ready[id] = r.time + Realm.duration(1.2); let p = SIMD2(me.place.x, me.place.y), l = max(1, simd_distance(p, to)), z = r.people.footing(near: to)?.z ?? me.place.z; r.people.shoot(.beam, from: me.place + [0, 0, 3], to: SIMD3(to, z), by: id, harm: 0); show(.fire, SIMD3(to, z), SIMD3(to, z + 2), 1, 0, 1.5, r)
-        for k in stride(from: Float(0.6), through: 1, by: max(0.05, 1 / l)) { scorch(p + (to - p) * k, 0, 90, r) }; var hit: [BodyID] = []; r.people.near(to, 1.8) { b in if b.id != id, !b.isDead { hit.append(b.id) }; return true }; for x in hit { r.harm(x, harm, .burn, by: id) }; for s in r.structures.values.filter({ $0.health > 0 && simd_distance(simd_clamp(to, $0.low, $0.high), to) < 1 }).sorted(by: { $0.id < $1.id }) { r.batter(s.id, 0.12, by: id) } }
+    private func ray(_ id: BodyID, _ to: SIMD2<Float>, _ harm: Float, _ r: Realm) {
+        guard let me = r.people.being(id), r.time >= ready[id] ?? 0 else { return }; ready[id] = r.time + Realm.duration(1.2)
+        let z = r.people.footing(near: to)?.z ?? me.place.z
+        r.send(.beam, by: id, at: nil, from: me.place + [0, 0, 3], to: SIMD3(to, z), radius: 1.8, effect: .ray(harm))
+    }
+    func splash(_ id: BodyID, _ p: SIMD2<Float>, _ reach: Float, _ harm: Float, _ cause: Wound, _ batter: Float, _ r: Realm) {
+        var hit: [BodyID] = []
+        r.people.near(p, reach) { b in if b.id != id, !b.isDead { hit.append(b.id) }; return true }
+        for x in hit { r.harm(x, harm, cause, by: id); if cause == .burn { r.afflict(x, "burning", for: Realm.duration(5)) } }
+        if batter > 0 { for s in r.structures.values.filter({ $0.health > 0 && simd_distance(simd_clamp(p, $0.low, $0.high), p) < reach }).sorted(by: { $0.id < $1.id }) { r.batter(s.id, batter, by: id) } }
+    }
     /// The edge of the world nearest to it, or the sea.
     private func out(_ p: SIMD2<Float>, _ r: Realm) -> SIMD2<Float> { let c = r.land.middle(0), f = r.land.middle(r.land.tiles.count - 1), d = [p.x - c.x, f.x - p.x, p.y - c.y, f.y - p.y]; switch d.firstIndex(of: d.min()!)! { case 0: return SIMD2(c.x, p.y); case 1: return SIMD2(f.x, p.y); case 2: return SIMD2(p.x, c.y); default: return SIMD2(p.x, f.y) } }
     private func gone(_ id: BodyID, _ b: inout Beast, _ said: String, _ r: Realm) { release(&b, r.place(id), r); r.record(said, 0xC9D2DC, at: r.place(id), in: .disasters); beasts[id] = nil; r.erase(id) }
@@ -83,7 +92,10 @@ extension LifeDomain {
         case .sleep: r.people.order(id, .sleep); if r.time >= b.next { b.next = r.time + 1; r.mend(id, 12); for i in r.land.under(p, Brush(radius: 2)) where !r.land[i].soil.isSea { r.land.edit(i) { $0.heat = max($0.heat, 45); $0.frost = 0 } } }
             if r.time > b.until { b.breath = 1; b.mode = .roam; b.until = 0 }
         // Across the whole village, a line of fire below, and nobody can reach it while it lasts.
-        case .strafe: b.breath -= 0.006; if r.time >= b.shot { b.shot = r.time + Realm.duration(0.35); scorch(p, isGreat ? 2 : 1, 130, r); if let me = r.people.being(id) { r.people.shoot(.fireball, from: me.place + [0, 0, 1], to: SIMD3(p + direction(b.at - p) * 2, r.people.footing(near: p)?.z ?? 0), by: id, harm: 0) }; var hit: [BodyID] = []; r.people.near(p, 1.8) { x in if x.id != id, !x.isDead { hit.append(x.id) }; return true }; for x in hit { r.harm(x, 25, .burn, by: id); r.afflict(x, "burning", for: 5) }; for s in r.structures.values.filter({ $0.health > 0 && simd_distance(simd_clamp(p, $0.low, $0.high), p) < 1.5 }).sorted(by: { $0.id < $1.id }) { r.batter(s.id, 0.08, by: id) } }
+        case .strafe: b.breath -= 0.006; if r.time >= b.shot { b.shot = r.time + Realm.duration(0.35)
+            if let me = r.people.being(id) { let q = p + direction(b.at - p) * 2
+                r.send(.fireball, by: id, at: nil, from: me.place + [0, 0, 1], to: SIMD3(q, r.people.footing(near: q)?.z ?? 0), radius: 1.8, effect: .breath(isGreat))
+            } }
             if move(id, p, b.at, run: true, r) || r.time > b.until { b.runs -= 1; b.mode = b.runs > 0 ? .chase : .roam; b.until = r.time + 3; if b.runs <= 0 { b.prey = nil; b.village = 0 } }
         // Between two passes it wheels, and can be hit.
         case .chase: guard r.time > b.until else { _ = move(id, p, b.at, r); return }; let m = r.groups[b.village].flatMap { $0.ended == nil ? $0.middle : nil } ?? b.prey.flatMap { r.isAlive($0) ? r.place($0) : nil }; guard let m else { b.mode = .roam; b.prey = nil; b.village = 0; b.runs = 0; return }; let d = direction(m - p); if simd_distance(p, m) > 26 { _ = move(id, p, m, run: true, near: 12, r); return }; b.mode = .strafe; b.at = m + d * 12 + SIMD2(r.dice.roll() - 0.5, r.dice.roll() - 0.5) * 8; b.until = r.time + 9
@@ -113,7 +125,12 @@ extension LifeDomain {
 
     // MARK: Crab, sledge
 
-    private func spit(_ id: BodyID, _ to: SIMD2<Float>, _ r: Realm) { guard let me = r.people.being(id) else { return }; for _ in 0..<3 { let q = about(to, 1.4, r), z = r.people.footing(near: q)?.z ?? 0; r.people.shoot(.acid, from: me.place + [0, 0, 2.5], to: SIMD3(q, z), by: id, harm: 0); if let i = r.land.index(q), !r.land[i].isBuilt { r.land.edit(i) { $0.cover = .etchant; $0.depth = 2 } }; var hit: [BodyID] = []; r.people.near(q, 1.1) { b in if b.id != id, !b.isDead { hit.append(b.id) }; return true }; for x in hit { r.harm(x, 35, .etch, by: id) } } }
+    private func spit(_ id: BodyID, _ to: SIMD2<Float>, _ r: Realm) {
+        guard let me = r.people.being(id) else { return }
+        for _ in 0..<3 { let q = about(to, 1.4, r), z = r.people.footing(near: q)?.z ?? 0
+            r.send(.acid, by: id, at: nil, from: me.place + [0, 0, 2.5], to: SIMD3(q, z), radius: 1.1, effect: .spit)
+        }
+    }
     private func crab(_ id: BodyID, _ p: SIMD2<Float>, _ b: inout Beast, _ r: Realm) { if b.wasDriven { r.harm(id, 1e6, .crush); return }; if r.time >= b.next { b.next = r.time + Realm.duration(0.5); crush(id, p, 2.2, 35, 0.08, r); scorch(p, 2, 60, r) }
         if let x = b.prey, r.isAlive(x), let q = r.place(x), r.time < b.until { if r.time >= b.shot { b.shot = r.time + Realm.duration(2); spit(id, q, r) }; _ = move(id, p, q, near: 4, r); return }; b.prey = nil; if r.time - b.since > Realm.year * 3, let i = r.land.index(p), isWet(r.land[i]) { gone(id, &b, "The giant crab went out with the tide.", r); return }
         if r.time > b.until || move(id, p, b.at, r) { b.until = r.time + 10; b.at = tile(near: p, 25, r, tries: 40, beyond: 4) { isWet($0) ? 1 : $0.biome == .abyssShore ? 0.6 : 0 }.map { r.land.middle($0) } ?? away(p, 15, r) } }

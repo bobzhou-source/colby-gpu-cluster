@@ -31,6 +31,9 @@ public struct Tuning: Sendable, Equatable { public var pace: Float = 1, strength
     public var travel = SIMD2<Float>.zero, hops = false
     /// Arm's length of its blows, and what flies when it strikes from afar.
     public var reach: Float = 1, shot: Shot?
+    public func weapon(for kind: BodyKind) -> Shot? { shot ?? Nature.all[Int(kind.rawValue)].shot }
+    public var accuracy: Float = 1, care: Float = 1, importance: Float = 1, distance: Float = 0
+    public var kin: UInt32 = 0, friend: BodyID?
     /// Laid over its colours, 0xRRGGBB, and how much of it, 0...1; and light of its own.
     public var tint: UInt32 = 0xFFFFFF, tinted: Float = 0, glow: Float = 0
     /// What it wears and what is forged on it, 0xRRGGBB; 0 leaves both to its cloth. And what its hands are at while nothing else is going on: working or seated in place, carrying under way.
@@ -42,7 +45,7 @@ public struct Tuning: Sendable, Equatable { public var pace: Float = 1, strength
     public init(pace: Float = 1, strength: Float = 1, armour: Float = 1, isShielded: Bool = false, size: Float = 1) { (self.pace, self.strength, self.armour, self.isShielded, self.size) = (pace, strength, armour, isShielded, size) } }
 
 /// What can fly from somebody to somewhere.
-public enum Shot: UInt8, Sendable, Codable, CaseIterable { case arrow, stone, bolt, fireball, ice, orb, spark, acid, web, nut, bubble, cog, beam, snowball, bone, bottle }
+public enum Shot: UInt8, Sendable, Codable, CaseIterable { case arrow, stone, bolt, fireball, ice, orb, spark, acid, web, nut, bubble, cog, beam, snowball, bone, bottle, bullet, shell, spear, bomb }
 
 public protocol Populace: AnyObject {
     /// Who struck this one last, if the crowd knows: it fights by itself, and its wounds do not say.
@@ -76,6 +79,8 @@ public protocol Populace: AnyObject {
     func lost(_ id: BodyID) -> UInt16
     /// Something flies; whoever it meets is hurt by `harm`, and `SimEvent.impact` tells where it ended.
     func shoot(_ shot: Shot, from a: SIMD3<Float>, to b: SIMD3<Float>, by id: BodyID?, harm: Float)
+    /// Scripted payloads travel with the missile, not a timer or target lock.
+    func send(_ shot: Shot, from a: SIMD3<Float>, to b: SIMD3<Float>, by id: BodyID?, target: BodyID?, camp: UInt16, radius: Float, land: any Landing) -> Bool
     /// Out of sight and reach: indoors, aboard, buried.
     func hide(_ id: BodyID, _ isHidden: Bool)
     func place(_ id: BodyID, at p: SIMD3<Float>)

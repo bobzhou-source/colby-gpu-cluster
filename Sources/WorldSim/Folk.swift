@@ -6,11 +6,13 @@ struct Errant {
     var generation: UInt32 = 0, tuning = Tuning(), errand: Errand?, camp: UInt16 = 0
     /// Who struck it last, and whom it has taken on by itself.
     var striker: BodyID?, foe: BodyID?
+    var screened: BodyID?
     /// Steps until the next blow; until the arm of this one arrives; without a will of its own; until a new way may be asked for.
     var cooldown: UInt8 = 0, swing: UInt8 = 0, shut: UInt8 = 0, patience: UInt8 = 0
     /// What the next serial phase has to settle: see `Folk.Due`.
     var due: UInt8 = 0
     var nextPosture = Posture.standing
+    var sidestep = SIMD2<Float>.zero, aside: UInt8 = 0, blocked: UInt8 = 0
     var isHidden = false, isSwimming = false
     /// Its way: how many turns, the next one, and where it leads. `held`: steps without getting on.
     var turns: UInt8 = 0, turn: UInt8 = 0, held: UInt8 = 0
@@ -26,7 +28,10 @@ struct Errant {
 ///     decide (in parts, own row only) -> settle (in order: blows, ways, landings) -> stir (in parts, own row only) -> missiles
 final class Folk {
     enum Due { static let blow: UInt8 = 1, shot: UInt8 = 2, way: UInt8 = 4, landed: UInt8 = 8, tread: UInt8 = 16, splash: UInt8 = 32, meal: UInt8 = 64, grip: UInt8 = 128 }
-    struct Missile { var shot: Shot, row: Int32, generation: UInt32, at, velocity: SIMD3<Float>, harm: Float, by: BodyID?, camp: UInt16, left: UInt16 }
+
+    weak var watch: (any ShotWatch)?
+    var cover = ShotCover()
+    var embedded: [(id: BodyID, until: UInt64)] = []
     static let missiles = 512, cost = 9000
 
     let capacity: Int
@@ -54,7 +59,7 @@ final class Folk {
         turf = Turf(low: w.footing.view.low, high: w.bounds, revision: w.solids.revision); turf.bake(w.solids, w.isWild ? nil : w.footing.view, w.workers); finder = Wayfinder(turf) }
 
     func end() { guard isOn else { return }; isOn = false; errants.deallocate(); trails.deallocate(); mine.deallocate(); big.deallocate(); (errants, trails, mine, big) = (nil, nil, nil, nil); turf = nil; finder = nil; count = 0; bigCount = 0
-        flying = []; wars = []; hosts = []; newcomers = []; arrivals = []; own.update(repeating: 0, count: capacity) }
+        flying = []; embedded = []; cover = ShotCover(); watch = nil; wars = []; hosts = []; newcomers = []; arrivals = []; own.update(repeating: 0, count: capacity) }
 
     @inline(__always) func isOwn(_ i: Int, _ c: Columns) -> Bool { own[i] == c.generation[i] }
     /// Its memory; a newcomer in the row starts with a clean one.
@@ -82,6 +87,8 @@ final class Folk {
             if !errants[i].isHidden { c.flags[i].insert(.ordered); c.flags[i].remove([.lingering, .holding, .stray, .fighting]) }
             errants[i].nextPosture = c.posture[i]
             if !errants[i].isHidden, c.posture[i] != .dead, shape(i, c).radius > 0.56 { big[bigCount] = Int32(i); bigCount += 1 } }
+        cover.advance(Frame.dt)
+        if !embedded.isEmpty { embedded.removeAll { if $0.until > f.step { return false }; w.store.remove($0.id); return true } }
         guard count > 0 || !flying.isEmpty else { return }
         let v = turf.view, parts = (count + 127) / 128
         w.workers.run(parts) { [self] k in for n in k * 128..<min(count, k * 128 + 128) { decide(f, v, life, Int(mine[n])) } }
@@ -151,6 +158,8 @@ final class Folk {
         case let .feed(o)?: if let j = row(o, f) { let q = c.place[j], l = simd_distance(p, q); if l > 0.35 + radius(i, c) + radius(j, c) * 0.6 { way = heading(f, t, i, p, q, n); speed = run } else { e.pointee.face = q - p; posture = .feeding; e.pointee.hover = 0; if (f.step &+ UInt64(i)) % 75 == 0 { e.pointee.due |= Due.meal } } }
         case let .drink(o)?: if let j = row(o, f), c.posture[j] != .working { let q = c.place[j], l = simd_distance(p, q); if l > 0.25 + radius(i, c) + radius(j, c) { way = heading(f, t, i, p, q, n); speed = run } else { e.pointee.face = q - p; posture = c.posture[j] == .dead || c.posture[j] == .down ? .feeding : .striking; e.pointee.due |= Due.grip } }
         }
+        if e.pointee.aside > 0 { e.pointee.aside -= 1
+            if speed == 0, posture == .standing || posture == .aiming { way = e.pointee.sidestep; speed = run } }
         if posture != .striking, e.pointee.swing > 0 { e.pointee.swing = 0 }
         if speed > 0, way != .zero { e.pointee.want = way * speed; posture = posture == .standing || posture == .sleeping ? (speed > (walk + run) * 0.5 ? .running : .walking) : posture }
         if e.pointee.isSwimming, n.element == .land, posture == .walking || posture == .running || posture == .standing { posture = .wading; e.pointee.want *= 0.55 }
@@ -200,7 +209,12 @@ final class Folk {
     private func seek(_ f: Frame, _ i: Int, _ p: SIMD2<Float>, _ z: Float, _ camp: UInt16, _ had: BodyID?) -> BodyID? {
         let c = f.c; var best = -1, near: Float = 49, seen = 0; let old = row(had, f)
         f.grid.near(p, 7) { j in guard j != i, isKnown(j, c), areFoes(camp, errants[j].camp), isThere(j, c) else { return true }
-            var d = simd_distance_squared(p, c.place[j]); if j == old { d *= 0.6 }; if d < near { near = d; best = j }; seen += 1; return seen < 60 }
+            var d = simd_distance_squared(p, c.place[j]); if j == old { d *= 0.6 }
+            if d < 49 {
+                if errants[i].screened == f.id(j) { d += 49 }
+                if best < 0 || d < near { near = d; best = j }
+            }
+            seen += 1; return seen < 60 }
         return best >= 0 ? f.id(best) : nil }
 
     @inline(__always) private func swing(_ e: UnsafeMutablePointer<Errant>, _ n: Nature) -> Posture {
@@ -210,14 +224,15 @@ final class Folk {
 
     private func fight(_ f: Frame, _ t: Turf.View, _ i: Int, _ j: Int, _ p: SIMD2<Float>, _ z: Float, _ n: Nature, _ run: Float) -> (SIMD2<Float>, Float, Posture) {
         let c = f.c, e = errants + i, q = c.place[j], d = q - p, l = simd_length(d), size = e.pointee.tuning.size, gap = l - radius(i, c) - radius(j, c), arm = n.reach * size * max(0.4, e.pointee.tuning.reach)
-        let shot = e.pointee.tuning.shot ?? n.shot; e.pointee.face = d
+        let shot = e.pointee.tuning.weapon(for: c.kind[i]); e.pointee.face = d
         // Down to whoever cannot fly.
         if n.hover > 0 || e.pointee.tuning.hover > 0, l < 2.5 { e.pointee.hover = max(0.1, c.height[j] - e.pointee.level + 0.15) }
         let isLevel = c.height[j] < z + tall(i, c) + 0.7 && c.height[j] + tall(j, c) > z - 0.5
         if gap < arm, isLevel, sees(f, i, j) { return (.zero, 0, swing(e, n)) }
-        if shot != nil, gap < n.range * max(1, min(2, e.pointee.tuning.reach)), sees(f, i, j) {
-            if e.pointee.cooldown == 0 { e.pointee.cooldown = max(n.beat, 30); e.pointee.due |= Due.shot }
+        if shot != nil, gap < reach(i, j, f), e.pointee.blocked < 4 {
+            if e.pointee.cooldown == 0, e.pointee.aside == 0 { e.pointee.due |= Due.shot }
             return (.zero, 0, .aiming) }
+        if e.pointee.blocked >= 4, (f.step &+ UInt64(i)) % 30 == 0 { e.pointee.blocked = 0 }
         return (heading(f, t, i, p, q, n), run, .running) }
 
     private func sees(_ f: Frame, _ i: Int, _ j: Int) -> Bool { let c = f.c, a = SIMD3(c.place[i].x, c.place[i].y, c.height[i] + tall(i, c) * 0.75), b = SIMD3(c.place[j].x, c.place[j].y, c.height[j] + tall(j, c) * 0.7); return f.solids.trace(from: a, to: b) == nil }
@@ -255,8 +270,7 @@ final class Folk {
             if due & Due.splash != 0 { w.note(.splash(at: at(i, c))) }
             guard c.posture[i] != .dead else { continue }
             if due & Due.blow != 0 { blow(w, f, i) }
-            if due & Due.shot != 0, let j = target(i, f) { let n = nature(i, c).pointee, s = e.pointee.tuning.shot ?? n.shot ?? .stone, way = c.place[j] - c.place[i], l = max(0.01, simd_length(way)), u = way / l
-                fire(w, s, from: at(i, c) + SIMD3(u.x, u.y, 0) * (radius(i, c) + 0.12) + SIMD3(0, 0, tall(i, c) * 0.7), to: aim(i, j, l, Flight.of(s), f), by: f.id(i), harm: 0.1 * e.pointee.tuning.strength) }
+            if due & Due.shot != 0, let j = target(i, f) { loose(w, f, i, j) }
             if due & Due.meal != 0, case let .feed(o)? = e.pointee.errand, let j = row(o, f) { w.life.minds[i].bleed(3); if c.posture[j] == .dead { w.life.minds[j].eat() }; w.life.minds[j].bleed(2) }
             if due & Due.grip != 0, case let .drink(o)? = e.pointee.errand, let j = row(o, f), c.posture[j] != .dead { w.become(j); let v = fresh(j, c); v.pointee.shut = 3; v.pointee.striker = f.id(i); if c.posture[j] != .down { c.posture[j] = .grabbed } } }
         // Ways, for as many as the step has time for; the rest have their turn next.
@@ -267,8 +281,7 @@ final class Folk {
 
     @inline(__always) func at(_ i: Int, _ c: Columns) -> SIMD3<Float> { SIMD3(c.place[i].x, c.place[i].y, c.height[i]) }
     private func target(_ i: Int, _ f: Frame) -> Int? { if let j = row(errants[i].foe, f), isThere(j, f.c) { return j }; if case let .attack(o)? = errants[i].errand, let j = row(o, f), isThere(j, f.c) { return j }; return nil }
-    /// Where it will be when the shot arrives.
-    private func aim(_ i: Int, _ j: Int, _ far: Float, _ shot: Flight, _ f: Frame) -> SIMD3<Float> { let c = f.c, t = min(1.2, far / shot.speed), r = f.keyed.bits(i, c.generation[i], f.step, .turn), miss = (SIMD2(Keyed.unit(r), Keyed.unit(r << 24)) - 0.5) * 0.09 * far, q = c.place[j] + c.velocity[j] * t + miss; return SIMD3(q.x, q.y, c.height[j] + tall(j, c) * 0.6) }
+
 
     private func blow(_ w: CrowdWorld, _ f: Frame, _ i: Int) {
         let c = f.c, e = errants[i], n = nature(i, c).pointee, r = f.keyed.bits(i, c.generation[i], f.step, .bite), harm = 0.1 * e.tuning.strength * (0.75 + 0.5 * Keyed.unit(r)), reach = n.reach * e.tuning.size * max(0.4, e.tuning.reach)
@@ -400,39 +413,4 @@ final class Folk {
         guard let m = t.manner else { return }
         switch (c.posture[i], m) { case (.standing, .carrying), (.walking, .carrying), (.running, .carrying), (.standing, .working), (.standing, .seated), (.standing, .sleeping), (.standing, .feeding): body.posture = m.rawValue; default: break } }
 
-    // MARK: What flies
-
-    func fire(_ w: CrowdWorld, _ s: Shot, from a: SIMD3<Float>, to b: SIMD3<Float>, by id: BodyID?, harm: Float) {
-        guard flying.count < Self.missiles else { return }; let k = Flight.of(s), d = b - a, l = simd_length(d); guard l > 1e-3 else { return }
-        // Aimed high by as much as it will fall.
-        let time = l / k.speed; var v = d / time; v.z += 0.5 * k.gravity * time
-        var row: Int32 = -1, g: UInt32 = 0
-        if let r = w.store.spawn(.round, at: [a.x, a.y], height: a.z) { let c = w.store.columns, i = Int(r.index); row = Int32(i); g = r.generation; c.look[i] = UInt16(s.rawValue) << 8; c.flags[i].insert([.limp, .ordered]); c.yaw[i] = Life.heading([v.x, v.y]); w.life.minds[i] = Mind(); w.life.minds[i].generation = g }
-        let camp = self.row(id, w.frame).map { isKnown($0, w.store.columns) ? errants[$0].camp : 0 } ?? 0
-        flying.append(Missile(shot: s, row: row, generation: g, at: a, velocity: v, harm: harm, by: id, camp: camp, left: UInt16(min(240, max(20, time * 30 * 2.5 + 15))))) }
-
-    private func fly(_ w: CrowdWorld, _ f: Frame) {
-        guard !flying.isEmpty else { return }; let c = f.c, dt = Frame.dt; var k = 0
-        while k < flying.count { var m = flying[k]; let kind = Flight.of(m.shot), shooter = row(m.by, f) ?? -1
-            m.velocity.z -= kind.gravity * dt; m.left -= 1; let from = m.at, to = from + m.velocity * dt, way = m.velocity / max(1e-6, simd_length(m.velocity)); var end: Float = 1, met = -1
-            let wall = f.solids.trace(from: from, to: to); if let wall { end = simd_distance(from, wall.point) / max(1e-4, simd_distance(from, to)) }
-            let mid = (from + to) / 2, reach = simd_distance(from, to) / 2 + 0.45
-            func test(_ j: Int) { guard j != shooter, isThere(j, c), !(m.camp != 0 && isKnown(j, c) && errants[j].camp == m.camp) else { return }
-                let r = max(0.16, radius(j, c)), high = tall(j, c), a = SIMD2(from.x, from.y) - c.place[j], d = SIMD2(to.x - from.x, to.y - from.y), dd = max(1e-6, simd_length_squared(d)), s = max(0, min(1, -simd_dot(a, d) / dd))
-                guard s < end, simd_length_squared(a + d * s) < r * r, case let h = from.z + (to.z - from.z) * s, h > c.height[j] - 0.1, h < c.height[j] + high + 0.12 else { return }
-                end = s; met = j }
-            f.grid.near([mid.x, mid.y], reach) { j in if radius(j, c) <= 0.4 { test(j) }; return true }
-            for b in 0..<bigCount { test(Int(big[b])) }
-            m.at = from + (to - from) * end; let done = met >= 0 || wall != nil || m.left == 0 || m.at.z < -40
-            if m.row >= 0, c.generation[Int(m.row)] == m.generation, c.flags[Int(m.row)].contains(.alive) { let i = Int(m.row); c.place[i] = [m.at.x, m.at.y]; c.height[i] = m.at.z; c.velocity[i] = [m.velocity.x, m.velocity.y]; c.stride[i] &+= 2600; c.yaw[i] = Life.heading([m.velocity.x, m.velocity.y])
-                if done { w.store.remove(BodyID(index: UInt32(i), generation: m.generation)) } }
-            guard done else { flying[k] = m; k += 1; continue }
-            flying.swapAt(k, flying.count - 1); flying.removeLast()
-            if m.left > 0 || met >= 0 || wall != nil { let stuff: Stuff = switch wall?.material { case .wood?: .wood; case .metal?: .metal; case .glass?: .glass; default: met >= 0 || wall?.instance == nil ? .soil : .stone }
-                w.note(.impact(at: m.at, normal: wall?.normal ?? -way, along: way, stuff: stuff)) }
-            func hit(_ j: Int, _ share: Float) { w.wound(j, m.harm * share, way * 0.5, kind.cause, by: m.by, at: m.at, dealt: true); guard c.posture[j] != .dead else { return }
-                if kind.holds > 0, mass(j, c) < 20 { w.become(j); let e = fresh(j, c); e.pointee.shut = max(e.pointee.shut, kind.holds) }
-                if kind.lift > 0, mass(j, c) < 5 { w.launch(f.id(j), [0, 0, kind.lift]) } }
-            if met >= 0 { hit(met, 1) }
-            if kind.blast > 0 { var near: [Int] = []; f.grid.near([m.at.x, m.at.y], kind.blast) { j in if j != met, j != shooter, isThere(j, c), simd_distance(c.place[j], [m.at.x, m.at.y]) < kind.blast, abs(c.height[j] - m.at.z) < 1, !(m.camp != 0 && isKnown(j, c) && errants[j].camp == m.camp) { near.append(j) }; return near.count < 16 }; for j in near { hit(j, 0.5) } } } }
 }

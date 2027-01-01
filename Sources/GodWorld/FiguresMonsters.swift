@@ -43,7 +43,7 @@ enum FiguresMonsters {
                     let whole = a.neck == 255 || act == .dead || act == .feed
                     for id in Set(frames.joined()) { c.joints[id] = SIMD3(whole ? 0 : (a.neck * 0.42).rounded(), whole ? 255 : a.neck, 0) }; costumes.append(c) } } }
         // Things in flight: the build is the shot, the phase turns it. No legs, no feet: the body's place is their middle.
-        let flights = Shot.allCases.map { shot in (0..<4).map { turn -> ModelID in let id = "realm.monsters.round.\(shot).\(turn)"; var c = Clay(); flight(&c, shot, turn); models.append(.define(id, c.boxes)); return id } }
+        let flights = Shot.allCases.map { shot in (0..<(shot == .arrow || shot == .spear ? 9 : 4)).map { turn -> ModelID in let id = "realm.monsters.round.\(shot).\(turn)"; var c = Clay(); flight(&c, shot, turn); models.append(.define(id, c.boxes)); return id } }
         for p in Act.allCases.flatMap(\.postures) { var c = CrowdCostume(kind: BodyKind.round.rawValue, posture: p.rawValue, frames: flights, cloth: [[0xF7F2E4, 0xD8604A]]); c.ownLegs = true; c.shines = true; for id in Set(flights.joined()) { c.joints[id] = SIMD3(0, 255, 0) }; costumes.append(c) }
         return (models, costumes, steps) }()
     static func figure(_ a: Monster, _ act: Act, _ beat: Int, _ build: Int) -> FootPose { var c = Clay(); a.shape(&c, act, beat, build)

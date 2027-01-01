@@ -137,6 +137,7 @@ extension CrowdWorld: Populace {
             let g = c.generation[i]; life.minds[i] = Mind(); life.minds[i].generation = g; life.minds[i].post = c.place[i]; c.kind[i] = .civilian; c.health[i] = 255; c.flags[i] = .alive; c.posture[i] = .standing; c.velocity[i] = .zero; c.lift[i] = 0; c.timer[i] = 0
             if hasDoor(i) { goIn(i) } else { frame.settle(i) } }
         for m in folk.flying where m.row >= 0 { store.remove(BodyID(index: UInt32(m.row), generation: m.generation)) }
+        for shaft in folk.embedded { store.remove(shaft.id) }; folk.embedded = []
         folk.end() }
 
     // MARK: Coming, going, changing
@@ -216,6 +217,14 @@ extension CrowdWorld: Populace {
     public func setGore(_ level: UInt8) { on(); let next = min(2, level); if folk.gore != next { folk.gore = next; posed = false } }
 
     public func shoot(_ shot: Shot, from a: SIMD3<Float>, to b: SIMD3<Float>, by id: BodyID?, harm: Float) { on(); folk.fire(self, shot, from: a, to: b, by: id, harm: harm) }
+    public func seeShots(_ watch: any ShotWatch) { folk.watch = watch }
+    public func safeArea(_ p: SIMD3<Float>, radius: Float, by id: BodyID, target: BodyID?) -> Bool {
+        on(); guard let i = row(id) else { return false }
+        return folk.danger(frame, i, folk.row(target, frame) ?? -1, folk.errants[i].camp, p, p, 0, 0, 0, radius) == nil
+    }
+    public func send(_ shot: Shot, from a: SIMD3<Float>, to b: SIMD3<Float>, by id: BodyID?, target: BodyID?, camp: UInt16, radius: Float, land: any Landing) -> Bool {
+        on(); return folk.fire(self, shot, from: a, to: b, by: id, harm: 0, target: target, camp: camp, area: radius, judge: true, land: land)
+    }
 
     // MARK: Moving about
 
@@ -235,6 +244,16 @@ extension CrowdWorld: Populace {
         let under = solids.support([q.x, q.y, max(p.z, t.z[k]) + 0.3]).z, low = under > -.infinity ? under : t.z[k], sea = t.wet[k] > Turf.deep ? t.z[k] + t.wet[k] - 0.4 : -.infinity
         c.place[i] = q; c.height[i] = max(p.z, low, sea); e.pointee.level = low; e.pointee.home = q; e.pointee.turns = 0; e.pointee.held = 0; e.pointee.patience = 0; if c.gait[i].raise > 0 { c.gait[i].level() } }
 
+    public func shotHeight(_ id: BodyID) -> Float? { row(id).map { folk.tall($0, c) } }
+    public func airborne(_ id: BodyID) -> UInt8? {
+        guard let i = row(id), c.flags[i].contains(.airborne) else { return nil }
+        return c.posture[i].rawValue
+    }
+    public func resumeThrow(_ id: BodyID, velocity: SIMD3<Float>, posture: UInt8) {
+        guard let i = row(id), let pose = Posture(rawValue: posture) else { return }
+        c.velocity[i] = SIMD2(velocity.x, velocity.y); c.lift[i] = velocity.z
+        c.flags[i].insert(.airborne); c.posture[i] = pose
+    }
     public func launch(_ id: BodyID, _ v: SIMD3<Float>) { on(); guard let i = row(id), !isAtWork(i), simd_length(v) > 0.01 else { return }; become(i); let e = folk.fresh(i, c); guard !e.pointee.isHidden else { return }
         if life.minds[i].doll != Store.none { return }
         c.velocity[i] = SIMD2(v.x, v.y); c.lift[i] = v.z; e.pointee.turns = 0; e.pointee.swing = 0

@@ -39,8 +39,8 @@ struct Nature {
         switch k {
         // The live city's, once they are somebody's in the God Box.
         case .civilian, .worker, .hazmat, .firefighter, .medic: return folk(0.8, 2.2, 1, .crush)
-        case .rifle: return folk(0.9, 2, 1.2, shot: .bolt)
-        case .heavy: return folk(0.7, 1.3, 2, shot: .bolt)
+        case .rifle: return folk(0.9, 2, 1.2, shot: .bullet)
+        case .heavy: return folk(0.7, 1.3, 2, shot: .shell)
         case .zombie: return folk(0.75, 1.35, 1, .bite)
         case .runner: return folk(1.2, 2.5, 1, .bite)
         case .dog: return beast(1.2, 3, 0.4, tall: 0.35)
@@ -191,19 +191,23 @@ extension BodyKind {
 /// How each thing flies and what it does to whoever it meets.
 struct Flight { var speed: Float, gravity: Float = 0, cause = Wound.bullet, blast: Float = 0, holds: UInt8 = 0, lift: Float = 0, glow: Float = 0
     static func of(_ s: Shot) -> Flight { switch s {
-        case .arrow: Flight(speed: 9, gravity: 4.2)
-        case .stone: Flight(speed: 6, gravity: 4.2, cause: .crush)
-        case .bolt: Flight(speed: 14, gravity: 1)
+        case .arrow: Flight(speed: 9, gravity: 10)
+        case .spear: Flight(speed: 7, gravity: 10)
+        case .bomb: Flight(speed: 6, gravity: 10, cause: .blast, blast: 1.6)
+        case .stone: Flight(speed: 6, gravity: 10, cause: .crush)
+        case .bolt: Flight(speed: 18)
+        case .bullet: Flight(speed: 26)
+        case .shell: Flight(speed: 22, blast: 0.42)
         case .fireball: Flight(speed: 7, cause: .burn, blast: 0.7, glow: 1)
         case .ice: Flight(speed: 8, cause: .frost, holds: 15, glow: 0.3)
         case .orb: Flight(speed: 5, cause: .curse, glow: 0.7)
         case .spark: Flight(speed: 14, cause: .shock, holds: 6, glow: 1)
-        case .acid: Flight(speed: 6, gravity: 4.2, cause: .etch, blast: 0.4)
-        case .web: Flight(speed: 7, gravity: 1.5, cause: .hand, holds: 90)
-        case .nut: Flight(speed: 7, gravity: 4.2)
+        case .acid: Flight(speed: 6, gravity: 10, cause: .etch, blast: 0.4)
+        case .web: Flight(speed: 7, gravity: 10, cause: .hand, holds: 90)
+        case .nut: Flight(speed: 7, gravity: 10)
         case .bubble: Flight(speed: 3, gravity: -0.2, cause: .drowning, holds: 40, lift: 2.4)
-        case .cog: Flight(speed: 9, gravity: 2, cause: .claw)
+        case .cog: Flight(speed: 9, gravity: 10, cause: .claw)
         case .beam: Flight(speed: 24, cause: .shock, glow: 1)
-        case .snowball: Flight(speed: 6, gravity: 4.2, cause: .frost)
-        case .bone: Flight(speed: 6, gravity: 4.2, cause: .crush)
-        case .bottle: Flight(speed: 5, gravity: 4.2, cause: .etch, blast: 0.6) } } }
+        case .snowball: Flight(speed: 6, gravity: 10, cause: .frost)
+        case .bone: Flight(speed: 6, gravity: 10, cause: .crush)
+        case .bottle: Flight(speed: 5, gravity: 10, cause: .etch, blast: 0.6) } } }
