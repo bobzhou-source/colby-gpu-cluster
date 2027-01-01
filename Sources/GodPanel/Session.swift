@@ -648,8 +648,12 @@ public enum BookTab: String, CaseIterable, Sendable {
         let spot = pointed(at, inspecting: true)
         if let subject = wheelSubject(at, spot) {
             pointerAt = nil; pointer = nil; usher.hover(nil); releaseKeys()
-            wheel = ActionWheel(subject: subject, origin: at, anchor: at, press: .secondary)
-            wheel?.dead = isBody(subject)
+            quick.look &+= 1
+            var w = ActionWheel(subject: subject, origin: at, anchor: at, press: .secondary, dead: isBody(subject))
+            if case let .being(id) = subject, let p = desk.aim.face(id)?.place, let feet = host.project(spot?.feet ?? p) {
+                w.feet = min(24, max(0, feet.y - at.y))
+            }
+            wheel = w
         } else if spot?.seat != nil {
             // A newly drawn row not yet in the directory must be resolved by the usher, never by proximity.
             gesture = .inspect(spot)
