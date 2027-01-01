@@ -374,6 +374,10 @@ public enum BookTab: String, CaseIterable, Sendable {
     @ObservationIgnored var playSize = CGSize(width: 460, height: 390)
     var wheel: ActionWheel? {
         didSet {
+            if oldValue == nil, wheel != nil {
+                pointerAt = nil; pointer = nil; usher.hover(nil); releaseKeys()
+                quick.look &+= 1
+            }
             if oldValue?.subject != wheel?.subject {
                 if case let .being(id)? = wheel?.subject { usher.track(id) } else { usher.track(nil) }
             }
@@ -686,8 +690,6 @@ public enum BookTab: String, CaseIterable, Sendable {
         guard !acting else { return }
         let spot = pointed(at, inspecting: true)
         if let subject = wheelSubject(at, spot) {
-            pointerAt = nil; pointer = nil; usher.hover(nil); releaseKeys()
-            quick.look &+= 1
             var w = ActionWheel(subject: subject, origin: at, anchor: at, press: .secondary, dead: isBody(subject))
             if case let .being(id) = subject, let p = desk.aim.face(id)?.place, let feet = host.project(spot?.feet ?? p) {
                 w.feet = min(24, max(0, feet.y - at.y))

@@ -177,7 +177,9 @@ struct ActionWheel {
     static func direction(_ p: CGPoint, from centre: CGPoint, deadZone: CGFloat = 40) -> Int? {
         let x = p.x - centre.x, y = p.y - centre.y
         guard hypot(x, y) >= deadZone else { return nil }
-        return Int(floor(atan2(x, -y) * 4 / .pi + 0.5)) & 7
+        // Halfway rays belong to the clockwise slice, even across north.
+        let sector = atan2(x, -y) * 4 / .pi + 0.5
+        return Int(floor(sector + 32 * CGFloat.ulpOfOne)) & 7
     }
     static func location(_ i: Int, label: Bool = false) -> CGPoint {
         let theta = CGFloat(i) * .pi / 4

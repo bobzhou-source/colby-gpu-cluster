@@ -24,10 +24,11 @@ import XCTest
     }
     func testEightDirectionsAtBothEdgesAndMiddle() {
         for slot in 0..<8 {
-            for delta in [-0.501, -0.499, 0, 0.499, 0.501] {
+            for delta: CGFloat in [-0.501, -0.5, -0.499, 0, 0.499, 0.5, 0.501] {
                 let a = (CGFloat(slot) + delta) * .pi / 4
                 let at = CGPoint(x: here.x + sin(a) * 80, y: here.y - cos(a) * 80)
-                XCTAssertEqual(ActionWheel.direction(at, from: here), (slot + Int(delta.rounded())) & 7)
+                let expected = delta < -0.5 ? slot - 1 : delta >= 0.5 ? slot + 1 : slot
+                XCTAssertEqual(ActionWheel.direction(at, from: here), expected & 7)
             }
         }
         XCTAssertNil(ActionWheel.direction(CGPoint(x: 230, y: 151), from: here))
@@ -92,7 +93,7 @@ import XCTest
     }
     func testGiveDropAndRemoveAllUndoWithTheirHolders() throws {
         let (t, s, r, id) = try world()
-        let k = try XCTUnwrap(r.part(GiftsDomain.self).forge("sword", of: "iron", for: .ground(99), r))
+        let k = try XCTUnwrap(r.part(GiftsDomain.self).forge("sword", of: "copper", for: .ground(99), r))
         s.give(.item(k), to: .being(id), at: [23,19]); publish(t, s)
         XCTAssertEqual(r.souls[id]?.items[.weapon], k); XCTAssertEqual(r.items[k]?.holder, .being(id))
         s.give(.item(k), to: .tile(44), at: [44,0]); publish(t, s)
@@ -168,7 +169,7 @@ import XCTest
         XCTAssertEqual(r.land[a], original); XCTAssertEqual(r.land[b].soil, .sand)
         XCTAssertNil(s.view.redoName)
     }
-    func testErasedWalkerDoesNotPassTheirWheelToAReusedRow() throws {
+    func testErasedWalkerDoesNotPassTheirWheelToANewTenantOfTheSameSpot() throws {
         let (t, s, r, id) = try world()
         s.rightDown(here)
         r.erase(id)
@@ -176,6 +177,33 @@ import XCTest
         publish(t, s)
         s.up(CGPoint(x: 230, y: 270))
         XCTAssertFalse(s.hasWheel); XCTAssertTrue(t.strokes().isEmpty); XCTAssertTrue(r.isAlive(new))
+    }
+    func testBuryAndRaiseOnlyTouchThePointedBody() throws {
+        for power in ["gore.bury", "gore.raise"] {
+            let t = Trial(), r = t.r
+            r.setLaw("gore.risen", false)
+            let ada = try XCTUnwrap(r.create("human", at: [30,30]) { $0.name = "Ada" })
+            let ben = try XCTUnwrap(r.create("human", at: [30,30]) { $0.name = "Ben" })
+            r.harm(ada, 9999, .crush); r.harm(ben, 9999, .crush); t.run(0.5)
+            var stroke = Stroke(power, at: [30,30], hit: .being(ada))
+            stroke.chosen = [ada]; stroke.isLast = true
+            _ = r.wield(stroke)
+            XCTAssertFalse(r.isAlive(ben)); XCTAssertNotNil(r.souls[ben])
+            if power == "gore.bury" { XCTAssertNil(r.souls[ada]) }
+            else { XCTAssertTrue(r.isAlive(ada)) }
+        }
+    }
+    func testOpeningDiplomacyFromAKingdomCarriesThatKingdomToTheNextClick() throws {
+        let (t, s, r, _) = try world(), g = r.ref()
+        r.groups[g] = Group(id: g, kind: .kingdom); r.groups[g]?.middle = [10,10]
+        publish(t, s)
+        let ally = try XCTUnwrap(Deeds.of(.group(g), in: s).first { $0.id == "states.ally" })
+        ally.perform()
+        s.down(here); s.up(here); s.usher.sort(t.hamlet)
+        let strokes = t.strokes()
+        XCTAssertEqual(strokes.count, 1)
+        let stroke = try XCTUnwrap(strokes.first)
+        XCTAssertEqual(stroke.power, "states.ally"); XCTAssertEqual(stroke.from, .group(g))
     }
     func testRedoRemapsTheBeingSpawnedByAnEarlierStroke() throws {
         let (t, s, r, _) = try world()
@@ -195,7 +223,7 @@ import XCTest
         XCTAssertTrue(s.receiveDrop(CGPoint(x: 200, y: 180)))
         let dab = try XCTUnwrap(t.strokes().first)
         XCTAssertEqual(dab.amount, 1); XCTAssertEqual(dab.brush.radius, 0)
-        let item = try XCTUnwrap(r.part(GiftsDomain.self).forge("sword", of: "iron", for: .ground(99), r))
+        let item = try XCTUnwrap(r.part(GiftsDomain.self).forge("sword", of: "copper", for: .ground(99), r))
         s.quick.subject = .item(item)
         XCTAssertTrue(s.receiveDrop(here)); publish(t, s); XCTAssertEqual(r.items[item]?.holder, .being(id))
         s.quick.subject = .item(item)
@@ -204,6 +232,15 @@ import XCTest
         s.desk.undo(); publish(t, s); XCTAssertEqual(r.items[item]?.holder, .being(id))
         s.desk.redo(); publish(t, s); XCTAssertEqual(r.items[item]?.holder, .ground(18 * 64 + 20))
     }
+    private struct WheelSubject: View {
+        let session: GodSession
+        var body: some View {
+            if case let .being(id)? = session.wheel?.subject, let f = session.desk.aim.face(id) {
+                FigureView(kind: f.kind, look: f.look, size: f.giant ? 54 : 36)
+                    .rotationEffect(.degrees(f.dead ? -90 : 0))
+            }
+        }
+    }
     func testRingPictures() throws {
         guard let folder = ProcessInfo.processInfo.environment["CGC_STRIP"] else { throw XCTSkip("No picture folder") }
         let (t, s, r, id) = try world()
@@ -211,7 +248,7 @@ import XCTest
         r.structures[house] = Structure(id: house, kind: "house", low: [20,20], high: [22,22])
         r.groups[village] = Group(id: village, kind: .village); r.groups[village]?.name = "Maple Hollow"; r.groups[village]?.parent = kingdom
         r.groups[kingdom] = Group(id: kingdom, kind: .kingdom)
-        let item = try XCTUnwrap(r.part(GiftsDomain.self).forge("sword", of: "iron", for: .ground(99), r))
+        let item = try XCTUnwrap(r.part(GiftsDomain.self).forge("sword", of: "copper", for: .ground(99), r))
         let giant = try XCTUnwrap(r.create("golem", at: [10,12])), body = try XCTUnwrap(r.create("human", at: [13,18]))
         t.hamlet.hurt(body, 2, push: .zero, cause: .hand); publish(t, s)
         for (n, key) in ["land.sand", "hand.spawn.sheep", "hand.heal", "gifts.bless", "towns.repair", "hand.erase", "states.paint", "hand.magnet"].enumerated() { s.keep(n + 1, try XCTUnwrap(s.power(named: key))) }
@@ -220,7 +257,7 @@ import XCTest
             ("building", .structure(house), nil, 1), ("village", .group(village), nil, 3), ("item", .item(item), nil, 3),
             ("ground", .tile(1200), nil, 1), ("bless", .being(id), "bless", 1), ("harm", .being(id), "harm", 2),
             ("war", .group(village), "war", 0), ("abandon", .group(village), "abandon", 4), ("give", .item(item), "gifts.edit.give", 0),
-            ("many", .being(id), nil, 2)]
+            ("kingdom", .group(kingdom), nil, 1), ("many", .being(id), nil, 2)]
         let backdrop = NSImage(contentsOfFile: "docs/screenshots/cluster-city.png")
         for size in [CGSize(width: 460, height: 390), CGSize(width: 760, height: 560), CGSize(width: 1200, height: 800)] {
             let c = CGPoint(x: size.width / 2, y: size.height / 2)
@@ -229,7 +266,7 @@ import XCTest
                 let whole = ZStack {
                     theme.ground
                     if let backdrop { Image(nsImage: backdrop).resizable().scaledToFill().scaleEffect(1.65) }
-                    FigureView(kind: .civilian, size: 36)
+                    WheelSubject(session: s)
                     GodWheel(s, theme: theme)
                 }.frame(width: size.width, height: size.height).clipped().environment(\.colorScheme, dark ? .dark : .light)
                 let host = NSHostingView(rootView: whole); host.frame = CGRect(origin: .zero, size: size)
