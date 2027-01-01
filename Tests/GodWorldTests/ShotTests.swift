@@ -34,8 +34,8 @@ final class ShotTests: XCTestCase {
             ground.apply([.terrain(origin: [-12, -12], cell: 0.5, columns: 48, heights: .init(repeating: 0, count: 2304), paint: .init(repeating: 7 << 24, count: 2304), water: .init(repeating: -1e9, count: 2304))])
             w = CrowdWorld(solids: ground, low: [-12, -12], high: [12, 12], streets: [], seed: seed, capacity: 1024)
         }
-        func person(_ x: Float, _ y: Float = 0, shot: Shot? = nil, camp: UInt16 = 1, care: Float = 1, skill: Float = 2) -> BodyID {
-            let id = w.reopen(.civilian, at: [x, y, 0], look: 0, health: 1)!
+        func person(_ x: Float, _ y: Float = 0, kind: BodyKind = .civilian, shot: Shot? = nil, camp: UInt16 = 1, care: Float = 1, skill: Float = 2) -> BodyID {
+            let id = w.reopen(kind, at: [x, y, 0], look: 0, health: 1)!
             var t = Tuning(); t.shot = shot; t.accuracy = skill; t.care = care
             w.tune(id, t); w.enlist(id, camp: camp); w.order(id, .stay); return id
         }
@@ -83,7 +83,8 @@ final class ShotTests: XCTestCase {
         g.setShouldAntialias(false); rect(0, 0, 1600, 480, 0x152435)
         for bow in [true, false] {
             let f = Field(), w = f.w
-            let back = f.person(0, shot: bow ? .arrow : .bullet), middle = f.person(0.65, shot: bow ? .arrow : nil), front = f.person(1.3, shot: bow ? .arrow : nil), foe = f.person(5.8, camp: 2)
+            let back = f.person(0, kind: .elf, shot: bow ? .arrow : .bullet), middle = f.person(0.65, kind: .elf, shot: bow ? .arrow : nil)
+            let front = f.person(1.3, kind: .elf, shot: bow ? .arrow : nil), foe = f.person(5.8, kind: .orc, camp: 2)
             let people = [back, middle, front, foe]
             for id in people.prefix(bow ? 3 : 1) { w.order(id, .attack(foe)) }
             var last = 0
@@ -104,7 +105,7 @@ final class ShotTests: XCTestCase {
                     }
                 }
                 for id in people { let b = try XCTUnwrap(w.being(id)), pose: FiguresPeoples.Act = b.posture == .aiming ? .aim : b.posture == .running ? .run : .stand
-                    let model = FiguresPeoples.byKind[id == foe ? .orc : .civilian]!
+                    let model = try XCTUnwrap(FiguresPeoples.byKind[b.kind])
                     paint(FiguresPeoples.figure(model, .init(weapon: bow && id != foe ? .bow : .none), pose, 0).boxes, b.place, id == foe)
                 }
                 for m in w.folk.flying where m.row >= 0 {

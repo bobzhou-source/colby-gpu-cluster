@@ -390,6 +390,13 @@ enum FiguresAnimals {
             s.mid(-5, y, 6, 6, 5, coat); s.mid(-6, y + 1, 1, 4, 3, second); s.mid(-4, y, 1, 6, 5, second); s.mid(-2, y, 1, 6, 5, second); s.mid(1, y + 1, 3, 4, 4, 0xFBE2A0); s.mid(4, y + 1, 2, 4, 3, second); s.pair(5, 1, y + 2, 1.5, 1, 1, 0xFFFFFF); s.pair(5, 1, y + 4, 2, 1, 1, second); s.mid(-8, y + 2, 2, 2, 1, ink)
             let glass: UInt32 = 0xDDF3FA; if a.flies { s.pair(-2, 2, y + 5 + (a.up ? 2 : 0), 4, 2, 1, glass); s.pair(-3, 4, y + 5 + (a.up ? 3 : 0), 4, 3, 1, glass) } else { s.pair(-5, 1, y + 5, 6, 2, act == .stand && beat == 1 ? 2 : 1, glass) }; if !a.flies && act != .rest { for i in 0..<3 { s.pair(-3 + Float(i) * 2, 2, 0, 1, 1, 1, second) } }; if act == .dead { for i in 0..<3 { s.pair(-3 + Float(i) * 2, 1, -2, 1, 1, 2, second) } } },
         .init(kind: .butterfly, cloth: [0, 1].map { SIMD2(CityCast.butterfly($0), 0x33262A) }, lacks: [.run, .swim], blood: 0x9BD45A, small: { grub(&$0, $1, $2, coat, second, feet: ink, horn: 0x33262A) }) { s, act, beat, _ in
+            if act == .dead {
+                // At rest on its side the flash resolves into a folded wing and a dark body.
+                s.mid(-2, 0, 4, 1, 1, second)
+                s.mid(-2, 1, 3, 2, 1, coat); s.mid(-1, 2, 2, 2, 1, coat)
+                s.mid(1, 2, 1, 2, 1, cream)
+                return
+            }
             let flutter = buzz(&s, act, beat, high: 1)
             s.boxes = [CityCast.spark(coat, glow: 0)]
             s.shift(0, 1 + flutter.z)

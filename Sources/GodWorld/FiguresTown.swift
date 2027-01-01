@@ -3,6 +3,8 @@ import WorldSim
 
 extension Figures {
     public static let townCuts = FiguresPeoples.Wear.all.count
+    // The city supplies the body. Gear needs the same measurements on and off it.
+    static let townFit = FiguresPeoples.Folk(.civilian, [], []) { $0.styles = FiguresPeoples.Wear.styles }
 
     /// Keep the city's model IDs, close-up recipes, joints and foot tracking. Only
     /// a change to the actual geometry gets a new model, shared by everyone wearing it.
@@ -14,7 +16,7 @@ extension Figures {
         var out = costumes.filter { $0.kind != town }, made = models
         var boxes: [ModelID: [Box]] = [:]
         for case let .define(id, b) in models { boxes[id] = b }
-        let person = P.Folk(.civilian, [], []) { $0.styles = P.Wear.styles }
+        let person = townFit
         var grips: [ModelID: (body: [Box], left: SIMD3<Float>, right: SIMD3<Float>)] = [:]
         for act in P.Act.allCases {
             for posture in act.postures {

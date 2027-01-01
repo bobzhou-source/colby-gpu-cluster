@@ -25,7 +25,27 @@ final class GoreTests: XCTestCase {
         t.run(2); XCTAssertTrue(r.isAlive(victim)); XCTAssertEqual(r.lastBlow[victim]?.by, wolf)
         t.run(10); XCTAssertFalse(r.isAlive(victim)); XCTAssertEqual(r.souls[wolf]?.kills, 1)
     }
-    func testALostLegCostsAndBrassGivesItBack() { let t = Trial(), r = t.r, a = person(t, 30, 30); t.run(1); let pace = r.stats(a)[.pace]; gore(t).cut(a, .leftLeg, r); t.run(1); XCTAssertTrue(r.has(a, "oneleg")); XCTAssertTrue(r.has(status: "bleeding", a), "\(r.souls[a]!.traits) \(r.souls[a]!.statuses)"); XCTAssertLessThan(r.stats(a)[.pace], pace * 0.7); r.cure(a, "bleeding"); r.cure(a, "pale"); t.wield("gore.brass", 30, 30, hit: .being(a)); t.run(1); XCTAssertFalse(r.has(a, "oneleg")); XCTAssertTrue(r.has(a, "brassleg")); XCTAssertGreaterThan(r.stats(a)[.pace], pace * 0.8); t.wield("gore.mend", 30, 30, hit: .being(a)); t.run(2); XCTAssertFalse(r.has(a, "brassleg")); XCTAssertEqual(r.souls[a]!.lost, 0) }
+    func testALostLegCostsAndBrassGivesItBack() {
+        let t = Trial(), r = t.r, a = person(t, 30, 30)
+        // An unaided traveller, not a founder with village supplies and inherited clan healing.
+        r.setLaw("towns.found", false)
+        t.run(1); let pace = r.stats(a)[.pace]
+        gore(t).cut(a, .leftLeg, r); t.run(1.0 / 30)
+        XCTAssertTrue(r.has(status: "bleeding", a))
+        t.run(29.0 / 30)
+        XCTAssertEqual(r.souls[a]!.lost, Part.leftLeg.mark)
+        XCTAssertTrue(r.has(a, "oneleg"))
+        XCTAssertTrue(r.has(status: "bleeding", a))
+        XCTAssertLessThan(r.stats(a)[.pace], pace * 0.7)
+        r.cure(a, "bleeding"); r.cure(a, "pale")
+        t.wield("gore.brass", 30, 30, hit: .being(a)); t.run(1)
+        XCTAssertFalse(r.has(a, "oneleg")); XCTAssertTrue(r.has(a, "brassleg"))
+        XCTAssertEqual(r.souls[a]!.brass, Part.leftLeg.mark)
+        XCTAssertGreaterThan(r.stats(a)[.pace], pace * 0.8)
+        t.wield("gore.mend", 30, 30, hit: .being(a)); t.run(2)
+        XCTAssertFalse(r.has(a, "brassleg"))
+        XCTAssertEqual(r.souls[a]!.brass, 0); XCTAssertEqual(r.souls[a]!.lost, 0)
+    }
     func testKinBuryTheirOwnAndTheGraveHasAName() { let t = Trial(), r = t.r, a = person(t, 30, 30, "Ada"), b = person(t, 33, 30, "Ben"); r.souls[b]!.lover = a; r.harm(a, 9999, .crush); t.run(40); let g = r.structures.values.first { $0.kind == "grave" }; XCTAssertEqual(g?.name, "Here lies Ada"); XCTAssertNil(r.souls[a]); XCTAssertTrue(gore(t).remains.isEmpty); XCTAssertFalse(r.page(.structure(g?.id ?? 0)).sections.isEmpty) }
     func testTheUnburiedRiseTheBuriedDoNot() { let t = Trial(), r = t.r; for i in 0..<r.land.tiles.count { r.land.edit(i) { $0.biome = .nightGarden } }; r.skip(60); let a = person(t, 30, 30, "Ada"); r.harm(a, 9999, .crush); t.run(1); XCTAssertEqual(gore(t).remains.count, 1); XCTAssertTrue(gore(t).raise(a, into: "ghoul", r)); t.run(1); XCTAssertTrue(r.isAlive(a)); XCTAssertEqual(r.souls[a]!.name, "Ada"); XCTAssertEqual(r.souls[a]!.species, "ghoul"); XCTAssertTrue(gore(t).remains.isEmpty)
         let b = person(t, 50, 50, "Bea"); r.harm(b, 9999, .crush); t.run(0.5); t.wield("gore.bury", 50, 50); t.run(60); XCTAssertNil(r.souls[b]); XCTAssertEqual(r.structures.values.filter { $0.kind == "grave" }.map(\.name), ["Here lies Bea"]) }
