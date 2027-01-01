@@ -9,7 +9,7 @@ extension LifeDomain {
     func feel(_ id: BodyID, _ r: Realm) { guard r.isAlive(id), !r.held.contains(id), let s = r.souls[id], !s.isEgg, let c = Creature.of[s.species], !c.s.isSapient, let p = r.place(id), let i = r.land.index(p) else { return }; let t = r.land[i]
         if buried.contains(id), !s.urge.isEmpty, !Self.dens.contains(s.urge), !r.has(status: "asleep", id) { surface(id, r) }
         var danger: SIMD2<Float>?
-        let isBad = c.s.habitat != .water && Self.isRough(t, r) && Self.ill(t, feet(s, c, r)) >= Self.unbearable
+        let isBad = c.s.habitat != .water && (c.wades < 1 && t[.water] > c.wades || Self.isRough(t, r)) && Self.ill(t, feet(s, c, r)) >= Self.unbearable
         if isBad { danger = p } else if c.isTimid { let sight = min(9, r.stats(id)[.sight]); r.people.near(p, sight) { b in guard b.id != id, !b.isDead, let o = r.souls[b.id], !c.friends.contains(o.species) else { return true }
             // What goes about at night is no animal. It need not be after anything: near is enough.
             guard let k = Creature.of[o.species] else { let q = SIMD2(b.place.x, b.place.y); guard simd_distance(q, p) < 5, !HorrorDomain.gentle.contains(o.species), !HorrorDomain.vermin.contains(o.species), r.has(b.id, tag: .monster) else { return true }; danger = q; return false }
@@ -50,16 +50,16 @@ extension LifeDomain {
         if r.isLaw("life.herds"), v.s[.family] != 0 { for x in r.members[v.s[.family]] ?? [] where x != v.id && far(x, v.p, r) < 5 { frights[x] = from; if let safety = r.souls[x]?[.safety], safety > 0.4 { r.souls[x]?[.safety] = 0.4 } } }; return .going }
     /// Away from the teeth, but not into the fire: of a few ways out the one that hurts least and leads furthest off. Nil: every way is as bad.
     private func wayOut(_ v: Life, _ from: SIMD2<Float>, _ r: Realm) -> SIMD2<Float>? { let f = feet(v.s, v.c, r), off = v.p - from, ahead = simd_length(off) > 0.1 ? atan2(off.y, off.x) : r.dice.roll() * 2 * .pi; var out: SIMD2<Float>?, most = -Float.infinity
-        for k in 0..<7 { let turn = (Float(k) - 3) * 0.4, q = v.p + SIMD2(cos(ahead + turn), sin(ahead + turn)) * 12; guard let i = r.land.index(q), fits(v.c.s.habitat, r.land[i]), spot(q, v.id, r) != nil else { continue }
+        for k in 0..<7 { let turn = (Float(k) - 3) * 0.4, q = v.p + SIMD2(cos(ahead + turn), sin(ahead + turn)) * 12; guard let i = r.land.index(q), fits(v.c.s.habitat, r.land[i]), spot(q, v.id, r) != nil, f.wades >= 1 || isDry(v.p, q, f.wades, r) else { continue }
             var ill = Self.ill(r.land[i], f); if let half = r.land.index((v.p + q) / 2) { ill = max(ill, Self.ill(r.land[half], f)) }; guard ill < Self.unbearable else { continue }; let n = simd_distance(q, from) - ill * 8; if n > most { most = n; out = q } }; return out }
 
     // MARK: Ground
 
     /// What feet are made for. Whoever is at home somewhere knows how to walk there.
-    struct Feet { var isStony = false, isFiery = false, isFurred = false, flies = false, isFilthy = false, isHighlander = false, isEmber = false, country: [Biome] = [], air: Float = 0 }
+    struct Feet { var isStony = false, isFiery = false, isFurred = false, flies = false, isFilthy = false, isHighlander = false, isEmber = false, country: [Biome] = [], air: Float = 0, wades = Float.infinity }
     func feet(_ s: Soul, _ c: Creature, _ r: Realm) -> Feet { let t = c.e.tags; func knows(_ b: Biome) -> Bool { c.s.biomes.contains(b) || s.traits.contains(Self.bornIn[Int(b.rawValue)]) }
         let isFiery = t.contains(.hot) || s.traits.contains("fireproof")
-        return Feet(isStony: t.contains(.stone) || t.contains(.giant), isFiery: isFiery, isFurred: t.contains(.cold) || s.traits.contains("frostproof"), flies: t.contains(.flying) || c.s.habitat == .air || s.traits.contains("flyer"), isFilthy: t.contains(.filthy), isHighlander: knows(.rustland) || knows(.frostrack), isEmber: isFiery || knows(.emberfield), country: c.s.biomes, air: r.age.climate.warmth) }
+        return Feet(isStony: t.contains(.stone) || t.contains(.giant), isFiery: isFiery, isFurred: t.contains(.cold) || s.traits.contains("frostproof"), flies: t.contains(.flying) || c.s.habitat == .air || s.traits.contains("flyer"), isFilthy: t.contains(.filthy), isHighlander: knows(.rustland) || knows(.frostrack), isEmber: isFiery || knows(.emberfield), country: c.s.biomes, air: r.age.climate.warmth, wades: c.wades) }
     /// Spelling these out anew for every step of every animal is what made walking dear.
     private static let bornIn: [TraitID] = Biome.allCases.map(\.bornTrait)
     /// From here on nobody stays who can leave.
@@ -67,7 +67,7 @@ extension LifeDomain {
     /// Whether ground could be unbearable to anybody at all. Most could not, and then nobody needs to look at feet.
     static func isRough(_ t: Tile, _ r: Realm) -> Bool { t.fire > 0 || t.cover == .solder || t.cover == .etchant || t.biome == .emberfield || Float(t.heat) + t.biome.warmth + r.age.climate.warmth > 16 }
     /// How badly ground treats these feet, as far as an animal can tell: 0 not at all, 1 get off.
-    static func ill(_ t: Tile, _ f: Feet) -> Float { if t.fire > 0, !f.isFiery { return 1 }; var n: Float = 0
+    static func ill(_ t: Tile, _ f: Feet) -> Float { if t.fire > 0, !f.isFiery { return 1 }; if f.wades < 1, t[.water] > f.wades { return 1 }; var n: Float = 0
         if !f.flies { if t.cover == .solder, !f.isFiery { return 1 }; if t.cover == .etchant { n = 0.9 }; if !f.isStony, !f.isHighlander { if t.soil == .summit { n = max(n, 0.5) } else if t.soil == .mountain { n = max(n, 0.4) } } }
         if t.biome == .emberfield, !f.isEmber { n = max(n, 0.8) }; if t.taint > 60, !f.isFilthy { n = max(n, 0.3) }
         let air = Float(t.heat) + t.biome.warmth + f.air; if air > 38, !f.isFiery, !f.country.contains(t.biome) { n = max(n, 0.5) }; if f.isFurred { if air > 16 { n = max(n, 0.7) } } else if air < -28, !f.country.contains(t.biome) { n = max(n, 0.5) }
@@ -81,13 +81,16 @@ extension LifeDomain {
     // MARK: Lying up
 
     /// Urges that end in a hole in the ground.
-    static let dens: Set<UrgeID> = ["life.burrow", "life.wintersleep", "life.warm"]
+    static let dens: Set<UrgeID> = ["life.burrow", "life.wintersleep", "life.warm", "life.shelter"]
     func surface(_ id: BodyID, _ r: Realm) { buried.remove(id); r.people.hide(id, false) }
     /// Under a tree or a bush if there is one within reach, else where it stands; then it sleeps, dug in or in plain sight.
     func den(_ v: Life, _ r: Realm, for seconds: Double, isHidden: Bool) -> Pursuit { if let a = aims[v.id], a.urge == v.urge, a.phase == 1, a.until <= r.time { aims[v.id] = nil }
         guard var a = aim(v.id, v.urge, r, { let i = buried.contains(v.id) ? nil : tile(near: v.p, 8, r, feet: feet(v.s, v.c, r)) { t in !fits(v.c.s.habitat, t) || t.isBuilt ? 0 : t.growth == .tree ? 1 : t.growth == .bush || t.growth == .fruit ? 0.8 : 0.2 }; return Aim(urge: v.urge, until: r.time + 10, at: i.map { r.land.middle($0) } ?? v.p) }) else { return .failed }
         if a.phase == 0 { if simd_distance(v.p, a.at) > 1.2, go(v.id, a.at, r) { return .going }; a.phase = 1; a.until = r.time + seconds; aims[v.id] = a; r.people.order(v.id, .sleep); if isHidden { buried.insert(v.id); r.people.hide(v.id, true) }; r.afflict(v.id, "asleep", for: seconds) }
         return .going }
+    /// Whatever rain puts out: under a tree and into a hole. It stays in there between two naps, and comes out when it is hungry or the rain is over.
+    func shelter(_ v: Life, _ r: Realm) -> Pursuit { guard r.age == .greatRain else { surface(v.id, r); return finish(v.id) }
+        if let a = aims[v.id], a.urge == v.urge, a.phase == 1, a.until <= r.time { return finish(v.id) }; return den(v, r, for: 20, isHidden: true) }
     /// Cold right through: to a warmer patch near by, to warmer country while the legs still work, and else into a hole.
     func warm(_ v: Life, _ r: Realm) -> Pursuit { func cosy(_ t: Tile) -> Float { fits(v.c.s.habitat, t) ? max(0, 0.15 + Float(t.heat) / 100 - Float(t.frost) / 255) : 0 }
         if let a = aims[v.id], a.urge == v.urge, a.phase < 2 { return den(v, r, for: 14, isHidden: true) }

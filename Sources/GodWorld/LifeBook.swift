@@ -11,6 +11,8 @@ struct Creature: Sendable { var s: Species, e: Entry
     var wants: [Good] = []
     /// Runs rather than fights; fights from afar; what its droppings leave; colour and light laid over it.
     var isTimid = false, shot: Shot?, leaves: Growth?, tint: UInt32 = 0xFFFFFF, tinted: Float = 0, glow: Float = 0
+    /// Water on the ground deeper than this hurts it, and it knows. Read off its own rules.
+    private(set) var wades = Float.infinity
     /// Health, damage and years are whole numbers, not changes.
     init(_ kind: BodyKind, _ name: String, _ line: String, rank: Int, _ diet: Diet, _ tags: Tags, _ biomes: [Biome] = [], id: String? = nil, health: Float, damage: Float, years: Float, pace: Float = 1, _ habitat: Habitat = .land, _ shape: (inout Creature) -> Void = { _ in }) {
         let id = id ?? "\(kind)"; s = Species(id, kind, diet, habitat); s.rank = rank; s.biomes = biomes; e = Entry(.species, id, name, line); e.tags = tags
@@ -19,7 +21,9 @@ struct Creature: Sendable { var s: Species, e: Entry
     /// The habits that follow from what it eats and how it lives.
     private mutating func settle() { var u: [UrgeID: Float] = [:]
         // Rain quenches bodies made of fire, not anybody carrying a hot tool or running a fever.
-        if e.tags.contains(.hot) { e.rules.append(Rule(.always, if: [.age(.greatRain), .not(.indoors)], .health(-2, .drowning))) }
+        if e.tags.contains(.hot) { e.rules.append(Rule(.always, if: [.age(.greatRain), .not(.indoors)], .health(-2, .drowning))); if !s.isSapient, !e.tags.contains(.giant) { u["life.shelter"] = 1 } }
+        for x in e.rules where x.when == .always && x.ifs.count == 1 { guard case let .ground(.water, above: most) = x.ifs[0] else { continue }
+            for then in x.thens { if case let .health(change, _) = then, change < 0 { wades = min(wades, most) } } }
         if diet.contains(.sunlight) { e.rules.append(Rule(.always, if: [.not(.night)], .need(.food, 0.03))) }
         if !s.isSapient, !Self.workers.contains(s.id) { for x in ["wander", "defend", "mad", "shun"] { u["life." + x] = 1 }; if e.tags.contains(.living) { u["life.rest"] = 1; u["life.warm"] = 1 }; if isTimid { u["life.flee"] = 1 }
             // An animal has its own rules for a fight and knows when one is over. The blind hitting back is for people.

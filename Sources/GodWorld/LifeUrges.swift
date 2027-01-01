@@ -20,6 +20,7 @@ extension LifeDomain {
         own("shun", "Getting off this", "The floor disagrees with me.", .now, 8, rest: 6, .need(.safety, below: 0.25)),
         own("rest", "Licking its wounds", "Nobody look at this leg.", .wish, 4, rest: 10, .healthBelow(0.7), .not(.need(.safety, below: 0.6)), .not(.need(.food, below: 0.45))),
         own("warm", "Looking for somewhere warmer", "I have lost touch with my ears.", .pressing, 2, rest: 5, .need(.warmth, below: 0.45)),
+        own("shelter", "Getting out of the rain", "I go out when I get wet. Out out.", .pressing, 6, rest: 0, .age(.greatRain), .not(.need(.food, below: 0.25))),
         own("burrow", "Hiding", "Not in at the moment.", .now, 4, rest: 8, .need(.safety, below: 0.45)),
         own("gasp", "Flapping", "Where did the water go?", .now, 9, rest: 0, .need(.safety, below: 0.3)),
         own("defend", "Hitting back", "It started it.", .now, 2, rest: 1, .status("angry")),
@@ -67,7 +68,7 @@ extension LifeDomain {
     public func pursue(_ urge: UrgeID, _ id: BodyID, _ r: Realm) -> Pursuit { guard let p = r.place(id), let s = r.souls[id], let c = Creature.of[s.species] else { return .failed }
         let v = Life(id: id, p: p, s: s, c: c, urge: urge)
         switch urge { case "life.wander": return wander(v, r); case "life.follow": return follow(v, r); case "life.home": return homeward(v, r)
-        case "life.flee": return flee(v, r); case "life.shun": return shun(v, r); case "life.rest": return den(v, r, for: 12, isHidden: false); case "life.warm": return warm(v, r); case "life.burrow": return burrow(v, r); case "life.gasp": return gasp(v, r); case "life.defend": return defend(v, r)
+        case "life.flee": return flee(v, r); case "life.shun": return shun(v, r); case "life.rest": return den(v, r, for: 12, isHidden: false); case "life.warm": return warm(v, r); case "life.shelter": return shelter(v, r); case "life.burrow": return burrow(v, r); case "life.gasp": return gasp(v, r); case "life.defend": return defend(v, r)
         case "life.mad": guard r.has(status: "mad", id) else { return finish(id) }; return quarrel(v, r, sight: 8) { _, _ in 1 }
         case "life.lured": return lured(v, r)
         case "life.hunt": return hunt(v, r); case "life.graze": return graze(v, r); case "life.fish": return fish(v, r); case "life.scavenge": return scavenge(v, r); case "life.sip": return sip(v, r); case "life.charge": return charge(v, r); case "life.dream": return dream(v, r); case "life.honey": return honey(v, r)

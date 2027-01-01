@@ -42,7 +42,14 @@ public final class LifeDomain: Domain {
     /// Where this kind can be near `p`, nil: it cannot.
     func spot(_ p: SIMD2<Float>, _ id: BodyID, _ r: Realm) -> SIMD3<Float>? { guard let i = r.land.index(p), let k = creature(id, r)?.s.habitat else { return nil }; let t = r.land[i], z = r.people.being(id)?.place.z ?? 0
         switch k { case .water: return isWet(t) ? SIMD3(p, z) : nil; case .land: return isWet(t) || t.isBarred ? nil : r.people.footing(near: p); case .both: return isWet(t) ? SIMD3(p, z) : t.isBarred ? nil : r.people.footing(near: p); case .air: return r.people.footing(near: p) ?? SIMD3(p, z) } }
-    @discardableResult func go(_ id: BodyID, _ p: SIMD2<Float>, run: Bool = false, _ r: Realm) -> Bool { guard !r.driven.contains(id), !(r.held.contains(id) || r.has(status: "ordered", id) || r.has(status: "follower", id)), let q = spot(p, id, r) else { return false }; if !buried.isEmpty, buried.contains(id) { surface(id, r) }; r.people.order(id, .go(q, run: run)); return true }
+    /// Whether the straight way stays out of water deeper than `wades`. Whoever stands in it may get out, but not back in.
+    func isDry(_ a: SIMD2<Float>, _ b: SIMD2<Float>, _ wades: Float, _ r: Realm) -> Bool { let n = Int(simd_distance(a, b) * 2) + 1; var isOut = false
+        for k in 0...n { guard let i = r.land.index(a + (b - a) * (Float(k) / Float(n))) else { return false }; if r.land[i][.water] <= wades { isOut = true } else if isOut { return false } }; return isOut }
+    /// Where to head for to get to `p`. Whoever water hurts does not cross it, on foot or on the wing: it goes a few steps along the bank instead. Nil: water all round.
+    private func way(_ id: BodyID, _ p: SIMD2<Float>, _ r: Realm) -> SIMD2<Float>? { guard let wades = creature(id, r)?.wades, wades < 1, let from = r.place(id), !isDry(from, p, wades, r) else { return p }
+        let d = p - from, far = simd_length(d); guard far > 0.1 else { return nil }; let step = d * (min(6, far) / far)
+        for turn: Float in [0.5, -0.5, 1, -1, 1.5, -1.5] { let c = cos(turn), s = sin(turn), q = from + SIMD2(step.x * c - step.y * s, step.x * s + step.y * c); if isDry(from, q, wades, r), spot(q, id, r) != nil { return q } }; return nil }
+    @discardableResult func go(_ id: BodyID, _ p: SIMD2<Float>, run: Bool = false, _ r: Realm) -> Bool { guard !r.driven.contains(id), !(r.held.contains(id) || r.has(status: "ordered", id) || r.has(status: "follower", id)), let to = way(id, p, r), let q = spot(to, id, r) else { return false }; if !buried.isEmpty, buried.contains(id) { surface(id, r) }; r.people.order(id, .go(q, run: run)); return true }
     func far(_ id: BodyID, _ p: SIMD2<Float>, _ r: Realm) -> Float { r.place(id).map { simd_distance($0, p) } ?? .infinity }
     func about(_ p: SIMD2<Float>, _ d: Float, _ r: Realm) -> SIMD2<Float> { p + SIMD2(r.dice.roll() - 0.5, r.dice.roll() - 0.5) * 2 * d }
     /// The best of the tiles nearby by `worth`, its own first. Looks at a few, not at all. With `feet`: none that hurts them, and a tiring one only for want of better.

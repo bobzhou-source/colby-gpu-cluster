@@ -182,8 +182,9 @@ extension BodyDomain {
             guard ["spores", "budding", "division", "alone", "rooting"].contains(where: make.contains), r.dice.roll() < 0.4 else { return false }; r.people.order(id, .stay); return true
         case "body.mourn": if let g = more[id]?.grave, simd_distance(g, p) < 40 { a.goal = g; head(id, g, r) } else { r.people.order(id, .stay) }; return true
         case "body.warm": if let h = r.structures[s.home], h.health > 0, h.fire == 0, simd_distance(h.middle, p) < 30 { a.goal = h.middle; head(id, a.goal, r); return true }; return tile(sight) { t, i in guard !t.isBarred, t.fire < 20 else { return false }; if t.heat > 10 { return true }; var isWarm = false; r.land.around(i) { if r.land[$0].fire > 60 || r.land[$0].cover == .solder { isWarm = true } }; return isWarm }
-        case "body.drink", "body.wash": if u == "body.wash" { guard more[id]?.dirt ?? 0 > 0.3 || s.traits.contains("tidy") else { return false } } else if r.diet(id).isEmpty { return false }; let gifts = r.part(GiftsDomain.self), isDrink = u == "body.drink"
-            return tile(sight) { t, i in (t.water > 40 || t.soil == .shallows) && t.taint < 60 && !t.isBarred && !(isDrink && gifts.isBad(i, for: s[.village], r)) }
+        case "body.drink", "body.wash": if u == "body.wash" { guard more[id]?.dirt ?? 0 > 0.3 || s.traits.contains("tidy") else { return false } } else if r.diet(id).isEmpty { return false }; let gifts = r.part(GiftsDomain.self), isDrink = u == "body.drink", wades = Creature.of[s.species]?.wades ?? .infinity
+            // Nobody made of fire, paper or current goes to the water for a drink.
+            return tile(sight) { t, i in (t.water > 40 || t.soil == .shallows) && t[.water] <= wades && t.taint < 60 && !t.isBarred && !(isDrink && gifts.isBad(i, for: s[.village], r)) }
         case "body.swim": return tile(sight) { t, _ in t.water > 100 || t.soil == .shallows }
         case "body.chat": guard s[.company] < 0.9 || r.dice.roll() < 0.3 else { return false }
             // Somebody who owes another their life looks them up now and then.

@@ -104,7 +104,8 @@ extension BodyDomain {
         if father == nil, make?.traits.contains("alone") == true, Self.fits("photocopy", t) { t.insert("photocopy") }
         let q = p + SIMD2(r.dice.roll() - 0.5, r.dice.roll() - 0.5) * 1.6, look = r.dice.roll() < 0.5 || father == nil ? r.people.being(mother)?.look : father.flatMap { r.people.being($0)?.look }, dad = father
         let at: SIMD2<Float>
-        if let i = r.land.index(q), !r.land[i].isBarred {
+        // Nor is anybody born into water that would kill it.
+        if let i = r.land.index(q), !r.land[i].isBarred, r.land[i][.water] <= Creature.of[m.species]?.wades ?? .infinity {
             let wet = r.part(LifeDomain.self).isWet(r.land[i])
             switch k.habitat { case .water: at = wet ? q : p; case .land: at = !wet && r.people.footing(near: q) != nil ? q : p; default: at = q }
         } else { at = p }

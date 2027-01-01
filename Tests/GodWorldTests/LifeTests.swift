@@ -174,4 +174,18 @@ final class LifeTests: XCTestCase {
     func testWhoeverWakesCanReason() { let t = field(), deer = t.r.create("deer", at: [32, 32])!; t.run(1); XCTAssertFalse(t.r.can(deer, .reason)); t.r.part(LifeDomain.self).ascend(deer, t.r); XCTAssertTrue(t.r.can(deer, .reason)) }
     func testColdAnimalsDigIn() { let t = field { _, tile in tile.frost = 220 }, r = t.r, life = r.part(LifeDomain.self), sheep = r.create("sheep", at: [32, 32])!; r.souls[sheep]![.warmth] = 0.24
         XCTAssertTrue(wait(t, 40) { life.buried.contains(sheep) }); XCTAssertTrue(r.people.being(sheep)?.isIndoors ?? false) }
+    /// Lays a pond that is level with the ground around it.
+    private func pond(_ t: Trial, _ xs: Range<Int>, _ ys: Range<Int>) { for y in ys { for x in xs { t.r.land.edit(y * 64 + x) { $0.soil = .shallows; $0.rise = -1; $0.water = 85 } } } }
+    func testPaperAndFireDoNotGoForADrink() { for kind in ["paperling", "fireElemental"] { let t = field(), r = t.r; pond(t, 0..<29, 0..<64); let id = r.create(kind, at: [30.5, 32]) { $0.hushed = Set(Lore.urges.map(\.id)).subtracting(["body.drink"]) }!
+        t.run(60); XCTAssertTrue(r.isAlive(id), kind); XCTAssertGreaterThan(r.place(id)?.x ?? 0, 29, kind) } }
+    func testPaperGoesRoundThePond() { let t = field(), r = t.r, life = r.part(LifeDomain.self); pond(t, 30..<36, 28..<37); let id = r.create("paperling", at: [26, 32]) { $0.hushed = Set(Lore.urges.map(\.id)) }!; var isDry = true
+        let isThere = wait(t, 120) { life.go(id, [40, 32], r); guard let p = r.place(id), let i = r.land.index(p) else { return false }; if r.land[i].water > 51 { isDry = false }; return simd_distance(p, [40, 32]) < 1.5 }
+        XCTAssertTrue(isThere); XCTAssertTrue(isDry); XCTAssertTrue(r.isAlive(id)) }
+    func testFireSitsOutTheGreatRain() { let t = field(), r = t.r, life = r.part(LifeDomain.self); r.ages.isHeld = true; r.setAge(.greatRain); let fire = r.create("fireElemental", at: [32, 32])!; r.souls[fire]![.food] = 0.9
+        XCTAssertTrue(wait(t, 40) { life.buried.contains(fire) }); XCTAssertTrue(r.people.being(fire)?.isIndoors ?? false)
+        r.setAge(.morning); XCTAssertTrue(wait(t, 90) { !life.buried.contains(fire) }); XCTAssertTrue(r.isAlive(fire)) }
+    func testSparksAreFedByCurrentAndPutOutByWater() { let t = field(), r = t.r, still = Set(Lore.urges.map(\.id)), man = bystander(t, at: [33, 32]), sparks = [r.create("spark", at: [31, 32])!, r.create("spark", at: [32, 32])!], one = r.create("spark", at: [10, 10])!
+        for x in sparks + [one] { r.souls[x]!.hushed = still; r.souls[x]!.traits = ["currentfed"]; r.renew(x) }; for x in sparks + [one, man] { r.afflict(x, "wet", for: 600) }
+        r.part(SkyDomain.self).strike([10, 10], 1, r); XCTAssertTrue(r.isAlive(one)); r.harm(one, 1000, .shock); XCTAssertFalse(r.isAlive(one))
+        XCTAssertTrue(wait(t, 240) { r.lastBlow[man].map { $0.by == sparks[0] || $0.by == sparks[1] } ?? false }); for x in sparks { XCTAssertNil(r.lastBlow[x]?.by) } }
 }
