@@ -13,6 +13,8 @@ public final class Desk: Companion, @unchecked Sendable { // `realm` belongs to 
     /// What the windows show. Renewed four times a second.
     public struct View: Sendable { public var year = 0.0, hour = 8.0, isFullMoon = false, isBloodMoon = false, age = Age.morning, ages = AgeClock(), plan = WorldPlan(), laws: [String: Bool] = [:], history: [Happening] = [], said: String?, foretold: String?, page: Page?, list: [Page.Line] = [], marks: [Mark] = []
         public var hoverFact: HoverFact?
+        public var headlines: [Happening] = []
+        public var headlineCount = 0
         public var skyHour = 8.0, isNight = false
         public var chosen: [BodyID] = [], driven: [BodyID] = [], canUndo = false
         public var undoName: String?, redoName: String?
@@ -241,6 +243,15 @@ public final class Desk: Companion, @unchecked Sendable { // `realm` belongs to 
             var counts = r.counts; counts["souls"] = r.souls.count - r.dead.count; for (id, s) in r.souls where !r.dead.contains(id) { counts[s.species, default: 0] += 1 }
             mail.withLockUnchecked { b in b.view.year = r.years; b.view.hour = r.hour; b.view.isFullMoon = r.isFullMoon; b.view.isBloodMoon = r.isBloodMoon; b.view.age = r.age; b.view.ages = r.ages; b.view.plan = r.plan; b.view.laws = r.laws; b.view.history = r.history; b.view.driven = r.driven; b.view.canUndo = !r.undone.isEmpty
                 b.view.undoName = r.undoName; b.view.redoName = r.redoName
+                for key in b.view.counts.keys where counts[key] == nil && Lore.species[key] != nil && (b.view.counts[key] ?? 0) > 0 {
+                    tales.announce(Happening(year: r.years, text: "The last \(Words.species(key)) is gone.", colour: 0xD9574A, place: nil, section: .places, subject: nil))
+                }
+                if !tales.headlines.isEmpty {
+                    b.view.headlineCount += tales.headlines.count
+                    b.view.headlines.append(contentsOf: tales.headlines)
+                    if b.view.headlines.count > 3 { b.view.headlines.removeFirst(b.view.headlines.count - 3) }
+                    tales.headlines.removeAll(keepingCapacity: true)
+                }
                 b.view.skyHour = r.skyHour; b.view.isNight = r.isNight
                 if b.look == r.watched { b.view.page = page }
                 if let h = b.hover, h.at == m.hover?.at, h.hit == m.hover?.hit, h.from == m.hover?.from, h.power == m.hover?.power, h.value?.isOn == m.hover?.value?.isOn {

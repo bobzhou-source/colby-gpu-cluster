@@ -31,8 +31,42 @@ public final class TalesDomain: Domain {
     var alive: [GroupKind: [Ref]] = [:], land: [Ref: Int] = [:], pending: [Event: Int] = [:], bearers: Set<BodyID> = [], page: (count: Int, sections: [Page.Section])?, looked: Subject?
     public init() {}
 
+    // Notifications are ephemeral. In particular, opening a saved chronicle never replays it.
+    var headlines: [Happening] = []
+    func announce(_ h: Happening) {
+        if headlines.count == 3 { headlines.removeFirst() }
+        headlines.append(h)
+    }
+    private func announce(_ t: Tiding, _ r: Realm) {
+        let section: Happening.Section, subject: Subject?, text: String
+        switch t.event {
+        case .died, .fellInLove:
+            guard let id = t.who, let x = r.souls[id], x.isFavourite || (t.event == .fellInLove && t.other.flatMap({ r.souls[$0] })?.isFavourite == true) else { return }
+            text = t.event == .died ? "\(x.displayName) died." : "\(x.displayName) and \(name(t.other, r)) fell in love."
+            subject = .being(id); section = .favourites
+        case .founded, .ended:
+            guard case let .group(id)? = t.subject, let group = r.groups[id], group.kind == .village else { return }
+            text = group.name + (t.event == .founded ? " was founded." : " is gone.")
+            subject = t.subject; section = .places
+        case .crowned:
+            guard case let .group(id)? = t.subject, let kingdom = r.groups[id] else { return }
+            text = "\(name(t.who, r)) now rules \(kingdom.name)."; subject = t.who.map(Subject.being); section = .rulers
+        case .warBegan, .warEnded:
+            guard case let .group(id)? = t.subject, let group = r.groups[id], group.kind == .war else { return }
+            text = group.name + (t.event == .warBegan ? " has begun." : " is over.")
+            subject = t.subject; section = .wars
+        case .discovered:
+            guard t.word == "monster", let p = t.at, let town = r.groups[r.owner(at: p)] else { return }
+            text = "A monster was found in \(town.name)."; subject = t.who.map(Subject.being); section = .horrors
+        default: return
+        }
+        var h = Happening(year: r.years, text: text, colour: 0xF4E8D0, place: t.at, section: section, subject: subject)
+        if case let .being(id)? = subject, let b = r.people.being(id) { h.portrait = b.kind.rawValue; h.look = b.look }
+        if case let .group(id)? = subject { h.banner = r.groups[id]?.banner }
+        announce(h)
+    }
     public func begin(_ r: Realm) { sample(r) }
-    public func step(_ r: Realm) { for t in r.tidings { pending[t.event, default: 0] += 1; if !t.word.isEmpty { witness(t, r) } }
+    public func step(_ r: Realm) { for t in r.tidings { pending[t.event, default: 0] += 1; if !t.word.isEmpty { witness(t, r) }; announce(t, r) }
         if r.steps % 30 == 0 { for (e, n) in pending { r.counts["event.\(e.rawValue)", default: 0] += n }; pending = [:] }
         if let s = r.watched, s != looked || r.steps % 60 == 0 { looked = s; discover(s, r) } else if r.watched == nil { looked = nil }
         if r.steps % 150 == 75 { award(r) }; if r.tidings.contains(where: { $0.event == .month }) { sample(r) }; if r.tidings.contains(where: { $0.event == .year }) { yearly(r) } }

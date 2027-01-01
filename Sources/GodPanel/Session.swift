@@ -280,6 +280,23 @@ public enum BookTab: String, CaseIterable, Sendable {
     private(set) var pageTab = ""
     private var cardPath: [String] = []
     public var isHidden = false
+    private(set) var showReturn = false
+    @ObservationIgnored private var returnUntil = 0.0
+    private(set) var news: [Happening] = []
+    @ObservationIgnored private var readTime = 0.0
+    var headline: Happening? { !acting && !isHidden && !hasWheel && room == nil && view.driven.isEmpty && !browsing ? news.first : nil }
+    private func offer(_ h: Happening) {
+        if let i = news.firstIndex(where: { $0.section == h.section && ($0.text == h.text || ($0.place != nil && $0.place == h.place && $0.section == .disasters)) }) {
+            news[i] = h
+        } else {
+            if news.count == 3 { news.remove(at: 1) }
+            news.append(h)
+        }
+    }
+    func readHeadline() {
+        guard let h = news.first else { return }
+        news.removeFirst(); readTime = 0; quick.newsTarget = nil; h.visit(in: self)
+    }
     public var showsMap = false { didSet { if !showsMap && layer != .none { show(.none) } } }
     var mapGroup: Int? { MapPlate.groups.firstIndex { $0.layers.contains(layer) } }
     private(set) var lastLayers: [Int: Layer] = [:]
@@ -288,7 +305,7 @@ public enum BookTab: String, CaseIterable, Sendable {
     private(set) var recent: [String] = []
     private(set) var slots: [Int: String] = [:]
     public private(set) var layer = Layer.none
-    var listed = Layer.kingdoms
+    var listed = Layer.beings
     var marksShown: Set<Mark.Kind> = [.name, .battle, .favourite]
     var chronicleFilter: String?
     var lawFilter: String?
@@ -695,6 +712,7 @@ public enum BookTab: String, CaseIterable, Sendable {
         }
     }
     public func moved(_ at: CGPoint?, shift: Bool = false) {
+        if isHidden && at != nil { showReturn = true; returnUntil = clock + 2 }
         if wheel != nil { if let at { pointWheel(at) }; return }
         shiftHeld = shift; pointerAt = at
         guard let at, let spot = pointed(at) else { pointer = nil; usher.hover(nil); return }
@@ -1065,6 +1083,12 @@ public enum BookTab: String, CaseIterable, Sendable {
 
     /// Twenty times a second while the box is on screen.
     public func tick(_ dt: Double = 0.05) { clock += dt; beat += 1
+        if showReturn && (!isHidden || clock > returnUntil) { showReturn = false }
+        if let h = headline {
+            readTime += dt
+            if readTime >= 6 { news.removeFirst(); readTime = 0; quick.newsTarget = nil }
+            else if quick.newsTarget != h.place { quick.newsTarget = h.place; quick.openNews = { [weak self] in self?.readHeadline() } }
+        } else if quick.newsTarget != nil { quick.newsTarget = nil }
         if wheel != nil { trackWheel() }
         quick.finishDragIfReleased()
         if let at = pointerAt, let spot = pointed(at) {
@@ -1109,6 +1133,9 @@ public enum BookTab: String, CaseIterable, Sendable {
             for (kind, key) in Self.markPowers where v.switches.contains(key) != view.switches.contains(key) {
                 if v.switches.contains(key) { marksShown.insert(kind) } else { marksShown.remove(kind) }
             }
+        }
+        if v.headlineCount > view.headlineCount {
+            for h in v.headlines.suffix(v.headlineCount - view.headlineCount) { offer(h) }
         }
         let picked = view.chosen != v.chosen
         view = v
