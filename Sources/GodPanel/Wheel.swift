@@ -134,7 +134,7 @@ struct Deed: Identifiable {
             let ids = GodSession.pinOrder.compactMap { s.slots[$0] } + s.recent
             var seen: Set<String> = []
             for id in ids where rows.count < 8 && seen.insert(id).inserted {
-                guard let power = s.power(named: id), power.use != .instant, power.use != .toggle else { continue }
+                guard let power = s.power(named: id), power.needsHold || power.use != .instant && power.use != .toggle else { continue }
                 row(rows.count, id, Families.short(power), id, "hand.raised", "Take tool") { s.choose(power) }
             }
         default: break
@@ -147,6 +147,7 @@ struct ActionWheel {
     enum Press { case secondary, pick, reading }
     var subject: Subject, origin: CGPoint, anchor: CGPoint, press: Press
     var branch: String?, slot: Int?, leftCentre = false, dead = false
+    var feet: CGFloat = 18
     let opened = ProcessInfo.processInfo.systemUptime
 
     static let margin = CGSize(width: 194, height: 118)
@@ -193,7 +194,10 @@ struct ActionWheel {
 extension GodSession {
     func wheelSubject(_ at: CGPoint, _ spot: Spot?) -> Subject? {
         let aim = desk.aim
-        if let seat = spot?.seat { return aim.face(row: seat.row, generation: seat.generation).map { .being($0.id) } }
+        if let seat = spot?.seat {
+            if let face = aim.face(row: seat.row, generation: seat.generation) { return .being(face.id) }
+            if spot?.body?.kind != BodyKind.limb.rawValue { return nil }
+        }
         if let loose = spot?.loose { return loose }
         if let spot, let site = aim.site(at: spot.ground) { return .structure(site.id) }
         if let label = labelHits.first(where: { $0.0.contains(at) }), aim.village(label.1) != nil { return .group(label.1) }
@@ -234,11 +238,12 @@ extension GodSession {
         switch w.subject {
         case let .being(id):
             guard let face = aim.face(id) else { wheel = nil; say("They are gone."); return }
-            let b = usher.tracked
-            if face.dead != w.dead || b?.isDead == true && !w.dead {
-                wheel = nil; open(w.subject, tab: "Story"); return
+            let (checked, body) = usher.tracked
+            if checked, body == nil { wheel = nil; say("They are gone."); return }
+            if face.dead != w.dead || body?.isDead == true && !w.dead {
+                wheel = nil; open(w.subject); return
             }
-            point = host.project(b?.place ?? face.place)
+            point = host.project(body?.place ?? face.place).map { CGPoint(x: $0.x, y: $0.y - w.feet) }
         case .item, .structure, .group:
             guard let p = place(of: w.subject) else { wheel = nil; say("It is gone."); return }
             point = host.project(aim.point(p))
@@ -257,7 +262,7 @@ extension GodSession {
     func pressWheel(_ at: CGPoint) {
         guard let w = wheel, w.contains(at, in: playSize) else { wheel = nil; return }
         wheel?.press = .pick
-        pointWheel(at)
+        wheel?.slot = w.hit(at, in: playSize)
     }
     func releaseWheel(_ at: CGPoint) {
         guard let w = wheel, w.press != .reading else { return }
@@ -279,7 +284,7 @@ extension GodSession {
         } else if w.branch != nil {
             wheel?.branch = nil; wheel?.slot = nil; wheel?.leftCentre = false; wheel?.press = .reading
         } else {
-            wheel = nil; open(w.subject); inspect()
+            wheel = nil; open(w.subject)
         }
     }
     func wheelKey(_ key: Key) -> Bool {
@@ -295,6 +300,7 @@ extension GodSession {
             else if key.command { return false }
         case .left, .up, .right, .down, .tab:
             let back = key.code == .left || key.code == .up || key.code == .tab && key.shift
+            if w.slot == nil && key.code == .tab { wheel?.slot = back ? slots.last : slots.first; return true }
             if let current = w.slot, let i = slots.firstIndex(of: current) {
                 let n = i + (back ? -1 : 1)
                 wheel?.slot = slots.indices.contains(n) ? slots[n] : nil
@@ -317,7 +323,7 @@ extension GodSession {
         switch subject {
         case let .being(id): if let p = aim.face(id)?.place { return SIMD2(p.x, p.y) }
         case let .structure(id): return aim.site(id)?.middle
-        case let .group(id): return aim.village(id)?.middle
+        case let .group(id): return aim.groupPlace(id)
         case let .item(id):
             switch aim.item(id)?.holder {
             case let .being(b)?: return place(of: .being(b))
@@ -375,20 +381,26 @@ public struct GodWheel: View {
                 let c = ActionWheel.centre(w.anchor, in: g.size)
                 let active = rows.first { $0.slot == w.slot }
                 let dx = w.anchor.x - c.x, dy = w.anchor.y - c.y
+                Canvas { context, _ in
+                    if hypot(dx, dy) > 84 {
+                        var line = Path(); let length = hypot(dx, dy)
+                        line.move(to: CGPoint(x: c.x + 84 * dx / length, y: c.y + 84 * dy / length))
+                        line.addLine(to: w.anchor)
+                        context.stroke(line, with: .color(god.brassHi), style: StrokeStyle(lineWidth: 2, dash: [4, 4]))
+                    }
+                    if case .being = w.subject {
+                        context.translateBy(x: w.anchor.x - 84, y: w.anchor.y - 102 + w.feet)
+                        context.fill(Self.rim.marker, with: .color(god.brassHi))
+                    }
+                }
                 ZStack {
                     Canvas { context, _ in
                         let r = Self.rim
-                        if abs(dx) > 30 || abs(dy) > 30 {
-                            var line = Path(); line.move(to: CGPoint(x: 84, y: 84)); line.addLine(to: CGPoint(x: 84 + dx, y: 84 + dy))
-                            context.stroke(line, with: .color(god.brassHi), style: StrokeStyle(lineWidth: 2, dash: [4, 4]))
-                        }
                         context.fill(r.edge, with: .color(god.edge)); context.fill(r.seam, with: .color(god.line))
                         context.fill(r.face, with: .color(god.surface)); context.fill(r.light, with: .color(god.light))
                         if let a = active, a.whyNot == nil {
                             context.fill(r.gold[a.slot], with: .color(god.brass)); context.fill(r.high[a.slot], with: .color(god.brassHi)); context.fill(r.low[a.slot], with: .color(god.brassLo))
                         }
-                        context.translateBy(x: dx, y: dy)
-                        context.fill(r.marker, with: .color(god.brassHi))
                     }.frame(width: 168, height: 168)
                     Color.clear.frame(width: 72, height: 72).accessibilityElement()
                         .accessibilityLabel(w.branch == nil ? "Open \(title)" : "Back to \(title)")
@@ -431,6 +443,7 @@ public struct GodWheel: View {
                 .onAppear { withAnimation(reduced ? nil : .easeOut(duration: 0.12)) { opened = true } }
                 .animation(reduced ? nil : .easeOut(duration: 0.08), value: w.branch)
                 .accessibilityElement(children: .contain).accessibilityLabel("Actions for \(title)")
+                .accessibilityAction(.escape) { session.wheel = nil }
             }
         }.environment(\.god, god).allowsHitTesting(false)
     }

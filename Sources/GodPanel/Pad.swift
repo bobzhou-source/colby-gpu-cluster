@@ -87,8 +87,17 @@ public struct GodPad: NSViewRepresentable { let session: GodSession
                 session?.panView(CGSize(width: (delta.width == 0 ? delta.height : delta.width) * 24, height: 0))
             } else if delta.height != 0 { zoom(exp(delta.height * 0.08), p) }
         }
-        public override func flagsChanged(with e: NSEvent) { if let session, let w = window { if e.keyCode == 56 || e.keyCode == 60, e.modifierFlags.contains(.shift), !session.view.driven.isEmpty { session.act(.dash) }; session.moved(convert(w.mouseLocationOutsideOfEventStream, from: nil), shift: e.modifierFlags.contains(.shift)) } }
-        public override func resignFirstResponder() -> Bool { session?.releaseKeys(); return super.resignFirstResponder() }
+        public override func flagsChanged(with e: NSEvent) {
+            guard let session, let w = window, !session.hasWheel else { return }
+            let shift = e.modifierFlags.contains(.shift)
+            if e.keyCode == 56 || e.keyCode == 60, shift, !session.view.driven.isEmpty { session.act(.dash) }
+            session.moved(convert(w.mouseLocationOutsideOfEventStream, from: nil), shift: shift)
+        }
+        public override func resignFirstResponder() -> Bool {
+            session?.releaseKeys()
+            if session?.quick.erasing == true { _ = session?.key(Key(.char("v")), isDown: false) }
+            return super.resignFirstResponder()
+        }
         public override func keyDown(with e: NSEvent) { if let k = Key(e), !e.isARepeat || k.repeats, session?.key(k) == true { return }; super.keyDown(with: e) }
         public override func keyUp(with e: NSEvent) { if let k = Key(e) { _ = session?.key(k, isDown: false) } }
         public override func performKeyEquivalent(with e: NSEvent) -> Bool {

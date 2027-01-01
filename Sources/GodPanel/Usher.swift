@@ -15,7 +15,7 @@ public final class Usher: Companion, @unchecked Sendable { // everything that ch
     struct Loop { var corners: [SIMD2<Float>], seats: [Seat]?, answer: @Sendable ([BodyID]) -> Void }
     private struct Box { var touches: [Touch] = [], looks: [Look] = [], loops: [Loop] = [], first: Subject?, watched: BodyID?, place: SIMD3<Float>?
         var hover: (Stroke, Seat?)?
-        var tracking: BodyID?, tracked: Being?
+        var tracking: BodyID?, tracked: Being?, checked = false
     }
     private let box = OSAllocatedUnfairLock(uncheckedState: Box())
     public let desk: Desk, land: Land
@@ -37,8 +37,8 @@ public final class Usher: Companion, @unchecked Sendable { // everything that ch
     /// Where the one that is watched is now. Nil once it is gone.
     public var place: SIMD3<Float>? { box.withLockUnchecked { $0.place } }
     /// Separate from camera following: a wheel can open on somebody else.
-    func track(_ id: BodyID?) { box.withLockUnchecked { $0.tracking = id; $0.tracked = nil } }
-    var tracked: Being? { box.withLockUnchecked { $0.tracked } }
+    func track(_ id: BodyID?) { box.withLockUnchecked { $0.tracking = id; $0.tracked = nil; $0.checked = false } }
+    var tracked: (checked: Bool, body: Being?) { box.withLockUnchecked { ($0.checked, $0.tracked) } }
 
     public var haste: Double { desk.haste }
     /// Finds out who was meant and hands every stroke on.
@@ -70,7 +70,7 @@ public final class Usher: Companion, @unchecked Sendable { // everything that ch
         let news = desk.step(people, truth: truth, events: events, dt: dt), place = watched.flatMap { people.being($0) }?.place
         let tracked = tracking.flatMap { people.being($0) }
         box.withLockUnchecked { b in
-            if b.tracking == tracking { b.tracked = tracked }
+            if tracking != nil, b.tracking == tracking { b.tracked = tracked; b.checked = true }
             if b.watched == watched { b.place = place }
         }
         return news }

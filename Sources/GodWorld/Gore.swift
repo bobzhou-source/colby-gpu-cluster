@@ -308,8 +308,14 @@ public final class GoreDomain: Domain {
         case "gore.brass": for id in s.beings { for p in Self.limbs where (r.souls[id]?.lost ?? 0) & p.mark != 0 { restore(id, p, brass: true, r) }; touch(id, r) }; return nil
         case "gore.mend": for id in s.beings { for p in Self.limbs { restore(id, p, brass: false, r) }; for x in ["bleeding", "pale", "bloodied"] { r.cure(id, x) }; r.mend(id, r.stats(id)[.health]); touch(id, r) }; return nil
         case "gore.leftArm", "gore.rightArm", "gore.leftLeg", "gore.rightLeg": guard let part = Self.limbs.first(where: { "gore.\($0)" == s.power }), let want = s.value?.text ?? s.value?.list?.first else { return nil }; for id in s.beings { if want == "gone" { cut(id, part, r) } else { restore(id, part, brass: want == "brass", r) }; touch(id, r) }; return nil
-        case "gore.bury": var n = 0; for x in remains.filter({ under($0.at, s) }) { lay(x, at: x.at, by: nil, r); n += 1 }; return n == 0 && s.isFirst ? "Nobody here is dead enough." : nil
-        case "gore.raise": var n = 0; for x in remains where under(x.at, s) { if let b = x.body, raise(b, into: Lore.species[x.species]?.undead ?? "zombie", r) || raise(b, into: "ghoul", r) { n += 1 } }
+        case "gore.bury", "gore.raise":
+            let individual = s.isFirst && s.isLast && !s.chosen.isEmpty
+            var n = 0
+            for x in remains where individual ? x.body.map(s.chosen.contains) == true : under(x.at, s) {
+                if s.power == "gore.bury" { lay(x, at: x.at, by: nil, r); n += 1 }
+                else if let b = x.body, raise(b, into: Lore.species[x.species]?.undead ?? "zombie", r) || raise(b, into: "ghoul", r) { n += 1 }
+            }
+            if s.power == "gore.bury" || individual { return n == 0 && s.isFirst ? "Nobody here is dead enough." : nil }
             for g in graves.keys.sorted() where r.structures[g].map({ under($0.middle, s) }) == true { let x = graves[g]!; guard let p = r.structures[g]?.middle else { continue }; rob(g, by: nil, r); if r.create("skeleton", at: p, shape: { $0.name = x.name }) != nil || r.create("ghoul", at: p, shape: { $0.name = x.name }) != nil { n += 1 } }; return n == 0 && s.isFirst ? "Nobody here is dead." : nil
         case "gore.open": if case let .structure(g)? = s.hit, let x = rob(g, by: nil, r) { return x.name.isEmpty ? "Bones." : "\(x.name) had hoped for some quiet." }; return nil
         default: return nil } }

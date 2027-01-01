@@ -158,6 +158,25 @@ import XCTest
         s.desk.undo(); publish(t, s); XCTAssertNotEqual(r.age, .greatRain)
         s.desk.redo(); publish(t, s); XCTAssertEqual(r.age, .greatRain)
     }
+    func testUndoThenPaintBeforeTheNextFrameBranchesHistoryAtTheRightStroke() throws {
+        let (t, s, r, _) = try world()
+        let a = 14 * 64 + 14, b = 31 * 64 + 31, original = r.land[a]
+        s.desk.wield(Stroke("land.sand", at: r.land.middle(a))); publish(t, s)
+        XCTAssertNotEqual(r.land[a], original)
+        s.desk.undo()
+        s.desk.wield(Stroke("land.sand", at: r.land.middle(b))); publish(t, s)
+        XCTAssertEqual(r.land[a], original); XCTAssertEqual(r.land[b].soil, .sand)
+        XCTAssertNil(s.view.redoName)
+    }
+    func testErasedWalkerDoesNotPassTheirWheelToAReusedRow() throws {
+        let (t, s, r, id) = try world()
+        s.rightDown(here)
+        r.erase(id)
+        let new = try XCTUnwrap(r.create("human", at: [23,19]))
+        publish(t, s)
+        s.up(CGPoint(x: 230, y: 270))
+        XCTAssertFalse(s.hasWheel); XCTAssertTrue(t.strokes().isEmpty); XCTAssertTrue(r.isAlive(new))
+    }
     func testRedoRemapsTheBeingSpawnedByAnEarlierStroke() throws {
         let (t, s, r, _) = try world()
         s.desk.wield(Stroke("hand.spawn.sheep", at: [20,20])); publish(t, s)
