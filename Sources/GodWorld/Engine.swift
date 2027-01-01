@@ -243,7 +243,7 @@ extension Realm {
         for id in saw { builds[id]?.alerted = true; run(t.event, .seen(t.event), id, about, t)
             guard sticks, let o = about else { continue }
             var m = Memory(event: t.event, other: o, name: souls[o]?.name ?? "", year: years, weight: 0.5 + abs(regard(id, t.who ?? o)))
-            if t.event == .killed, let killer { m.what = "Saw \(say(killer)) kill \(say(o))"; m.at = p }
+            if t.event == .killed, let killer { m.other = killer; m.name = souls[killer]?.name ?? ""; m.what = "Saw \(say(killer)) kill \(say(o))"; m.at = p }
             remember(id, m) } } }
     private func run(_ e: Event, _ way: Rule.When, _ id: BodyID, _ other: BodyID?, _ t: Tiding) { guard souls[id] != nil, let rules = build(id)?.on[e] else { return }; for (key, r) in rules where r.when == way { follow(r, Moment(me: id, other: other, at: t.at ?? place(id), key: key, reactingToHurt: e == .hurt)) } }
     func follow(_ r: Rule, _ m: Moment) { let start = profileMind == nil ? 0 : DispatchTime.now().uptimeNanoseconds
@@ -314,7 +314,8 @@ extension Realm {
         case let .ground(f, x, r): if let p = m.at { for i in land.under(p, Brush(radius: r)) { if f == .blood { part(GoreDomain.self).addBlood(self, i, x) } else { land.edit(i) { $0[f] += x; $0.isTouched = true } } } }
         case let .biome(b, r): if let p = m.at { for i in land.under(p, Brush(radius: r)) where !land[i].isBuilt && !land[i].soil.isSea { land.edit(i) { $0.biome = b; $0.isTouched = true } } }
         case let .mood(x, why): cheer(id, x, why); case let .feel(x): if let o = m.other { feel(id, for: o, x) }
-        case let .turn(s, x): turn(id, into: s, forSeconds: Double(x), by: m.other); case let .spawn(s): if let p = m.at { create(s, at: p) }
+        // Becoming one of them takes a place among them, like being born one.
+        case let .turn(s, x): if let k = Lore.species[s], hasRoom(for: k) { turn(id, into: s, forSeconds: Double(x), by: m.other) }; case let .spawn(s): if let p = m.at { create(s, at: p) }
         case let .drop(g, n): if let v = souls[id]?[.village], groups[v] != nil { groups[v]!.goods[g, default: 0] += n }
         case let .tell(e): tell(Tiding(e, id, by: m.other, at: m.at)); case let .renown(n): souls[id]?.renown += n; case let .money(n): if let x = souls[id]?.money { souls[id]!.money = max(0, x + n) }
         case let .pocket(n): if let o = m.other, o != id, souls[id] != nil, let purse = souls[o]?.money, purse > 0 {

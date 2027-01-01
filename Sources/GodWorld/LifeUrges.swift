@@ -35,7 +35,8 @@ extension LifeDomain {
         own("honey", "Raiding a hive", "Worth the stings.", .daily, 2, rest: 40, .need(.food, below: 0.7)),
         own("steal", "Borrowing", "It was just lying there, in your pocket.", .wish, 1, rest: 45, .chance(0.1)),
         own("feud", "Picking a fight", "That one. Again.", .wish, 1, rest: 9, .chance(0.3)),
-        own("raid", "Raiding", "People. They have it coming.", .wish, 1, rest: 25, .chance(0.15)),
+        own("raid", "Raiding", "They have something of mine. Or will have had.", .wish, 1, rest: 25, .chance(0.15)),
+        own("kindle", "Looking for something dry", "That wood has never been properly warm.", .daily, 2, rest: 20, .need(.food, below: 0.7)),
         own("guard", "Keeping watch", "Nothing gets past this door.", .pressing, 1, rest: 3),
         own("mate", "Courting", "You have lovely ears.", .wish, 1.5, rest: 20, .not(.need(.food, below: 0.55)), .chance(0.4)),
         own("visit", "Visiting", "To see whether you are still nice.", .idle, 1, rest: 30),
@@ -55,6 +56,7 @@ extension LifeDomain {
         own("insult", "Being rude", "I have prepared remarks.", .wish, 1, rest: 6),
         own("haunt", "Going to work", "I still have the keys.", .idle, 3, rest: 15),
         own("wail", "Wailing", "Somebody here is nearly due.", .wish, 1, rest: 12),
+        own("tend", "Looking after the wounded", "It sang about them. It has been wrong before.", .pressing, 4, rest: 5),
         own("brew", "Trying a potion", "For science. My science.", .wish, 1, rest: 18, .chance(0.3)),
         own("lure", "Singing", "Come closer. Closer.", .wish, 1, rest: 10, .chance(0.4)),
         own("deliver", "Delivering", "Sign here.", .wish, 1, rest: 25, .chance(0.3)),
@@ -69,14 +71,14 @@ extension LifeDomain {
         case "life.mad": guard r.has(status: "mad", id) else { return finish(id) }; return quarrel(v, r, sight: 8) { _, _ in 1 }
         case "life.lured": return lured(v, r)
         case "life.hunt": return hunt(v, r); case "life.graze": return graze(v, r); case "life.fish": return fish(v, r); case "life.scavenge": return scavenge(v, r); case "life.sip": return sip(v, r); case "life.charge": return charge(v, r); case "life.dream": return dream(v, r); case "life.honey": return honey(v, r)
-        case "life.steal": return steal(v, r); case "life.feud": return feud(v, r, 9); case "life.raid": return raid(v, r)
+        case "life.steal": return steal(v, r); case "life.feud": return feud(v, r, 9); case "life.raid": return raid(v, r); case "life.kindle": return kindle(v, r)
         case "life.guard": return quarrel(v, r, sight: 13) { [self] x, _ in r.has(x, tag: .monster) ? -liking(id, x, r) - 0.4 : 0 }
         case "life.mate": return mate(v, r); case "life.visit": return visit(v, r); case "life.dig": return dig(v, r); case "life.sow": return sow(v, r); case "life.heal": return heal(v, r)
         case "life.clean": return tend(v, r, 8, { max($0[.blood], $0[.taint], $0[.char]) }) { $0.blood = 0; $0.taint = 0; $0.char = 0 }
         case "life.douse": return tend(v, r, 9, { $0[.fire] }) { $0.fire = 0; if $0.water < 40 { $0.water = 40 } }
         case "life.gnaw": return gnaw(v, r); case "life.nest": return nest(v, r); case "life.assemble": return assemble(v, r); case "life.ambush": return ambush(v, r)
         case "life.wintersleep": return den(v, r, for: 20, isHidden: true); case "life.roost", "life.summersleep": return rest(v, r, isDeep: true); case "life.dayrest": return rest(v, r, isDeep: false)
-        case "life.insult": return pester(v, r); case "life.haunt": return haunt(v, r); case "life.wail": return wail(v, r); case "life.brew": return brew(v, r); case "life.lure": return lure(v, r)
+        case "life.insult": return pester(v, r); case "life.haunt": return haunt(v, r); case "life.wail": return wail(v, r); case "life.tend": return bandage(v, r); case "life.brew": return brew(v, r); case "life.lure": return lure(v, r)
         case "life.deliver": return deliver(v, r); case "life.root": return root(v, r); case "life.pattern": return pattern(v, r); case "life.stride": return c.e.urges[urge] == 1 ? .going : .done
         default: return .failed } }
     /// Somebody following an urge.
