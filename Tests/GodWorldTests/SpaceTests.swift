@@ -96,6 +96,38 @@ final class SpaceTests: XCTestCase {
         XCTAssertNotEqual(village.land[tile].growth, .tree); XCTAssertGreaterThan(distance, 0.25); XCTAssertLessThan(distance, 1.3)
     }
 
+    func testQuarterTurnedRackBlocksTheSameSideAsItsSpawnPreview() throws {
+        let t = Trial(side: 24), r = t.r, picture = Picture()
+        let i = try XCTUnwrap(r.land.tiles.indices.first { Dice.hash(UInt64($0), 91) >> 16 & 3 == 1 })
+        r.land.edit(i) { $0.biome = .oldServers; $0.growth = .tree; $0.stage = 200 }
+        picture.draw(r)
+        let rack = try XCTUnwrap(r.news.scene.compactMap { c -> Instance? in
+            if case let .put(_, x) = c, x.model.hasPrefix("god.plant.tree.") { return x }; return nil
+        }.first)
+        let root = try XCTUnwrap(SpawnGround.root(.tree, r.land[i], i, 200))
+        let solids = SolidWorld(); solids.apply(r.news.scene)
+        let edge: Float = 8.5 / 36
+        XCTAssertLessThan(root.x, edge); XCTAssertGreaterThan(root.y, edge)
+        XCTAssertFalse(solids.isSolid(rack.position + [edge, 0, 0.25]))
+        XCTAssertTrue(solids.isSolid(rack.position + [0, edge, 0.25]))
+    }
+
+    func testFerryFacesItsCourseOnLaunchAndAfterTurning() throws {
+        let t = Trial(side: 24), r = t.r, picture = Picture(), ref = r.ref()
+        r.structures[ref] = Structure(id: ref, kind: "ferryBoat", low: [7, 7], high: [8, 8])
+        r.structures[ref]!.numbers["yaw"] = 3
+        picture.draw(r)
+        let boat = try XCTUnwrap(r.news.scene.compactMap { c -> (InstanceID, Instance)? in
+            if case let .put(id, x) = c, x.model.hasPrefix("god.house.ferryBoat.") { return (id, x) }; return nil
+        }.first)
+        XCTAssertEqual(boat.1.yaw, 3)
+        r.structures[ref]!.numbers["yaw"] = 12
+        picture.draw(r)
+        XCTAssertTrue(r.news.scene.contains { c in
+            if case let .move(id, _, yaw, _) = c { return id == boat.0 && yaw == 12 }; return false
+        })
+    }
+
     func testTrunkNotCrownInVoxelPhysics() {
         let solids = SolidWorld()
         var tree = Instance(model: "boughs", position: .zero); tree.collision = "trunk"
