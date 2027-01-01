@@ -3,11 +3,18 @@ import VoxelEngine
 
 /// Width across the shoulders and extra length on either side along the spine.
 public struct BodyRoom: Sendable {
-    public let width, length, height, hover: Float
+    public let width, length, height, hover, offset: Float
     public var radius: Float { width + length }
-    public init(_ kind: BodyKind, size: Float = 1) {
+    public init(_ original: BodyKind, size stature: Float = 1, posture: Posture = .standing) {
+        let flying = original == .vampire && posture == .running
+        let kind: BodyKind = flying ? .bat : original, size: Float = flying ? 1 : stature
         let n = Nature.all[Int(kind.rawValue)]
-        height = n.tall * size; hover = n.hover * max(0.7, size)
+        offset = flying ? 20.0 / 64 : 0
+        hover = flying ? 0 : n.hover * max(0.7, size)
+        switch posture {
+        case .down, .dead, .crawling, .sleeping: height = min(0.2, n.tall) * size
+        default: height = n.tall * size
+        }
         let base: (Float, Float)
         switch kind {
         case .sheep, .goat, .alpaca: base = (0.205, 0.075)

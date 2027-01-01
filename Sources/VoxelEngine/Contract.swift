@@ -132,7 +132,10 @@ public struct CrowdBody: Sendable, Equatable {
     /// How one body differs from its costume; all 0 is as dressed. Laid over its colours, 0xRRGGBB with the amount in the top byte; its own coat and its own metal, 0xRRGGBB.
     public var tint: UInt32 = 0, coat: UInt32 = 0, metal: UInt32 = 0
     /// 32nds of its usual size, light of its own, and a pale rim for one who is singled out. `spare`, for a part torn off somebody: whose it was, if that kind does not fit into `health`.
-    public var size: UInt8 = 0, glow: UInt8 = 0, edge: UInt8 = 0, spare: UInt8 = 0
+    public var size: UInt8 = 0 {
+        didSet { if size != 0 { size = FigureSize.code(Float(size) / 32) } }
+    }
+    public var glow: UInt8 = 0, edge: UInt8 = 0, spare: UInt8 = 0
     public init(x: Int16 = 0, y: Int16 = 0, z: Int16 = 0, yaw: UInt8 = 0, phase: UInt8 = 0, kind: UInt8 = 0, posture: UInt8 = 0, look: UInt16 = 0, health: UInt8 = 255, generation: UInt8 = 0, flags: UInt16 = 0) {
         (self.x, self.y, self.z, self.yaw, self.phase, self.kind, self.posture) = (x, y, z, yaw, phase, kind, posture)
         (self.look, self.health, self.generation, self.flags) = (look, health, generation, flags) }

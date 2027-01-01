@@ -94,12 +94,11 @@ final class Folk {
 
     @inline(__always) func nature(_ i: Int, _ c: Columns) -> UnsafeMutablePointer<Nature> { Nature.all + Int(c.kind[i].rawValue) }
     @inline(__always) func shape(_ i: Int, _ c: Columns) -> BodyRoom {
-        if c.kind[i] == .vampire && c.posture[i] == .running { return BodyRoom(.bat) }
-        return BodyRoom(c.kind[i], size: isKnown(i, c) ? errants[i].tuning.size : 1)
+        BodyRoom(c.kind[i], size: isKnown(i, c) ? errants[i].tuning.size : 1, posture: c.posture[i])
     }
     @inline(__always) func radius(_ i: Int, _ c: Columns) -> Float { shape(i, c).width }
     @inline(__always) func mass(_ i: Int, _ c: Columns) -> Float { let s = isKnown(i, c) ? errants[i].tuning.size : 1; return nature(i, c).pointee.mass * s * s * s }
-    @inline(__always) func tall(_ i: Int, _ c: Columns) -> Float { let s = isKnown(i, c) ? errants[i].tuning.size : 1; switch c.posture[i] { case .down, .dead, .crawling, .sleeping: return min(0.2, nature(i, c).pointee.tall) * s; case .running where c.kind[i] == .vampire: return 0.22; default: return nature(i, c).pointee.tall * s } }
+    @inline(__always) func tall(_ i: Int, _ c: Columns) -> Float { shape(i, c).height }
     @inline(__always) func row(_ id: BodyID?, _ f: Frame) -> Int? { guard let id, case let i = Int(id.index), i < f.rows, f.c.generation[i] == id.generation, f.c.flags[i].contains(.alive) else { return nil }; return i }
     /// Can be struck or shot at.
     @inline(__always) func isThere(_ i: Int, _ c: Columns) -> Bool { c.posture[i] != .dead && c.posture[i] != .working && !c.kind[i].isThing }
@@ -398,7 +397,8 @@ final class Folk {
         if gore == 0 { body.flags = 0 }
         guard isKnown(i, c) else { return }; let t = errants[i].tuning
         if t.tinted > 0 { body.tint = UInt32(min(1, t.tinted) * 255) << 24 | t.tint & 0xFFFFFF }; body.coat = t.coat; body.metal = t.metal
-        if c.kind[i] == .vampire && c.posture[i] == .running { body.z &+= 20 }
+        let offset = shape(i, c).offset
+        if offset != 0 { body.z &+= Int16(offset * 64) }
         else { body.size = FigureSize.code(t.modelSize) }
         if t.glow > 0 { body.glow = UInt8(min(1, t.glow) * 255) }
         guard let m = t.manner else { return }

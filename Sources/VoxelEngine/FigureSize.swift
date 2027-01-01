@@ -10,7 +10,10 @@ public enum FigureSize {
         if size < 41.0 / 32 { return 38.0 / 32 }
         return 44.0 / 32
     }
-    public static func code(_ size: Float) -> UInt8 { size == 1 ? 0 : UInt8(nearest(size) * 32) }
+    public static func code(_ size: Float) -> UInt8 {
+        let cut = nearest(size)
+        return cut == 1 ? 0 : UInt8(cut * 32)
+    }
     static func slot(_ code: UInt8) -> Int { code < 26 ? 0 : code < 32 ? 1 : code < 44 ? 2 : 3 }
     /// The feet stay on the ground. Length is added to the legs and chest, not the face.
     /// The head on a body's back is at +x; keep the neck at the same hinge for CorpsePose.
