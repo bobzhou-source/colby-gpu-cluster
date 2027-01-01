@@ -20,7 +20,9 @@ public struct GodPanel: View { @Bindable var session: GodSession; let theme: God
     public init(_ s: GodSession, theme: GodTheme) { (session, self.theme) = (s, theme) }
     public var body: some View { GeometryReader { g in let isLarge = g.size.width >= 760
             ZStack(alignment: .topLeading) {
-                if session.isHidden { SignButton("rectangle.bottomthird.inset.filled", "Show the desk (H)") { session.isHidden = false }.background(theme.surface, in: .rect(cornerRadius: 8)).padding(10).frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomTrailing) }
+                if session.isHidden {
+                    if session.showReturn { SignButton("rectangle.bottomthird.inset.filled", "Show the desk (H)") { session.isHidden = false }.padding(8).frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomTrailing) }
+                }
                 else { desk(g.size, isLarge).environment(\.wideDesk, isLarge) } } }.tipLayer(session).environment(\.god, theme).font(.plain).monospacedDigit().foregroundStyle(theme.ink).tint(theme.brass)
             .overlayPreferenceValue(PanelFrames.self) { panels in
                 GeometryReader { proxy in
@@ -58,7 +60,11 @@ public struct GodPanel: View { @Bindable var session: GodSession; let theme: God
                             .padding(.top, wide ? 104 : 52)
                     }
                 }
-                if !session.isSaving, let retry = session.retrySave {
+                if let h = session.headline, session.retrySave == nil {
+                    NewsPlate(session: session, event: h).plate(theme, corners: false).reservesMapSpace()
+                        .frame(maxWidth: .infinity).padding(.top, session.showsMap ? 140 : 56)
+                }
+                if !session.isSaving, let retry = session.retrySave, session.room != .shelf {
                     HStack { Text(session.note ?? "Not saved.").foregroundStyle(theme.bad); Button("Try again", action: retry).buttonStyle(.desk) }
                         .padding(8).frame(maxWidth: min(420, size.width - 16)).plate(theme, corners: false).reservesMapSpace()
                         .frame(maxWidth: .infinity).padding(.top, 56)
