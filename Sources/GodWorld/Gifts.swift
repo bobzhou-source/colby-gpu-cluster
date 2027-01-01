@@ -60,12 +60,12 @@ public final class GiftsDomain: Domain {
         if s.statuses["shielded"] != nil { t.glow = max(t.glow, 0.5) }
         if let best = s.items.values.compactMap({ r.items[$0] }).max(by: { ($0.rarity.rawValue, $0.id) < ($1.rarity.rawValue, $1.id) }), best.rarity == .legendary { t.glow = max(t.glow, 0.25) } }
 
-    public func plumes(_ r: Realm) -> (plumes: [Plume], lights: [Light]) { var out = puffs.map(\.0), lamps: [Light] = []
+    public func plumes(_ r: Realm) -> (plumes: [Plume], lights: [Light]) { var out = puffs.map { p, end in var q = p; q.age = Float(max(0, 1 - (end - r.time) / 1.2)); return q }, lamps: [Light] = []
         for id in shown { guard let s = r.souls[id], let b = r.people.being(id), !b.isDead, !b.isIndoors else { continue }; let p = b.place, n = UInt64(id.index) | 0x61F6_0000_0000
-            if s.statuses["burning"] != nil { out.append(Plume(id: n, kind: .fire, base: p, reach: [0, 0, 1.1], radius: [0.2, 0.35], strength: 0.9, rate: 1)); if lamps.count < 12 { lamps.append(Light(position: p + [0, 0, 0.6], color: 0xE88A3A, radius: 3, intensity: 1)) } }
-            else if s.statuses["charged"] != nil || s.statuses["blessed"] != nil || s.statuses["enchanted"] != nil { var x = Plume(id: n, kind: .glow, base: p, reach: [0, 0, 0.9], radius: [0.2, 0.3], strength: 0.4, rate: 0.6); x.color = s.statuses["charged"] != nil ? 0x5FC9D6 : s.statuses["blessed"] != nil ? 0xF3CF55 : 0xA35BC9; out.append(x) }
-            else if s.statuses["frozen"] != nil { out.append(Plume(id: n, kind: .steam, base: p, reach: [0, 0, 0.6], radius: [0.2, 0.4], strength: 0.3, rate: 0.4)) }
-            else if s.statuses["sick"] != nil { var x = Plume(id: n, kind: .dust, base: p + [0, 0, 0.5], reach: [0, 0, 0.4], radius: [0.1, 0.3], strength: 0.3, rate: 0.5); x.color = 0x9BD45A; out.append(x) } }
+            if s.statuses["burning"] != nil { out.append(Plume(id: n, kind: .fire, base: p, reach: [0, 0, 1.1], radius: [0.24, 0.12], strength: 1, rate: 1.5, style: .spark)); let night = LandDomain.firelight(r); if lamps.count < 12, night > 0 { lamps.append(Light(position: p + [0, 0, 0.6], color: 0xE88A3A, radius: 1.45, intensity: night * 0.7)) } }
+            else if s.statuses["charged"] != nil || s.statuses["blessed"] != nil || s.statuses["enchanted"] != nil { var x = Plume(id: n, kind: .glow, base: p, reach: [0, 0, 0.9], radius: [0.2, 0.3], strength: 0.4, rate: 0.6, style: .flow); x.color = s.statuses["charged"] != nil ? 0x5FC9D6 : s.statuses["blessed"] != nil ? 0xF3CF55 : 0xA35BC9; out.append(x) }
+            else if s.statuses["frozen"] != nil { out.append(Plume(id: n, kind: .steam, base: p, reach: [0, 0, 0.6], radius: [0.2, 0.4], strength: 0.3, rate: 0.4, style: .flow)) }
+            else if s.statuses["sick"] != nil { var x = Plume(id: n, kind: .dust, base: p + [0, 0, 0.5], reach: [0, 0, 0.4], radius: [0.1, 0.3], strength: 0.3, rate: 0.5, style: .flow); x.color = 0x9BD45A; out.append(x) } }
         return (out, lamps) }
 
     public func describe(_ s: Subject, _ r: Realm) -> [Page.Section] { switch s { case let .being(id): return gearPage(id, r); case let .item(i): return itemPage(i, r)

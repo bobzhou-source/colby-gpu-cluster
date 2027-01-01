@@ -128,11 +128,28 @@ extension LandDomain {
         case .warmth: return r.land.tiles.map { let w = max(-1, min(1, r.warmth($0) / 80)), k = UInt32(abs(w) * 200); return w > 0 ? 0xFF0000 | (230 - k) << 8 | (200 - k) : (230 - k) << 16 | (235 - k / 2) << 8 | 0xFF }
         default: return nil } }
 
-    /// Fires in clusters, the biggest first; puffs of steam; vents at work.
+    /// In daylight the flame lights itself, not the ground. Warm pools of light return at twilight.
+    static func firelight(_ r: Realm) -> Float {
+        if r.age == .blackout { return 1 }
+        if r.age == .longNoon { return 0 }
+        let h = Float(r.hour), t = min(1, max(0, max(7 - h, h - 19) * 0.5))
+        return t * t * (3 - 2 * t) }
+
+    /// The hottest fuel still standing in each patch feeds its own flame and smoke column.
     public func plumes(_ r: Realm) -> (plumes: [Plume], lights: [Light]) { var (out, lights) = glow(r); func high(_ p: SIMD2<Float>) -> Float { r.land.index(p).map { Float(r.land[$0].rise) * 0.25 } ?? 0 }
-        var spots: [SIMD2<Int32>: (n: Int, sum: SIMD2<Float>, heat: Int)] = [:]; for i in fires.list where r.land[Int(i)].fire > 0 { let p = r.land.middle(Int(i)), k = SIMD2<Int32>(Int32(p.x / 4), Int32(p.y / 4)); let o = spots[k] ?? (0, .zero, 0); spots[k] = (o.n + 1, o.sum + p, o.heat + Int(r.land[Int(i)].fire)) }
-        for (k, v) in spots.sorted(by: { ($1.value.heat, $0.key.x, $0.key.y) < ($0.value.heat, $1.key.x, $1.key.y) }).prefix(40) { let p = v.sum / Float(v.n), s = min(1, Float(v.heat) / 900), z = high(p), id = 0x4C41_0000_0000 | UInt64(UInt16(truncatingIfNeeded: k.x)) << 16 | UInt64(UInt16(truncatingIfNeeded: k.y)); out.append(Plume(id: id, kind: .fire, base: SIMD3(p, z), reach: [0.1, 0, 0.6 + s], radius: [0.5 + s, 0.2], strength: 0.4 + s * 0.6, rate: 1)); out.append(Plume(id: id | 1 << 41, kind: .smoke, base: SIMD3(p, z + 0.6), reach: [1, 0.4, 3 + s * 3], radius: [0.6, 1.5 + s], strength: 0.3 + s * 0.4, rate: 0.6)) }
-        for (n, f) in puffs.enumerated() { out.append(Plume(id: 0x4C42_0000_0000 | UInt64(n), kind: .steam, base: SIMD3(f.at, high(f.at)), reach: [0.2, 0, 1.6], radius: [0.3, 0.8], strength: Float(max(0, 1 - (r.seconds - f.since) / 1.2)), rate: 1)) }
-        for n in r.structures.keys.sorted() { guard let v = r.structures[n], v.kind.hasPrefix("vent"), v.isAwake else { continue }; let isUp = (v.numbers["burst"] ?? 0) > 0, z = high(v.middle), base = SIMD3(v.middle, z + 0.3), id = 0x4C43_0000_0000 | UInt64(n); switch v.kind { case "ventsteam": out.append(Plume(id: id, kind: isUp ? .spray : .steam, base: base, reach: [0, 0, isUp ? 4 : 1.2], radius: [0.25, isUp ? 1.4 : 0.5], strength: isUp ? 0.9 : 0.4, rate: 1)); case "ventetch": out.append(Plume(id: id, kind: .spray, base: base, reach: [0, 0, isUp ? 1.6 : 0.5], radius: [0.2, 0.7], strength: isUp ? 0.8 : 0.3, rate: 0.8, color: 0xA9D13F)); default: out.append(Plume(id: id, kind: isUp ? .fire : .smoke, base: base, reach: [0.4, 0, isUp ? 2.4 : 3], radius: [0.35, isUp ? 0.9 : 1.3], strength: isUp ? 1 : 0.4, rate: 0.7)); if isUp { lights.append(Light(position: base + [0, 0, 1], color: 0xFF8026, radius: 7, intensity: 2)) } } }
+        var spots: [Int: (tile: Int, fuel: Float)] = [:]
+        for n in fires.list { let i = Int(n), t = r.land[i]; guard t.fire > 0 else { continue }
+            let k = (i / r.land.width / 4) * r.land.width + i % r.land.width / 4
+            let fuel = Float(t.fire) / 255 * (0.2 + tinder(t, r)) * (t.growth == .tree ? 3 : 1)
+            if let old = spots[k], old.fuel > fuel || old.fuel == fuel && old.tile < i { continue }
+            spots[k] = (i, fuel) }
+        for (_, v) in spots.sorted(by: { ($1.value.fuel, $0.key) < ($0.value.fuel, $1.key) }).prefix(40) {
+            let p = r.land.middle(v.tile), t = r.land[v.tile], tree = t.growth == .tree, s = min(1, v.fuel), z = high(p)
+            let tall: Float = tree ? 1.6 + 1.7 * s : 0.45 + 1.05 * s, wide: Float = tree ? 0.72 : 0.32 + s * 0.25
+            let id = 0x4C41_0000_0000 | UInt64(v.tile)
+            out.append(Plume(id: id, kind: .fire, base: SIMD3(p, z), reach: [0, 0, tall], radius: [wide, 0.2], strength: 0.58 + s * 0.42, rate: tree ? 0.8 : 1.3, style: .flow))
+            out.append(Plume(id: id | 1 << 41, kind: .smoke, base: SIMD3(p, z + tall * 0.52), reach: [0.7, 0.1, 1.9 + s * 2.8], radius: [wide * 0.58, 0.64 + s * 0.72], strength: 0.32 + s * 0.48, rate: 0.6, style: .flow)) }
+        for (n, f) in puffs.enumerated() { out.append(Plume(id: 0x4C42_0000_0000 | UInt64(n), kind: .steam, base: SIMD3(f.at, high(f.at)), reach: [0.2, 0, 1.6], radius: [0.3, 0.8], strength: Float(max(0, 1 - (r.seconds - f.since) / 1.2)), rate: 1, style: .flow)) }
+        for n in r.structures.keys.sorted() { guard let v = r.structures[n], v.kind.hasPrefix("vent"), v.isAwake else { continue }; let isUp = (v.numbers["burst"] ?? 0) > 0, z = high(v.middle), base = SIMD3(v.middle, z + 0.3), id = 0x4C43_0000_0000 | UInt64(n); switch v.kind { case "ventsteam": out.append(Plume(id: id, kind: isUp ? .spray : .steam, base: base, reach: [0, 0, isUp ? 4 : 1.2], radius: [0.25, isUp ? 1.4 : 0.5], strength: isUp ? 0.9 : 0.4, rate: 1, style: .flow)); case "ventetch": out.append(Plume(id: id, kind: .spray, base: base, reach: [0, 0, isUp ? 1.6 : 0.5], radius: [0.2, 0.7], strength: isUp ? 0.8 : 0.3, rate: 0.8, color: 0xA9D13F, style: .flow)); default: out.append(Plume(id: id, kind: isUp ? .fire : .smoke, base: base, reach: [0.4, 0, isUp ? 2.4 : 3], radius: [0.35, isUp ? 0.9 : 1.3], strength: isUp ? 1 : 0.4, rate: 0.7, style: .flow)); if isUp { lights.append(Light(position: base + [0, 0, 1], color: 0xFF8026, radius: 7, intensity: 2)) } } }
         return (out, lights) }
 }

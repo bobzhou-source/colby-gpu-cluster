@@ -354,7 +354,17 @@ enum CitySceneChoice: String, CaseIterable {
         if w != nil || !isFirst { director.enqueue { $0.decree?.weather = w } } }
 }
 /// What a God Box can ask of whichever window shows it.
-struct GodDoor { var start: @MainActor (GodStart) -> Void, leave: @MainActor () -> Void, enlarge: (@MainActor () -> Void)? }
+struct GodDoor {
+    enum Place: String, CaseIterable { case small = "In the menu bar", window = "In a window", full = "Full screen" }
+    var start: @MainActor (GodStart) -> Void, leave: @MainActor () -> Void, enlarge: (@MainActor (Place) -> Void)?
+    static let sizes = [CGSize(width: 760, height: 560), CGSize(width: 960, height: 640), CGSize(width: 1200, height: 800),
+                        CGSize(width: 1600, height: 900), CGSize(width: 1920, height: 1080), CGSize(width: 2560, height: 1440)]
+    /// AppKit's visible frame excludes the Dock and menu bar. The proposed frame includes the title bar.
+    static func fit(_ frame: CGRect, in screen: CGRect) -> CGRect {
+        let w = min(frame.width, screen.width), h = min(frame.height, screen.height)
+        return CGRect(x: max(screen.minX, min(frame.minX, screen.maxX - w)), y: max(screen.minY, min(frame.minY, screen.maxY - h)), width: w, height: h)
+    }
+}
 extension CityPower {
     func power(_ group: String) -> Power { Power("city.\(self)", .world, group, rawValue, hint.isEmpty ? godHint : hint, isAimed ? .click : .instant, icon: icon) }
     static func named(_ id: String) -> CityPower? { allCases.first { id == "city.\($0)" } }
@@ -391,23 +401,112 @@ extension CityPower {
 /// The window of its own. A world is on screen once at a time: while this is open the popover shows the live city.
 @MainActor final class GodBoxHome: NSObject, ObservableObject, NSWindowDelegate {
     static let shared = GodBoxHome()
-    @Published fileprivate(set) var preview: CityScenePreview?
-    private var window: NSWindow?
-    func open(_ p: CityScenePreview, store: ClusterStore) { preview = p
-        let w = window ?? { let w = NSWindow(contentViewController: NSHostingController(rootView: GodBoxWindow(home: self, store: store)))
-            w.title = "God Box"; w.styleMask = [.titled, .closable, .miniaturizable, .resizable]; w.contentMinSize = NSSize(width: 760, height: 560)
-            w.isReleasedWhenClosed = false; w.delegate = self; w.collectionBehavior.insert(.fullScreenPrimary)
-            w.setContentSize(NSSize(width: 1200, height: 800)); w.center(); w.setFrameAutosaveName("God Box"); return w }()
-        window = w; w.makeKeyAndOrderFront(nil); NSApp.activate(ignoringOtherApps: true) }
-    /// Is it there? Then it comes to the front.
-    func front() -> Bool { guard let window else { return false }; window.deminiaturize(nil); window.makeKeyAndOrderFront(nil); NSApp.activate(ignoringOtherApps: true); return true }
-    /// The world of a window that was closed, for the popover to go on with.
-    func rested() -> CityScenePreview? { defer { preview = nil }; return preview }
+    private let defaults: UserDefaults
+    @Published var place: GodDoor.Place { didSet { defaults.set(place.rawValue, forKey: "godBox.place") } }
+    @Published private(set) var preview: CityScenePreview?
+    func keep(_ world: CityScenePreview) { preview = world }
+    @Published var onTop: Bool { didSet { defaults.set(onTop, forKey: "godBox.onTop"); updateLevel() } }
+    @Published var pauseHidden: Bool { didSet { defaults.set(pauseHidden, forKey: "godBox.pauseHidden") } }
+    @Published var pixels: Int { didSet { defaults.set(pixels, forKey: "godBox.pixels") } }
+    @Published var text: Int { didSet { defaults.set(text, forKey: "godBox.text") } }
+    private(set) var window: NSWindow?
+    private var transitioning = false
+    init(defaults: UserDefaults = .standard) {
+        self.defaults = defaults
+        place = defaults.string(forKey: "godBox.place").flatMap(GodDoor.Place.init(rawValue:)) ?? .window
+        onTop = defaults.bool(forKey: "godBox.onTop")
+        pauseHidden = defaults.object(forKey: "godBox.pauseHidden") as? Bool ?? true
+        pixels = defaults.object(forKey: "godBox.pixels") as? Int ?? 100
+        text = defaults.object(forKey: "godBox.text") as? Int ?? 100
+        super.init()
+    }
+    private static func number(_ screen: NSScreen) -> Int? { (screen.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber)?.intValue }
+    private func saveFrame() {
+        guard let w = window, !transitioning, !w.styleMask.contains(.fullScreen), !w.isMiniaturized, let s = w.screen else { return }
+        defaults.set(Self.number(s), forKey: "godBox.display")
+        defaults.set(NSStringFromRect(w.frame.offsetBy(dx: -s.frame.minX, dy: -s.frame.minY)), forKey: "godBox.frame")
+    }
+    func windowDidMove(_ notification: Notification) { saveFrame() }
+    func windowDidEndLiveResize(_ notification: Notification) { saveFrame() }
+    private func updateLevel() { window?.level = onTop && place != .full && !transitioning ? .floating : .normal }
+    func windowWillEnterFullScreen(_ notification: Notification) { transitioning = true; updateLevel() }
+    func windowDidEnterFullScreen(_ notification: Notification) { transitioning = false; place = .full }
+    func windowWillExitFullScreen(_ notification: Notification) { transitioning = true }
+    func windowDidExitFullScreen(_ notification: Notification) { transitioning = false; place = .window; updateLevel() }
+    func windowDidFailToEnterFullScreen(_ window: NSWindow) { transitioning = false; place = .window; updateLevel() }
+    func windowDidFailToExitFullScreen(_ window: NSWindow) { transitioning = false; place = .full }
+    func size(_ content: CGSize) {
+        guard let w = window, let screen = w.screen, !transitioning, !w.styleMask.contains(.fullScreen) else { return }
+        var frame = w.frameRect(forContentRect: CGRect(origin: .zero, size: content))
+        frame.origin = CGPoint(x: w.frame.minX, y: w.frame.maxY - frame.height)
+        w.setFrame(GodDoor.fit(frame, in: screen.visibleFrame), display: true); saveFrame()
+    }
+    func open(_ p: CityScenePreview, store: ClusterStore) {
+        keep(p)
+        let w = GameWindow(contentViewController: NSHostingController(rootView: GodBoxWindow(home: self, store: store)))
+        w.home = self; w.title = "God Box"; w.styleMask = [.titled, .closable, .miniaturizable, .resizable]
+        w.isReleasedWhenClosed = false; w.isRestorable = false; w.collectionBehavior.insert(.fullScreenPrimary)
+        let display = defaults.integer(forKey: "godBox.display")
+        if let s = NSScreen.screens.first(where: { Self.number($0) == display }) ?? NSScreen.main {
+            let bounds = s.visibleFrame
+            w.contentMinSize = GodDoor.fit(CGRect(origin: .zero, size: GodDoor.sizes[0]), in: w.contentRect(forFrameRect: bounds)).size
+            var frame = w.frameRect(forContentRect: CGRect(origin: .zero, size: GodDoor.sizes[2]))
+            frame.origin = CGPoint(x: floor(bounds.midX - frame.width / 2), y: floor(bounds.midY - frame.height / 2))
+            if let saved = defaults.string(forKey: "godBox.frame") { frame = NSRectFromString(saved).offsetBy(dx: s.frame.minX, dy: s.frame.minY) }
+            w.setFrame(GodDoor.fit(frame, in: bounds), display: false)
+        }
+        window = w; w.delegate = self; updateLevel(); front(place)
+    }
+    func front(_ choice: GodDoor.Place) {
+        guard let w = window else { return }
+        if w.isMiniaturized { w.deminiaturize(nil) }
+        w.makeKeyAndOrderFront(nil); NSApp.activate(ignoringOtherApps: true)
+        if !transitioning, w.styleMask.contains(.fullScreen) != (choice == .full) { w.toggleFullScreen(nil) }
+    }
+    /// A handoff is not a departure: the same world goes on in the other view.
+    func take() -> CityScenePreview? {
+        guard let p = preview else { return nil }
+        window?.close(); preview = nil; return p
+    }
     fileprivate func start(_ s: GodStart, copying: ClusterSnapshot) { do { preview = CityScenePreview(.godBox, copying: copying, box: try GodBox(s)) } catch { preview?.box?.session?.say("That world could not be opened: \(error.localizedDescription)") } }
     fileprivate func leave() { preview = nil; window?.close() }
     /// The world is kept before it goes out of sight.
-    func windowShouldClose(_ sender: NSWindow) -> Bool { guard let s = preview?.box?.session else { return true }; if s.isStuck { s.visit(.shelf); return false }; s.depart { [weak self] in self?.window?.close() }; return false }
-    func windowWillClose(_ n: Notification) { window?.contentViewController = nil; window = nil }
+    func windowShouldClose(_ sender: NSWindow) -> Bool {
+        guard let s = preview?.box?.session else { return true }
+        if s.isStuck { s.isHidden = false; s.visit(.shelf); return false }
+        s.depart { [weak sender] in sender?.close() }
+        return false
+    }
+    func windowWillClose(_ n: Notification) {
+        saveFrame(); window?.delegate = nil; window?.contentViewController = nil; window = nil; transitioning = false
+    }
+    func escape() -> Bool {
+        if let s = preview?.box?.session {
+            if s.isHidden { s.isHidden = false; return true }
+            if s.key(Key(.escape)) { return true }
+        }
+        guard place == .full else { return false }
+        if !transitioning { window?.toggleFullScreen(nil) }; return true
+    }
+    private final class GameWindow: NSWindow {
+        weak var home: GodBoxHome?
+        override func performKeyEquivalent(with event: NSEvent) -> Bool {
+            let mods = event.modifierFlags.intersection([.command, .option, .shift, .control])
+            switch (mods, event.charactersIgnoringModifiers) {
+            case (.command, "w"): if !event.isARepeat { performClose(nil) }
+            case (.command, "m"): if !event.isARepeat { performMiniaturize(nil) }
+            case ([.control, .command], "f"): if !event.isARepeat { toggleFullScreen(nil) }
+            default: return super.performKeyEquivalent(with: event)
+            }
+            return true
+        }
+        override func sendEvent(_ event: NSEvent) {
+            if event.type == .keyDown, event.keyCode == 53, !(firstResponder is NSTextView), attachedSheet == nil {
+                if !event.isARepeat { _ = home?.escape() }; return
+            }
+            super.sendEvent(event)
+        }
+    }
 }
 private struct GodBoxWindow: View { @ObservedObject var home: GodBoxHome; let store: ClusterStore
     @State private var visible = false
@@ -415,9 +514,86 @@ private struct GodBoxWindow: View { @ObservedObject var home: GodBoxHome; let st
     var body: some View { let p = store.preferences.appTheme.palette
         ZStack { if let preview = home.preview {
             CitySceneWorld(store: store, palette: p, isObscured: false, director: preview.director, selectedPlotID: $plot, focusPlotID: .constant(nil), identity: .pretend, preview: preview,
-                           door: GodDoor(start: { home.start($0, copying: store.snapshot) }, leave: { home.leave() }, enlarge: nil)).id(ObjectIdentifier(preview)) } }
-            .frame(minWidth: 760, maxWidth: .infinity, minHeight: 560, maxHeight: .infinity).background(p.background).foregroundStyle(p.primary)
+                           door: GodDoor(start: { home.start($0, copying: store.snapshot) }, leave: { home.leave() }, enlarge: nil))
+                .modifier(GodDisplay()).id(ObjectIdentifier(preview)) } }
+            .frame(maxWidth: .infinity, maxHeight: .infinity).background(p.background).foregroundStyle(p.primary)
             .environment(\.cityWindowVisible, visible).background(WindowVisibilityReader(isVisible: $visible)) } }
+private extension EnvironmentValues {
+    @Entry var godRunsHidden = false
+}
+private struct GodDisplay: ViewModifier {
+    @ObservedObject private var home = GodBoxHome.shared
+    @Environment(\.displayScale) private var scale
+    func body(content: Content) -> some View {
+        content.environment(\.displayScale, scale * CGFloat(home.pixels) / 100).environment(\.godRunsHidden, !home.pauseHidden)
+    }
+}
+struct GameDesk: View {
+    let session: GodSession, theme: GodTheme
+    var enlarge: (@MainActor (GodDoor.Place) -> Void)?
+    init(session: GodSession, theme: GodTheme, enlarge: (@MainActor (GodDoor.Place) -> Void)? = nil) {
+        self.session = session; self.theme = theme; self.enlarge = enlarge
+    }
+    @ObservedObject private var home = GodBoxHome.shared
+    var body: some View {
+        GeometryReader { g in
+            let scale = min(CGFloat(home.text) / 100, max(1, min(g.size.width / 520, g.size.height / 460)))
+            GodPanel(session, theme: theme)
+                .environment(\.godViewMenu, AnyView(GameMenu(session: session, enlarge: enlarge)))
+                .frame(width: g.size.width / scale, height: g.size.height / scale)
+                .scaleEffect(scale, anchor: .topLeading)
+        }
+    }
+}
+private struct GameMenu: View {
+    @Bindable var session: GodSession
+    let enlarge: (@MainActor (GodDoor.Place) -> Void)?
+    init(session: GodSession, enlarge: (@MainActor (GodDoor.Place) -> Void)?) {
+        self.session = session; self.enlarge = enlarge
+    }
+    @ObservedObject private var home = GodBoxHome.shared
+    @AppStorage("godBox.muted") private var muted = false
+    var body: some View {
+        Menu {
+            if let enlarge {
+                Button("Open in a window") { enlarge(.window) }
+                Button("Full screen") { enlarge(.full) }
+            } else {
+                Button(home.place == .full ? "Exit full screen" : "Full screen") { home.window?.toggleFullScreen(nil) }
+                    .keyboardShortcut("f", modifiers: [.control, .command])
+                Menu("Window size") {
+                    ForEach(GodDoor.sizes.indices, id: \.self) { i in
+                        let size = GodDoor.sizes[i]
+                        Button("\(Int(size.width)) × \(Int(size.height))") { home.size(size) }
+                    }
+                    Button("Fit screen") { if let s = home.window?.screen { home.size(s.visibleFrame.size) } }
+                }.disabled(home.place == .full)
+                Toggle("Keep on top", isOn: $home.onTop).disabled(home.place == .full)
+            }
+            Divider()
+            Button("Hide panel    H") { session.isHidden = true }
+            Picker("Picture resolution", selection: $home.pixels) {
+                ForEach([50, 75, 100], id: \.self) { Text("\($0)%").tag($0) }
+            }.pickerStyle(.menu)
+            Picker("Panel text", selection: $home.text) {
+                ForEach([90, 100, 110, 120], id: \.self) { Text("\($0)%").tag($0) }
+            }.pickerStyle(.menu)
+            Divider()
+            Toggle("Mute game sounds", isOn: $muted)
+            Toggle("Pause when hidden or minimized", isOn: $home.pauseHidden)
+            Picker("Speed", selection: Binding(get: { session.speed }, set: { session.setSpeed($0) })) {
+                Text("Paused").tag(0.0)
+                ForEach(GodSession.speeds, id: \.self) { Text("\($0.formatted())×").tag($0) }
+            }.pickerStyle(.menu)
+            Picker("Autosave", selection: $session.autosaveMinutes) {
+                Text("On close only").tag(0)
+                ForEach([1, 5, 10, 15], id: \.self) { Text("Every \($0) min").tag($0) }
+            }.pickerStyle(.menu)
+            Button("Save now") { session.saveNow() }.disabled(session.isSaving)
+        } label: { Text("View").font(.system(size: 12, weight: .medium)).padding(.horizontal, 6).frame(height: 28) }
+        .menuStyle(.button).buttonStyle(.plain).fixedSize().help("Window, picture, panel, sound and time")
+    }
+}
 extension ClusterIdentity { fileprivate static var pretend: Self { .init(clusterUsername: "qzhou29", localUsername: "") } }
 extension AppPalette { var god: GodTheme { .init(ground: background, surface: surface, raised: elevated, line: divider, ink: primary, soft: secondary, brass: .adaptive(light: 0x8A6414, dark: 0xE0B65C)) } }
 /// A city as it was built, with what is in it now.
@@ -493,6 +669,7 @@ private struct RetainedCity { var scape: CityScape
 struct CitySceneView: View {
     @StateObject private var selection: CitySceneSelection
     @State private var previewPlotID: String?
+    @State private var movingOut = false
     @State private var tooltipHUD: [CGRect] = []
     private let liveWorld: (CitySceneDriver) -> CitySceneWorld
 
@@ -512,34 +689,46 @@ struct CitySceneView: View {
         let obscured = live.isObscured, previewing = selection.preview != nil
         live.isObscured = obscured || previewing
         live.tooltipHUD = tooltipHUD
-        live.scene = Binding(get: { selection.choice }, set: { [store = live.store] in selectScene($0, copying: store.snapshot) })
-        live.play = { [store = live.store] in play(copying: store.snapshot) }
-        let door = GodDoor(start: { [store = live.store] in start($0, copying: store.snapshot) }, leave: { selection.show(nil) }, enlarge: { [store = live.store] in enlarge(store) })
+        live.scene = Binding(get: { selection.choice }, set: { [store = live.store] in selectScene($0, store: store) })
+        live.play = { [store = live.store] in play(store, place: $0, greets: $1) }
+        let door = GodDoor(start: { [store = live.store] in start($0, copying: store.snapshot) }, leave: { selection.show(nil) }, enlarge: { place in
+            GodBoxHome.shared.place = place; movingOut = true; selection.show(nil)
+        })
         return ZStack(alignment: .bottomTrailing) {
             live.opacity(selection.preview == nil ? 1 : 0)
                 .allowsHitTesting(selection.preview == nil).accessibilityHidden(selection.preview != nil)
                 .transformPreference(TooltipObstacles.self) { if previewing { $0.removeAll() } }
             if let preview = selection.preview {
-                CitySceneWorld(store: live.store, palette: live.palette, isObscured: obscured, director: selection.director,
-                               selectedPlotID: $previewPlotID, focusPlotID: .constant(nil),
-                               identity: .pretend, preview: preview, tooltipHUD: tooltipHUD, scene: live.scene, door: door)
-                    .background(live.palette.background).id(ObjectIdentifier(preview)) }
+                let world = CitySceneWorld(store: live.store, palette: live.palette, isObscured: obscured, director: selection.director,
+                                           selectedPlotID: $previewPlotID, focusPlotID: .constant(nil),
+                                           identity: .pretend, preview: preview, tooltipHUD: tooltipHUD, scene: live.scene, door: door)
+                    .background(live.palette.background).id(ObjectIdentifier(preview))
+                if preview.box != nil {
+                    world.modifier(GodDisplay()).onDisappear { [store = live.store] in
+                        guard movingOut else { return }; movingOut = false
+                        Task { @MainActor in GodBoxHome.shared.open(preview, store: store) }
+                    }
+                } else { world } }
             }
         .coordinateSpace(.named(TooltipObstacles.space))
+        .preference(key: PlayingGod.self, value: selection.choice == .godBox)
         .onPreferenceChange(TooltipObstacles.self) { [hud = $tooltipHUD] in hud.wrappedValue = $0 } }
-    private func selectScene(_ choice: CitySceneChoice, copying snapshot: ClusterSnapshot) { guard choice != selection.choice || choice == .godBox else { return }
+    private func selectScene(_ choice: CitySceneChoice, store: ClusterStore) {
+        guard choice != selection.choice || choice == .godBox else { return }
         previewPlotID = nil
-        if choice == .godBox, resumed() { return }
-        selection.select(choice, copying: snapshot) }
-    /// A world that is open in its window comes to the front; one whose window was closed goes on here.
-    private func resumed() -> Bool { if GodBoxHome.shared.front() { return true }
-        guard let p = GodBoxHome.shared.rested() else { return false }; selection.show(p); return true }
-    private func play(copying snapshot: ClusterSnapshot) { previewPlotID = nil; if !resumed() { selection.play(copying: snapshot) } }
-    private func start(_ s: GodStart, copying: ClusterSnapshot) { do { selection.show(CityScenePreview(.godBox, copying: copying, box: try GodBox(s))) } catch { selection.preview?.box?.session?.say("That world could not be opened: \(error.localizedDescription)") } }
-    private func enlarge(_ store: ClusterStore) { guard let p = selection.preview else { return }
-        selection.show(nil)
-        // This view lets go of the world first, so two never draw it.
-        Task { try? await Task.sleep(for: .milliseconds(60)); GodBoxHome.shared.open(p, store: store) } }
+        if choice == .godBox { play(store, place: nil, greets: true) }
+        else { selection.select(choice, copying: store.snapshot) }
+    }
+    private func play(_ store: ClusterStore, place: GodDoor.Place?, greets: Bool) {
+        let home = GodBoxHome.shared
+        if let place { home.place = place }
+        previewPlotID = nil
+        if home.place != .small, home.window != nil { home.front(home.place); return }
+        let p = home.take() ?? CityScenePreview(.godBox, copying: store.snapshot, box: GodBox(greets: greets))
+        if home.place == .small { selection.show(p) }
+        else { selection.show(nil); home.open(p, store: store) }
+    }
+    private func start(_ s: GodStart, copying snapshot: ClusterSnapshot) { do { selection.show(CityScenePreview(.godBox, copying: snapshot, box: try GodBox(s))) } catch { selection.preview?.box?.session?.say("That world could not be opened: \(error.localizedDescription)") } }
     nonisolated static func fitCamera(to bounds: CGRect, in viewport: CGSize) -> CityCamera {
         CityCamera.fitting(worldScreenBounds: bounds, in: viewport, margin: 24, labelInset: 30)
     }
@@ -610,7 +799,9 @@ private struct CitySceneWorld: View { let store: ClusterStore, palette: AppPalet
     @State private var hover = HoverState()
     var tooltipHUD: [CGRect] = []
     var scene = Binding.constant(CitySceneChoice.live)
-    var door: GodDoor?, play: (() -> Void)?
+    var door: GodDoor?, play: ((GodDoor.Place?, Bool) -> Void)?
+    @Environment(\.godRunsHidden) private var runsHidden
+    @AppStorage("godBox.muted") private var muted = false
     @FocusState private var isSceneFocused: Bool
     @State private var bubble: CityWhyBubble?
     @State private var layout: RetainedCity?
@@ -652,7 +843,7 @@ private struct CitySceneWorld: View { let store: ClusterStore, palette: AppPalet
     }
     private var soundKey: SoundKey {
         SoundKey(live: isSceneLive && publication != nil && publicationSource == requestedSource && source == requestedSource,
-                 prefs: .init(enabled: store.preferences.citySoundEnabled, volume: store.preferences.citySoundVolume))
+                 prefs: .init(enabled: store.preferences.citySoundEnabled && (box == nil || !muted), volume: store.preferences.citySoundVolume))
     }
     var body: some View { let live = isSceneLive, source = requestedSource, sound = soundKey
         GeometryReader { proxy in
@@ -801,13 +992,22 @@ private struct CitySceneWorld: View { let store: ClusterStore, palette: AppPalet
                                                  reduceMotion: reduceMotion, interacting: zooming)
             EngineCity(scene: .init(world, scape: scape, paths: staticPaths, ground: plate, camera: view, band: band, viewport: viewport, scale: displayScale,
                                     still: reduceMotion, interacting: zooming, refresh: refreshState, selected: selectedPlotID, route: route, tip: engineTip(world, scape), isWild: isWild),
-                       feeder: feeder, boundary: world.nextWorldBoundary, live: live, gliding: cameraFlight != nil, cadence: cadence, rig: navigation, pulse: displayTick)
+                       feeder: feeder, boundary: world.nextWorldBoundary, live: live, gliding: cameraFlight != nil, cadence: cadence, rig: navigation, pulse: displayTick,
+                       runsHidden: runsHidden || box?.session?.isSaving == true)
                 .allowsHitTesting(false)
             if box == nil { interactionSurface(scape, viewport: viewport, date: date) }
             else if live, let session = box?.session { let theme = palette.god
                 GodPad(session) { factor, anchor in holdZoom(); zoom(by: factor, anchor: anchor, viewport: viewportSize) }
-                GodOverlay(session, theme: theme).onChange(of: session.view.zones, initial: true) { _, z in let v = session.view; feeder.veil = session.layer == .none || z.isEmpty ? nil : GroundVeil(origin: v.origin, width: v.width, zones: z) }
-                GodPanel(session, theme: theme) }
+                if !session.isHidden {
+                    GodOverlay(session, theme: theme).onChange(of: session.view.zones, initial: true) { _, z in let v = session.view; feeder.veil = session.layer == .none || z.isEmpty ? nil : GroundVeil(origin: v.origin, width: v.width, zones: z) }
+                        .onDisappear { feeder.veil = nil }
+                }
+                GameDesk(session: session, theme: theme, enlarge: door?.enlarge) }
+            else if let session = box?.session, runsHidden || session.isSaving {
+                Color.clear.allowsHitTesting(false).task {
+                    while !Task.isCancelled { session.tick(0.2); try? await Task.sleep(for: .milliseconds(200)) }
+                }
+            }
             if live, let id = selectedPlotID, let plot = scape.plots.first(where: { $0.id == id }) {
                 hud(for: plot, isStale: refreshState == .stale || refreshState == .unavailable,
                     now: date, viewportHeight: viewport.height - 24, frame: world.frame).cityChrome(at: .topTrailing)
@@ -895,7 +1095,7 @@ private struct CitySceneWorld: View { let store: ClusterStore, palette: AppPalet
     private func engineTip(_ world: CityScenePublication, _ scape: CityScape) -> EngineScene.Tip? {
         func words(_ target: CityHitTarget) -> String? { CityWhyText.text(for: target, frame: world.frame, scape: scape, band: band) }
         // In a God Box people have words of their own, and with something in the hand the god looks at the ground.
-        if let box { guard cityHovered, let s = box.session, s.power == nil, s.room == nil, box.ground?.isWild == false, let point = hover.point,
+        if let box { guard cityHovered, let s = box.session, !s.isHidden, s.power == nil, s.room == nil, box.ground?.isWild == false, let point = hover.point,
                            let hit = navigation.surface?.pick(point, in: listener), !hit.id.hasPrefix("resident."), let text = words(hit.target) else { return nil }
             return .init(text: text, at: point, opacity: 1, pointer: false, avoiding: tooltipHUD) }
         let opacity = bubble.map { CityBubbleTiming.opacity(shownAt: $0.shownAt, now: world.date) } ?? 0
@@ -1060,6 +1260,7 @@ private struct CitySceneWorld: View { let store: ClusterStore, palette: AppPalet
         h.crowd = { visit in surface()?.visitPicture(visit) }
         h.pan = { by in cameraFlight = nil; if navigation.drag == nil { navigation.drag = .zero }; navigation.panQuiet = 0; pan(by: by) }
         h.zoom = { zoomFromControl(by: $0) }
+        h.fit = { if let fittedCamera { moveCamera(to: fittedCamera, animated: !reduceMotion) } }
         h.fly = { visit(CGPoint(x: CGFloat($0.x), y: CGFloat($0.y)), height: 0) }
         h.middle = { let q = IsoProjection.unproject(listener.invert(CGPoint(x: viewportSize.width / 2, y: viewportSize.height / 2))); return .init(Float(q.x), Float(q.y)) }
         h.readyGrip = { seat, place in navigation.grip = (seat.row, seat.generation, place) }
@@ -1067,7 +1268,7 @@ private struct CitySceneWorld: View { let store: ClusterStore, palette: AppPalet
         h.letGo = { navigation.grip = nil; feeder.life.hold(nil) }
         h.cityDeed = { id, p in if let power = CityPower.named(id) { cast(power, at: p) } }
         h.city = { [weak box] in box?.city.flatMap { try? JSONEncoder().encode($0) } }
-        if let door { h.start = door.start; h.leave = door.leave; h.enlarge = door.enlarge }
+        if let door { h.start = door.start; h.leave = door.leave; if let enlarge = door.enlarge { h.enlarge = { enlarge(.window) } } }
         session.host = h }
     /// Does it to the copy in the box. `point`: where on screen; nil for what happens to the whole city.
     private func cast(_ power: CityPower, at point: CGPoint?) { guard let box, let layout else { return }
@@ -1093,7 +1294,18 @@ private struct CitySceneWorld: View { let store: ClusterStore, palette: AppPalet
             control("+", "Zoom in") { zoomFromControl(by: 1.4) }
             control("−", "Zoom out") { zoomFromControl(by: 1 / 1.4) }
             control("Fit", "Fit the whole city", action: resetFromControl)
-            if preview == nil { control("God Box", "Play god with a pretend copy of this city") { scene.wrappedValue = .godBox } }
+            if preview == nil, let play {
+                Menu {
+                    ForEach(GodDoor.Place.allCases, id: \.self) { choice in
+                        Button { play(choice, true) } label: {
+                            if choice == GodBoxHome.shared.place { Label(choice.rawValue, systemImage: "checkmark") }
+                            else { Text(choice.rawValue) }
+                        }
+                    }
+                } label: { palette.body("God Box").padding(.horizontal, 4).frame(height: 26) }
+                  primaryAction: { play(nil, true) }
+                .menuStyle(.button).shellButton(palette).fixedSize().help("Play with a copy of this city. Choose where to open it with the arrow.")
+            }
             Rectangle().fill(palette.divider).frame(width: 1, height: 14)
             more }
         .focused($controlFocused).cityTab(palette) }
@@ -1103,7 +1315,7 @@ private struct CitySceneWorld: View { let store: ClusterStore, palette: AppPalet
     private var more: some View {
         @Bindable var preferences = store.preferences
         return Menu {
-            if preview == nil, let play { Button("Play with this city", action: play); Divider() }
+            if preview == nil, let play { Button("Play with this city") { play(nil, false) }; Divider() }
             Button("How to read the city") { readingGuide = true }
             Toggle("Sound", isOn: $preferences.citySoundEnabled)
             if canRoute {
@@ -1704,6 +1916,7 @@ extension EngineScene {
 }
 private struct EngineCity: NSViewRepresentable {
     let scene: EngineScene, feeder: EngineFeeder, boundary: Date?, live: Bool, gliding: Bool, cadence: TimeInterval, rig: CitySurfaceRig, pulse: (Bool, FrameTime) -> Void
+    let runsHidden: Bool
     /// A Metal layer that draws when something changed and otherwise stands still.
     final class Surface: NSView, CitySurface {
         private let metal = CAMetalLayer()
@@ -1712,6 +1925,7 @@ private struct EngineCity: NSViewRepresentable {
         private var boundary: Date?, feeder: EngineFeeder?
         private var period: TimeInterval = 1, due: CFTimeInterval = 0, tracking: CityCamera?
         private var live = false, dirty = false, gliding = false, moving: CFTimeInterval = 0, inFlight = 0
+        private var runsHidden = false
         private let log = CommandLine.arguments.contains("--city-frame-log") ? EngineLog() : nil
         private var opened: CFTimeInterval = 0
         /// Until the first picture is finished it is drawn out of sight: whatever was on screen stays, and an empty view fades in.
@@ -1745,7 +1959,8 @@ private struct EngineCity: NSViewRepresentable {
         required init?(coder: NSCoder) { nil }
         // Scale and size come from the view, whichever display it is on. The scene is drawn for them before it is shown.
         private func resize() {
-            let scale = window?.backingScaleFactor ?? 2, size = CGSize(width: ceil(bounds.width * scale), height: ceil(bounds.height * scale))
+            let scale = (feeder?.figures == true ? scene?.scale : nil) ?? window?.backingScaleFactor ?? 2
+            let size = CGSize(width: ceil(bounds.width * scale), height: ceil(bounds.height * scale))
             guard size.width > 0, size.height > 0, metal.drawableSize != size || metal.contentsScale != scale else { return }
             metal.contentsScale = scale
             metal.drawableSize = size
@@ -1758,7 +1973,11 @@ private struct EngineCity: NSViewRepresentable {
             if feeder !== city.feeder { feeder?.life.hide(); feeder = city.feeder; if let stage { city.feeder.populate(stage.world) } }
             (scene, pulse, period, gliding) = (city.scene, city.live ? city.pulse : nil, city.cadence, city.gliding)
             rig = city.rig; rig?.surface = self
+            if city.feeder.figures, metal.contentsScale != city.scene.scale { resize() }
+            let changed = runsHidden != city.runsHidden
+            runsHidden = city.runsHidden
             if live != city.live { live = city.live; live ? wake() : rest() }
+            if !live, changed || runsHidden { runsHidden ? city.feeder.life.show() : city.feeder.life.hide() }
             touch()
         }
         private func wake() {
@@ -1805,7 +2024,7 @@ private struct EngineCity: NSViewRepresentable {
         }
         @objc private func refresh(_ link: CADisplayLink) {
             // Fully covered by other windows, or on another desktop: nothing to show, so nothing to do.
-            guard window?.occlusionState.contains(.visible) == true else { moving = 0; feeder?.life.hide(); if link.preferredFrameRateRange.preferred != 1 { link.preferredFrameRateRange = .init(minimum: 1, maximum: 2, preferred: 1) }; return }
+            guard window?.occlusionState.contains(.visible) == true else { moving = 0; if !runsHidden { feeder?.life.hide() }; if link.preferredFrameRateRange.preferred != 1 { link.preferredFrameRateRange = .init(minimum: 1, maximum: 2, preferred: 1) }; return }
             feeder?.life.show()
             let tick = link.targetTimestamp, publish = tick + 0.0005 >= due
             if publish { due += period; if due <= tick { due = tick + period } }
