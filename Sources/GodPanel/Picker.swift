@@ -5,7 +5,7 @@ import SwiftUI
 struct NamedPicture: View {
     let power: Power, name: String, height: CGFloat, walking: Bool
     var body: some View {
-        let size = min(40, height - 18)
+        let size: CGFloat = height >= 62 ? 48 : min(40, height - 16)
         VStack(spacing: 0) {
             PowerPicture(power, size: size, isWalking: walking).frame(width: size, height: size)
             ViewThatFits(in: .horizontal) {
@@ -39,7 +39,7 @@ struct FamilyPicker: View {
         let others = order.dropFirst(crew.count)
         let rows = max(1, (others.count + columns - 1) / columns + (crew.isEmpty ? 0 : 1))
         let reserve: CGFloat = crew.isEmpty ? 52 : 64
-        let height = min(available.width >= 760 ? 58 : 46, floor((available.height - reserve) / CGFloat(rows)) - 3)
+        let height = min(64, floor((available.height - reserve) / CGFloat(rows)) - 3)
         let width = min(available.width - 32, max(318, CGFloat(max(crew.count, columns)) * 78 - 3))
         VStack(spacing: 6) {
             HStack(spacing: 6) {
@@ -85,10 +85,8 @@ struct FamilyPicker: View {
         let active = session.isOn(q), selected = session.gridChoice?.id == q.id
         return Button { session.choose(q) } label: {
             NamedPicture(power: q, name: caption ?? Families.short(q), height: height, walking: selected)
-                .background(active ? god.brass.opacity(0.2) : god.raised, in: .rect(cornerRadius: 6))
-                .overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(selected ? god.brass : .clear, lineWidth: 2))
                 .contentShape(.rect)
-        }.buttonStyle(.plain).accessibilityLabel(q.name).accessibilityAddTraits(active ? .isSelected : [])
+        }.buttonStyle(PixelButton(isOn: selected || active && session.gridChoice == nil, height: height, inset: 0)).accessibilityLabel(q.name).accessibilityAddTraits(active ? .isSelected : [])
             .deskID("variant.\(q.id)").deskTip(.tool(q, in: session)).pinActions(q, session).onHover { if $0 { session.pointTo(q) } }
     }
 }

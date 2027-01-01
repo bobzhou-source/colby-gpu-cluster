@@ -91,7 +91,7 @@ import XCTest
         let w = host(g); defer { w.close() }
         let bounds = CGRect(origin: .zero, size: w.frame.size)
         for tab in g.tabs {
-            try w.press("tab." + (tab == .chosen ? "Hand" : tab.rawValue))
+            try w.press("tab." + (tab == .chosen ? "Hand" : tab == .world ? "City" : tab.rawValue))
             let all = g.strip(tab)
             XCTAssertLessThanOrEqual(all.count, 16)
             XCTAssertEqual(w.ids("power."), Set(all.map { "power." + g.variant($0).id }))
@@ -105,13 +105,13 @@ import XCTest
         let grid = GodSession.gridOrder(f), last = try XCTUnwrap(grid.last)
         try w.press("variant." + last)
         XCTAssertEqual(g.power?.id, last); XCTAssertTrue(w.ids("variant.").isEmpty)
-        try w.press("power." + last)
+        try w.press("Choices")
         XCTAssertEqual(g.gridChoice?.id, last)
         _ = g.key(Key(.right)); XCTAssertEqual(g.gridChoice?.id, grid.first)
         let next = g.members(f)[1]
         for c in next.name { _ = g.key(Key(.char(c))) }
         XCTAssertEqual(g.gridChoice, next); _ = g.key(Key(.enter)); XCTAssertEqual(g.power, next)
-        w.settle(); try w.press("tab.\(f.tab.rawValue)"); try w.press("Change")
+        w.settle(); try w.press("Change")
         XCTAssertTrue(w.ids("power.").contains("power." + next.id))
         try w.press("Live city"); XCTAssertEqual(s.left, 1)
     }
@@ -384,6 +384,13 @@ import XCTest
         s.drag([(200, 200), (150, 150), (100, 100)]); all = s.strokes(); XCTAssertEqual(all.first?.from, .being(b)); XCTAssertEqual(all.first?.hit, .being(a))
         s.drag([(100, 100)]); XCTAssertTrue(s.session.back()); XCTAssertNil(s.session.first); XCTAssertNotNil(s.session.power, "one step back only") }
     func testASlingFliesAgainstThePull() { let s = Sitting(); s.take("t.sling"); s.drag([(200, 200), (250, 200), (300, 230)]); let all = s.strokes(); XCTAssertEqual(all.count, 1); XCTAssertEqual(all[0].at, [20, 20]); XCTAssertEqual(all[0].pull, [-10, -3]); XCTAssertTrue(all[0].isLast) }
+    func testIrreversibleDeedNeedsOneContinuousHold() throws {
+        let s = Sitting(), g = GodSession(desk: s.desk, host: s.session.host, powers: Realm.powers, store: nil)
+        let at = CGPoint(x: 50, y: 50)
+        g.take(try XCTUnwrap(g.power(named: "gifts.coin"))); XCTAssertTrue(s.strokes().isEmpty)
+        g.down(at); g.tick(0.59); g.up(at); XCTAssertTrue(s.strokes().isEmpty)
+        g.down(at); g.tick(0.61); g.tick(1); g.up(at); XCTAssertEqual(s.strokes().map(\.power), ["gifts.coin"])
+    }
     func testWhatIsHeldGrows() { let s = Sitting(); s.take("t.hold"); s.session.down(CGPoint(x: 50, y: 50)); for _ in 0..<40 { s.session.tick() }; s.session.up(CGPoint(x: 50, y: 50)); let all = s.strokes()
         XCTAssertEqual(all.last!.held, 2, accuracy: 0.11); XCTAssertTrue(all.last!.isLast); XCTAssertEqual(all.map(\.held), all.map(\.held).sorted()); XCTAssertEqual(s.session.held, 0) }
     func testAnEmptyHandPansCarriesAndLooks() async throws { let s = Sitting(), who = s.add(10, 10)

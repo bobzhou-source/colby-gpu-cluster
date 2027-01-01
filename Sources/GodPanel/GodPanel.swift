@@ -132,8 +132,12 @@ struct ToolPlate: View {
     let session: GodSession
     var body: some View {
         HStack(spacing: 4) {
-            Button { session.desk.undo() } label: { Text("Undo").frame(width: 52) }.buttonStyle(PixelButton(inset: 0))
-                .disabled(!session.view.canUndo).deskID("Undo (U)").deskTip("Undo (U)", session.view.canUndo ? "Take back the last stroke." : "Nothing to undo yet.")
+            let redo = session.view.redoName, undo = session.view.undoName
+            Button { if session.view.canUndo { session.desk.undo() } else { session.desk.redo() } } label: {
+                Text(!session.view.canUndo && redo != nil ? "Redo" : "Undo").frame(width: 52)
+            }.buttonStyle(PixelButton(inset: 0)).disabled(!session.view.canUndo && redo == nil).deskID("Undo (U)")
+                .deskTip(undo.map { "Undo \($0) (U)" } ?? "Undo (U)", redo.map { "Shift-U to redo \($0)." } ?? (session.view.canUndo ? "Take back the last stroke." : "Nothing to undo yet."))
+                .contextMenu { Button("Redo " + (redo ?? "")) { session.desk.redo() }.disabled(redo == nil) }
             Button { session.toggleMap() } label: { Text("Map").frame(width: 48) }
                 .buttonStyle(PixelButton(isOn: session.showsMap && session.room == nil && !session.browsing, inset: 0))
                 .deskID("Map").deskTip("Map (M)", "Colour this world and choose its signs.")
@@ -239,6 +243,7 @@ struct PowerDesk: View {
     @Environment(\.god) private var god
     @Binding var over: Power?
     private var feedback: String? {
+        if session.grip != nil { return "Let go to drop" }
         if session.saidAt.timeIntervalSinceNow > -4, let s = session.said { return s }
         if session.tool == .loop { return "Draw a line around those you mean." }
         if session.first != nil { return "Now the second one." }
@@ -251,12 +256,12 @@ struct PowerDesk: View {
                     if (!session.slots.isEmpty && !session.isSearching) || session.draggedPower != nil {
                         QuickTools(session: session, over: $over)
                     }
-                    if session.power != nil || feedback != nil {
+                    if !session.browsing && (session.power != nil || feedback != nil) {
                     HStack(spacing: 6) {
                         if let p = session.power { hand(p) }
                         else if let text = feedback { Text(text).lineLimit(1) }
-                    }.frame(maxWidth: .infinity, minHeight: isLarge ? 40 : 32, alignment: .leading)
-                    .padding(.horizontal, 10).background(god.brass.opacity(session.power == nil ? 0 : 0.08))
+                    }.frame(maxWidth: .infinity, minHeight: 36, alignment: .leading).padding(.top, 4)
+                    .padding(.horizontal, 10)
                     }
                 }
                 if session.choosing == nil, session.isSearching { search }
@@ -265,12 +270,17 @@ struct PowerDesk: View {
                         Button(session.tool == .loop ? "Stop choosing" : "Choose many") { session.pick(.loop) }
                             .buttonStyle(.desk(isOn: session.tool == .loop)).deskTip("Choose many (B)", "Draw around the people you want.")
                     }
-                    powerGrid(session.strip(t).map(session.variant), group: nil) { session.search() }.id(t)
+                    if t == .world && session.strip(t).isEmpty {
+                        HStack(spacing: 8) {
+                            Text("City powers work in a city world.")
+                            Button("New world") { session.book = .newWorld }.buttonStyle(.desk)
+                        }.padding(10)
+                    } else { powerGrid(session.strip(t).map(session.variant), group: nil) { session.search() }.id(t) }
                 }
             }
             HStack(spacing: 0) {
                 ForEach(session.tabs, id: \.self) { t in
-                    tab(t == .chosen ? "Hand" : t.rawValue, Art.tab(t), isOn: session.tab == t && !session.isSearching) { session.browse(t) }
+                    tab(t == .chosen ? "Hand" : t == .world ? "City" : t.rawValue, Art.tab(t), isOn: session.tab == t && !session.isSearching) { session.browse(t) }
                 }
                 tab("Search", Art.search, isOn: session.isSearching) {
                     if session.isSearching { session.isSearching = false } else { session.search() }
@@ -323,29 +333,26 @@ struct PowerDesk: View {
         }
     }
     private func powerGrid(_ powers: [Power], group: String?, reset: @escaping () -> Void) -> some View {
-        let height: CGFloat = isLarge ? 58 : 44
+        let height: CGFloat = 64
         return Group {
             if powers.isEmpty {
                 NoMatches(kind: session.isSearching && session.query.isEmpty ? "recent powers" : "powers", filter: group,
                           query: session.isSearching ? session.query : "", reset: reset)
             } else {
-                PowerGrid(session: session, items: powers, height: height, over: $over)
+                PowerGrid(session: session, items: powers, height: height, columns: isLarge ? 7 : 6, over: $over).padding(.top, 6)
             }
         }.padding(.horizontal, 8)
         .onDisappear { over = nil }
     }
     @ViewBuilder private func hand(_ p: Power) -> some View {
-        PowerPicture(p, size: 24)
-        Text(Families.short(p)).fontWeight(.semibold).lineLimit(1).deskTip(.tool(p, in: session))
         if let f = session.family(of: p), !f.single {
-            if f.isCreature || f.members.count > 5 || (!isLarge && f.members.count > 4) {
-                Button("Choices") { session.showGrid(f) }.buttonStyle(.desk).fixedSize().deskID("Choices")
-            } else { variants(f) }
-            Spacer(minLength: 0)
-        } else {
-            Text(feedback ?? Self.how(p.use))
-                .foregroundStyle(god.soft).lineLimit(1).frame(maxWidth: .infinity, alignment: .leading)
-        }
+            Text(f.name).fontWeight(.semibold).lineLimit(1).deskTip(.tool(p, in: session))
+            Chip(Families.short(p) + " ▴") { session.showGrid(f) }.fixedSize().deskID("Choices")
+        } else { Text(Families.short(p)).fontWeight(.semibold).lineLimit(1).deskTip(.tool(p, in: session)) }
+        if p.needsHold { Text("Hold 0.6 s").foregroundStyle(god.warn).fixedSize() }
+        else if session.first != nil { Text(p.id.hasPrefix("states.") ? "Choose the second kingdom" : "Choose the second one").foregroundStyle(god.soft).lineLimit(1) }
+        else if isLarge, let feedback { Text(feedback).foregroundStyle(god.soft).lineLimit(1) }
+        Spacer(minLength: 0)
         if p.use == .basket { Button("Set up") { session.visit(.basket) }.buttonStyle(.desk).fixedSize() }
         if p.id == "hand.kept", !session.view.setups.isEmpty {
             let names = session.view.setups
@@ -354,28 +361,17 @@ struct PowerDesk: View {
             }.frame(maxWidth: 95)
         }
         let settings = ToolSettings(p, count: session.amount)
-        if let footprint = settings.footprint { BrushControl(session: session, footprint: footprint) }
+        if let footprint = settings.footprint {
+            SignButton("minus", "Smaller brush") { session.widen(-1) }.disabled(session.brush.radius == 0)
+            BrushControl(session: session, footprint: footprint)
+            SignButton("plus", "Bigger brush") { session.widen(1) }.disabled(session.brush.radius == GodSession.widest)
+        }
         if settings.count {
             Stepper(value: $session.amount, in: 1...200) { Text("×\(session.amount)").frame(minWidth: 32) }
                 .fixedSize().accessibilityLabel("Count").accessibilityValue(String(session.amount)).deskTip("Count", "Place up to 200 at once. Choose more than one to spread them with the brush.")
         }
         if session.canChange { Button("Change") { session.change() }.buttonStyle(.desk).fixedSize().deskID("Change") }
         SignButton("xmark", "Put away (Esc)") { session.drop() }
-    }
-    private func variants(_ f: PowerFamily) -> some View {
-        HStack(spacing: 3) {
-            if f.id == "hand.magnet" { SignButton("hand.raised", "Empty hand") { session.drop() } }
-            ForEach(session.members(f)) { q in
-                        let on = session.isOn(q)
-                        Button { if !on || q.use == .toggle { session.take(q) } } label: {
-                            PowerPicture(q, size: 24).frame(width: 28, height: 28)
-                                .background(on ? god.brass.opacity(0.18) : god.raised, in: .rect(cornerRadius: 5))
-                                .overlay(RoundedRectangle(cornerRadius: 5).strokeBorder(on ? god.brass : .clear))
-                                .contentShape(.rect)
-                        }.buttonStyle(.plain).accessibilityLabel(q.name).deskTip(.tool(q, in: session))
-                            .accessibilityAddTraits(on ? .isSelected : []).deskID("variant.\(q.id)").pinActions(q, session)
-            }
-        }.fixedSize()
     }
     static func how(_ u: Power.Use) -> String {
         switch u { case .brush, .basket: "Hold and drag to paint"; case .click: "Click the land or hold to pour"; case .pair: "Click one, then the other"; case .hold: "Hold to let it grow"; case .sling: "Pull back and let go"; case .instant, .toggle: "" }
@@ -405,13 +401,13 @@ private struct SearchFamilies: View {
 }
 
 private struct PowerGrid: View {
-    let session: GodSession, items: [Power], height: CGFloat
+    let session: GodSession, items: [Power], height: CGFloat, columns: Int
     @Binding var over: Power?
     @Environment(\.god) private var god
     var body: some View {
-        LazyVGrid(columns: .init(repeating: GridItem(.flexible(), spacing: 4), count: GodSession.stripLimit / 2), spacing: 4) {
+        LazyVGrid(columns: .init(repeating: GridItem(.flexible(), spacing: 4), count: columns), spacing: 2) {
             ForEach(items) { q in cell(q) }
-        }
+        }.frame(maxWidth: CGFloat(columns * 72 - 4))
     }
     private func cell(_ q: Power) -> some View {
         let f = session.isSearching ? nil : session.family(of: q)
@@ -421,13 +417,11 @@ private struct PowerGrid: View {
             if let f { session.take(f) } else { session.take(q) }
         } label: {
             NamedPicture(power: q, name: f?.name ?? Families.short(q), height: height, walking: hover)
-                .background(active ? god.brass.opacity(0.16) : hover ? god.raised : god.raised.opacity(0.5), in: .rect(cornerRadius: 6))
-                .overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(active || hover ? god.brass : .clear, lineWidth: 1.5))
                 .overlay(alignment: .topTrailing) {
                     if let slot = session.slots.first(where: { $0.value == q.id })?.key { Text("\(slot)").font(.small).padding(2) }
                     else if f?.single == false { Image(systemName: "chevron.up").font(.system(size: 9, weight: .bold)).padding(3).foregroundStyle(god.soft) }
                 }.contentShape(.rect)
-        }.buttonStyle(.plain).accessibilityLabel(name).deskTip(.tool(q, family: f, in: session), pointed: session.candidate?.id == q.id && session.choosing == nil)
+        }.buttonStyle(PixelButton(isOn: active, height: height, inset: 0)).accessibilityLabel(name).deskTip(.tool(q, family: f, in: session), pointed: session.candidate?.id == q.id && session.choosing == nil)
             .accessibilityAddTraits(active ? .isSelected : []).deskID("power.\(q.id)")
             .onHover { over = $0 ? q : over?.id == q.id ? nil : over }
             .pinActions(q, session)
