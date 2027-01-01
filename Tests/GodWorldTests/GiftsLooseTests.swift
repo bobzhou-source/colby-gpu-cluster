@@ -69,7 +69,7 @@ final class GiftsLooseTests: XCTestCase {
         let wear = Figures.wear(r.souls[owner]!, 0, r)
         var tuning = t.hamlet.bodies[Int(owner.index)].tuning
         tuning.metal = 0; Figures.dress(owner, &tuning, r)
-        let rig = FiguresPeoples.Rig(FiguresPeoples.byKind[.civilian]!, wear, .stand, 0)
+        let rig = FiguresPeoples.Rig(Figures.townFit, wear, .stand, 0)
         var hand = FiguresPeoples.Clay()
         FiguresPeoples.hold(&hand, wear.weapon, [3, 4, 12], .zero, rig)
         g.lay(k, .ground(99), r); r.part(LandDomain.self).draw(r)
