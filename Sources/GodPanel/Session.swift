@@ -356,7 +356,7 @@ public enum BookTab: String, CaseIterable, Sendable {
         usher.hand(s); say("Click to drop.")
     }
     func beginPair(_ power: Power, at p: SIMD2<Float>, from subject: Subject) {
-        drop(); shut(); tab = nil; take(power); first = p
+        drop(); shut(); tab = nil; choose(power); first = p
         usher.hand(Stroke(power.id, at: p, hit: subject), part: .first)
     }
     @ObservationIgnored private var motion: (at: SIMD2<Float>, time: Double, velocity: SIMD2<Float>)?
