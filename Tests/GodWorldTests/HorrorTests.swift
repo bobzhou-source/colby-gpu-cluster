@@ -9,7 +9,7 @@ final class HorrorTests: XCTestCase {
     func person(_ t: Trial, _ x: Float, _ y: Float, _ name: String = "Ada", shape: (inout Soul) -> Void = { _ in }) -> BodyID { let id = t.r.create("human", at: [x, y]) { $0.name = name; $0.isGrown = true }!; shape(&t.r.souls[id]!); t.r.renew(id); return id }
     func horror(_ t: Trial) -> HorrorDomain { t.r.part(HorrorDomain.self) }
     /// Moves the clock to an hour of today or tomorrow.
-    func dial(_ t: Trial, to hour: Double) { let now = Double(t.r.hour); t.r.skip((hour - now + (hour <= now ? 24 : 0)) / 24 * 120) }
+    func dial(_ t: Trial, to hour: Double) { let now = Double(t.r.hour); t.r.skip((hour - now + (hour <= now ? 24 : 0)) / 24 * Realm.day) }
     /// Runs until something is so, or the time is up.
     @discardableResult func until(_ t: Trial, _ seconds: Double, _ ok: () -> Bool) -> Bool { for _ in 0..<Int(seconds * 5) { if ok() { return true }; t.run(0.2) }; return ok() }
 
@@ -29,7 +29,7 @@ final class HorrorTests: XCTestCase {
         // The eldest falls: its youngest is well again.
         r.harm(v, 9999, .burn); t.run(2.5); XCTAssertFalse(r.has(a, "vampirism")); XCTAssertNil(horror(t).veins[a]) }
 
-    func testDawnBurnsWhoeverStaysOutAndSparesWhoeverDigs() { let t = Trial(), r = t.r; let out = person(t, 20, 20, "Late"), down = person(t, 40, 40, "Early"); for id in [out, down] { r.gain(id, "vampirism") }; dial(t, to: 5.8); t.run(0.5); r.afflict(out, "snared", for: 200); t.run(3)
+    func testDawnBurnsWhoeverStaysOutAndSparesWhoeverDigs() { let t = Trial(), r = t.r; let out = person(t, 20, 20, "Late"), down = person(t, 40, 40, "Early"); for id in [out, down] { r.gain(id, "vampirism") }; dial(t, to: 4.5); t.run(0.5); r.afflict(out, "snared", for: 200); t.run(3)
         XCTAssertTrue(r.isNight || r.people.being(out)!.health < 1 || r.has(status: "smouldering", out)); XCTAssertTrue(until(t, 60) { !r.isAlive(out) }, "the sun kills"); XCTAssertTrue(r.isAlive(down), "digger died"); XCTAssertTrue(horror(t).buried.contains(down), "not buried: \(r.souls[down]?.urge ?? "gone")"); XCTAssertTrue(r.people.being(down)!.isIndoors, "still exposed")
         dial(t, to: 20.1); r.souls[down]![.blood] = 0.9; XCTAssertTrue(until(t, 6) { r.people.being(down)?.isIndoors == false }, "and it gets up at night") }
     func testAnOldVampireLivesOffTheVillageForFiftyYears() throws {
@@ -104,4 +104,108 @@ final class HorrorTests: XCTestCase {
     func testCenturyOne() { century(1) }
     func testCenturyTwo() { century(2) }
     func testCenturyThree() { century(3) }
+}
+
+/// What people do about the night: each test starts with a cause and waits for somebody to act on it. TEST DATA throughout.
+final class NightFolkTests: XCTestCase {
+    /// Only the night, the dead and whoever walks about; no weather, hunger, disasters or visitors.
+    func quiet(_ seed: UInt64 = 1, visitors: Bool = false, hunters: Bool = false) -> Trial {
+        let t = Trial(seed: seed)
+        for law in Realm.lawBook where law.id.hasPrefix("hand.run.") && !["hand.run.horror", "hand.run.gore"].contains(law.id) { t.r.setLaw(law.id, false) }
+        t.r.setLaw("horror.visitors", visitors); t.r.setLaw("horror.hunters", hunters); t.r.setLaw("gore.risen", visitors); return t
+    }
+    func person(_ t: Trial, _ x: Float, _ y: Float, _ name: String = "Ada", traits: Set<String> = []) -> BodyID { let id = t.r.create("human", at: [x, y]) { $0.name = name; $0.isGrown = true; $0.traits = traits }!; t.r.renew(id); return id }
+    func village(_ t: Trial, _ n: Int, at m: SIMD2<Float> = [30, 30], goods: [Good: Int] = [:]) -> (Ref, [BodyID]) {
+        let v = t.r.found(.village, "Hollow") { $0.middle = m; $0.goods = goods }
+        return (v, (0..<n).map { k in let id = person(t, m.x - 2 + Float(k % 4), m.y - 2 + Float(k / 4), "P\(k)"); t.r.join(id, .village, v); return id })
+    }
+    func horror(_ t: Trial) -> HorrorDomain { t.r.part(HorrorDomain.self) }
+    func gore(_ t: Trial) -> GoreDomain { t.r.part(GoreDomain.self) }
+    func dial(_ t: Trial, to hour: Double) { let now = t.r.hour; t.r.skip((hour - now + (hour <= now ? 24 : 0)) / 24 * Realm.day) }
+    @discardableResult func until(_ t: Trial, _ seconds: Double, _ ok: () -> Bool) -> Bool { for _ in 0..<Int(seconds * 5) { if ok() { return true }; t.run(0.2) }; return ok() }
+    func said(_ t: Trial, _ words: String) -> Bool { t.r.history.contains { $0.text.contains(words) } }
+
+    func testACruelManNobodyBuriedGetsUpAsAVampire() {
+        let t = quiet(visitors: true), r = t.r, cruel = person(t, 20, 20, "Grim", traits: ["bloodthirsty"]), kind = person(t, 50, 50, "Mild")
+        r.harm(cruel, 9999, .hunger); r.harm(kind, 9999, .hunger)
+        XCTAssertTrue(until(t, 60) { horror(t).veins[cruel] != nil }); XCTAssertNil(horror(t).veins[kind]); XCTAssertTrue(said(t, "Nobody got round to burying"))
+    }
+    func testNobodyBecomesAVampireForNoReason() {
+        let t = quiet(visitors: true), r = t.r; for k in 0..<20 { _ = person(t, 20 + Float(k % 5) * 4, 20 + Float(k / 5) * 4, "P\(k)") }
+        t.run(Realm.year * 5); XCTAssertTrue(horror(t).veins.isEmpty); XCTAssertFalse(said(t, "became a vampire")); XCTAssertFalse(r.souls.values.contains { $0.traits.contains("lycanthropy") })
+    }
+    func testAVampireLeavesDustAndNoBody() {
+        let t = quiet(), r = t.r, v = person(t, 30, 30, "Vlasta"); r.gain(v, "vampirism"); t.run(1.5); r.harm(v, 9999, .burn)
+        XCTAssertTrue(until(t, 5) { r.souls[v] == nil }); XCTAssertTrue(gore(t).remains.isEmpty)
+    }
+
+    func testTheSecondTimeTheVillageBurnsTheWendigo() {
+        let t = quiet(), r = t.r, (v, all) = village(t, 6), w = r.create("wendigo", at: [35, 30])!
+        r.harm(w, 9999, .claw, by: all[0]); XCTAssertTrue(until(t, 40) { r.isAlive(w) }, "a blade only annoys it"); XCTAssertTrue(horror(t).knows(v, "night.fire", r), "nobody drew a conclusion")
+        r.harm(w, 9999, .claw, by: all[0]); XCTAssertTrue(until(t, 60) { r.souls[w] == nil }, "nobody lit a fire"); t.run(40)
+        XCTAssertFalse(r.souls.values.contains { $0.species == "wendigo" })
+    }
+    func testTheSoulcaseIsLookedForFoundAndBroken() {
+        let t = quiet(), r = t.r, h = horror(t), (v, all) = village(t, 6), first = r.create("lich", at: [36, 30])!
+        XCTAssertTrue(until(t, 5) { h.boxes[first] != nil }); guard let box = h.boxes[first] else { return }
+        func back() -> BodyID? { r.souls.keys.first { r.souls[$0]!.species == "lich" && r.isAlive($0) } }
+        r.harm(first, 9999, .claw, by: all[0]); XCTAssertTrue(until(t, 80) { back() != nil }, "the box brings it back"); XCTAssertTrue(h.knows(v, "night.box", r))
+        if let second = back() { r.harm(second, 9999, .claw, by: all[0]) }; h.send(all[0], v, r)
+        XCTAssertTrue(until(t, 75) { r.items[box] == nil }, "nobody found it"); t.run(70); XCTAssertNil(back())
+    }
+
+    func testAFrightenedVillageIsHomeBeforeDarkAndKeepsAWatch() {
+        let t = quiet(), r = t.r, v = r.found(.village, "Hollow") { $0.middle = [30, 30] }; var all: [BodyID] = []
+        for k in 0..<8 { let a = Float(k) * .pi / 4, id = person(t, 30 + cos(a) * 8, 30 + sin(a) * 8, "P\(k)"); r.join(id, .village, v); all.append(id) }
+        horror(t).frighten(v, 2, at: [40, 30], r); dial(t, to: 16.9)
+        XCTAssertTrue(until(t, 5) { all.contains { r.has(status: "sentry", $0) } }, "nobody keeps watch"); let others = all.filter { r.has(status: "shuttered", $0) }; XCTAssertEqual(others.count, 7)
+        XCTAssertTrue(until(t, 20) { others.allSatisfy { simd_distance(r.place($0)!, [30, 30]) < 5 } }, "somebody is still out")
+        XCTAssertTrue(all.contains { r.souls[$0]!.urge == "horror.guard" })
+        dial(t, to: 5.9); t.run(3); XCTAssertFalse(all.contains { r.has(status: "shuttered", $0) || r.has(status: "sentry", $0) }, "the morning ends it")
+    }
+    func testACalmVillageStaysOutInTheEvening() {
+        let t = quiet(), r = t.r, (_, all) = village(t, 8); dial(t, to: 16.9); t.run(5); XCTAssertFalse(all.contains { r.has(status: "shuttered", $0) || r.has(status: "sentry", $0) })
+    }
+
+    func testAnExposedVampireLosesOfficeAndHomeAndIsFetchedBackByLove() {
+        let t = quiet(), r = t.r, (v, all) = village(t, 6, goods: [.garlic: 4]), m = all[0], love = all[1]; r.souls[all[2]]!.job = "healer"
+        r.souls[m]!.lover = love; r.souls[love]!.lover = m; r.souls[love]!.feelings[m] = 0.9; r.souls[m]!.feelings[love] = 0.9
+        r.groups[v]!.leader = m; r.souls[m]!.office = "leader"; r.gain(m, "vampirism"); r.souls[m]![.blood] = 1; r.afflict(m, "unmasked", for: 240)
+        XCTAssertTrue(until(t, 4) { r.souls[m]![.village] == 0 }, "nobody minds"); XCTAssertEqual(r.souls[m]!.office, ""); XCTAssertTrue(r.has(status: "driven", m)); XCTAssertTrue(r.has(status: "seeking", love))
+        XCTAssertTrue(until(t, 90) { r.souls[m]?.traits.contains("vampirism") == false }, "no cure came"); XCTAssertTrue(r.isAlive(m)); XCTAssertEqual(r.souls[m]![.village], v, "and home again")
+    }
+    func testABittenNeighbourAsksTheHealer() {
+        let t = quiet(), r = t.r, h = horror(t), (_, all) = village(t, 6, goods: [.herbs: 3]), a = all[0]; r.souls[all[3]]!.job = "healer"
+        h.bites[a] = HorrorDomain.Bites(n: 2, by: nil); r.afflict(a, "bitten", for: 300); h.marks(r); XCTAssertTrue(r.has(status: "seeking", a))
+        XCTAssertTrue(until(t, 60) { !r.has(status: "bitten", a) }); XCTAssertNil(h.bites[a]); XCTAssertTrue(said(t, "reached for the strong jar"))
+    }
+    func testAHunterOnABloodTrailLeavesTheCattleAlone() {
+        let t = quiet(), r = t.r, h = person(t, 30, 30, "Hunt", traits: ["hunter"]), cow = r.create("cow", at: [30.6, 30])!; r.afflict(cow, "bleeding", for: 200)
+        t.wield("gore.blood", 30, 30, radius: 1); XCTAssertTrue(r.has(status: "scenting", h)); let before = r.people.being(cow)!.health
+        for _ in 0..<12 { _ = gore(t).pursue("gore.follow", h, r) }; XCTAssertEqual(r.people.being(cow)!.health, before)
+    }
+
+    func testTheShapeshiftersVictimIsSearchedForFoundAndBuried() {
+        let t = quiet(), r = t.r, ada = person(t, 20, 30, "Ada"), ben = person(t, 45, 30, "Ben"); r.souls[ben]!.lover = ada; r.souls[ada]!.lover = ben
+        let x = r.create("shapeshifter", at: [18, 30])!; XCTAssertTrue(until(t, 30) { horror(t).masks[x] != nil }); XCTAssertEqual(horror(t).folk.lost.count, 1)
+        let p = r.place(x)!; t.wield("horror.reveal", p.x, p.y, radius: 3); XCTAssertTrue(r.has(status: "searching", ben)); r.erase(x)
+        XCTAssertTrue(until(t, 120) { horror(t).folk.lost.isEmpty }, "nobody found her"); XCTAssertTrue(r.has(status: "mourning", ben)); XCTAssertTrue(until(t, 60) { gore(t).graves.values.contains { $0.name == "Ada" } })
+    }
+    func testAWerewolfThatKnowsTiesItselfUp() {
+        let t = quiet(), r = t.r, w = person(t, 30, 30, "Wanda"), other = person(t, 36, 30, "Otto"); r.gain(w, "lycanthropy"); horror(t).folk.aware[w] = 2; r.nights = 2; dial(t, to: 16.9)
+        XCTAssertTrue(until(t, 7) { r.has(status: "tethered", w) }); XCTAssertTrue(until(t, 10) { r.souls[w]!.species == "werewolf" }); t.run(12); XCTAssertEqual(r.people.being(other)!.health, 1, accuracy: 0.01)
+        XCTAssertTrue(until(t, 30) { r.souls[w]!.species == "human" }); t.run(0.5); XCTAssertFalse(r.has(status: "tethered", w)); XCTAssertFalse(r.has(status: "shoeless", w), "the boots stayed on")
+    }
+
+    func testAMournersGhostRestsOnceTheBodyIsBuried() {
+        let t = quiet(), r = t.r, a = person(t, 30, 30, "Ada"); r.afflict(a, "mourning", for: 200); r.harm(a, 9999, .hunger)
+        func crying() -> Bool { r.souls.values.contains { $0.species == "banshee" } }
+        XCTAssertTrue(until(t, 2) { crying() }); t.run(12); XCTAssertTrue(crying(), "not before the burial"); t.wield("gore.bury", 30, 30, radius: 1); XCTAssertTrue(until(t, 12) { !crying() })
+    }
+    func testABodyIsNotLostWhereNobodyCanDig() {
+        let t = quiet(), r = t.r, far = person(t, 20, 20, "Far"), near = person(t, 45, 45, "Near")
+        for i in r.land.under([20, 20], Brush(radius: 6)) + r.land.under([45, 45], Brush(radius: 1)) { r.land.edit(i) { $0.soil = .ocean } }
+        r.harm(far, 9999, .hunger); r.harm(near, 9999, .hunger); t.run(0.2); t.wield("gore.bury", 20, 20, radius: 1); t.wield("gore.bury", 45, 45, radius: 1)
+        XCTAssertEqual(gore(t).remains.map(\.name), ["Far"]); XCTAssertEqual(gore(t).graves.values.map(\.name), ["Near"])
+    }
 }
