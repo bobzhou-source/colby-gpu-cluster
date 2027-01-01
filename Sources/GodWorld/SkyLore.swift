@@ -22,7 +22,7 @@ extension SkyDomain {
 
     public static let laws: [Law] = [Law("sky.weather", "Weather", "Weather by itself", "Clouds come as the age likes them. Off, only yours.", true), Law("sky.seeds", "Weather", "Seed clouds", "Green clouds bring plants and animals.", true), Law("sky.thoughts", "Weather", "Thoughts from above", "Seed clouds may also drop somebody who can talk.", false)]
     private static let puffs: [(String, String)] = [("seedcloud", "l"), ("raincloud", "c"), ("thundercloud", "G"), ("snowcloud", "w"), ("sootcloud", "k"), ("straycloud", "p"), ("tempercloud", "r"), ("embercloud", "o"), ("etchcloud", "e"), ("soldercloud", "y")]
-    private static let shades: [String: UInt32] = ["seedcloud": 0xBFE39A, "raincloud": 0xA9BFD1, "thundercloud": 0x59616E, "snowcloud": 0xF4F8FA, "sootcloud": 0x3A3A40, "straycloud": 0xB98AE0, "tempercloud": 0xC4524A, "embercloud": 0xD97B3A, "etchcloud": 0xA9C24A, "soldercloud": 0xB9A98A]
+    private static let shapes: [String: Plume.Style] = ["seedcloud": .seed, "raincloud": .rain, "thundercloud": .thunder, "snowcloud": .snow, "sootcloud": .soot, "straycloud": .stray, "tempercloud": .temper, "embercloud": .ember, "etchcloud": .etch, "soldercloud": .solder]
     private static let ageLetters: [Age: String] = [.morning: "y", .longNoon: "o", .blackout: "k", .greatRain: "b", .twinMoons: "w", .overclock: "r", .strayMagic: "p", .deepFreeze: "c", .smog: "g", .yellowSign: "l"]
     public static let powers: [Power] = puffs.map { k, c in let e = Lore.find(.weather, k)!, a = { String(repeating: c, count: $0) }; return Power("sky." + k, .nature, "Clouds", e.name, e.line, .click, icon: ["........", "...\(a(3))..", "..\(a(5)).", ".\(a(7))", a(8), ".\(a(6)).", "..\(c)..\(c)..", ".\(c)..\(c)..."]) } + [
         Power("sky.rain", .nature, "Sky", "Rain", "A shower exactly where you point.", .brush, icon: ["c...c...", "..c...c.", "c...c...", "..b...b.", "b...b...", "..b...b.", "b...b...", "..b...b."]),
@@ -59,7 +59,7 @@ extension SkyDomain {
         default: return [] } }
 
     public func plumes(_ r: Realm) -> (plumes: [Plume], lights: [Light]) { var out: [Plume] = [], lights: [Light] = []
-        for n in r.clouds.keys.sorted() { let c = r.clouds[n]!; out.append(Plume(id: 0x534B_0000_0000 | UInt64(n), kind: .cloud, base: c.at, reach: SIMD3(c.drift, 0), radius: SIMD2(repeating: c.size), strength: min(1, max(0, c.left / 3)), rate: 1, color: Self.shades[c.kind] ?? 0)) }
-        for (k, f) in flashes.enumerated() { let z = r.land.index(f.at).map { Float(r.land[$0].rise) * 0.25 } ?? 0, s = Float(max(0, 1 - (r.seconds - f.since) / 0.5)); out.append(Plume(id: 0x534C_0000_0000 | UInt64(k), kind: .glow, base: SIMD3(f.at, z), reach: [0.1, 0.1, 9], radius: [0.16, 0.3], strength: s, rate: 3, color: 0xE8F0FF)); lights.append(Light(position: SIMD3(f.at, z + 2), color: 0xD9E6FF, radius: 12, intensity: 5 * s)) }
+        for n in r.clouds.keys.sorted() { let c = r.clouds[n]!; out.append(Plume(id: 0x534B_0000_0000 | UInt64(n), kind: .cloud, base: c.at, reach: SIMD3(c.drift, 0), radius: SIMD2(repeating: c.size), strength: min(1, max(0, c.left / 3)), rate: 1, style: Self.shapes[c.kind] ?? .flow)) }
+        for (k, f) in flashes.enumerated() { let z = r.land.index(f.at).map { Float(r.land[$0].rise) * 0.25 } ?? 0, s = Float(max(0, 1 - (r.seconds - f.since) / 0.5)); out.append(Plume(id: 0x534C_0000_0000 | UInt64(k), kind: .glow, base: SIMD3(f.at, z), reach: [0.1, 0.1, 9], radius: [0.16, 0.3], strength: s, rate: 3, color: 0xE8F0FF, style: .flow)); lights.append(Light(position: SIMD3(f.at, z + 2), color: 0xD9E6FF, radius: 12, intensity: 5 * s)) }
         return (out, lights) }
 }
