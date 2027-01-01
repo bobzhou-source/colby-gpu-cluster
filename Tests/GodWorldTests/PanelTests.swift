@@ -221,6 +221,20 @@ import XCTest
         XCTAssertEqual(w.ids("power."), ["power.t.click"])
         XCTAssertEqual(s.session.query, "she")
     }
+    func testStoriesWithoutPortraitsStillLoadAndNewStoriesKeepTheirPictures() throws {
+        let old = try JSONDecoder().decode(Happening.self, from: Data(#"{"year":2,"text":"Rain fell.","section":"Places","colour":0}"#.utf8))
+        XCTAssertNil(old.portrait); XCTAssertNil(old.look); XCTAssertNil(old.coat); XCTAssertNil(old.metal); XCTAssertNil(old.banner)
+        let trial = Trial(side: 64), r = trial.r
+        let person = try XCTUnwrap(r.create("human", at: [20, 20]))
+        r.record("A visitor arrived.", of: .being(person))
+        let event = try XCTUnwrap(r.history.last)
+        let decoded = try PropertyListDecoder().decode(Happening.self, from: PropertyListEncoder().encode(event))
+        XCTAssertEqual(decoded.portrait, try XCTUnwrap(r.people.being(person)).kind.rawValue)
+        XCTAssertEqual(decoded.look, r.people.being(person)?.look)
+        let village = r.found(.village, "Bridges", by: person)
+        r.record("Bridges was founded.", of: .group(village))
+        XCTAssertEqual(r.history.last?.banner, r.groups[village]?.banner)
+    }
     func testLawTextAndGroupAndChronicleControl() throws {
         let s = Sitting(); _ = PanelPictures.fill(s)
         s.session.visit(.laws)

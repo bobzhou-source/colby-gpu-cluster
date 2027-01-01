@@ -292,7 +292,10 @@ public struct Law: Sendable, Identifiable { public let id, group, name, hint: St
 public enum Age: String, CaseIterable, Sendable, Codable { case morning, longNoon, blackout, greatRain, twinMoons, overclock, strayMagic, deepFreeze, smog, yellowSign
     public var title: String { switch self { case .morning: "Morning"; case .longNoon: "Long Noon"; case .blackout: "Blackout"; case .greatRain: "Great Rain"; case .twinMoons: "Twin Moons"; case .overclock: "Overclock"; case .strayMagic: "Stray Magic"; case .deepFreeze: "Deep Freeze"; case .smog: "Smog"; case .yellowSign: "Yellow Sign" } } }
 public struct Happening: Sendable, Codable { public enum Section: String, Sendable, Codable, CaseIterable { case rulers = "Rulers", favourites = "Favourites", places = "Places", wars = "Wars", houses = "Houses", beliefs = "Beliefs", horrors = "Horrors", disasters = "Disasters", god = "You" }
-    public var year: Double, text: String, colour: UInt32, place: SIMD2<Float>?, section = Section.places, subject: Subject? }
+    public var year: Double, text: String, colour: UInt32, place: SIMD2<Float>?, section = Section.places, subject: Subject?
+    /// Keep the clothes or flag from that day. Older stories have no picture.
+    public var portrait: UInt8?, look: UInt16?, coat: UInt32?, metal: UInt32?, banner: Banner?
+}
 /// The sky's order of ages.
 public struct AgeClock: Sendable, Codable { public var slots: [Age] = [.morning, .longNoon, .greatRain, .strayMagic, .morning, .deepFreeze, .twinMoons, .smog], now = 0, left = 20.0, isHeld = false; public init() {} }
 /// How to make a world. The land part turns it into ground.

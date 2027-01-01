@@ -100,7 +100,19 @@ public final class Realm {
     public func setLaw(_ id: String, _ on: Bool) { guard laws[id] != nil, laws[id] != on else { return }; heed(.world); laws[id] = on; tell(Tiding(.ruled, word: id)) }
     public func setAge(_ a: Age) { guard a != age else { return }; heed(.world); age = a; ages.left = part(SkyDomain.self).duration(a); builds.removeAll(keepingCapacity: true); tell(Tiding(.aged, word: a.rawValue)); record("\(a.title) begins.", 0xF3CF55, in: .disasters) }
     public func tell(_ t: Tiding) { told.append(t); if changes.enabled { changes.hear(t, self) } }
-    public func record(_ text: String, _ colour: UInt32 = 0xF4F1E6, at p: SIMD2<Float>? = nil, in section: Happening.Section = .places, of subject: Subject? = nil) { let h = Happening(year: years, text: text, colour: colour, place: p, section: section, subject: subject); if before != nil {
+    public func record(_ text: String, _ colour: UInt32 = 0xF4F1E6, at p: SIMD2<Float>? = nil, in section: Happening.Section = .places, of subject: Subject? = nil) {
+        var h = Happening(year: years, text: text, colour: colour, place: p, section: section, subject: subject)
+        if case let .being(id)? = subject {
+            if let b = people.being(id) {
+                h.portrait = b.kind.rawValue
+                if b.look != 0 { h.look = b.look }
+            } else if let s = souls[id] { h.portrait = Lore.species[s.species]?.kind.rawValue }
+            if let b = builds[id] {
+                if b.coat != 0 { h.coat = b.coat }
+                if b.metal != 0 { h.metal = b.metal }
+            }
+        } else if case let .group(id)? = subject { h.banner = groups[id]?.banner }
+        if before != nil {
             let position = historyBase + history.count
             onUndo { r in let i = position - r.historyBase; if r.history.indices.contains(i) { r.history.remove(at: i) } }
             if let subject, case .group = subject { heed(subject) }
