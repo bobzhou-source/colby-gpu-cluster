@@ -71,6 +71,8 @@ private struct CardContent: View {
     @Environment(\.god) private var god
     @State private var draft = ""
     @FocusState private var renaming: Bool
+    @FocusState private var focusedLink: Subject?
+    @State private var hoveredLink: Subject?
     @State private var editsName = false
     private var many: [BodyID] {
         guard case let .being(id) = subject, session.view.chosen.count > 1, session.view.chosen.contains(id) else { return [] }
@@ -132,6 +134,11 @@ private struct CardContent: View {
                 expanded(deeds).id(session.pageTab).padding(.bottom, 8)
             }
         }.font(.plain).foregroundStyle(god.ink)
+            .onChange(of: hoveredLink ?? focusedLink) { _, target in session.cardRelation = target }
+            .onDisappear { session.cardRelation = nil }
+    }
+    private func point(_ target: Subject, _ over: Bool) {
+        if over { hoveredLink = target } else if hoveredLink == target { hoveredLink = nil }
     }
     private func beginRename() { draft = page.title; editsName = true }
     private func finishRename() {
@@ -160,10 +167,14 @@ private struct CardContent: View {
                         }
                     }
                     HStack(spacing: 3) {
-                        if let age = facts.age { Text(facts.home == nil ? "\(facts.kind), \(age)" : "\(age), from").foregroundStyle(god.soft) }
+                        if let age = facts.age {
+                            let words = facts.stage ?? (age == 0 ? "Newborn" : String(age))
+                            Text(facts.home == nil ? "\(facts.kind), \(words)" : "\(words), from").foregroundStyle(god.soft)
+                        }
                         else if !facts.kind.isEmpty { Text(facts.kind).foregroundStyle(god.soft) }
                         if let home = facts.home, let link = home.link {
                             Button { session.link(link) } label: { Text(home.value).underline() }.buttonStyle(.plain).deskTip(home.label, home.value)
+                                .focused($focusedLink, equals: link).onHover { point(link, $0) }
                         }
                     }.font(.plain).fixedSize(horizontal: false, vertical: true)
                 }
@@ -224,6 +235,7 @@ private struct CardContent: View {
                                 }
                             }.frame(minWidth: 86, minHeight: 32, alignment: .leading).contentShape(.rect)
                         }.buttonStyle(.plain).deskTip(line.label, line.value).godDrag(target, in: session)
+                            .focused($focusedLink, equals: target).onHover { point(target, $0) }
                     }
                 }
             }
@@ -234,7 +246,6 @@ private struct CardContent: View {
                     Button { session.pickTab("Traits") } label: {
                         HStack(spacing: 4) {
                             if !trait.icon.isEmpty { PixelIcon(rows: trait.icon, size: 16) }
-                            else { Monogram(name: trait.name, size: 16) }
                             Text(trait.name).font(.small).lineLimit(1)
                         }
                     }.buttonStyle(PixelButton(height: 24, inset: 6)).deskTip(trait.name, trait.line)

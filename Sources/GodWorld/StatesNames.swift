@@ -36,27 +36,50 @@ public enum Naming {
         ("*soften", "Puts the next wagon between two hard sounds."), ("*bridge", "Puts the next wagon between two open sounds."), ("*drawl", "Streeetches an open sound."), ("*rattle", "Rrrepeats a hard sound."), ("*newheart", "Swaps an open sound for the next wagon."), ("*newbone", "Swaps a hard sound for the next wagon."),
         ("*afteropen", "Uses the next wagon only after an open sound."), ("*afterhard", "Uses the next wagon only after a hard sound."), ("*him", "Uses the next wagon only for men."), ("*her", "Uses the next wagon only for women.")]
     static let open: Set<Character> = ["a", "e", "i", "o", "u", "y"]
+    /// Sound changes and recipe tricks can repeat the same letter on both sides of a seam.
+    private static func spell(_ text: String) -> String {
+        var result = "", previous: Character?, run = 0, length = 0
+        for letter in text {
+            let sound = letter.lowercased().first
+            run = sound == previous ? run + 1 : 1
+            previous = sound
+            if run <= 2 || !letter.isLetter { result.append(letter); length += 1 }
+            if length == 30 { break }
+        }
+        return result
+    }
     static func make(_ recipe: [String], _ sounds: Sounds, sex: Sex = .none, _ dice: inout Dice) -> String {
-        let trains = recipe.split(separator: "*or", omittingEmptySubsequences: true).map(Array.init); guard let train = dice.pick(trains) else { return sounds.word(&dice, 2) }
+        let trains = recipe.split(separator: "*or", omittingEmptySubsequences: true).map(Array.init); guard let train = dice.pick(trains) else { return spell(sounds.word(&dice, 2)) }
         let boxes = train.filter { !$0.hasPrefix("*") }; var out = "", last = "", next = "", isLoud = false
         func piece(_ w: String, _ d: inout Dice) -> String { switch w { case "<head>": d.pick(sounds.heads) ?? ""; case "<heart>": d.pick(sounds.hearts) ?? ""; case "<tail>": d.pick(sounds.tails) ?? ""; case "<word>": sounds.word(&d, 1 + d.below(2)); default: d.pick(w.split(separator: "/", omittingEmptySubsequences: false).map(String.init)) ?? "" } }
         func isOpen(_ c: Character) -> Bool { c.lowercased().first.map { open.contains($0) } ?? false }; func isHard(_ c: Character) -> Bool { c.isLetter && !isOpen(c) }
         func word() -> String { String(out.reversed().prefix { !" -|".contains($0) }.reversed()) }
-        func put(_ p: String) { let p = word().isEmpty ? p : p.lowercased(); out += p; last = p }
+        func put(_ p: String, whole: Bool = false) {
+            if whole && !word().isEmpty { out += " " }
+            last = word().isEmpty ? p : p.lowercased(); out += last
+        }
+        func add(_ part: String, from box: String) {
+            put(part, whole: box == "<word>" || (!box.hasPrefix("<") && part.count > 2 && part.first?.isUppercase == true))
+        }
         func between(_ test: (Character) -> Bool, _ p: String) { let c = Array(out); guard let i = c.indices.dropFirst().first(where: { test(c[$0 - 1]) && test(c[$0]) }) else { return }; out = String(c[..<i]) + p.lowercased() + String(c[i...]) }
         func swap(_ test: (Character) -> Bool, _ p: String) { guard let i = out.indices.dropFirst().last(where: { test(out[$0]) }) else { return }; out.replaceSubrange(i...i, with: p.lowercased()) }
         func stretch(_ test: (Character) -> Bool) { guard let i = out.indices.dropFirst().first(where: { test(out[$0]) }) else { return }; out.insert(out[i], at: i) }
         for w in train { switch w {
-            case "*again": let x = word(); if !x.isEmpty { out += " " + x }; case "*double": out += last.lowercased(); case "*mirror": out += String(word().reversed()).lowercased()
-            case "*any": put(piece(dice.pick(boxes) ?? "<word>", &dice)); case "*all": for b in boxes.prefix(6) { put(piece(b, &dice)) }
+            case "*again": let x = word(); if !x.isEmpty { out += " " + x }
+            case "*double": put(last, whole: last == word() && last.count > 2)
+            case "*mirror": put(String(word().reversed()).lowercased(), whole: true)
+            case "*any": let b = dice.pick(boxes) ?? "<word>"; add(piece(b, &dice), from: b)
+            case "*all": for b in boxes.prefix(6) { add(piece(b, &dice), from: b) }
             case "*space": out += " "; case "*dash": out += "-"; case "*seam": out += "|"; case "*shout": isLoud = true; case "*clip": if out.count > 2 { out.removeLast() }; case "*number": out += String(1 + dice.below(9))
             case "*drawl": stretch(isOpen); case "*rattle": stretch(isHard)
             case "*maybe", "*soften", "*bridge", "*newheart", "*newbone", "*afteropen", "*afterhard", "*him", "*her": next = w; continue
-            default: let p = piece(w, &dice), end = out.last
-                switch next { case "*maybe": if dice.below(2) == 0 { put(p) }; case "*soften": between(isHard, p); case "*bridge": between(isOpen, p); case "*newheart": swap(isOpen, p); case "*newbone": swap(isHard, p)
-                    case "*afteropen": if let end, isOpen(end) { put(p) }; case "*afterhard": if let end, isHard(end) { put(p) }; case "*him": if sex == .male { put(p) }; case "*her": if sex == .female { put(p) }; default: put(p) } }
+            default:
+                let p = piece(w, &dice), end = out.last
+                func append() { add(p, from: w) }
+                switch next { case "*maybe": if dice.below(2) == 0 { append() }; case "*soften": between(isHard, p); case "*bridge": between(isOpen, p); case "*newheart": swap(isOpen, p); case "*newbone": swap(isHard, p)
+                    case "*afteropen": if let end, isOpen(end) { append() }; case "*afterhard": if let end, isHard(end) { append() }; case "*him": if sex == .male { append() }; case "*her": if sex == .female { append() }; default: append() } }
             next = "" }
-        out.removeAll { $0 == "|" }; let s = out.split(separator: " ").map { $0.prefix(1).uppercased() + $0.dropFirst() }.joined(separator: " "); return s.isEmpty ? sounds.word(&dice, 2) : String((isLoud ? s.uppercased() : s).prefix(30)) }
+        out.removeAll { $0 == "|" }; let s = out.split(separator: " ").map { $0.prefix(1).uppercased() + $0.dropFirst() }.joined(separator: " "); return spell(s.isEmpty ? sounds.word(&dice, 2) : isLoud ? s.uppercased() : s) }
 
     /// People, their sounds, and what their places are called after.
     static let peoples: [String: (sounds: Int, places: String, ends: String)] = { let rows = """
@@ -110,10 +133,11 @@ public enum Naming {
     static func recipes(for species: String, _ dice: inout Dice) -> [Int: [String]] { let p = people(species); var d: [Int: [String]] = [:]
         let first: [[String]] = [["<head>", "<heart>", "<tail>", "*her", "a/ie/a/ine", "*him", "/o/us/"], ["<word>", "*maybe", "<heart>"], ["<head>", "<heart>", "*maybe", "<tail>", "*maybe", "*double"], ["<word>", "*clip", "*afterhard", "<heart>"], ["<head>", "<heart>", "*double", "<tail>"], ["<head>", "<heart>", "<tail>", "*maybe", "*dash", "<heart>", "*rattle"]]
         d[GroupKind.make.rawValue] = dice.pick(first)!
-        d[GroupKind.village.rawValue] = dice.pick([[p.places, p.ends], [p.places, p.ends, "*or", "<word>", p.ends], ["<word>", p.ends], [p.places, p.ends, "*or", "Little/Upper/Lower/Old", "*space", p.places, p.ends]])!
-        d[GroupKind.kingdom.rawValue] = dice.pick([["<word>", "mark/reach/moor/holm/vale/fell"], ["<head>", "<heart>", "<head>", "ia/or/en/ary/une"], ["<word>", "*maybe", "*mirror"], [p.places, "mark/realm/reach/crown/land"]])!
+        let village = [p.places, "*space", p.ends], foreign = ["<word>", "*space", p.ends]
+        d[GroupKind.village.rawValue] = dice.pick([village, village + ["*or"] + foreign, foreign, village + ["*or", "Little/Upper/Lower/Old", "*space"] + village])!
+        d[GroupKind.kingdom.rawValue] = dice.pick([["<word>", "*space", "mark/reach/moor/holm/vale/fell"], ["<head>", "<heart>", "<head>", "ia/or/en/ary/une"], ["<word>", "*space", "isles/court/watch/heights"], [p.places, "*space", "mark/realm/reach/crown/land"]])!
         d[GroupKind.clan.rawValue] = dice.pick([["<word>", "*dash", "<word>"], ["Of the/House", "*space", p.places + "/" + p.places], ["<word>", "<tail>"], ["<head>", "<heart>", "*drawl", "<tail>"]])!
-        d[GroupKind.family.rawValue] = dice.pick([[p.places, "man/son/worth/er/foot/kin"], ["<word>", "*maybe", "ley/son/er/by"], [p.places, p.ends], ["<word>", "*again"]])!
+        d[GroupKind.family.rawValue] = dice.pick([[p.places, "man/son/worth/er/foot/kin"], ["<word>", "*maybe", "ley/son/er/by"], village, ["<word>", "*again"]])!
         d[GroupKind.culture.rawValue] = ["<word>", "ish/an/ic/ese/ar"]; d[GroupKind.language.rawValue] = ["<head>", "<heart>", "<head>", "ish/ic/eth/al/ou"]
         d[GroupKind.religion.rawValue] = dice.pick([["Order of the/Friends of the/Children of the/Those of the", "*space", "Quiet/Uninterrupted/Second/Humming/Warm/Seventh/Patient/Unblinking", "*space", "Lamp/Bell/Spoon/Current/Fan/Door/Kettle/Moon/Prompt"], ["The", "*space", "Way/Hum/Waiting/Long Yes/Small Light", "*space", "of", "*space", "<word>"], ["<word>", "ism/dom/ry"]])!
         d[GroupKind.army.rawValue] = ["The", "*space", p.places, "*space", "Watch/Boots/Ladle Guard/Elbows/Regulars/Umbrellas/Shin Kickers/Lanterns"]

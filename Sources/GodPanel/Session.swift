@@ -328,6 +328,7 @@ public enum BookTab: String, CaseIterable, Sendable {
     var mapGroup: Int? { MapPlate.groups.firstIndex { $0.layers.contains(layer) } }
     private(set) var lastLayers: [Int: Layer] = [:]
     @ObservationIgnored var panelRects: [CGRect] = []
+    var cardRelation: Subject?
     @ObservationIgnored var labelHits: [(rect: CGRect, group: Ref)] = []
     private(set) var recent: [String] = []
     private(set) var slots: [Int: String] = [:]

@@ -60,9 +60,9 @@ public struct GodPanel: View { @Bindable var session: GodSession; let theme: God
                         if room == .page { SubjectCard(session: session, size: size).id(session.subject).transition(reveal) }
                         else {
                             window(room).frame(width: wide ? 600 : size.width - 16).plate(theme).reservesMapSpace()
-                                .frame(maxHeight: wide ? min(560, size.height - 200) : size.height - 132, alignment: .top)
+                                .frame(maxHeight: wide ? size.height - 146 : size.height - 134, alignment: .top)
                                 .frame(maxWidth: .infinity, alignment: .top)
-                                .padding(.top, wide ? 104 : 52).transition(reveal)
+                                .padding(.top, wide ? 56 : 52).transition(reveal)
                         }
                     }
                 }.slidesIn(when: room != nil)
@@ -134,15 +134,22 @@ struct ClockPlate: View {
             }.buttonStyle(PixelButton(inset: 0)).deskTip("Speed", "Click to cycle. Comma slows time, period speeds it up.")
             Button { session.toggle(.ages) } label: {
                 HStack(spacing: 6) {
-                    Text(paused && !wide ? "Paused" : "Year \(Int(v.year))").fontWeight(.semibold)
-                    if session.isSaving { Text("Saving").font(.small).foregroundStyle(god.soft) }
-                    else if wide {
-                        Text(paused ? "Paused" : Self.time(v.hour))
+                    let year = "Year \(Int(v.year))"
+                    ZStack(alignment: .leading) {
+                        if !wide { Text("Paused").hidden() }
+                        Text(year).hidden()
+                        Text(wide ? year : session.isSaving ? "Saving" : paused ? "Paused" : year)
+                    }.fontWeight(.semibold)
+                    if wide {
+                        ZStack {
+                            Text("00:00").hidden(); Text("Paused").hidden(); Text("Saving").hidden()
+                            Text(session.isSaving ? "Saving" : paused ? "Paused" : Self.time(v.hour))
+                        }
                         Text(v.age.title).foregroundStyle(god.soft)
                     }
-                }.lineLimit(1).fontWidth(.condensed).minimumScaleFactor(0.85).frame(maxWidth: .infinity, alignment: .leading)
+                }.lineLimit(1).font(.small).minimumScaleFactor(0.85)
             }.buttonStyle(.plain).deskTip(v.age.title, v.age.line, action: "Click to choose or pause an age.")
-        }.padding(6).frame(width: wide ? 256 : 144, height: 40)
+        }.padding(6).frame(height: 40)
     }
 }
 struct ToolPlate: View {
@@ -425,7 +432,7 @@ struct PowerDesk: View {
                 NoMatches(kind: session.isSearching && session.query.isEmpty ? "recent powers" : "powers", filter: group,
                           query: session.isSearching ? session.query : "", reset: reset)
             } else {
-                PowerGrid(session: session, items: powers, height: height, columns: isLarge ? 7 : 6, over: $over).padding(.top, 6)
+                PowerGrid(session: session, items: powers, height: height, columns: isLarge ? (powers.count > 14 ? 8 : 7) : 6, over: $over).padding(.top, 6)
             }
         }.padding(.horizontal, 8)
         .onDisappear { over = nil }

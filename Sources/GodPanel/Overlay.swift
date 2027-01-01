@@ -326,7 +326,7 @@ struct MapLabels {
 public struct GodOverlay: View { let session: GodSession, theme: GodTheme
     public init(_ s: GodSession, theme: GodTheme) { (session, self.theme) = (s, theme) }
 
-    private var isNeeded: Bool { !session.view.marks.isEmpty || session.pointerAt != nil || !session.trace.isEmpty || !session.view.chosen.isEmpty || !session.desk.aim.flying.isEmpty }
+    private var isNeeded: Bool { session.room == .page || !session.view.marks.isEmpty || session.pointerAt != nil || !session.trace.isEmpty || !session.view.chosen.isEmpty || !session.desk.aim.flying.isEmpty }
     public var body: some View {
         TimelineView(.animation(paused: session.isHidden || !isNeeded)) { _ in
             let frame = session.hasWheel ? nil : session.aimFrame()
@@ -362,9 +362,39 @@ public struct GodOverlay: View { let session: GodSession, theme: GodTheme
                 c.fill(Path(CGRect(x: x, y: y, width: 2, height: 2)), with: .color(Float(i) < fraction * 60 ? theme.brassHi : theme.edge))
             }
         }
-        labels(&c, size)
+        if session.hasWheel { session.labelHits.removeAll(keepingCapacity: true); return }
+        let selected = selection(&c, size)
+        labels(&c, size, selection: selected)
     }
-    private func labels(_ c: inout GraphicsContext, _ size: CGSize) {
+    private func selection(_ c: inout GraphicsContext, _ size: CGSize) -> CGRect? {
+        guard session.room == .page, !session.browsing, let item = session.subject else { return nil }
+        let bounds = CGRect(origin: .zero, size: size)
+        func anchor(_ subject: Subject) -> CGPoint? {
+            if case let .being(id) = subject, let face = session.desk.aim.face(id) {
+                return face.indoors ? nil : session.host.project(face.place)
+            }
+            return session.place(of: subject).flatMap { session.host.project(session.desk.aim.point($0)) }
+        }
+        guard let p = anchor(item), bounds.contains(p) else { return nil }
+        let actor: Bool = if case .being = item { true } else { false }
+        let x = (p.x / 2).rounded() * 2, y = (p.y / 2).rounded() * 2 - (actor ? 12 : 0)
+        let box = CGRect(x: x - 14, y: y - 18, width: 28, height: 36)
+        if session.pageTab.isEmpty, let target = session.cardRelation, let q = anchor(target), bounds.contains(q),
+           let kind = session.thread(to: target), session.marksShown.contains(kind),
+           !session.panelRects.contains(where: { $0.insetBy(dx: -6, dy: -6).contains(q) }) {
+            arrow(&c, CGPoint(x: x, y: y), q, theme.brassHi)
+        }
+        var corners = Path()
+        for sx: CGFloat in [-1, 1] { for sy: CGFloat in [-1, 1] {
+            let a = CGPoint(x: x + 14 * sx, y: y + 18 * sy)
+            corners.move(to: CGPoint(x: a.x - 8 * sx, y: a.y)); corners.addLine(to: a)
+            corners.addLine(to: CGPoint(x: a.x, y: a.y - 8 * sy))
+        } }
+        c.stroke(corners, with: .color(.black.opacity(0.85)), lineWidth: 6)
+        c.stroke(corners, with: .color(.white), lineWidth: 2)
+        return box.insetBy(dx: -6, dy: -6)
+    }
+    private func labels(_ c: inout GraphicsContext, _ size: CGSize, selection: CGRect?) {
         let host = session.host, bounds = CGRect(origin: .zero, size: size)
         session.labelHits.removeAll(keepingCapacity: true)
         guard !session.view.marks.isEmpty, let o = host.project(.zero), let x = host.project([1, 0, 0]) else { return }
@@ -375,7 +405,9 @@ public struct GodOverlay: View { let session: GodSession, theme: GodTheme
             if let to = m.to.flatMap(host.project) { arrow(&c, p, to, Color(rgb: m.colour)) }
             if !m.text.isEmpty || !m.icon.isEmpty { visible.append((m, p)) }
         }
-        var layout = MapLabels(bounds: bounds, tile: tile, avoiding: session.panelRects)
+        var covered = session.panelRects
+        if let selection { covered.append(selection) }
+        var layout = MapLabels(bounds: bounds, tile: tile, avoiding: covered)
         let showKingdoms = session.layer == .kingdoms || (tile < 8 && session.layer != .villages)
         var named = Set<Ref>()
         let namesFirst = session.layer == .kingdoms || session.layer == .villages

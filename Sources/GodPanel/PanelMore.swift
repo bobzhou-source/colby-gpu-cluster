@@ -104,6 +104,16 @@ struct NoMatches: View {
 
 extension GodSession {
     static let markPowers: [Mark.Kind: String] = [.name: "names", .mood: "moods", .task: "tasks", .species: "kinds", .status: "statuses", .favourite: "lights", .arrow: "threads", .family: "threads", .love: "threads"]
+    func thread(to subject: Subject) -> Mark.Kind? {
+        guard let summary = page?.summary else { return nil }
+        if summary.home?.link == subject { return .arrow }
+        guard let line = summary.links.first(where: { $0.link == subject }) else { return nil }
+        switch line.label {
+        case "Loves": return .love
+        case "Best friend": return .arrow
+        default: return .family
+        }
+    }
     func displays(_ m: Mark) -> Bool {
         if m.kind == .name && m.village != 0 {
             if layer == .kingdoms { return m.kingdom != 0 }
