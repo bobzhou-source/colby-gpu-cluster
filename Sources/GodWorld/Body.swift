@@ -178,7 +178,7 @@ public final class BodyDomain: Domain {
         case .healed: if let by = t.other, by != id { muse(id, "mended", r); r.feel(id, for: by, 0.2); learn(by, 0.5, r)
             // From the brink is another matter than a plaster.
             if r.has(id, tag: .person), r.can(id, .memory), (r.people.being(id)?.health ?? 1) - t.amount < 0.3 { r.feel(id, for: by, 0.3); r.remember(id, "Was saved by \(r.say(by))", about: by, at: t.at, weight: 0.9) } }
-        case .betrayed: muse(id, "betrayed", r); case .crowned: muse(id, "crowned", r); learn(id, 10, r); case .dethroned: muse(id, "dethroned", r); case .learned: learn(id, 1, r); muse(id, "learned", r); case .converted: muse(id, "converted", r); case .discovered: muse(id, "found", r); learn(id, 2, r)
+        case .betrayed: muse(id, "betrayed", r); case .crowned: muse(id, "crowned", r); learn(id, 10, r); case .dethroned: muse(id, "dethroned", r); case .learned: learn(id, 1, r); muse(id, "learned", r); case .converted: muse(id, "converted", r); case .discovered: if t.other == nil, t.word != "monster" { muse(id, "found", r); learn(id, 2, r) } // Being found out is no find.
         case .maimed: muse(id, "maimed", r); case .possessed: muse(id, "possessed", r); case .touched: muse(id, "touched", r); case .captured: muse(id, "captured", r); case .struck: muse(id, "struck", r)
         case .joined, .left:
             if case let .group(g)? = t.subject, let kind = r.groups[g]?.kind, kind == .make || kind == .family && t.event == .joined { return }
