@@ -66,7 +66,7 @@ public final class LifeDomain: Domain {
         if let b = beasts[id] { if b.isAsleep { t.hover = 0; t.glow *= 0.3 }; if b.mode == .strafe { t.isShielded = true } }
         if let l = Self.strange.first(where: { s.traits.contains($0.0) }) { t.tint = l.1; t.tinted = max(t.tinted, 0.6); t.glow = max(t.glow, l.2) } }
     public func plumes(_ r: Realm) -> (plumes: [Plume], lights: [Light]) { (glows.map(\.0), []) }
-    func show(_ kind: Plume.Kind, _ from: SIMD3<Float>, _ to: SIMD3<Float>, _ radius: Float, _ colour: UInt32, _ seconds: Double, _ r: Realm) { guard glows.count < 60 else { return }; glows.append((Plume(id: 0xC0DE_0000 + UInt64(r.steps % 100_000) * 64 + UInt64(glows.count), kind: kind, base: from, reach: to - from, radius: SIMD2(radius, radius), strength: 1, rate: 1, color: colour), r.time + seconds)) }
+    func show(_ kind: Plume.Kind, _ from: SIMD3<Float>, _ to: SIMD3<Float>, _ radius: Float, _ colour: UInt32, _ seconds: Double, _ r: Realm) { guard glows.count < 60 else { return }; glows.append((Plume(id: 0xC0DE_0000 + UInt64(r.steps % 100_000) * 64 + UInt64(glows.count), kind: kind, base: from, reach: to - from, radius: SIMD2(radius, radius), strength: 1, rate: 1, color: colour), r.time + Realm.duration(seconds))) }
 
     // MARK: Keeping
 

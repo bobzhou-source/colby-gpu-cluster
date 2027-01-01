@@ -125,9 +125,10 @@ final class SpaceTests: XCTestCase {
             if j < 60 { r.join(id, .village, town) }
         }
         var middles = 0, pairs = 0, overlaps = 0, observations = 0, atRisk = 0
+        var close = [String: Int]()
         for _ in 0..<1800 {
             w.beat()
-            var bodies: [(SIMD2<Float>, Float)] = []
+            var bodies: [(SIMD2<Float>, Float, BodyKind, Float)] = []
             for row in 0..<r.people.rows {
                 guard let b = r.people.being(row), !b.isIndoors, !b.isDead,
                       [.civilian, .sheep, .goat].contains(b.kind) else { continue }
@@ -136,15 +137,20 @@ final class SpaceTests: XCTestCase {
                 if t.growth == .tree && t.stage >= 150 && simd_distance(p, w.root(i)) < (t.biome == .toadstool ? 0.15 : 0.10) || t.growth == .stone && simd_distance(p, w.root(i)) < 0.28 || t.cover.isWall && simd_distance(p, r.land.middle(i)) < 0.24 { middles += 1 }
                 if b.posture == .sleeping || b.posture == .feeding || b.posture == .down { continue }
                 let radius: Float = b.kind == .civilian ? 0.18 : 0.20
-                for (q, other) in bodies {
+                for (q, other, kind, z) in bodies {
                     let d = simd_distance_squared(p, q); guard d < 1 else { continue }; pairs += 1
-                    if d < (radius + other) * (radius + other) { overlaps += 1 }
+                    if d < (radius + other) * (radius + other) {
+                        overlaps += 1
+                        let slice = abs(b.place.z - z) >= 0.5 ? "on different levels" : "\(kind) + \(b.kind) \(b.posture)"
+                        close[slice, default: 0] += 1
+                    }
                 }
-                bodies.append((p, radius))
+                bodies.append((p, radius, b.kind, b.place.z))
             }
             atRisk += bodies.count
         }
         print("SPACE 60s: inside \(middles)/\(observations); overlapping \(overlaps)/\(pairs) pairs within one tile; awake \(atRisk)")
+        print("SPACE close pairs \(close.sorted { $0.key < $1.key })")
         XCTAssertGreaterThan(observations, 60_000); XCTAssertGreaterThan(pairs, 10_000)
         XCTAssertEqual(middles, 0); XCTAssertLessThan(Double(overlaps) / Double(pairs), 0.02)
     }

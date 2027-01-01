@@ -100,7 +100,7 @@ final class Folk {
     @inline(__always) func row(_ id: BodyID?, _ f: Frame) -> Int? { guard let id, case let i = Int(id.index), i < f.rows, f.c.generation[i] == id.generation, f.c.flags[i].contains(.alive) else { return nil }; return i }
     /// Can be struck or shot at.
     @inline(__always) func isThere(_ i: Int, _ c: Columns) -> Bool { c.posture[i] != .dead && c.posture[i] != .working && !c.kind[i].isThing }
-    @inline(__always) func paceOf(_ i: Int, _ e: Errant, _ c: Columns, _ life: Life, run: Bool) -> Float { let n = nature(i, c).pointee, m = life.minds[i]; var s = (run ? n.run : n.pace) * e.tuning.pace * max(0.6, e.tuning.size.squareRoot())
+    @inline(__always) func paceOf(_ i: Int, _ e: Errant, _ c: Columns, _ life: Life, run: Bool) -> Float { let n = nature(i, c).pointee, m = life.minds[i]; var s = n.speed(c.kind[i], e.tuning, run: run)
         if m.generation == c.generation[i], m.has(Mind.legs), n.element != .air { s *= m.marks & Mind.legs == Mind.legs ? 0.3 : 0.65 }
         return s }
 
@@ -119,7 +119,7 @@ final class Folk {
         if life.minds[i].act != .none { if life.minds[i].act == .stagger { e.pointee.shut = max(e.pointee.shut, 6) }; life.minds[i].act = .none }
         let p = c.place[i], z = c.height[i], g = c.generation[i]
         if e.pointee.cooldown > 0 { e.pointee.cooldown -= 1 }; if e.pointee.patience > 0 { e.pointee.patience -= 1 }
-        room(f, i, p, z)
+        defer { room(f, i, p, z) }
         if c.posture[i] == .down || c.posture[i] == .rising { e.pointee.swing = 0; if c.timer[i] > 0 { c.timer[i] -= 1 } else if c.posture[i] == .down { e.pointee.nextPosture = .rising; c.timer[i] = 18 } else { e.pointee.nextPosture = .standing }; return }
         if e.pointee.shut > 0 { e.pointee.shut -= 1; e.pointee.swing = 0; if c.posture[i] != .grabbed { e.pointee.nextPosture = .staggered }; return }
         // Foes on sight, a few times a second.
@@ -135,10 +135,10 @@ final class Folk {
             // Left to itself: a few steps about the place, and mostly none.
             let beat = f.step &+ UInt64(g &* 7919) &+ UInt64(i &* 61), k = beat >> 7, r = f.keyed.bits(i, g, k, .linger)
             if r % 100 < 38 { let a = Keyed.unit(r >> 8) * 2 * .pi, q = e.pointee.home + SIMD2(cos(a), sin(a)) * (0.6 + 2.4 * Keyed.unit(r >> 30)), d = q - p
-                if simd_length_squared(d) < 36 { if simd_length(d) > 0.3 { way = simd_normalize(d); speed = walk * 0.7 } } else { e.pointee.home = p } }
+                if simd_length_squared(d) < 36 { if simd_length(d) > 0.3 { way = simd_normalize(d); speed = walk } } else { e.pointee.home = p } }
         case .stay?: break
         case .sleep?: posture = .sleeping; e.pointee.hover = 0
-        case let .steer(v)?: let l = simd_length(v); if l > 1e-3 { way = v / l; speed = min(l, 12) }
+        case let .steer(v)?: let l = simd_length(v); if l > 1e-3 { way = v / l; speed = min(l, run) }
         case let .go(q, isRunning)?: let d = SIMD2(q.x, q.y) - p, l = simd_length(d), near = 0.3 + n.radius * e.pointee.tuning.size
             // The last steps to a place somebody else stands on are not fought for.
             if l > near, !(l < 1.3 && e.pointee.held > 12) { way = heading(f, t, i, p, SIMD2(q.x, q.y), n); speed = min(isRunning ? run : walk, l * 3) }
@@ -162,6 +162,10 @@ final class Folk {
     @inline(__always) private func room(_ f: Frame, _ i: Int, _ p: SIMD2<Float>, _ z: Float) {
         let c = f.c, mine = shape(i, c), weight = mass(i, c)
         var push = SIMD2<Float>.zero
+        // A queue is not a shove. Step around someone in front, or wait until
+        // they move. Deliberate sideways motion remains free.
+        let want = errants[i].want
+        var take = want
         @inline(__always) func extent(_ k: Int, _ b: BodyRoom, _ u: SIMD2<Float>) -> Float {
             let length = b.length == 0 ? 0 : b.length * abs(simd_dot(f.facing(k), u))
             let rest = c.posture[k] == .feeding || c.posture[k] == .sleeping || c.posture[k] == .down
@@ -172,18 +176,23 @@ final class Folk {
             guard l2 < far * far, abs(c.height[j] - z) < 0.5, c.flags[j].isDisjoint(with: .limp), isThere(j, c) else { return }
             let l = l2.squareRoot(), u = l > 1e-3 ? d / l : f.apart(i, j)
             let reach = extent(i, mine, u) + extent(j, theirs, u) + 0.015
+            let heavy = mass(j, c), share = heavy / max(0.001, heavy + weight)
+            let toward = -simd_dot(take, u), leading = max(0, -simd_dot(c.velocity[j], u))
+            if toward > leading, l < reach + (toward - leading) * 0.15 {
+                let wait = (toward - leading) * min(1, 2 * share)
+                let side = SIMD2(-u.y, u.x)
+                take += u * wait + side * ((simd_dot(want, side) < -0.05 ? -0.5 : 0.5) * wait)
+            }
             let closing = max(0, simd_dot(c.velocity[j] - c.velocity[i], u)) * Frame.dt
             let into = reach - l + closing
-            guard into > 0.0005 else { return }
-            let heavy = mass(j, c), share = heavy / (heavy + weight)
-            push += u * ((into * 0.85 + min(closing, into) * 0.15) * share)
-            if closing > 0.012 { push += SIMD2(-u.y, u.x) * (min(0.025, closing * 0.4) * share) }
+            if into > 0.0005 { push += u * (into * share) }
         }
         f.grid.near(p, mine.radius + 0.8) { j in
             if j != i { let b = shape(j, c); if b.radius <= 0.56 { meet(j, b) } }
             return true
         }
         for k in 0..<bigCount where Int(big[k]) != i { let j = Int(big[k]); meet(j, shape(j, c)) }
+        errants[i].want = take
         let l = simd_length(push); if l > 0.115 { push *= 0.115 / l }
         c.push[i] = SIMD2(Float16(push.x), Float16(push.y))
     }
@@ -266,7 +275,7 @@ final class Folk {
         func hit(_ j: Int) { let d = c.place[j] - c.place[i], l = max(0.01, simd_length(d)), shove = min(3, 0.5 * (mass(i, c) / max(0.05, mass(j, c))).squareRoot()); w.wound(j, harm, SIMD3(d.x / l, d.y / l, n.isGiant ? 0.6 : 0) * shove, n.cause, by: f.id(i), dealt: true) }
         guard let j = target(i, f) else { if case let .strike(q)? = e.errand { w.note(.strike(at: q, force: min(4, 0.3 * e.tuning.strength))) }; return }
         // Whoever has stepped aside meanwhile is missed.
-        guard simd_distance(c.place[i], c.place[j]) - radius(i, c) - radius(j, c) < reach * 1.35 + 0.1 else { return }
+        guard simd_distance(c.place[i], c.place[j]) - radius(i, c) - radius(j, c) < reach * 1.35 + 0.1, sees(f, i, j) else { return }
         hit(j); guard mass(i, c) >= 20 else { return }
         w.note(.strike(at: at(j, c), force: 1)); let middle = c.place[j], camp = e.camp; var more: [Int] = []
         f.grid.near(middle, 0.8 * e.tuning.size) { k in if k != i, k != j, isThere(k, c), simd_distance(c.place[k], middle) < 0.8 * e.tuning.size, camp == 0 || !isKnown(k, c) || errants[k].camp != camp { more.append(k) }; return more.count < 12 }
@@ -290,7 +299,15 @@ final class Folk {
             let k = t.cellOf(c.place[i]), low = f.solids.support([c.place[i].x, c.place[i].y, z + 0.3]).z, level = max(low, t.wet[k] > Turf.deep ? t.z[k] + t.wet[k] - 0.12 : -.infinity)
             if level > -.infinity { c.height[i] = z + max(-0.16, min(0.05, level - z)) }; return }
         let p = c.place[i], climb = n.climb * max(0.5, e.pointee.tuning.size), a = t.cellOf(p); var element = n.element; if e.pointee.tuning.hover > 0.8 { element = .air }
-        c.velocity[i] += (e.pointee.want - c.velocity[i]) * min(1, dt * (n.isGiant ? 3 : 7)); let v = c.velocity[i]; var q = p + v * dt + SIMD2(Float(c.push[i].x), Float(c.push[i].y))
+        c.velocity[i] += (e.pointee.want - c.velocity[i]) * min(1, dt * (n.isGiant ? 3 : 7))
+        let v = c.velocity[i], tuning = e.pointee.tuning
+        let stepping = c.posture[i] == .walking || c.posture[i] == .running
+        let hopping = tuning.hops && stepping
+        // The first quarter is spent crouched. Recover the distance in flight,
+        // never on the ground, and let a blocked hopper finish its leap.
+        if hopping { c.stride[i] &+= c.posture[i] == .running ? 8192 : 4096 }
+        let advance: Float = hopping ? (c.stride[i] < 16384 ? 0 : 4.0 / 3) : tuning.hops && c.posture[i] == .standing ? 0 : 1
+        var q = p + v * (dt * advance) + SIMD2(Float(c.push[i].x), Float(c.push[i].y))
         let edge = t.low + 0.7, far = t.low + SIMD2(Float(t.width), Float(t.depth)) * Turf.cell - 0.7; q = simd_clamp(q, edge, far)
         if element != .air, q != p { let lead: Float = 0.15
             // Each way on its own, so that a wall is slid along.
@@ -315,7 +332,7 @@ final class Folk {
         }
         if element == .air { flyOver = max(flyOver, t.walls.top(q, q, body.width) + 0.08) }
         let gone = simd_distance(p, q); c.place[i] = q
-        let hoped = simd_length(e.pointee.want) * dt; if hoped > 0.004, gone < hoped * 0.25 { e.pointee.held = min(250, e.pointee.held + 1) } else if e.pointee.held > 0 { e.pointee.held -= 1 }
+        let hoped = simd_length(e.pointee.want) * dt * advance; if hoped > 0.004, gone < hoped * 0.25 { e.pointee.held = min(250, e.pointee.held + 1) } else if e.pointee.held > 0 { e.pointee.held -= 1 }
         // The ground under the feet, exactly and at every other step.
         let k = t.cellOf(q); if gone > 1e-4 || (f.step &+ UInt64(i)) & 15 == 0 { if (f.step &+ UInt64(i)) & 1 == 0 || k != a { let s = n.isGiant || element == .air ? t.z[k] : f.solids.support([q.x, q.y, max(z, t.z[k] - 0.3) + climb + 0.05]).z; e.pointee.level = s > -.infinity ? s : t.z[k] } }
         var level = e.pointee.level; let wet = t.wet[k], isWet = wet > Turf.deep && element != .air && level < t.z[k] + wet - 0.1
@@ -325,14 +342,37 @@ final class Folk {
         if rise < -1.4 * max(1, climb), element != .air { c.flags[i].insert(.airborne); c.lift[i] = 0; return }   // The ground is gone.
         c.height[i] = element == .air || e.pointee.hover > 0 ? z + max(-0.09, min(0.09, rise * 0.15)) : z + max(-0.16, min(0.13 * max(1, climb), rise * 0.5))
         // Facing, and the round of its legs or wings.
-        let speed = gone / dt; if simd_length_squared(e.pointee.want) > 0.01 { f.turn(i, e.pointee.want, n.isGiant ? 0.1 : 0.25) } else if simd_length_squared(e.pointee.face) > 1e-4 { f.turn(i, e.pointee.face, 0.3) }
-        let was = c.stride[i]; var on: Float = 0
-        switch c.posture[i] { case .walking, .running, .wading, .crawling: on = gone / (n.stride * max(0.3, e.pointee.tuning.size)); if n.element == .air { on = max(on, 0.1) }
-            case .standing where n.element == .air: on = 0.1
-            case .sleeping: on = 0.008
-            case .staggered, .down, .rising: break
-            default: on = c.posture[i] == .standing && e.pointee.tuning.manner == nil && !n.bleeds ? 0.006 : 0.024 }
-        c.stride[i] &+= UInt16(min(16000, on * 65536)); if n.isGiant, n.element != .air, speed > 0.2, was >> 15 != c.stride[i] >> 15 { e.pointee.due |= Due.tread } }
+        let yaw = c.yaw[i], was = c.stride[i]
+        if simd_length_squared(e.pointee.want) > 1e-5 { f.turn(i, e.pointee.want, n.isGiant ? 0.1 : 0.25) }
+        else if simd_length_squared(e.pointee.face) > 1e-4 { f.turn(i, e.pointee.face, 0.3) }
+        let turn = abs(Float(Int16(bitPattern: c.yaw[i] &- yaw))) / 65536
+        let coasting = c.posture[i] == .standing && simd_length_squared(v) > 0.0004
+        let pivot = turn > 0.002 && simd_length_squared(e.pointee.want) < 1e-5
+        if c.posture[i] == .standing && (coasting || pivot) && tuning.travel.x > 0 { c.posture[i] = .walking }
+        var on: Float = 0
+        switch c.posture[i] {
+        case .walking, .running, .wading, .crawling:
+            if hopping { return }
+            let running = c.posture[i] == .running && tuning.manner != .carrying
+            let distance = (running ? tuning.travel.y : tuning.travel.x) * Nature.scale(c.kind[i], tuning.size) / 36
+            if distance > 0 {
+                let facing = f.facing(i)
+                // Project the completed (wall-clipped) move onto the heading.
+                // Neighbours can shove us, but they cannot wind up our legs.
+                let forward = max(0, min(simd_dot(q - p, facing), simd_dot(v, facing) * dt))
+                on = max(forward / distance, pivot ? turn * 2 : 0)
+            } else if n.element == .air { on = 0.1 }
+            else { on = gone / max(0.15, n.tall * tuning.size) }
+        case .standing:
+            if n.element == .air { on = 0.1 }
+            else if tuning.hops { c.stride[i] = 0 }
+            else if tuning.manner == .working || tuning.manner == .feeding { on = 0.024 }
+        case .sleeping: on = 0.008
+        case .staggered, .down, .rising: break
+        default: on = 0.024
+        }
+        c.stride[i] &+= UInt16(truncatingIfNeeded: Int((on * 65536).rounded()))
+        if n.isGiant, n.element != .air, gone > dt * 0.2, was >> 15 != c.stride[i] >> 15 { e.pointee.due |= Due.tread } }
 
     /// Through the air, thrown or jumping, against walls and down on whatever is there.
     private func soar(_ f: Frame, _ t: Turf.View, _ i: Int, _ n: Nature) {
@@ -355,8 +395,8 @@ final class Folk {
         if gore == 0 { body.flags = 0 }
         guard isKnown(i, c) else { return }; let t = errants[i].tuning
         if t.tinted > 0 { body.tint = UInt32(min(1, t.tinted) * 255) << 24 | t.tint & 0xFFFFFF }; body.coat = t.coat; body.metal = t.metal
-        let scale: Float = c.kind[i] == .golem || c.kind[i] == .kaiju ? 4 : 1
-        if t.size != 1 || scale != 1 { body.size = UInt8(max(1, min(255, (t.size * scale * 32).rounded()))) }; if t.glow > 0 { body.glow = UInt8(min(1, t.glow) * 255) }
+        let scale = Nature.scale(c.kind[i], t.size)
+        if scale != 1 { body.size = UInt8(scale * 32) }; if t.glow > 0 { body.glow = UInt8(min(1, t.glow) * 255) }
         guard let m = t.manner else { return }
         switch (c.posture[i], m) { case (.standing, .carrying), (.walking, .carrying), (.running, .carrying), (.standing, .working), (.standing, .seated), (.standing, .sleeping), (.standing, .feeding): body.posture = m.rawValue; default: break } }
 

@@ -289,6 +289,19 @@ final class HandTests: XCTestCase {
         s.desk.choose([]); s.refresh()
         try h.take("hand.kill"); h.send(.mouseMoved, tip)
         try h.picture("target", try XCTUnwrap(s.aimFrame()))
+        try h.take("hand.spawn.sheep")
+        let n = h.people.rows
+        for (type, flags) in [(NSEvent.EventType.leftMouseDown, NSEvent.ModifierFlags.control), (.leftMouseUp, [])] {
+            let event = try XCTUnwrap(NSEvent.mouseEvent(with: type, location: h.pad.convert(tip, to: nil),
+                                                        modifierFlags: flags, timestamp: 2, windowNumber: h.window.windowNumber,
+                                                        context: nil, eventNumber: 2, clickCount: 1, pressure: 1))
+            if type == .leftMouseDown { h.pad.mouseDown(with: event) } else { h.pad.mouseUp(with: event) }
+        }
+        h.step()
+        await withCheckedContinuation { continuation in DispatchQueue.main.async { continuation.resume() } }
+        XCTAssertEqual(s.subject, .being(a)); XCTAssertEqual(s.pageTab, "Mind")
+        XCTAssertEqual(s.power?.id, "hand.spawn.sheep"); XCTAssertEqual(h.people.rows, n)
+        s.close(); try h.take("hand.kill")
         h.send(.mouseMoved, CGPoint(x: 10,y: 20))
         let empty = try XCTUnwrap(s.aimFrame()); XCTAssertNil(empty.target); XCTAssertEqual(empty.label, "Point at somebody")
         h.click(tip); XCTAssertFalse(r.isAlive(a)); XCTAssertTrue(r.isAlive(other))

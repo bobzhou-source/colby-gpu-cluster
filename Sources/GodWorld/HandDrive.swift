@@ -36,7 +36,7 @@ extension HandDomain {
         if t.kind == .walk || t.kind == .home { if simd_distance(p, t.goal) < 0.7 { return over(.done) }; guard let q = r.people.footing(near: t.goal) else { return over(.failed) }; if simd_distance(SIMD2(q.x, q.y), p) < 0.7 { return over(.done) }; r.people.order(id, .go(q, run: t.kind == .walk)); return .going }
         guard let o = t.other, r.isAlive(o), let q = r.place(o) else { return over(t.kind == .attack ? .done : .failed) }; let d = simd_distance(p, q)
         switch t.kind {
-        case .attack: r.people.order(id, .attack(o)); if d < 1.3 * max(1, r.stats(id)[.reach]), r.time - (blows[id] ?? -9) > 0.9 / Double(max(0.2, r.stats(id)[.haste])) { blows[id] = r.time; r.harm(o, r.stats(id)[.damage], .claw, by: id) }
+        case .attack: r.people.order(id, .attack(o)); if d < 1.3 * max(1, r.stats(id)[.reach]), r.time - (blows[id] ?? -9) > Realm.duration(0.9) / Double(max(0.2, r.stats(id)[.haste])) { blows[id] = r.time; r.harm(o, r.stats(id)[.damage], .claw, by: id) }
         case .follow: if d > 1.6 { r.people.order(id, .follow(o)) } else { r.people.order(id, .stay) }
         case .court, .befriend: if d > 1.1 { r.people.order(id, .follow(o)) } else { if t.kind == .court { r.fallInLove(id, o) } else { r.befriend(id, o) }; tasks[o] = nil; r.cure(o, "ordered"); return over(.done) }
         default: break }
@@ -54,7 +54,7 @@ extension HandDomain {
         r.afflict(id, "confused", for: 5); r.cheer(id, -0.1, "I was not myself just now. What year is it?"); r.remember(id, Memory(event: .possessed, other: nil, name: "", year: r.years, weight: 0.9)) } }
     func steer(_ r: Realm) { guard !r.driven.isEmpty else { return }; for id in r.driven where !r.isAlive(id) { r.cure(id, "possessed"); r.souls[id]?.task = "" }; r.driven.removeAll { !r.isAlive($0) }; let d = r.drive; if d.deeds.contains(.leave) { leave(r); return }
         for id in r.driven { let l = simd_length(d.walk); r.people.order(id, .steer(l > 0 ? d.walk / max(1, l) * 2 * r.stats(id)[.pace] : .zero)); for x in d.deeds { act(x, id, r) } } }
-    private func ready(_ id: BodyID, _ wait: Double, _ r: Realm) -> Bool { guard r.time - (blows[id] ?? -9) >= wait else { return false }; blows[id] = r.time; return true }
+    private func ready(_ id: BodyID, _ wait: Double, _ r: Realm) -> Bool { guard r.time - (blows[id] ?? -9) >= Realm.duration(wait) else { return false }; blows[id] = r.time; return true }
     private func shot(of id: BodyID, _ r: Realm) -> Shot { var t = Tuning(); for p in r.parts { p.dress(id, &t, r) }; return t.shot ?? .stone }
     private func act(_ x: Drive.Deed, _ id: BodyID, _ r: Realm) {
         if x == .strike || x == .shoot || x == .shout, let kind = r.souls[id]?.species, LifeDomain.giants.contains(kind) { return }
@@ -199,14 +199,14 @@ extension HandDomain {
             }
         }
     }
-    func dangle(_ r: Realm) { airborne(hung, over: crane, height: Self.height, swing: Float(sin(r.time * 5)) * 0.12, r) }
+    func dangle(_ r: Realm) { airborne(hung, over: crane, height: Self.height, swing: Float(sin(r.seconds * 5)) * 0.12, r) }
     func letGo(_ velocity: SIMD2<Float>, _ r: Realm) {
         guard let lift else { return }
-        falling.append(Flight(drop: Drop(load: hung, from: crane, velocity: velocity, time: r.time), lift: lift))
+        falling.append(Flight(drop: Drop(load: hung, from: crane, velocity: velocity, time: r.seconds), lift: lift))
         hung = []; self.lift = nil
     }
     func flight(_ d: Drop, _ r: Realm) -> (SIMD2<Float>, Float) {
-        let t = Float(r.time - d.time), p = d.from + d.velocity * t
+        let t = Float(r.seconds - d.time), p = d.from + d.velocity * t
         let high = r.land.origin + SIMD2(Float(r.land.width),Float(r.land.depth))
         return (simd_clamp(p, r.land.origin + 0.01, high - 0.01), Self.height - 2.1 * t * t)
     }

@@ -80,7 +80,9 @@ public final class Picture {
                 if t.blood >= 8, let c = blood?(i) { s.cells.skin.blood = Self.vein(c) }
                 if t.growth != .none, !t.isBuilt { let h = Dice.hash(UInt64(i), 77), v = UInt32(h % 3), strain = t.strain == .none ? t.biome : t.strain; let shy = t.growth == .grass ? h >> 8 % 7 != 0 : t.growth == .flower ? h >> 8 % 5 > 1 : false
                     if !shy { let of = t.growth == .stone || t.growth.isRocky || t.growth == .wheat || t.growth == .bones ? (t.growth == .stone ? t.biome : .none) : t.growth == .coral ? .none : strain; let stage: UInt32 = t.growth.isRocky || t.growth == .bones ? 2 : t.stage < 70 ? 0 : t.stage < 150 ? 1 : 2
-                        s.plant = 1 << 31 | UInt32(t.growth.rawValue) << 24 | UInt32(of.rawValue) << 16 | v << 8 | stage } }
+                        s.plant = 1 << 31 | UInt32(t.growth.rawValue) << 24 | UInt32(of.rawValue) << 16 | v << 8 | stage
+                        if t.growth.isPlant { s.plant |= UInt32(Plants.Condition(t).rawValue) << 2 }
+                        if t.growth == .tree { s.plant |= UInt32(t.frost >> 4) << 4 } } }
                 if t.cover.isWall || Self.hasThing(t.cover, i) { s.loose = 1 << 31 | UInt32(t.cover.rawValue) << 8 | UInt32(t.cover.isWall || t.cover == .tracks ? links(i, t.cover) : 0) }
                 if t.fire >= 40 || t.cover == .solder { hot.insert(i) } else { hot.remove(i) }
                 guard whole || s != shown[i] else { return }
@@ -174,8 +176,11 @@ public final class Picture {
             }
             x.collision = model; x.solid = true; changedFeet = true
         }
-        (r.people as? CrowdWorld)?.obstacle(id, at: x.position, size: size.map { $0 * x.scale })
+        (r.people as? CrowdWorld)?.obstacle(id, at: x.position, size: size.map { Self.orient($0, x.yaw) * x.scale })
         r.news.scene.append(.put(id, x))
+    }
+    static func orient(_ d: SIMD3<Float>, _ yaw: UInt8) -> SIMD3<Float> {
+        yaw & 64 == 0 ? d : SIMD3(d.y, d.x, d.z)
     }
     private func remove(_ r: Realm, _ id: InstanceID) {
         (r.people as? CrowdWorld)?.obstacle(id); r.news.scene.append(.remove(id))
@@ -183,10 +188,12 @@ public final class Picture {
     private func plant(_ r: Realm, _ i: Int, _ key: UInt32, _ z: Float) { let g = Growth(rawValue: UInt8(key >> 24 & 127)) ?? .none
         let room = g == .tree || g.isRocky ? Self.full : Self.crowded
         guard key != 0, g != .none, plants[i] != 0 || plantCount < room else { if plants[i] != 0 { remove(r, plants[i]); plants[i] = 0; plantCount -= 1 }; return }
-        let b = Biome(rawValue: UInt8(key >> 16 & 255)) ?? .none, v = Int(key >> 8 & 3), stage = Int(key & 3), h = Dice.hash(UInt64(i), 91), id = "god.plant.\(g).\(b).\(v)\(g == .wheat ? ".\(stage)" : "")"
-        need(r, id) { Plants.model(g, b, v, stage) }
+        let condition = Plants.Condition(rawValue: UInt8(key >> 2 & 3)) ?? .healthy
+        let b = Biome(rawValue: UInt8(key >> 16 & 255)) ?? .none, v = Int(key >> 8 & 3), stage = Int(key & 3), h = Dice.hash(UInt64(i), 91), id = "god.plant.\(g).\(b).\(v)\(g == .wheat ? ".\(stage)" : "")" + (condition == .healthy ? "" : ".\(condition)")
+        need(r, id) { Plants.model(g, b, v, stage, condition) }
         let off = Self.plantOffset(g, i), scale = Self.plantScale(g, stage)
         var x = Instance(model: id, position: SIMD3(r.land.middle(i) + off, z), yaw: g == .wheat ? 0 : UInt8(h >> 16 & 3) * 64, scale: scale); x.solid = false; x.castsShadow = g != .grass && g != .wheat
+        x.snow = UInt8(key >> 4 & 15)
         if plants[i] == 0 { plants[i] = r.instance(); plantCount += 1 }; put(r, plants[i], &x, Self.trunk(g, b, v)) }
     private func loose(_ r: Realm, _ i: Int, _ key: UInt32, _ z: Float) { guard key != 0, let c = Cover(rawValue: UInt8(key >> 8 & 255)) else { if looses[i] != 0 { remove(r, looses[i]); looses[i] = 0 }; return }
         let l = Int(key & 255), id = "god.loose.\(c).\(l)"; need(r, id) { Plants.loose(c, l) ?? Kit() }
@@ -235,7 +242,7 @@ public final class Picture {
     private func sail(_ r: Realm) { for ref in boatsAfloat { guard let x = r.structures[ref] else { continue }; let at = SIMD3(x.middle, foot(r, x)), yaw = Self.yaw(x); if at != built[ref]!.at || yaw != built[ref]!.yaw { move(r, ref, at, yaw) } } }
     private func move(_ r: Realm, _ ref: Ref, _ at: SIMD3<Float>, _ yaw: UInt8) {
         built[ref]!.at = at; built[ref]!.yaw = yaw; let b = built[ref]!
-        if let d = feet[b.model] { (r.people as? CrowdWorld)?.obstacle(b.id, at: at, size: d); changedFeet = true }
+        if let d = feet[b.model] { (r.people as? CrowdWorld)?.obstacle(b.id, at: at, size: Self.orient(d, yaw)); changedFeet = true }
         r.news.scene.append(.move(b.id, to: at, yaw: yaw, duration: Self.boats.contains(b.look.kind) ? 0.15 : 0.4))
     }
     /// A house that burnt down or was built higher leaves a model nobody needs.
@@ -248,13 +255,17 @@ public final class Picture {
     private static let lamps: [String: (UInt32, Float, Float)] = ["fire": (0xFFA040, 4.5, 1), "lamp": (0xFFD890, 4, 1.4), "hummingLamp": (0xFFE070, 6, 1.2), "mutteringLamp": (0xB060FF, 5, 1), "kiln": (0xFF9038, 5, 0.8), "freezer": (0xA0E0FF, 5, 1.8), "gourd": (0xFFB040, 7, 1), "foundry": (0xFF8030, 7, 1), "fountain": (0xFF7020, 9, 1.4), "ventsolder": (0xFF7020, 4, 0.6), "portal": (0xC070FF, 5, 0.8), "crystal": (0xB0A0FF, 4, 0.6), "temple": (0xFFE8A8, 7, 1.5), "tower": (0xFFD080, 5, 2), "wonder": (0xFFF0B0, 8, 2), "tangle": (0xFFA050, 6, 1), "screen": (0x80FFD0, 4, 1), "cabinet": (0x80F0D0, 4, 0.8), "smithy": (0xFF9038, 4, 0.5), "sundial": (0xFFF0A0, 6, 1.6), "shrine": (0xFFE68A, 3, 0.6), "cauldron": (0x9AFF60, 3, 0.8), "monolith": (0x9A6AFF, 4, 1), "backup": (0x9AE0FF, 3, 0.6)]
     /// Burning houses, chimney smoke, and light from fire, solder and every lamp.
     public func glow(_ r: Realm) -> (plumes: [Plume], lights: [Light]) { var plumes: [Plume] = [], lights: [Light] = [], spots: [Int: (SIMD2<Float>, Float, Float, Float)] = [:]; let w = r.land.width
-        for i in hot.sorted() where r.land[i].fire >= 40 || r.land[i].cover == .solder { let t = r.land[i], f = t.cover == .solder ? 0.6 : Float(t.fire) / 255, k = i / w / 4 * 4096 + i % w / 4, s = spots[k] ?? (.zero, 0, 0, 0); spots[k] = (s.0 + r.land.middle(i) * f, s.1 + f, max(s.2, Float(t.rise) * 0.25), s.3 + (t.cover == .solder ? f : 0)) }
-        for (_, s) in spots.sorted(by: { ($1.value.1, $0.key) < ($0.value.1, $1.key) }).prefix(48) { let m = s.0 / s.1; lights.append(Light(position: SIMD3(m, s.2 + 0.9), color: s.3 > s.1 / 2 ? 0xFF7A28 : 0xFFA048, radius: min(8, 3 + s.1 * 0.6), intensity: min(1, 0.45 + s.1 * 0.08))) }
+        let night = LandDomain.firelight(r)
+        for i in hot.sorted() where (night > 0 && r.land[i].fire >= 40) || r.land[i].cover == .solder { let t = r.land[i], f = t.cover == .solder ? 0.6 : Float(t.fire) / 255, k = i / w / 4 * 4096 + i % w / 4, s = spots[k] ?? (.zero, 0, 0, 0); spots[k] = (s.0 + r.land.middle(i) * f, s.1 + f, max(s.2, Float(t.rise) * 0.25), s.3 + (t.cover == .solder ? f : 0)) }
+        for (_, s) in spots.sorted(by: { ($1.value.1, $0.key) < ($0.value.1, $1.key) }).prefix(48) {
+            let m = s.0 / s.1, solder = s.3 / s.1, bright = solder + (1 - solder) * night
+            lights.append(Light(position: SIMD3(m, s.2 + 0.65), color: solder > 0.5 ? 0xFF7A28 : 0xFFA048,
+                                radius: min(3.2, 1.45 + s.1 * 0.24), intensity: bright * min(0.62, 0.28 + s.1 * 0.06))) }
         var smoking = 0; for ref in built.keys.sorted() { guard let x = r.structures[ref], let b = built[ref] else { continue }
-            if x.fire > 0.05, x.health > 0 { let wide = (x.high.x - x.low.x) * 0.36; plumes.append(Plume(id: 0x60D0_0000 &+ UInt64(ref) * 4, kind: .fire, base: b.at + SIMD3(0, 0, 0.5), reach: SIMD3(0, 0, 1 + wide), radius: SIMD2(wide, wide * 0.4), strength: min(1, 0.4 + x.fire), rate: 1)); plumes.append(Plume(id: 0x60D0_0001 &+ UInt64(ref) * 4, kind: .smoke, base: b.at + SIMD3(0, 0, 1.4), reach: SIMD3(0.8, 0.2, 3.4), radius: SIMD2(wide * 0.6, 1), strength: 0.8, rate: 0.4)); lights.append(Light(position: b.at + SIMD3(0.6, 0.6, 1.2), color: 0xFF9040, radius: 6, intensity: min(1, 0.5 + x.fire))) }
+            if x.fire > 0.05, x.health > 0 { let wide = (x.high.x - x.low.x) * 0.36; plumes.append(Plume(id: 0x60D0_0000 &+ UInt64(ref) * 4, kind: .fire, base: b.at + SIMD3(0, 0, 0.85), reach: SIMD3(0, 0, 1.5 + wide + x.fire), radius: SIMD2(wide, wide * 0.4), strength: min(1, 0.4 + x.fire), rate: 1, style: .flow)); plumes.append(Plume(id: 0x60D0_0001 &+ UInt64(ref) * 4, kind: .smoke, base: b.at + SIMD3(0, 0, 1.95 + x.fire * 0.6), reach: SIMD3(0.8, 0.2, 4.2), radius: SIMD2(wide * 0.6, 1), strength: 0.8, rate: 0.4, style: .flow)); if night > 0 { lights.append(Light(position: b.at + SIMD3(0.6, 0.6, 1.2), color: 0xFF9040, radius: 3, intensity: night * min(0.8, 0.3 + x.fire))) } }
             guard b.lit else { continue }; if let l = Self.lamps[x.kind], lights.count < 160 { lights.append(Light(position: b.at + SIMD3(0.5, 0.5, l.2), color: l.0, radius: l.1, intensity: 0.7)) }
             let vent: (Plume.Kind, UInt32)? = switch x.kind { case "geyser": (.steam, 0); case "acidGeyser": (.steam, 0xC8F070); case "fountain", "foundry", "kiln", "smithy": (.smoke, 0); case "house" where x.tier == 2 || x.tier == 3: (.smoke, 0); case "bakery": (.smoke, 0); default: nil }
-            if let v = vent, smoking < 40 { smoking += 1; let tall: Float = x.kind == "fountain" ? 1.4 : x.kind == "foundry" ? 2.4 : x.kind.hasSuffix("eyser") ? 0.5 : 1.6; plumes.append(Plume(id: 0x60D0_0002 &+ UInt64(ref) * 4, kind: v.0, base: b.at + SIMD3(tall == 1.6 ? -0.35 : 0, tall == 1.6 ? -0.35 : 0, tall), reach: SIMD3(0.35, 0.1, tall == 1.6 ? 1.1 : 2), radius: tall == 1.6 ? SIMD2(0.07, 0.3) : SIMD2(0.22, 0.7), strength: tall == 1.6 ? 0.45 : 0.8, rate: 0.35, color: v.1)) } }
+            if let v = vent, smoking < 40 { smoking += 1; let tall: Float = x.kind == "fountain" ? 1.4 : x.kind == "foundry" ? 2.4 : x.kind.hasSuffix("eyser") ? 0.5 : 1.6; plumes.append(Plume(id: 0x60D0_0002 &+ UInt64(ref) * 4, kind: v.0, base: b.at + SIMD3(tall == 1.6 ? -0.35 : 0, tall == 1.6 ? -0.35 : 0, tall), reach: SIMD3(0.35, 0.1, tall == 1.6 ? 1.65 : 2), radius: tall == 1.6 ? SIMD2(0.095, 0.42) : SIMD2(0.22, 0.7), strength: tall == 1.6 ? 0.68 : 0.8, rate: 0.35, color: v.1, style: .flow)) } }
         return (plumes, lights) }
 }
 private extension Growth { var isRocky: Bool { switch self { case .stone, .copper, .silicon, .gold, .cobalt, .moonstone: true; default: false } } }

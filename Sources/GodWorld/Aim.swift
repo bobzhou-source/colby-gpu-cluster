@@ -185,7 +185,7 @@ public struct AimWorld: Sendable {
                 }
             }
         }
-        if !hand.hung.isEmpty { flying = show(hand.hung, hand.crane + SIMD2(Float(sin(r.time * 5)) * 0.12,0), HandDomain.height) }
+        if !hand.hung.isEmpty { flying = show(hand.hung, hand.crane + SIMD2(Float(sin(r.seconds * 5)) * 0.12,0), HandDomain.height) }
         for f in hand.falling { let (p,h) = hand.flight(f.drop,r); flying += show(f.drop.load,p,h) }
         for v in r.part(TownsDomain.self).order { if let g = r.groups[v] { towns.append((v, g.middle, g.numbers["people"] ?? Double(BodyKind.civilian.rawValue))) } }
     }

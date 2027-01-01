@@ -60,7 +60,8 @@ public final class HandDomain: Domain {
         }
     }
 
-    public func step(_ r: Realm) { steer(r); if !hung.isEmpty { dangle(r) }; if !falling.isEmpty { fall(r) }
+    func physics(_ r: Realm) { steer(r); if !hung.isEmpty { dangle(r) }; if !falling.isEmpty { fall(r) } }
+    public func step(_ r: Realm) { physics(r)
         if r.steps % 300 == 0 { tasks = tasks.filter { r.souls[$0.key] != nil }; blows = blows.filter { r.time - $0.value < 60 } } }
 
     public func wield(_ s: Stroke, _ r: Realm) -> String? { let p = s.power.split(separator: ".", omittingEmptySubsequences: false).map(String.init); guard p.count > 1 else { return nil }; let rest = p.dropFirst(2).joined(separator: ".")
@@ -127,7 +128,7 @@ public final class HandDomain: Domain {
     struct Saved: Codable { var tasks: [BodyID: Task], basket: [BodyID]?, kept: [Kept], keptIndex: Int, contents: [Cargo]?, drops: [Drop]? }
     public func save(_ r: Realm) throws -> Data {
         var drops = falling.map(\.drop)
-        if !hung.isEmpty { drops.append(Drop(load: hung, from: crane, velocity: .zero, time: r.time)) }
+        if !hung.isEmpty { drops.append(Drop(load: hung, from: crane, velocity: .zero, time: r.seconds)) }
         return try PropertyListEncoder.binary.encode(Saved(tasks: tasks, basket: nil, kept: kept, keptIndex: keptIndex, contents: basket, drops: drops))
     }
     public func load(_ d: Data, _ r: Realm) throws { guard !d.isEmpty else { return }; let s = try PropertyListDecoder().decode(Saved.self, from: d); (kept, keptIndex) = (s.kept, s.keptIndex); tasks = [:]

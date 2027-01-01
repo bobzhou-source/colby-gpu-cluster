@@ -53,7 +53,7 @@ extension LifeDomain {
     @discardableResult func strike(_ v: Life, _ prey: BodyID, _ r: Realm, _ times: Float = 1, _ w: Wound? = nil) -> Bool { guard (ready[v.id] ?? 0) <= r.time, let a = r.people.being(v.id), let b = r.people.being(prey) else { return false }; let d = simd_distance(SIMD2(a.place.x, a.place.y), SIMD2(b.place.x, b.place.y)), x = r.stats(v.id), size = max(1, x[.size]); let isNear = d < 1.1 * size
         let start = a.place + [0, 0, 0.6 * size], end = b.place + [0, 0, 0.4]
         guard isNear || (v.c.shot != nil && d < 8 + x[.reach]), (r.people as? CrowdWorld)?.clearShot(from: start, to: end) != false else { return false }
-        ready[v.id] = r.time + 0.8 / Double(max(0.3, 1 + x[.haste]))
+        ready[v.id] = r.time + Realm.duration(0.8) / Double(max(0.3, 1 + x[.haste]))
         if !isNear, let s = v.c.shot { r.people.shoot(s, from: start, to: end, by: v.id, harm: 0); guard r.dice.roll() < 0.6 else { return false }; hit(s, prey, r) }
         let how = w ?? (isNear ? v.c.e.tags.contains(.beast) || v.c.e.tags.contains(.undead) ? .bite : v.c.e.tags.contains(.blunt) ? .crush : .claw : v.c.shot == .fireball ? .burn : v.c.shot == .acid ? .etch : v.c.shot == .ice || v.c.shot == .snowball ? .frost : .bullet)
         r.harm(prey, x[.damage] * times * (isNear ? 1 : 0.6), how, by: v.id); if how == .bite { r.tell(Tiding(.bitten, prey, by: v.id, at: SIMD2(b.place.x, b.place.y), cause: .bite)) }; return true }
