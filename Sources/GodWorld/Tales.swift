@@ -27,6 +27,10 @@ public final class TalesDomain: Domain {
         ("unknown", "Collector's glass", "Points at anybody who still has something for the album.", ["..cccc..", ".c....c.", "c..ww..c", "c..w...c", ".c....c.", "..cccc..", "......nn", ".......n"])]
     public static let powers: [Power] = shown.map { Power("tales.\($0.id)", .world, group, $0.name, $0.line, .toggle, icon: $0.icon) }
     var on: Set<String> = ["threads", "lights"], found: Set<String> = [], earned: [String: Double] = [:], world: [String: [Float]] = [:]
+    /// What had already been counted when the world was made, and the deeds that were true before anybody did anything.
+    var atStart: [String: Int] = [:], given: Set<String> = []
+    /// The step by which everybody the world began with has found its place.
+    var settles: UInt64?
     // Counted anew for every window and list; never kept.
     var alive: [GroupKind: [Ref]] = [:], land: [Ref: Int] = [:], pending: [Event: Int] = [:], bearers: Set<BodyID> = [], page: (count: Int, sections: [Page.Section])?, looked: Subject?
     public init() {}
@@ -72,8 +76,9 @@ public final class TalesDomain: Domain {
     }
     public func step(_ r: Realm) {
         for t in r.tidings {
-            // Whoever you set down was not born, and what people do to each other leaves no fingerprint of yours.
-            if !(t.event == .born && t.word == "placed"), t.event != .touched || t.isYours { pending[t.event, default: 0] += 1 }
+            // Only births count as births, and what people do to each other leaves no fingerprint of yours.
+            if Self.isBirth(t, r) { pending[.born, default: 0] += 1 }
+            if t.event != .born, t.event != .touched || t.isYours { pending[t.event, default: 0] += 1 }
             if t.event == .born || t.event == .turned, let id = t.who, let soul = r.souls[id], r.isAlive(id) {
                 recordSpecies(soul.species, r)
             }
@@ -82,7 +87,15 @@ public final class TalesDomain: Domain {
         }
         if r.steps % 30 == 0 { for (e, n) in pending { r.counts["event.\(e.rawValue)", default: 0] += n }; pending = [:] }
         if let s = r.watched, s != looked || r.steps % 60 == 0 { looked = s; discover(s, r) } else if r.watched == nil { looked = nil }
+        if let s = settles, r.steps >= s { take(r) }
         if r.steps % 150 == 75 { award(r) }; if r.tidings.contains(where: { $0.event == .month }) { sample(r); visit(r) }; if r.tidings.contains(where: { $0.event == .year }) { yearly(r) } }
+
+    /// A child of somebody, or whatever came out of an egg or a nest. Whoever walked in, rose from a grave or was set down was not born here, and an egg is only a promise.
+    private static func isBirth(_ t: Tiding, _ r: Realm) -> Bool {
+        if t.event == .hatched { return true }
+        guard t.event == .born, t.word != "placed", let id = t.who, let x = r.souls[id] else { return false }
+        return x.mother != nil && !x.isEgg
+    }
 
     // MARK: Favourites
     /// What happens to whoever has a porch light is written down by name, and told at once.
@@ -101,7 +114,7 @@ public final class TalesDomain: Domain {
         }
         note(text, colour, id, at: t.at, r, deed: t.deed)
     }
-    private static func article(_ kind: String) -> String { (kind.first.map { "aeiou".contains($0) } == true ? "an " : "a ") + kind }
+    static func article(_ kind: String) -> String { (kind.first.map { "aeiou".contains($0) } == true ? "an " : "a ") + kind }
     /// Once a year is often enough to hear the same of somebody.
     private func note(_ text: String, _ colour: UInt32, _ id: BodyID, at p: SIMD2<Float>?, _ r: Realm, deed: Int? = nil) {
         guard !r.history.suffix(300).contains(where: { $0.section == .favourites && $0.subject == .being(id) && $0.text == text && r.years - $0.year < 1 }) else { return }
@@ -313,7 +326,7 @@ public final class TalesDomain: Domain {
         if on.contains("unknown") { let ids = r.souls.keys.sorted(); if !ids.isEmpty { let n = Int(r.steps / 8) * 120 % ids.count; for id in ids[n..<min(ids.count, n + 120)] { if keys(of: id, r).contains(where: { !found.contains($0) }) { bearers.insert(id) } else { bearers.remove(id) } } }; for id in bearers.sorted() { guard r.souls[id] != nil else { bearers.remove(id); continue }; if let p = above(id), out.count < 200 { out.append(Mark(.status, at: p, text: "?", colour: 0x5FC9D6)) } } }
         return out }
 
-    struct Saved: Codable { var on, found: Set<String>, earned: [String: Double], world: [String: [Float]], pending: [Event: Int]? }
-    public func save(_ r: Realm) throws -> Data { try PropertyListEncoder.binary.encode(Saved(on: on, found: found, earned: earned, world: world, pending: pending)) }
-    public func load(_ d: Data, _ r: Realm) throws { guard !d.isEmpty else { return }; let s = try PropertyListDecoder().decode(Saved.self, from: d); (on, found, earned, world) = (s.on, s.found, s.earned, s.world); pending = s.pending ?? [:]; page = nil }
+    struct Saved: Codable { var on, found: Set<String>, earned: [String: Double], world: [String: [Float]], pending: [Event: Int]?, atStart: [String: Int]?, given: Set<String>? }
+    public func save(_ r: Realm) throws -> Data { try PropertyListEncoder.binary.encode(Saved(on: on, found: found, earned: earned, world: world, pending: pending, atStart: atStart, given: given)) }
+    public func load(_ d: Data, _ r: Realm) throws { guard !d.isEmpty else { return }; let s = try PropertyListDecoder().decode(Saved.self, from: d); (on, found, earned, world) = (s.on, s.found, s.earned, s.world); pending = s.pending ?? [:]; atStart = s.atStart ?? [:]; given = s.given ?? []; settles = nil; page = nil }
 }

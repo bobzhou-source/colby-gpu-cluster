@@ -188,7 +188,7 @@ public final class Desk: Companion, @unchecked Sendable { // `realm` belongs to 
                 }
             } else {
                 r.begin()
-                if firstVillage { populate(r) }
+                if firstVillage { populate(r); r.part(TalesDomain.self).open(r) }
             }
             let tales = r.part(TalesDomain.self)
             for (species, count) in r.part(LifeDomain.self).census where count > 0 {

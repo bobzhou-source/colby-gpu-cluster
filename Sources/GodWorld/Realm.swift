@@ -355,7 +355,8 @@ public final class Realm {
     // MARK: Running
     /// One part asks another to do what its power would, inside the same stroke: `r.ask(Stroke("towns.raise", at: p))`.
     func ask(_ s: Stroke) -> String? { byName[String(s.power.prefix { $0 != "." })]?.wield(s, self) }
-    func begin() { for p in parts { p.begin(self) } }
+    /// Whoever is there when a world is made was set down, not born.
+    func begin() { placing = true; for p in parts { p.begin(self) }; placing = false; part(TalesDomain.self).open(self) }
     /// Optional per-step measurements in nanoseconds, on the simulation queue.
     var profileMind: ((String, UInt64) -> Void)?
     var measure: ((String, UInt64) -> Void)?

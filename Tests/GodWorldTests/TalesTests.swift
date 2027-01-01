@@ -87,5 +87,28 @@ final class TalesTests: XCTestCase {
         w.t.run(61); XCTAssertGreaterThan(d.world["people"]?.count ?? 0, 10); XCTAssertTrue(r.groups.values.contains { !($0.years["people"] ?? []).isEmpty }) }
     func testLookingFillsTheAlbumAndDeedsAreKept() throws { let w = try rich(), r = w.t.r, d = r.part(TalesDomain.self), id = w.folk[4]; let trait = Lore.all(.trait).first!.id; r.gain(id, trait); XCTAssertFalse(d.found.contains("trait.\(trait)")); r.watched = .being(id); w.t.run(0.2); XCTAssertTrue(d.found.contains("trait.\(trait)")); XCTAssertTrue(d.found.contains("species.human"))
         w.t.run(6); XCTAssertNotNil(d.earned["village"]); XCTAssertNotNil(d.earned["kingdom"]); let other = TalesDomain(); try other.load(d.save(r), r); XCTAssertEqual(other.found, d.found); XCTAssertEqual(other.earned, d.earned); XCTAssertEqual(Set(TalesDomain.deeds.map(\.id)).count, TalesDomain.deeds.count) }
+    func testWhatAWorldBeginsWithIsNoAchievement() throws {
+        var plan = WorldPlan(); plan.side = 128; plan.seed = 3; plan.switches["peoples"] = false
+        let hamlet = Hamlet(side: 128), r = Realm(land: Land(origin: .zero, width: 128, depth: 128), people: hamlet, plan: plan), d = r.part(TalesDomain.self)
+        r.begin(); let first = r.souls.count; XCTAssertGreaterThan(first, 100)
+        for _ in 0..<80 { hamlet.walk(1 / 30); r.step(1.0 / 30) }
+        XCTAssertTrue(d.given.isSuperset(of: ["souls100", "kinds10"]), "\(d.given)")
+        XCTAssertTrue(Set(d.earned.keys).isDisjoint(with: ["souls100", "kinds10", "biomes10", "makes12", "born1000", "found50", "old100", "old300"]), "\(d.earned)")
+        XCTAssertLessThan(r.counts["event.born"] ?? 0, first / 2, "Nobody the world began with was born in it")
+        let other = TalesDomain(); try other.load(d.save(r), r); XCTAssertEqual(other.given, d.given); XCTAssertEqual(other.atStart, d.atStart)
+    }
+    func testAnAchievementLostAndWonBackCounts() {
+        let t = Trial(), r = t.r, d = r.part(TalesDomain.self), ids = (0..<10).compactMap { r.create(["hen", "cow", "sheep", "goat", "dog", "cat", "pig", "deer", "fox", "rabbit", "wolf", "bear"].filter { Lore.species[$0] != nil }[$0], at: [Float(10 + $0 * 4), 30]) }
+        XCTAssertEqual(ids.count, 10); d.given = ["kinds10"]; d.award(r); XCTAssertNil(d.earned["kinds10"])
+        let gone = r.souls[ids[0]]!.species; r.erase(ids[0]); d.award(r); XCTAssertNil(d.earned["kinds10"]); _ = r.create(gone, at: [10, 30]); d.award(r); XCTAssertNotNil(d.earned["kinds10"])
+    }
+    func testOnlyBirthsAreCountedAsBirths() throws {
+        let t = Trial(), r = t.r, body = r.part(BodyDomain.self); func born() -> Int { r.counts["event.born"] ?? 0 }
+        let ann = try XCTUnwrap(r.create("human", at: [20, 20]) { $0.sex = .female; $0.born = -25 }), bo = try XCTUnwrap(r.create("human", at: [21, 20]) { $0.sex = .male; $0.born = -25 })
+        t.run(1.1); XCTAssertEqual(born(), 0, "They walked in")
+        _ = try XCTUnwrap(body.child(ann, bo, r)); t.run(1.1); XCTAssertEqual(born(), 1)
+        let egg = try XCTUnwrap(body.child(ann, bo, r, isEgg: true)); t.run(1.1); XCTAssertEqual(born(), 1, "An egg is only a promise")
+        body.hatch(egg, r); t.run(1.1); XCTAssertEqual(born(), 2)
+    }
     func testAnEmptyHandTellsWhoIsThere() throws { let w = try rich(), r = w.t.r; func look(_ s: Subject?, _ on: Bool) -> String? { r.parts.lazy.compactMap { $0.foretell(Stroke("look", at: [20, 20], hit: s, value: .switched(on)), r) }.first }; XCTAssertTrue(look(.being(w.folk[2]), false)?.contains("Person 2, townsfolk") ?? false); XCTAssertTrue(look(.being(w.folk[2]), true)?.contains("Town 0") ?? false); XCTAssertNotNil(look(nil, false)) }
 }
