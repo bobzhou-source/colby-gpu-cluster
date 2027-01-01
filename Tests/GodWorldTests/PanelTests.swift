@@ -102,12 +102,12 @@ import XCTest
         try w.press("power.\(g.variant(f).id)")
         XCTAssertEqual(w.ids("variant."), Set(f.members.map { "variant." + $0 }))
         for id in w.ids("variant.") { XCTAssertTrue(bounds.contains(try XCTUnwrap(w.controls[id])), id) }
-        let last = try XCTUnwrap(f.members.last)
+        let grid = GodSession.gridOrder(f), last = try XCTUnwrap(grid.last)
         try w.press("variant." + last)
         XCTAssertEqual(g.power?.id, last); XCTAssertTrue(w.ids("variant.").isEmpty)
         try w.press("power." + last)
         XCTAssertEqual(g.gridChoice?.id, last)
-        _ = g.key(Key(.right)); XCTAssertEqual(g.gridChoice?.id, f.members.first)
+        _ = g.key(Key(.right)); XCTAssertEqual(g.gridChoice?.id, grid.first)
         let next = g.members(f)[1]
         for c in next.name { _ = g.key(Key(.char(c))) }
         XCTAssertEqual(g.gridChoice, next); _ = g.key(Key(.enter)); XCTAssertEqual(g.power, next)
@@ -122,6 +122,9 @@ import XCTest
         XCTAssertEqual(Set(GodSession.gridOrder(family).prefix(7)), Set(GodSession.cityCrew.keys))
         for (query, id) in [("hazmat", "hazmat"), ("hazmat crew", "hazmat"), ("soldier", "rifle"), ("medic", "medic"), ("firefighter", "firefighter"), ("technician", "worker"), ("townsfolk", "human"), ("heavy soldier", "heavy")] {
             XCTAssertEqual(g.found(query).first?.id, "hand.spawn." + id, query)
+        }
+        for q in g.powers where q.id.hasPrefix("hand.spawn.") {
+            XCTAssertTrue(g.found(q.name).prefix(16).contains(q), "Find \(q.name) by name without turning a page")
         }
         g.showGrid(family)
         for c in "hazmat" { _ = g.key(Key(.char(c))) }
@@ -235,7 +238,7 @@ import XCTest
         r.souls[who]?.lover = loved; r.afflict(who, "burning", for: 20)
         let target = Stroke("look", at: [22, 22], hit: .being(who))
         let fact = try XCTUnwrap(tales.hoverFact(target, r, nil))
-        XCTAssertTrue(fact.reason.contains("May")); XCTAssertTrue(fact.reason.contains("Burning"))
+        XCTAssertTrue(fact.reason.contains("May")); XCTAssertTrue(fact.reason.contains("On fire"))
         let ground = try XCTUnwrap(tales.hoverFact(Stroke("look", at: [15, 15]), r, nil))
         XCTAssertTrue(ground.reason.isEmpty && ground.state.isEmpty && ground.action.isEmpty)
         let status = DeskTip.entry(try XCTUnwrap(Lore.find(.status, "burning")))
@@ -370,6 +373,14 @@ import XCTest
         try room("setup-hand") { _ in if let p = Self.now.power(named: "hand.made") { Self.now.take(p); Self.now.shut() } }
         try room("drawer-chosen") { s in Self.now.open(s.desk.view.page!.subject!) }
         try room("drawer-Hand") { _ in Self.now.tab = .chosen }
+        try room("map-layers") { _ in Self.now.show(.families); Self.now.mapGroup = 1 }
+        try room("city-crew") { _ in
+            Self.now.tab = .life
+            if let q = Self.now.power(named: "hand.spawn.hazmat"), let f = Self.now.family(of: q) {
+                Self.now.showGrid(f); Self.now.pointTo(q)
+            }
+        }
+        try room("hazmat") { _ in Self.now.isSearching = true; Self.now.query = "hazmat" }
         try room("creatures") { _ in
             Self.now.tab = .life
             if let f = Self.now.families.filter(\.isCreature).max(by: { $0.members.count < $1.members.count }) { Self.now.showGrid(f) }
@@ -421,12 +432,12 @@ import XCTest
         let home = try XCTUnwrap(tales.hoverFact(Stroke("look", at: [19, 25], hit: .structure(house)), r, nil))
         XCTAssertEqual(home.kind, "Maple Hollow"); XCTAssertEqual(home.state, "On fire")
         try picture("being", .scene(being)); try picture("house", .scene(home))
-        let status = Page.Line("Burning", "Two months left", power: "hand.be.statusleft.burning", control: .number(2, 0...1200))
+        let status = Page.Line("On fire", "Two months left", power: "hand.be.statusleft.burning", control: .number(2, 0...1200))
         let blocked = Page.Line("Crown", power: "hand.be.crown", control: .button, why: "Maple Hollow has a queen already.")
         let who = ids[1]
         s.desk.mail.withLockUnchecked { $0.view.page = Page(.being(who), "Ada Fennel", "Townsperson", [.init("Health", [status, blocked])]) }
         session.open(.being(who)); session.refresh(); session.inspect()
-        try picture("status", .line(status), on: "line.Burning")
+        try picture("status", .line(status), on: "line.On fire")
         try picture("disabled", .line(blocked), on: "line.Crown")
     }
     func testSmallLight() throws { try all(CGSize(width: 460, height: 390), "small-light", Self.light, dark: false) }

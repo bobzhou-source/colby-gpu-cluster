@@ -97,7 +97,7 @@ struct QuickTools: View {
             ForEach(GodSession.pinOrder, id: \.self) { n in
                 Group {
                     if let p = session.slots[n].flatMap(session.power(named:)) { shortcut(p).overlay(alignment: .topTrailing) { Text("\(n)").font(.system(size: 9, weight: .bold)).foregroundStyle(god.brass).allowsHitTesting(false) } }
-                    else { Text("\(n)").font(.small).foregroundStyle(god.soft).frame(width: 26, height: 26).background(god.raised.opacity(0.5), in: .rect(cornerRadius: 5)) }
+                    else { Text("\(n)").font(.small).foregroundStyle(god.soft).frame(width: 26, height: 26).background(god.raised.opacity(0.5), in: .rect(cornerRadius: 5)).deskTip("Pin to \(n)", "Drop a power here or right-click its picture. Press \(n) to use it.") }
                 }.contentShape(.rect).dropDestination(for: String.self) { ids, _ in
                     guard let p = ids.first.flatMap(session.power(named:)) else { return false }
                     session.keep(n, p); return true

@@ -180,7 +180,8 @@ public struct Key: Equatable, Sendable { public enum Code: Equatable, Sendable {
     private(set) var trail: [Subject] = []
     private(set) var pageTab = ""
     public var isHidden = false
-    public var showsMap = false
+    public var showsMap = false { didSet { if !showsMap { mapGroup = nil } } }
+    var mapGroup: Int?
     private(set) var recent: [String] = []
     private(set) var slots: [Int: String] = [:]
     public private(set) var layer = Layer.none

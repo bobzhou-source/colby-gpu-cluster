@@ -80,7 +80,7 @@ struct ClockPlate: View { let session: GodSession; @Environment(\.god) private v
 struct ToolPlate: View { let session: GodSession
     @Environment(\.godViewMenu) private var viewMenu
     var body: some View { HStack(spacing: 0) {
-        SignButton("arrow.uturn.backward", "Undo (U)") { session.desk.undo() }.disabled(!session.view.canUndo).opacity(session.view.canUndo ? 1 : 0.4)
+        SignButton("arrow.uturn.backward", "Undo (U)", hint: session.view.canUndo ? "Take back the last stroke." : "There is no stroke to take back yet.") { session.desk.undo() }.disabled(!session.view.canUndo).opacity(session.view.canUndo ? 1 : 0.4)
         SignButton("map", "Map (M)", isOn: session.showsMap && session.room == nil && !session.browsing) { session.toggleMap() }
         Menu {
             Button(session.tool == .loop ? "Stop choosing" : "Choose many (B)") { session.pick(.loop) }
@@ -112,7 +112,7 @@ struct MapPlate: View { let session: GodSession, width: CGFloat; @Environment(\.
         ("Mine", "star", [.favourites, .beings, .makes], [.favourite, .love, .family])
     ]
     @State private var testingMarks = false
-    @State private var expanded: Int?
+    private var expanded: Int? { get { session.mapGroup } nonmutating set { session.mapGroup = newValue } }
     private var active: Int { Self.groups.firstIndex { $0.layers.contains(session.layer) } ?? 0 }
     private func name(_ layer: Layer) -> String { layer == .none ? "Plain" : layer.rawValue }
     var body: some View {
@@ -174,12 +174,11 @@ struct PowerDesk: View {
     let width: CGFloat, isLarge: Bool
     @Environment(\.god) private var god
     @Binding var over: Power?
-    private var hovering: Power? { session.candidate }
     private var feedback: String? {
         if session.saidAt.timeIntervalSinceNow > -4, let s = session.said { return s }
         if session.tool == .loop { return "Draw a line around those you mean." }
         if session.first != nil { return "Now the second one." }
-        if session.pointer != nil && session.power != nil { return session.view.foretold }
+        if session.pointer != nil && (session.power != nil || session.view.hoverFact == nil) && !session.acting { return session.view.foretold }
         return nil
     }
     var body: some View {
@@ -191,15 +190,10 @@ struct PowerDesk: View {
                     if !session.isSearching && (!session.recent.isEmpty || !session.slots.isEmpty || session.tab != nil) {
                         QuickTools(session: session, over: $over)
                     }
-                    if session.power != nil || hovering != nil || feedback != nil {
+                    if session.power != nil || feedback != nil {
                     HStack(spacing: 6) {
                         if let p = session.power { hand(p) }
-                        else if let q = hovering {
-                            let f = session.isSearching ? nil : session.family(of: q)
-                            PowerPicture(q, size: 24)
-                            Text(f?.name ?? q.name).fontWeight(.semibold).fixedSize()
-                            Text(f?.line ?? q.hint).foregroundStyle(god.soft).lineLimit(1)
-                        } else if let text = feedback { Text(text).lineLimit(1) }
+                        else if let text = feedback { Text(text).lineLimit(1) }
                     }.frame(maxWidth: .infinity, minHeight: isLarge ? 40 : 32, alignment: .leading)
                     .padding(.horizontal, 10).background(god.brass.opacity(session.power == nil ? 0 : 0.08))
                     }
@@ -329,7 +323,7 @@ struct PowerDesk: View {
         if let footprint = settings.footprint { BrushControl(session: session, footprint: footprint) }
         if settings.count {
             Stepper(value: $session.amount, in: 1...200) { Text("×\(session.amount)").frame(minWidth: 32) }
-                .fixedSize().accessibilityLabel("Count").accessibilityValue(String(session.amount))
+                .fixedSize().accessibilityLabel("Count").accessibilityValue(String(session.amount)).deskTip("Count", "Place up to 200 at once. Choose more than one to spread them with the brush.")
         }
         if session.canChange { Button("Change") { session.change() }.buttonStyle(.desk).fixedSize().deskID("Change") }
         SignButton("xmark", "Put away (Esc)") { session.drop() }
@@ -394,7 +388,7 @@ private struct PowerPages: View {
                     if let slot = session.slots.first(where: { $0.value == q.id })?.key { Text("\(slot)").font(.small).padding(2) }
                     else if f?.single == false { Image(systemName: "ellipsis").font(.system(size: 9, weight: .bold)).padding(3).foregroundStyle(god.soft) }
                 }.contentShape(.rect)
-        }.buttonStyle(.plain).accessibilityLabel(name).deskTip(.tool(q, family: f, in: session))
+        }.buttonStyle(.plain).accessibilityLabel(name).deskTip(.tool(q, family: f, in: session), pointed: session.candidate?.id == q.id && session.choosing == nil)
             .accessibilityAddTraits(active ? .isSelected : []).deskID("power.\(q.id)")
             .onHover { over = $0 ? q : over?.id == q.id ? nil : over }
             .pinActions(q, session)

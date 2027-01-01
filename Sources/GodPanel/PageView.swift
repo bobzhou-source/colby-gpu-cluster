@@ -11,8 +11,9 @@ struct DeskButton: ButtonStyle { var isOn = false, isWide = false, isBad = false
 extension ButtonStyle where Self == DeskButton { static var desk: DeskButton { .init() }; static func desk(isOn: Bool = false, isWide: Bool = false, isBad: Bool = false) -> DeskButton { .init(isOn: isOn, isWide: isWide, isBad: isBad) } }
 /// A small picture that is a button.
 struct SignButton: View { let sign, name: String, isOn: Bool, deed: () -> Void; @Environment(\.god) private var god; @State private var isOver = false
-    init(_ sign: String, _ name: String, isOn: Bool = false, _ deed: @escaping () -> Void) { (self.sign, self.name, self.isOn, self.deed) = (sign, name, isOn, deed) }
-    var body: some View { Button(action: deed) { Image(systemName: sign).font(.system(size: 13, weight: .medium)).foregroundStyle(isOn ? god.brass : god.ink).frame(width: 28, height: 28).background(isOn ? god.brass.opacity(0.16) : isOver ? god.raised : .clear, in: .rect(cornerRadius: 6)).contentShape(.rect) }.buttonStyle(.plain).onHover { isOver = $0 }.deskTip(name).accessibilityLabel(name).deskID(name).accessibilityAddTraits(isOn ? .isSelected : []) } }
+    let hint: String
+    init(_ sign: String, _ name: String, isOn: Bool = false, hint: String = "", _ deed: @escaping () -> Void) { (self.sign, self.name, self.isOn, self.hint, self.deed) = (sign, name, isOn, hint, deed) }
+    var body: some View { Button(action: deed) { Image(systemName: sign).font(.system(size: 13, weight: .medium)).foregroundStyle(isOn ? god.brass : god.ink).frame(width: 28, height: 28).background(isOn ? god.brass.opacity(0.16) : isOver ? god.raised : .clear, in: .rect(cornerRadius: 6)).contentShape(.rect) }.buttonStyle(.plain).onHover { isOver = $0 }.deskTip(name, hint).accessibilityLabel(name).deskID(name).accessibilityAddTraits(isOn ? .isSelected : []) } }
 /// Rows that break where they must.
 struct Flow: SwiftUI.Layout { var gap: CGFloat = 6
     func sizeThatFits(proposal p: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize { let w = p.width ?? .infinity, r = places(w, subviews); return CGSize(width: w.isFinite ? w : r.map(\.maxX).max() ?? 0, height: r.map(\.maxY).max() ?? 0) }
@@ -191,7 +192,19 @@ struct LineView: View { let line: Page.Line, open: (Subject) -> Void, use: (Stri
                 return fractional ? value.formatted(.number.precision(.fractionLength(0...2))) : String(Int(value.rounded()))
             }) { send(.number(fractional ? $0 : $0.rounded())) }
         case let .colour(c): VStack(alignment: .leading, spacing: 4) { Text(line.label).font(.small).foregroundStyle(god.soft); SwatchRow(now: c) { send(.colour($0)) } }
-        case let .choice(all, now, many): if many || all.count <= 4 && all.allSatisfy({ $0.name.count < 14 }) { VStack(alignment: .leading, spacing: 4) { Text(line.label).font(.small).foregroundStyle(god.soft); Flow(gap: 4) { ForEach(all, id: \.id) { o in let isOn = now.contains(o.id); Button(o.name) { send(many ? .list(isOn ? now.filter { $0 != o.id } : now + [o.id]) : .text(o.id)) }.buttonStyle(.desk(isOn: isOn)).accessibilityAddTraits(isOn ? .isSelected : []).deskTip(r.name, value(r.points), action: isOn ? "Hide this line." : "Show this line.") } } } }
+        case let .choice(all, now, many): if many || all.count <= 4 && all.allSatisfy({ $0.name.count < 14 }) {
+            VStack(alignment: .leading, spacing: 4) {
+                Text(line.label).font(.small).foregroundStyle(god.soft)
+                Flow(gap: 4) {
+                    ForEach(all, id: \.id) { o in
+                        let isOn = now.contains(o.id)
+                        Button(o.name) { send(many ? .list(isOn ? now.filter { $0 != o.id } : now + [o.id]) : .text(o.id)) }
+                            .buttonStyle(.desk(isOn: isOn)).accessibilityAddTraits(isOn ? .isSelected : [])
+                            .deskTip(o.name, line.label, action: many && isOn ? "Remove this choice." : "Select this choice.")
+                    }
+                }
+            }
+        }
             else { HStack { Text(line.label).font(.plain).foregroundStyle(god.soft); Spacer(minLength: 8); ChoiceMenu(name: line.label, all: all, now: now.first) { send(.text($0)) } } } } }
     @ViewBuilder private var swatch: some View { if let c = line.colour, line.bar == nil { RoundedRectangle(cornerRadius: 2).fill(Color(rgb: c)).frame(width: 9, height: 9) } }
     private func words(isLink: Bool) -> some View {

@@ -25,11 +25,21 @@ struct DeskTip: Equatable {
         if multi { facts.append("\(family!.members.count) choices · \(Families.short(p))") }
         if !picker, let count = s.amount(for: p), count > 1 { facts.append("×\(count)") }
         if let slot = s.slots.first(where: { $0.value == p.id })?.key { facts.append("Key \(slot)") }
-        let description = multi ? family!.line : p.hint
+        let description = multi ? family!.line : (crew[p.id].map { $0 + " " } ?? "") + p.hint
         let line = description.firstIndex(of: ".").map { String(description[...$0]) } ?? description
         let quiet = description.dropFirst(line.count).trimmingCharacters(in: .whitespaces)
         return Self(title: name, summary: line, fact: facts.joined(separator: " · "), action: action, aside: quiet, power: p)
     }
+
+    private static let crew = [
+        "hand.spawn.hazmat": "Cleans tainted ground and resists sickness.",
+        "hand.spawn.medic": "Looks for people to heal.",
+        "hand.spawn.firefighter": "Puts out fires and helps burning neighbours.",
+        "hand.spawn.rifle": "Stands guard with a rifle.",
+        "hand.spawn.heavy": "An armoured guard with a heavier shot.",
+        "hand.spawn.worker": "A technician who helps run a town.",
+        "hand.spawn.human": "Settles down and starts a village."
+    ]
 
     static func entry(_ e: Entry, state: String = "", action: String = "") -> Self {
         var details = e.explanation.split(separator: "\n").map(String.init)
@@ -59,10 +69,14 @@ struct DeskTip: Equatable {
             default: break
             }
         }
-        for e in Lore.entries {
+        // Put what can be changed immediately before rare inherited and equipment effects.
+        let direct: [Entry.Kind] = [.ground, .weather, .power, .species]
+        func index(_ e: Entry) {
             for rule in e.rules { for t in rule.thens { add(t, from: e) } }
             for t in e.ending { add(t, from: e) }
         }
+        for kind in direct { for e in Lore.all(kind) { index(e) } }
+        for e in Lore.entries where !direct.contains(e.kind) { index(e) }
         return all
     }()
 
@@ -146,7 +160,7 @@ private struct TipKey: PreferenceKey {
     }
 }
 private struct TipModifier: ViewModifier {
-    let tip: DeskTip
+    let tip: DeskTip, pointed: Bool
     @State private var over = false
     @State private var acted = false
     @FocusState private var focused: Bool
@@ -154,16 +168,17 @@ private struct TipModifier: ViewModifier {
         content.focused($focused)
             .onHover { over = $0; acted = false }
             .onChange(of: focused) { _, _ in acted = false }
-            .simultaneousGesture(DragGesture(minimumDistance: 0).onChanged { _ in acted = true })
+            .onChange(of: pointed) { _, _ in acted = false }
+            .simultaneousGesture(TapGesture().onEnded { acted = true })
             .onKeyPress(keys: [.return, .space, .escape]) { _ in acted = true; return .ignored }
             .accessibilityHint(tip.spoken)
             .anchorPreference(key: TipKey.self, value: .bounds) { anchor in
-                (over || focused) && !acted ? TipSource(tip: tip, bounds: anchor, pointer: over) : nil
+                (over || focused || pointed) && !acted ? TipSource(tip: tip, bounds: anchor, pointer: over) : nil
             }
     }
 }
 extension View {
-    func deskTip(_ tip: DeskTip) -> some View { modifier(TipModifier(tip: tip)) }
+    func deskTip(_ tip: DeskTip, pointed: Bool = false) -> some View { modifier(TipModifier(tip: tip, pointed: pointed)) }
     func deskTip(_ title: String, _ summary: String = "", action: String = "") -> some View {
         deskTip(DeskTip(title: title, summary: summary, action: action))
     }

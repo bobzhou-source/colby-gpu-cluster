@@ -40,7 +40,7 @@ public final class Desk: Companion, @unchecked Sendable { // `realm` belongs to 
     public func look(at s: Subject?) { mail.withLockUnchecked { $0.look = s; if s == nil { $0.view.page = nil } } }
     /// What a click here would do; read `View.foretold`.
     public func hover(_ s: Stroke?) { mail.withLockUnchecked { m in
-        if s?.hit != m.hover?.hit || s?.power != m.hover?.power || s?.at != m.hover?.at {
+        if s?.hit != m.hover?.hit || s?.power != m.hover?.power || s?.at != m.hover?.at || s?.value?.isOn != m.hover?.value?.isOn {
             m.view.foretold = nil; m.view.hoverFact = nil
         }
         m.hover = s
@@ -111,7 +111,7 @@ public final class Desk: Companion, @unchecked Sendable { // `realm` belongs to 
             var counts = r.counts; counts["souls"] = r.souls.count - r.dead.count; for (id, s) in r.souls where !r.dead.contains(id) { counts[s.species, default: 0] += 1 }
             mail.withLockUnchecked { b in b.view.year = r.years; b.view.hour = r.hour; b.view.isFullMoon = r.isFullMoon; b.view.isBloodMoon = r.isBloodMoon; b.view.age = r.age; b.view.ages = r.ages; b.view.plan = r.plan; b.view.laws = r.laws; b.view.history = r.history; b.view.driven = r.driven; b.view.canUndo = !r.undone.isEmpty
                 if b.look == r.watched { b.view.page = page }
-                if let h = b.hover, h.at == m.hover?.at, h.hit == m.hover?.hit, h.power == m.hover?.power {
+                if let h = b.hover, h.at == m.hover?.at, h.hit == m.hover?.hit, h.power == m.hover?.power, h.value?.isOn == m.hover?.value?.isOn {
                     b.view.foretold = foretold; b.view.hoverFact = fact
                 }
                 b.chosen.removeAll { r.souls[$0] == nil }; b.view.chosen = b.chosen; b.view.list = list; b.view.zones = zones; b.view.marks = marks
