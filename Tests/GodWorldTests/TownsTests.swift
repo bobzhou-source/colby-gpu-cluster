@@ -268,6 +268,16 @@ final class TownsTests: XCTestCase {
         XCTAssertEqual(line()?.hasPrefix("Food"), true); r.groups[v]!.goods = [.bread: 300]; XCTAssertNotEqual(line()?.hasPrefix("Food"), true)
     }
 
+    func testNightOwlsAnswerTheCallToWorkAfterDark() throws {
+        let (t, v, _) = shores(), r = t.r, d = towns(t), town = try XCTUnwrap(d.towns[v]), ids = d.people(v, r); d.survey(town, r); town.needed = ["farmer"]
+        for id in ids.prefix(2) { r.souls[id]!.job = "farmer"; r.souls[id]!.traits.remove("nightowl"); r.souls[id]![.sleep] = 1 }; r.souls[ids[1]]!.traits.insert("nightowl")
+        r.time = Realm.day * 2 / 3; XCTAssertTrue(r.isNight)
+        XCTAssertEqual(d.pursue("towns.needed", ids[0], r), .failed); XCTAssertEqual(d.pursue("towns.needed", ids[1], r), .going)
+    }
+    func testNobodyHasAChildWhileTheVillageStarves() throws {
+        let (t, v, _) = shores(), r = t.r, body = r.part(BodyDomain.self), id = try XCTUnwrap(towns(t).people(v, r).first { body.mayBear($0, r) }, "nobody could have a child to begin with")
+        r.groups[v]!.numbers["famine"] = r.years; XCTAssertFalse(body.mayBear(id, r)); r.groups[v]!.numbers["famine"] = nil; XCTAssertTrue(body.mayBear(id, r))
+    }
     func testNobodyEatsGreenWheatAndTheRestOfARipeTileComesHome() throws {
         var g = Tile(); g.growth = .wheat; g.stage = Tile.ripe - 1; XCTAssertNil(BodyFoods.bite(g, .grain)); g.stage = Tile.ripe; XCTAssertEqual(BodyFoods.bite(g, .grain), "grain")
         let (t, v, w) = shores(), r = t.r, d = towns(t), town = try XCTUnwrap(d.towns[v]), id = try XCTUnwrap(d.people(v, r).first), guest = try XCTUnwrap(d.people(w, r).first); d.survey(town, r)

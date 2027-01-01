@@ -63,6 +63,8 @@ extension BodyDomain {
     private func isFed(_ s: Soul, _ k: Species) -> Bool { k.isSapient ? s[.food] >= 0.35 && (s.nutrition ?? s[.food]) >= 0.4 : s[.food] >= 0.5 }
     /// Whether somebody could have a child now.
     public func mayBear(_ id: BodyID, _ r: Realm) -> Bool { guard r.isAlive(id), let s = r.souls[id], s.isGrown, !s.isEgg, let k = Lore.species[s.species], k.birth != .made, k.birth != .none, k.birth != .pattern, isFed(s, k), r.isLaw(k.isSapient ? "body.births" : "body.littleones"), !["afterglow", "pregnant", "budding", "rooting"].contains(where: { r.has(status: $0, id) }), more[id]?.due == nil else { return false }
+        // A full belly is not enough while the village starves: that child would eat what the others lack.
+        if k.isSapient, r.groups[s[.village]]?.numbers["famine"] != nil { return false }
         guard s.turnsBack == nil, s.children - (more[id]?.buried ?? 0) < Self.most(id, r), r.years - s.born < Double(r.stats(id)[.lifespan]) * 0.75, crowd[s.species, default: 0] < k.limit, r.souls.count < 23_000 else { return false }
         if let m = r.groups[s[.make]], let x = m.make, (r.members[m.id] ?? []).count >= x.limit { return false }
         return true }

@@ -7,8 +7,8 @@ import WorldSim
 
 extension TownsDomain {
     public func pursue(_ urge: UrgeID, _ id: BodyID, _ r: Realm) -> Pursuit { guard let s = r.souls[id], let p = r.place(id) else { return .failed }
-        // Called to work: the trade does the steps, but the call stands until the work is done, night falls or the eyes close. Courting can wait, food and fear cannot.
-        if urge == "towns.needed" { let trade = "towns." + s.job; guard towns[s[.village]]?.needed.contains(s.job) == true, !r.isNight, s[.sleep] > 0.1, !s.hushed.contains(trade) else { return .failed }
+        // Called to work: the trade does the steps, but the call stands until the work is done, night falls or the eyes close. Courting can wait, food and fear cannot. Night owls sleep by day, so dusk does not send them home.
+        if urge == "towns.needed" { let trade = "towns." + s.job; guard towns[s[.village]]?.needed.contains(s.job) == true, !r.isNight || s.traits.contains("nightowl"), s[.sleep] > 0.1, !s.hushed.contains(trade) else { return .failed }
             let out = pursue(trade, id, r); guard out == .going, r.souls[id]?.urge == urge else { return out }
             r.souls[id]!.task = Lore.urge[trade]?.name ?? ""
             // A chase keeps the quicker beat of a fight.
