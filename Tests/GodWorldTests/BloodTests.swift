@@ -48,6 +48,22 @@ final class BloodTests: XCTestCase {
         for i in 51...54 { XCTAssertGreaterThan(r.land[i].blood, 0) }
         weather(r, 240); for i in 51...54 { XCTAssertEqual(r.land[i].blood, 0) }
     }
+    func testRepeatedShowersWetTheGrassWithoutRaisingOrRepaintingIt() throws {
+        let t = Trial(side: 16), r = t.r, land = r.part(LandDomain.self)
+        let i = 99
+        r.land.edit(i) { $0 = Tile() }
+        let dry = try skin(i, r)
+        for _ in 0..<10 { land.rain(i, r) }
+        let wet = try skin(i, r)
+        XCTAssertEqual(r.land[i].rise, 0); XCTAssertEqual(r.land[i].soil, .soil)
+        XCTAssertFalse(r.land[i].hasPool)
+        XCTAssertGreaterThan(wet[.wet], 0)
+        var clean = wet; clean[.wet] = 0
+        XCTAssertEqual(clean, dry)
+        land.water.add(i); land.flow(r)
+        XCTAssertGreaterThan(r.land[i - 1].water, 0)
+        XCTAssertFalse(r.land[i - 1].isTouched)
+    }
     func testShowerCarriesPigmentDownhillAndTheWaterClears() throws {
         let t = Trial(side: 16), r = t.r, g = r.part(GoreDomain.self)
         r.land.edit(56) { $0.rise = -1; $0.water = 85; $0.soil = .shallows }

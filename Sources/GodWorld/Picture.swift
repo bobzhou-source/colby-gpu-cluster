@@ -107,12 +107,12 @@ public final class Picture {
             func paint(_ i: Int) { let t = tiles[i]; if !isNew, t.isBuilt, !t.isTouched, !t.isMarked, shown[i] == Shown() { return }
                 let x = i % w, y = i / w; var s = Shown()
                 // A city survey starts at zero. A first frame (especially after load) already includes generated hills and player edits.
-                let original = !isNew && t.rise == 0 && t.water == 0
+                let original = !isNew && t.rise == 0 && !t.hasPool
                 let bare = original && !t.isTouched && t.cover == .none
                 if bare { s.cells = GroundCells(loose: t) }
                 else {
-                    var under = t; under.blood = 0
-                    s.cells = GroundCells(t, fresh: isNew && under == Tile(), verge: isNew ? nil : verge[i]) { rise(x + $0, y + $1) }
+                    // Heat, wetness and stains are overlays, not newly dug soil.
+                    s.cells = GroundCells(t, fresh: isNew && !t.isTouched && t.rise == 0, verge: isNew ? nil : verge[i]) { rise(x + $0, y + $1) }
                     if original, t.cover != .solder, t.cover != .etchant { s.cells.heights = SIMD4(repeating: .nan) }
                 }
                 if t.blood > 0, t.snowDepth == 0, shownGore != .off {

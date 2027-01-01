@@ -37,7 +37,7 @@ extension LandDomain {
         for n in all { let i = Int(n), t = r.land[i]; guard t.water > 0, t.frost <= 128 else { continue }; var left = Int(t.water), moved = false; let floor = t.floor
             r.editNeighbours(i) { j in guard left > 0 else { return }; let u = r.land[j]; guard !u.cover.isWall, !u.isBuilt || u.soil.isSea, u.frost <= 128 || u.water == 0 else { return }
                 let d = floor + left - u.surface; guard d > 1 else { return }; let some = min(left, d / 2, 255 - Int(u.water)); guard some > 0 else { return }
-                left -= some; moved = true; let was = u.water; r.land.edit(j) { t in t.water += UInt8(some); if t.fire > 0, t.water > 20 { t.fire = 0 }; t.isTouched = true; if t.water >= 60, t.growth.isPlant, !t.soil.isSea { t.growth = .none; t.stage = 0 } }
+                left -= some; moved = true; let was = u.water; r.land.edit(j) { t in t.water += UInt8(some); if t.fire > 0, t.water > 20 { t.fire = 0 }; if t.hasPool { t.isTouched = true }; if t.water >= 60, t.growth.isPlant, !t.soil.isSea { t.growth = .none; t.stage = 0 } }
                 if u.cover == .solder, Int(was) + some > 30 { quench(j, r) }
                 else if was < 60, Int(was) + some >= 60, !u.soil.isSea { tell(.flooded, j, r) }; water.add(j) }
             if moved { r.land.edit(i) { $0.water = UInt8(left) }; water.add(i); r.land.around(i) { j in if r.land[j].water > 0 { water.add(j) } } } } }
@@ -46,11 +46,14 @@ extension LandDomain {
         if t.isBuilt && t.blood == 0 && t.char == 0 { return }
         if t.cover == .bath { r.part(RuinDomain.self).light(i, after: 0, r) }
         if t.blood > 0 { r.part(GoreDomain.self).wash(i, 24, r) }
+        let limit: UInt8 = r.age == .greatRain ? 24 : Tile.poolDepth - 1
         r.land.edit(i) { t in
             if !t.isBuilt { t.fire -= min(t.fire, 90); if t.heat > -12 { t.heat = max(-12, t.heat - 6) } }
             t.char -= min(t.char, 16); t.taint -= min(t.taint, 4)
-            // The sea is filled up to its brim; on land it stands in puddles and soaks away.
-            if t.soil.isSea { let room = -t.surface; if room > 0 { t.water += UInt8(min(room, 8, 255 - Int(t.water))) } } else if !t.isBuilt, t.water < 24 { t.water += 6 }
+            // Showers damp the turf. Only the Great Rain, or runoff collecting
+            // in a hollow, makes new standing water with a surface of its own.
+            if t.soil.isSea { let room = -t.surface; if room > 0 { t.water += UInt8(min(room, 8, 255 - Int(t.water))) } }
+            else if !t.isBuilt, t.water < limit { t.water = min(limit, t.water + 6) }
             switch t.growth { case .wheat: t.stage = UInt8(min(200, Int(t.stage) + 8)); case .none, .stone, .copper, .silicon, .gold, .cobalt, .moonstone, .bones: break; default: if t.stage < 200 { t.stage = UInt8(min(200, Int(t.stage) + 6)) } }
             switch t.cover { case .tracks: t.water = max(t.water, 48); case .wallHedge: if t.depth < 90 { t.depth = min(90, t.depth + 2) }; case .etchant: if t.depth & 0x7F <= 1 { t.cover = .etched; t.depth = 0 } else { t.depth -= 1 }; case .saltsand: if t.depth < 10 { t.depth += 1 } else { t.cover = .none; t.depth = 0 }; default: break } }
         if t.isOpen, t.growth == .none, t.biome == .toadstool || t.biome == .mosswood, r.dice.roll() < 0.02, r.isLaw("land.fungi") { r.land.plant(i, .mushroom) }
