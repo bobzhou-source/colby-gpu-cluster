@@ -106,7 +106,7 @@ extension HorrorDomain {
     }
 
     // MARK: Blood
-    func hasBlood(_ v: BodyID, _ r: Realm) -> Bool { guard !r.held.contains(v), let b = r.build(v), let i = r.place(v).flatMap(r.land.index) else { return false }; return b.tags.contains(.living) && !b.tags.meets([.undead, .garlic, .holy, .plant, .mechanical, .machine, .stone, .tiny]) && veins[v] == nil && r.souls[v]!.isGrown && r.land[i].biome != .clovehill && r.souls[v]!.species != "werewolf" }
+    private func hasBlood(_ v: BodyID, _ r: Realm) -> Bool { guard !r.held.contains(v), let b = r.build(v), let i = r.place(v).flatMap(r.land.index) else { return false }; return b.tags.contains(.living) && !b.tags.meets([.undead, .garlic, .holy, .plant, .mechanical, .machine, .stone, .tiny]) && veins[v] == nil && r.souls[v]!.isGrown && r.land[i].biome != .clovehill && r.souls[v]!.species != "werewolf" }
     private func stalk(_ id: BodyID, _ p: SIMD2<Float>, isWild: Bool, _ r: Realm) -> Pursuit { guard let vein = veins[id], let s = r.souls[id] else { return .failed }
         let young = r.years - vein.made < 5, desperate = s[.blood] < 0.12 || (isWild && young)
         let cruel = desperate || r.isBloodMoon || r.has(id, tag: .cruel)

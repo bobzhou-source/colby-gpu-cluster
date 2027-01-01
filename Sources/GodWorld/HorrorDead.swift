@@ -57,9 +57,11 @@ extension HorrorDomain {
             guard let hunter = t.other, let victim = t.who, let s = r.souls[victim], let p = r.place(victim),
                   let kind = r.souls[hunter]?.species, Self.eaters.contains(kind) else { return }
             let village = s[.village] == 0 ? r.owner(at: p) : s[.village]
-            guard village != 0 else { return }
+            guard village != 0 || !veins.isEmpty else { return }
             for (x, _) in r.around(p, 6) where r.isAlive(x) {
                 guard let neighbour = r.souls[x] else { continue }
+                if veins[x] != nil, r.isNight, alarms[x] == nil { courtWatch(x, neighbour, r) }
+                guard village != 0 else { continue }
                 if neighbour.species == "dog", !r.has(status: "angry", x) {
                     r.part(LifeDomain.self).grudge(x, hunter, r)
                 } else if neighbour[.village] == village, !isNightKin(x, r),
@@ -374,11 +376,23 @@ extension HorrorDomain {
             guard let other = r.souls[v], r.isAlive(v), other[.circle] != s[.circle] else { return false }
             return Self.eaters.contains(other.species) || other.species == "werewolf" ||
                 (veins[v] != nil && other[.circle] != 0 && s[.blood] < 0.4 && r.regard(id, v) < 0)
-        })?.id, near.contains(where: { hasBlood($0.id, r) && r.isAlive($0.id) }) else { return }
+        })?.id else { return }
+        // A calf or a neighbour wearing garlic is still part of the larder. Do not
+        // wait for somebody to be drinkable tonight before defending the ground.
+        let home = r.groups[s[.circle]]!.middle
+        guard simd_distance(p, home) < 9 || near.contains(where: { r.isAlive($0.id) && meat($0.id, r) }) else { return }
         for x in court where veins[x] != nil && r.isAlive(x) && r.far(x, id) < 18 {
-            if alarms[x] != foe { r.feel(x, for: foe, -0.8); r.cheer(x, 0, "Something is after our supper.") }
+            let warned = alarms[x] == foe
             alarms[x] = foe; r.afflict(x, "nightwatch", for: Realm.month)
             if r.has(status: "asleep", x) { r.cure(x, "asleep") }
+            if !warned {
+                r.feel(x, for: foe, -0.8); r.cheer(x, 0, "Something is after our supper.")
+                r.tell(Tiding(.hunted, foe, by: x, at: p, word: "court"))
+                // Break off feeding immediately if the intruder is already on top of us.
+                if r.far(x, foe) <= 1.3, !r.driven.contains(x), !r.held.contains(x), let q = r.place(x) {
+                    _ = defendCourt(x, q, r)
+                }
+            }
         }
     }
     func defendCourt(_ id: BodyID, _ p: SIMD2<Float>, _ r: Realm) -> Pursuit {
