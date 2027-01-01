@@ -36,6 +36,43 @@ final class CityCastTests: XCTestCase {
             }
         }
     }
+    @MainActor func testAlbumPictures() throws {
+        lendFigures(realm.models, realm.costumes)
+        lendPowerModels(CityWardrobe.powerModel)
+        let entries = Lore.all(.species).sorted { ($0.group, $0.name) < ($1.group, $1.name) }
+        let images = try entries.map { entry in
+            let kind = try XCTUnwrap(Lore.species[entry.id]?.kind, entry.name)
+            let image = try XCTUnwrap(FigureView(kind: kind, species: entry.id).image(), entry.name)
+            // A two-texel city spark is only an 8 × 8 cube when enlarged.
+            XCTAssertGreaterThan(max(image.width, image.height), 8, entry.name)
+            return image
+        }
+        guard let path = ProcessInfo.processInfo.environment["CGC_STRIP"] else { return }
+        let columns = 12
+        let sheet = Grid(horizontalSpacing: 2, verticalSpacing: 2) {
+            ForEach(0..<((entries.count + columns - 1) / columns), id: \.self) { row in
+                GridRow {
+                    ForEach((row * columns)..<min((row + 1) * columns, entries.count), id: \.self) { index in
+                        VStack(spacing: 4) {
+                            HStack(spacing: 6) {
+                                Image(decorative: images[index], scale: 1).interpolation(.high)
+                                    .resizable().scaledToFit().frame(width: 48, height: 48)
+                                Image(decorative: images[index], scale: 1).renderingMode(.template)
+                                    .resizable().scaledToFit().frame(width: 32, height: 32).foregroundStyle(.gray)
+                            }
+                            Text(entries[index].name).font(.system(size: 11)).multilineTextAlignment(.center)
+                                .frame(width: 104, height: 28, alignment: .top)
+                        }.frame(width: 108, height: 88).background(Color(rgb: 0x36302B))
+                    }
+                }
+            }
+        }.padding(8).foregroundStyle(.white).background(Color(rgb: 0x221F1D))
+        let renderer = ImageRenderer(content: sheet)
+        renderer.scale = 2
+        let bitmap = NSBitmapImageRep(cgImage: try XCTUnwrap(renderer.cgImage))
+        let png = try XCTUnwrap(bitmap.representation(using: .png, properties: [:]))
+        try png.write(to: URL(fileURLWithPath: path).appending(path: "album183.png"))
+    }
     func testTownUsesCityBodiesAndGait() throws {
         XCTAssertFalse(Figures.costumes.contains { $0.kind == BodyKind.civilian.rawValue })
         for c in city.costumes where c.kind <= BodyKind.medic.rawValue {

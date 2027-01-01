@@ -782,7 +782,7 @@ import XCTest
             v.statistics = ["souls": wave(40, 3), "event.born": wave(12, 1.3), "died": wave(10, 0.7)]
             v.counts = ["souls": 164, "event.born": 63, "died": 38, "event.warBegan": 5,
                         "event.hurt": 2180, "event.ate": 1400, "told.born": 60, "event.died": 37]
-            let places: [(String, String, UInt32, Float)] = [("Maple Hollow", "84 souls", 0xD1493F, 1), ("Kingdom of Low Bridges", "51 souls", 0x3E7BD1, 0.6), ("The Orchard League", "29 souls", 0xE88A3A, 0.35), ("Tidefolk of the Outfall", "12 souls", 0x5FC9D6, 0.14)]
+            let places: [(String, String, UInt32, Float)] = [("Maple Hollow", "84 souls", 0xD1493F, 1), ("The United Kingdom of Low Bridges and the Three Islands of the Northern Sea", "51 souls", 0x3E7BD1, 0.6), ("The Orchard League", "29 souls", 0xE88A3A, 0.35), ("Tidefolk of the Outfall", "12 souls", 0x5FC9D6, 0.14)]
             v.list = places.enumerated().map { i, p in
                 var line = Page.Line(p.0, p.1, bar: p.3, colour: p.2, link: .group(UInt32(i + 1)))
                 var flag = Banner(); flag.colour = p.2; flag.pattern = i; flag.badge = i

@@ -316,9 +316,9 @@ struct MapPlate: View { let session: GodSession, width: CGFloat, compact: Bool; 
         Button(action: deed) {
             HStack(spacing: 3) {
                 if check { Image(systemName: on ? "checkmark.square.fill" : "square") }
-                Text(title).font(compact ? .small : .plain).fontWidth(compact ? .condensed : .standard)
+                Text(title).font(compact ? .buttonName : .plain).fixedSize()
             }
-        }.buttonStyle(PixelButton(isOn: !check && on, height: 24, inset: compact ? 6 : 10)).deskID("map.\(title)")
+        }.buttonStyle(PixelButton(isOn: !check && on, height: 24, inset: compact ? 4 : 10)).deskID("map.\(title)")
             .deskTip(title, check ? (on ? "Hide these signs." : "Show these signs.") : "Colour the land by this layer.")
     }
 }
