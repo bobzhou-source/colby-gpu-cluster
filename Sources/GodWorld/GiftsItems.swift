@@ -236,11 +236,10 @@ extension GiftsDomain {
         if grade { let q = i.qualities.keys.filter(Things.graded.contains).sorted().max { i.qualities[$0]! < i.qualities[$1]! } ?? "heavy"; i.qualities[q] = min(5, (i.qualities[q] ?? 1) + 1); let was = i.name; if i.rarity == .legendary { i.qualities["everlasting"] = 1; i.isEverlasting = true }; i.worth = Things.worth(i); if i.rarity != .common, !i.isTouched { i.name = Things.name(i, maker: r.souls[by]?.name ?? "", &r.dice) }
             r.record("After \(i.kills) kills \(was) is called \(i.name).", 0xF3CF55, at: t.at, of: .item(w)) }
         r.items[w] = i; if grade { r.renew(by) } }
-    /// The killer takes what is better than his own; at home the rest goes into the store, elsewhere it lies where he fell.
+    /// The killer takes what is better than his own. The rest lies where he fell, at home too, until somebody picks it up.
     func inherit(_ t: Tiding, _ r: Realm) { guard let id = t.who, let s = r.souls[id], !s.items.isEmpty else { return }; let killer = t.other.flatMap { r.isAlive($0) ? $0 : nil }, tile = t.at.flatMap(r.land.index) ?? s.lastTile
         for slot in Item.Slot.allCases { guard let k = s.items[slot], let i = r.items[k] else { continue }
             if let killer, canHold(killer, i, r), value(k, r) > value(r.souls[killer]?.items[slot], r) * 1.1 { swap(killer, k, r); r.items[k]!.isClingy = i.isClingy; if i.rarity.rawValue >= Entry.Rarity.epic.rawValue { r.record("\(r.souls[killer]!.displayName) took \(i.name) from the fallen \(s.displayName).", 0xE88A3A, at: t.at, of: .item(k)) } }
-            // It lies where he fell, at home too. Somebody will pick it up.
             else if let tile { lay(k, .ground(tile), r); dropped[k] = Dropped(who: id, name: s.displayName, village: s[.village]) } else { r.souls[id]!.items[slot] = nil; r.items[k] = nil } } }
     /// Whoever comes into the world with a tool in hand, as its kind does: the weapon named by its species.
     func arm(_ id: BodyID, _ r: Realm) { guard r.isAlive(id), let s = r.souls[id], s.isGrown, let e = Lore.find(.species, s.species) else { return }; for k in e.affects where k.hasPrefix("item.") { let kind = String(k.dropFirst(5)); guard let slot = Lore.find(.item, kind).flatMap({ Item.Slot(rawValue: $0.group) }), r.souls[id]!.items[slot] == nil else { continue }
