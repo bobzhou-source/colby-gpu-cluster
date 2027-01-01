@@ -8,11 +8,11 @@ public struct GroundVeil: Sendable, Equatable {
     /// Row-major from `origin`, 0xRRGGBB; 0 is nobody's and stays clear.
     public var zones: [UInt32]
     /// How much of the ground the colours hide, 0...1. Borders between two zones stay crisp at any strength.
-    public var strength: Float = 0.45
+    public var strength: Float
     /// Indices into the same grid; a breathing line runs round them.
     public var brush: Set<Int> = []
     public var brushColour: UInt32 = 0xFFF4C8
-    public init(origin: SIMD2<Float>, width: Int, zones: [UInt32], strength: Float = 0.45, brush: Set<Int> = [], brushColour: UInt32 = 0xFFF4C8) {
+    public init(origin: SIMD2<Float>, width: Int, zones: [UInt32], strength: Float = 0.42, brush: Set<Int> = [], brushColour: UInt32 = 0xFFF4C8) {
         (self.origin, self.width, self.zones, self.strength, self.brush, self.brushColour) = (origin, width, zones, strength, brush, brushColour) }
 }
 

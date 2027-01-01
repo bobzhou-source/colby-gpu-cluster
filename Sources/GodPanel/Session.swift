@@ -206,7 +206,7 @@ public enum BookTab: String, CaseIterable, Sendable {
     func showGrid(_ f: PowerFamily) { choosing = choosing?.id == f.id ? nil : f }
     func pointTo(_ p: Power) { gridChoice = p; typed = "" }
     func choose(_ p: Power) {
-        if power?.id == p.id { choosing = nil } else { take(p) }
+        if power?.id == p.id { choosing = nil; tab = nil } else { take(p) }
     }
     private func gridKey(_ k: Key.Code, in f: PowerFamily) -> Bool {
         let order = Self.gridOrder(f), total = order.count, current = gridChoice.flatMap { order.firstIndex(of: $0.id) } ?? 0
@@ -279,7 +279,24 @@ public enum BookTab: String, CaseIterable, Sendable {
     private(set) var pageTab = ""
     private var cardPath: [String] = []
     public var isHidden = false
-    public var showsMap = false
+    private(set) var showReturn = false
+    @ObservationIgnored private var returnUntil = 0.0
+    private(set) var news: [Happening] = []
+    @ObservationIgnored private var readTime = 0.0
+    var headline: Happening? { !acting && !isHidden && !hasWheel && room == nil && view.driven.isEmpty && !browsing ? news.first : nil }
+    private func offer(_ h: Happening) {
+        if let i = news.firstIndex(where: { $0.section == h.section && ($0.text == h.text || ($0.place != nil && $0.place == h.place && $0.section == .disasters)) }) {
+            news[i] = h
+        } else {
+            if news.count == 3 { news.remove(at: 1) }
+            news.append(h)
+        }
+    }
+    func readHeadline() {
+        guard let h = news.first else { return }
+        news.removeFirst(); readTime = 0; quick.newsTarget = nil; h.visit(in: self)
+    }
+    public var showsMap = false { didSet { if !showsMap && layer != .none { show(.none) } } }
     var mapGroup: Int? { MapPlate.groups.firstIndex { $0.layers.contains(layer) } }
     private(set) var lastLayers: [Int: Layer] = [:]
     @ObservationIgnored var panelRects: [CGRect] = []
@@ -287,7 +304,7 @@ public enum BookTab: String, CaseIterable, Sendable {
     private(set) var recent: [String] = []
     private(set) var slots: [Int: String] = [:]
     public private(set) var layer = Layer.none
-    var listed = Layer.kingdoms
+    var listed = Layer.beings
     var marksShown: Set<Mark.Kind> = [.name, .battle, .favourite]
     var chronicleFilter: String?
     var lawFilter: String?
@@ -310,6 +327,7 @@ public enum BookTab: String, CaseIterable, Sendable {
     @ObservationIgnored private var away: (year: Double, counts: [String: Int])?
     @ObservationIgnored private var recoveryValley = false
     var life = Lifetime()
+    private(set) var readings = 0
 
     @ObservationIgnored private var painter = Painter()
     private var gesture = Gesture.none
@@ -388,6 +406,7 @@ public enum BookTab: String, CaseIterable, Sendable {
     public init(desk: Desk, host: GodHost = .init(), powers: [Power] = Realm.powers, shelf: Shelf = .usual, store: UserDefaults? = .standard, kept: UUID? = nil) {
         (self.desk, self.host, self.shelf, self.store, self.kept) = (desk, host, shelf, store, kept); usher = Usher(desk: desk); self.powers = powers + host.cityPowers
         recent = store?.stringArray(forKey: "godBox.recent") ?? []
+        readings = store?.integer(forKey: "godBox.readings") ?? 0
         autosaveMinutes = store?.object(forKey: "godBox.autosaveMinutes") as? Int ?? 5
         for (k, v) in store?.dictionary(forKey: "godBox.slots") as? [String: String] ?? [:] { if let n = Int(k) { slots[n] = v } }
         settings = store?.dictionary(forKey: "godBox.settings") as? [String: [Int]] ?? [:]
@@ -404,7 +423,7 @@ public enum BookTab: String, CaseIterable, Sendable {
     /// Every button of the strip, in its fixed place.
     @ObservationIgnored private(set) lazy var families = Families.all(powers)
     @ObservationIgnored private lazy var byID = Dictionary(uniqueKeysWithValues: powers.map { ($0.id, $0) })
-    var tabs: [PowerTab] { PowerTab.allCases.filter { t in families.contains { $0.tab == t } } }
+    var tabs: [PowerTab] { [.land, .nature, .life, .peoples, .ruin, .gifts, .chosen, .world].filter { t in t == .chosen || t == .world || families.contains { $0.tab == t } } }
     var isAnybodyChosen: Bool { !view.chosen.isEmpty || chosenBeing != nil }
     /// The being whose strip or page is open.
     var chosenBeing: BodyID? { if case let .being(id)? = subject { id } else { nil } }
@@ -474,19 +493,20 @@ public enum BookTab: String, CaseIterable, Sendable {
             variants[f.id] = p.id; store?.set(variants, forKey: "godBox.variants")
         }
         choosing = nil
-        if p.use != .instant && p.use != .toggle {
+        if p.needsHold || (p.use != .instant && p.use != .toggle) {
             searchOrigin = isSearching ? (query, searchTab, catalogue) : nil
         }
         remember(p); tool = .hand; drop(keepsPower: true)
         let fromSearch = isSearching
         isSearching = false
-        if room == .basket { room = nil }
+        if room != nil { close() }
+        tab = nil
         switch p.use {
+        case .instant where p.needsHold: power = p
         case .instant: use(p)
         case .toggle: use(p); if lasting.remove(p.id) == nil { lasting.insert(p.id) }
         case .basket: power = p; restoreTool(p); visit(.basket)
         default: power = !fromSearch && power?.id == p.id ? nil : p; if power != nil { restoreTool(p) } }
-        if power != nil, searchOrigin != nil, room == nil { tab = family(of: p)?.tab ?? p.tab }
     }
     /// Is the switch on? A law of the same name knows better than the panel.
     func isOn(_ p: Power) -> Bool {
@@ -583,6 +603,7 @@ public enum BookTab: String, CaseIterable, Sendable {
             gesture = .press(at, spot); return
         }
         guard let spot else { return }
+        if p.needsHold { gesture = .paint; painting = (spot, clock, clock + 0.6); held = 0; return }
         if p.requiresPerson(second: first != nil), spot.seat == nil, view.chosen.isEmpty { return }
         switch p.use {
         case .pair: gesture = .pair(at)
@@ -669,8 +690,16 @@ public enum BookTab: String, CaseIterable, Sendable {
         let seats = host.crowd.map { Silhouette.inside(path, host, $0) }
         usher.gather(line, seats: seats) { all in desk.choose(old + all.filter { !old.contains($0) }) } }
     private func look(there spot: Spot, details: Bool = false) { let land = usher.land
-        if let x = spot.loose { open(x); return }
         if spot.body?.kind == BodyKind.limb.rawValue, let i = land.index(spot.ground) { open(.tile(i)); return }
+        if spot.seat == nil {
+            if let x = spot.loose { open(x); return }
+            if let site = desk.aim.site(at: spot.ground) { open(.structure(site.id)); return }
+            if let point = pointerAt, let label = labelHits.first(where: { $0.rect.contains(point) }) { open(.group(label.group)); return }
+            if layer != .none, let i = land.index(spot.ground) {
+                let aim = desk.aim, id = aim.land.owner[i]
+                if let v = aim.village(id) { open(.group(layer == .kingdoms && v.kingdom != 0 ? v.kingdom : id)); return }
+            }
+        }
         usher.ask(at: spot.ground, seat: spot.seat, reach: 0) { who in
             Task { @MainActor [weak self] in
                 if let who { self?.open(who, tab: details ? "Mind" : "") }
@@ -679,6 +708,7 @@ public enum BookTab: String, CaseIterable, Sendable {
         }
     }
     public func moved(_ at: CGPoint?, shift: Bool = false) {
+        if isHidden && at != nil { showReturn = true; returnUntil = clock + 2 }
         if wheel != nil { if let at { pointWheel(at) }; return }
         shiftHeld = shift; pointerAt = at
         guard let at, let spot = pointed(at) else { pointer = nil; usher.hover(nil); return }
@@ -834,6 +864,7 @@ public enum BookTab: String, CaseIterable, Sendable {
     var page: Page? { view.page.flatMap { $0.subject == subject ? $0 : nil } }
     public func open(_ s: Subject, tab: String = "") {
         if s == .world { book = .worlds; return }
+        if case .being = s, readings < 5, s != subject { readings += 1; store?.set(readings, forKey: "godBox.readings") }
         if book != nil { close() }
         self.tab = nil; isSearching = false; choosing = nil
         if trail.last != s { trail.append(s); if trail.count > 40 { trail.removeFirst() } }
@@ -862,9 +893,7 @@ public enum BookTab: String, CaseIterable, Sendable {
     }
     /// Return to the strip without losing the selected being or the prepared basket.
     func shut() {
-        let basket = room == .basket
-        room = nil
-        if basket, let power { tab = family(of: power)?.tab ?? power.tab }
+        room = nil; tab = nil
     }
     func toggle(_ r: Room) { if room == r { close() } else { visit(r) } }
     public func visit(_ r: Room) {
@@ -891,8 +920,13 @@ public enum BookTab: String, CaseIterable, Sendable {
     func turnTab(_ by: Int) { guard let page else { return }; let all = page.tabs; guard all.count > 1, let i = all.firstIndex(of: pageTab) ?? all.indices.first else { return }; pageTab = all[(i + by + all.count) % all.count] }
     func pickTab(_ t: String) { if t != pageTab { cardPath.append(pageTab); pageTab = t } }
     /// Things of the same sort, in the order of the list they came from.
-    var siblings: [Subject] { let list = view.list.compactMap(\.link); if let s = subject, list.contains(s) { return list }; return view.chosen.map(Subject.being) }
-    func sibling(_ by: Int) { let all = siblings; guard let s = subject, let i = all.firstIndex(of: s), all.count > 1 else { return }; trail[trail.count - 1] = all[(i + by + all.count) % all.count]; desk.look(at: trail.last) }
+    func sibling(_ by: Int) {
+        guard let subject else { return }
+        let all = view.chosen.count > 1 ? view.chosen.map(Subject.being) : desk.aim.sameKind(as: subject)
+        guard let i = all.firstIndex(of: subject), all.count > 1 else { return }
+        let next = all[(i + by + all.count) % all.count]
+        trail[trail.count - 1] = next; flight = next; desk.look(at: next)
+    }
     private func cycle(_ by: Int) { let all = view.chosen.map(Subject.being); guard !all.isEmpty else { return }; let next = subject.flatMap(all.firstIndex(of:)).map { all[($0 + by + all.count) % all.count] } ?? all[0]; if trail.isEmpty { open(next) } else { trail[trail.count - 1] = next; room = .page; desk.look(at: next) } }
     /// A control in a window was used.
     func use(_ power: String, _ v: Value? = nil) { if room == .basket { if let v { fill(power, v) }; return }; var s = Stroke(power, at: page?.place ?? pointer ?? middle, hit: subject, value: v); s.isLast = true; desk.wield(s); life.used += 1 }
@@ -1045,6 +1079,12 @@ public enum BookTab: String, CaseIterable, Sendable {
 
     /// Twenty times a second while the box is on screen.
     public func tick(_ dt: Double = 0.05) { clock += dt; beat += 1
+        if showReturn && (!isHidden || clock > returnUntil) { showReturn = false }
+        if let h = headline {
+            readTime += dt
+            if readTime >= 6 { news.removeFirst(); readTime = 0; quick.newsTarget = nil }
+            else if quick.newsTarget != h.place { quick.newsTarget = h.place; quick.openNews = { [weak self] in self?.readHeadline() } }
+        } else if quick.newsTarget != nil { quick.newsTarget = nil }
         if wheel != nil { trackWheel() }
         quick.finishDragIfReleased()
         if let at = pointerAt, let spot = pointed(at) {
@@ -1052,7 +1092,16 @@ public enum BookTab: String, CaseIterable, Sendable {
             if case .carry = gesture, motion?.at != spot.ground { carry(spot) }
             hover(spot); painting?.spot = spot
         } else if pointer != nil { pointer = nil; usher.hover(nil) }
-        if let p = power, let paint = painting, let at = pointerAt, pointer != nil { switch p.use {
+        if let p = power, p.needsHold, let paint = painting {
+            if let at = pointerAt, pointer != nil {
+                held = Float((clock - paint.since) / 0.6)
+                if clock >= paint.next {
+                    painting = nil; held = 0
+                    if p.use == .instant { use(p); power = nil }
+                    else { send(p, paint.spot, at: at, last: true) }
+                }
+            } else { painting = nil; held = 0 }
+        } else if let p = power, let paint = painting, let at = pointerAt, pointer != nil { switch p.use {
             case .hold: held = Float(clock - paint.since); if clock >= paint.next { painting?.next = clock + 0.1; var s = stroke(p, paint.spot, first: false); s.held = held; usher.hand(s) }
             // A held click pours; a held brush goes on where it stands.
             case .click where clock >= paint.next, .brush where clock >= paint.next, .basket where clock >= paint.next:
@@ -1080,6 +1129,9 @@ public enum BookTab: String, CaseIterable, Sendable {
             for (kind, key) in Self.markPowers where v.switches.contains(key) != view.switches.contains(key) {
                 if v.switches.contains(key) { marksShown.insert(kind) } else { marksShown.remove(kind) }
             }
+        }
+        if v.headlineCount > view.headlineCount {
+            for h in v.headlines.suffix(v.headlineCount - view.headlineCount) { offer(h) }
         }
         let picked = view.chosen != v.chosen
         view = v

@@ -342,7 +342,14 @@ public struct GodOverlay: View { let session: GodSession, theme: GodTheme
             Self.drawAim(AimFrame(at: .zero, spot: Spot(ground: .zero), world: session.desk.aim, style: .none), &c, size, host)
         }
         if session.trace.count > 1 { var path = Path(); path.addLines(session.trace); path.closeSubpath(); c.stroke(path, with: .color(brass), style: .init(lineWidth: 1.5, dash: [6,5])) }
-        if session.held > 0, let p = session.pointerAt { let r = CGRect(x: p.x - 16, y: p.y - 16, width: 32, height: 32); c.stroke(Path(ellipseIn: r), with: .color(.black.opacity(0.4)), lineWidth: 5); c.stroke(Path { $0.addArc(center: p, radius: 16, startAngle: .degrees(-90), endAngle: .degrees(-90 + Double(min(1, session.held / 4)) * 360), clockwise: false) }, with: .color(brass), lineWidth: 3) }
+        if session.held > 0, let p = session.pointerAt {
+            let fraction = min(1, session.held / (session.power?.needsHold == true ? 1 : 4))
+            for i in 0..<60 {
+                let theta = CGFloat(i) * .pi / 30
+                let x = (p.x / 2 + 10 * sin(theta)).rounded() * 2, y = (p.y / 2 - 10 * cos(theta)).rounded() * 2
+                c.fill(Path(CGRect(x: x, y: y, width: 2, height: 2)), with: .color(Float(i) < fraction * 60 ? theme.brassHi : theme.edge))
+            }
+        }
         labels(&c, size)
     }
     private func labels(_ c: inout GraphicsContext, _ size: CGSize) {
@@ -366,17 +373,23 @@ public struct GodOverlay: View { let session: GodSession, theme: GodTheme
                 guard !named.contains(mark.kingdom) else { continue }
                 m.text = mark.realmName
             }
-            let icon = Pictures.icon(m.icon), words = m.text.isEmpty ? nil : c.resolve(Text(m.text).font(.small.weight(.medium)).foregroundStyle(.white))
-            let w = words?.measure(in: CGSize(width: 200, height: 60)) ?? .zero
-            let width = (icon == nil ? 0 : 16) + (words == nil ? 0 : ceil(w.width) + (icon == nil ? 0 : 3))
+            let letters = m.kind == .name ? PixelTitle.lettering(m.text) : nil
+            let icon = Pictures.icon(m.icon), words = m.text.isEmpty || letters != nil ? nil : c.resolve(Text(m.text).font(.small.weight(.medium)).foregroundStyle(.white))
+            let w = letters.map { CGSize(width: $0.1, height: 14) } ?? words?.measure(in: CGSize(width: 200, height: 60)) ?? .zero
+            let width = (icon == nil ? 0 : 16) + (w.width == 0 ? 0 : ceil(w.width) + (icon == nil ? 0 : 3))
             guard width > 0, let plate = layout.place(CGSize(width: width + 10, height: max(20, ceil(w.height) + 6)), near: p) else { continue }
             if realm { named.insert(m.kingdom) }
             if m.village != 0 && (m.kind == .name || m.kind == .king) {
                 session.labelHits.append((plate, realm ? m.kingdom : m.village))
             }
             var x = plate.minX + 5
-            if words != nil { c.fill(Path(roundedRect: plate, cornerRadius: 5), with: .color(.black.opacity(0.62))); c.fill(Path(CGRect(x: x, y: plate.maxY - 2, width: width, height: 2)), with: .color(Color(rgb: m.colour))) }
+            if words != nil || letters != nil { c.fill(Path(plate), with: .color(.black.opacity(0.62))); c.fill(Path(CGRect(x: x, y: plate.maxY - 2, width: width, height: 2)), with: .color(Color(rgb: m.colour))) }
             if let icon { c.withCGContext { g in g.interpolationQuality = .none; g.saveGState(); g.translateBy(x: x, y: plate.midY + 8); g.scaleBy(x: 1, y: -1); g.draw(icon, in: CGRect(x: 0, y: 0, width: 16, height: 16)); g.restoreGState() }; x += 19 }
+            if let (path, _) = letters {
+                let offset = CGAffineTransform(translationX: x.rounded(), y: plate.minY.rounded() + 2)
+                c.fill(path.applying(offset.translatedBy(x: 2, y: 2)), with: .color(theme.edge))
+                c.fill(path.applying(offset), with: .color(.white))
+            }
             if let words { c.draw(words, in: CGRect(x: x, y: plate.minY + 2, width: ceil(w.width) + 1, height: ceil(w.height))) }
         }
     }
