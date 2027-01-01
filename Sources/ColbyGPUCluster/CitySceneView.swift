@@ -1668,7 +1668,7 @@ final class EngineFeeder: @unchecked Sendable { // `feed` belongs to the lane th
                 box.withLockUnchecked { b in b.walls.dress(rows, n, events)
                     // No duration: a cut or a still city, and neither bleeds.
                     if duration > 0, let gore = b.world?.gore { gore.add(b.fight.bursts(events, rows, n), at: time, over: duration) }; FightMarks.dress(rows, n, figures: figures) }
-                return figures ? (box.withLockUnchecked { $0.desk }?.dressChanges(rows, n) ?? n) : n }
+                return figures ? (box.withLockUnchecked { $0.desk }?.dressChanges(rows, n, city: CityWardrobe.shared.costumes) ?? n) : n }
         }
         if !figures { hooks.cache = Self.ground }; hooks.dress = CityWindowWear.model
         life = SimDriver(hooks, automatic: clock == nil) }

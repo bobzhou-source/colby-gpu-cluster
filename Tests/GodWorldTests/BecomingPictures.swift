@@ -12,16 +12,17 @@ final class BecomingPictures: XCTestCase {
         let t = Trial(), r = t.r, a = r.create("human", at: [8, 8])!, b = r.create("human", at: [7.6, 8.4])!
         let k = Int(a.index), o = Int(b.index), n = t.hamlet.rows
         var rows = [CrowdBody](repeating: CrowdBody(), count: n + 3)
-        rows[k] = CrowdBody(yaw: 32, kind: BodyKind.civilian.rawValue, generation: 1)
-        rows[o] = CrowdBody(x: -27, y: 27, yaw: 239, kind: BodyKind.civilian.rawValue, look: 1, generation: 1)
+        let actor: BodyKind = FiguresPeoples.byKind[.civilian] == nil ? .elf : .civilian
+        rows[k] = CrowdBody(yaw: 32, kind: actor.rawValue, generation: 1)
+        rows[o] = CrowdBody(x: -27, y: 27, yaw: 239, kind: actor.rawValue, look: 1, generation: 1)
         var was: BodyKind?
         switch sign {
         case .face: was = .shapeshifter
-        case .unmask: was = .civilian; rows[k].kind = BodyKind.shapeshifter.rawValue
-        case .undead: was = .civilian; rows[k].kind = BodyKind.skeleton.rawValue
-        case .wolf: was = .civilian; rows[k].kind = BodyKind.werewolf.rawValue
-        case .monster: was = .civilian; rows[k].kind = BodyKind.mummy.rawValue
-        case .vampire: was = .civilian; rows[k].kind = BodyKind.vampire.rawValue
+        case .unmask: was = actor; rows[k].kind = BodyKind.shapeshifter.rawValue
+        case .undead: was = actor; rows[k].kind = BodyKind.skeleton.rawValue
+        case .wolf: was = actor; rows[k].kind = BodyKind.werewolf.rawValue
+        case .monster: was = actor; rows[k].kind = BodyKind.mummy.rawValue
+        case .vampire: was = actor; rows[k].kind = BodyKind.vampire.rawValue
         case .fold, .unfold: rows[k].kind = BodyKind.vampire.rawValue
         case .drink, .breath: rows[k].kind = BodyKind.vampire.rawValue; rows[k].posture = Posture.feeding.rawValue; rows[k].yaw = 96; r.setLaw("gore.off", sign == .breath)
         case .soul: rows[k].posture = Posture.dead.rawValue
@@ -58,7 +59,7 @@ final class BecomingPictures: XCTestCase {
             return (7 << 24) | turf[shade]
         }
         engine.apply([.sky(sky), .terrain(origin: [-80, -80], cell: 1, columns: side, heights: .init(repeating: 0, count: total), paint: paint, water: .init(repeating: -9999, count: total))])
-        let used: [UInt8] = [BodyKind.civilian, .shapeshifter, .skeleton, .vampire, .werewolf, .mummy].map(\.rawValue) + [ChangeArt.kind]
+        let used: [UInt8] = [BodyKind.civilian, .elf, .shapeshifter, .skeleton, .vampire, .werewolf, .mummy].map(\.rawValue) + [ChangeArt.kind]
         let costumes = Figures.costumes.filter { used.contains($0.kind) }, models = Set(costumes.flatMap { $0.frames.flatMap { $0 } })
         engine.apply(Figures.models.filter { if case let .define(key, _) = $0 { return models.contains(key) }; return false })
         engine.apply(FiguresPeoples.define(.civilian, look: 0)); engine.costumes = costumes

@@ -36,15 +36,20 @@ final class Changes {
     var enabled = true { didSet { if !enabled && oldValue { cancel() } } }
     private var active: [Beat] = [], serial: UInt8 = 16
     private var flying: [BodyID: (bat: Bool, last: UInt64?)] = [:]
-    private var scraps: [(at: SIMD3<Float>, start: UInt64, colour: UInt32, serial: UInt8)] = []
+    private struct Scrap {
+        let at: SIMD3<Float>, start: UInt64, kind: UInt8, dye: Int, serial: UInt8
+        var colour: UInt32?
+    }
+    private var scraps: [Scrap] = []
     func cancel() { active.removeAll(keepingCapacity: true); flying.removeAll(keepingCapacity: true); scraps.removeAll(keepingCapacity: true) }
 
     func lost(_ face: Being, _ r: Realm) {
-        guard enabled, let cloth = FiguresPeoples.byKind[face.kind]?.cloth else { return }
+        guard enabled else { return }
         if scraps.count == 8 { scraps.removeFirst() }
         serial = serial == 255 ? 16 : serial + 1
-        let colour = banner(face.id, r) ?? cloth[Int(face.look & 255) % cloth.count].x
-        scraps.append((face.place * 64 + [11, -5, -24], r.frames, colour, serial))
+        let dye = Int(face.look & 255)
+        let colour = banner(face.id, r) ?? FiguresPeoples.byKind[face.kind].map { $0.cloth[dye % $0.cloth.count].x }
+        scraps.append(Scrap(at: face.place * 64 + [11, -5, -24], start: r.frames, kind: face.kind.rawValue, dye: dye, serial: serial, colour: colour))
     }
 
     private func banner(_ id: BodyID, _ r: Realm) -> UInt32? {
@@ -135,7 +140,7 @@ final class Changes {
 
     /// The GPU interpolates these like all the other rows. A moved slot carries a
     /// different generation, so a new effect never streaks from the last one's feet.
-    func draw(_ rows: UnsafeMutableBufferPointer<CrowdBody>, _ count: Int, _ r: Realm) -> Int {
+    func draw(_ rows: UnsafeMutableBufferPointer<CrowdBody>, _ count: Int, _ r: Realm, city: [CrowdCostume] = []) -> Int {
         let now = r.frames, horror = r.part(HorrorDomain.self)
         guard enabled, !active.isEmpty || !scraps.isEmpty || !horror.masks.isEmpty || !flying.isEmpty || !horror.veins.isEmpty else { return count }
         var n = count
@@ -229,9 +234,13 @@ final class Changes {
             put(sign, p, UInt8(t * 255), beat.serial, size: body.size)
         }
         scraps.removeAll { now < $0.start || now >= $0.start + Change.scrap.duration }
-        for scrap in scraps where n < rows.count {
+        for i in scraps.indices where n < rows.count {
+            let scrap = scraps[i]
+            if scrap.colour == nil, let c = city.first(where: { $0.kind == scrap.kind && !$0.cloth.isEmpty }) {
+                scraps[i].colour = c.cloth[scrap.dye % c.cloth.count].x
+            }
             put(.scrap, scrap.at, UInt8((now - scrap.start) * 255 / Change.scrap.duration), scrap.serial)
-            rows[n - 1].coat = scrap.colour
+            rows[n - 1].coat = scraps[i].colour ?? 0
         }
         // A beat late, as if remembering that this face was meant to smile.
         for id in horror.masks.keys where (now + UInt64(id.index) * 37) % 110 >= 78 {
@@ -239,8 +248,8 @@ final class Changes {
                   rows[i].kind != BodyKind.shapeshifter.rawValue, r.has(id, "borrowedface") else { continue }
             let b = rows[i], scale = b.size == 0 ? Float(1) : Float(b.size) / 32
             let phase = UInt8(((now + UInt64(id.index) * 37) % 110 - 78) * 8)
-            guard let k = BodyKind(rawValue: b.kind), let person = FiguresPeoples.byKind[k] else { continue }
-            let height = person.leg + person.trunk - 18
+            guard let k = BodyKind(rawValue: b.kind) else { continue }
+            let height = FiguresPeoples.byKind[k].map { $0.leg + $0.trunk - 18 } ?? 0
             var p = place(b)
             p.z += (height * 64 / 36 - 24) * scale
             put(.smile, p, phase, UInt8(id.index % 14) + 2, yaw: b.yaw, size: b.size)
@@ -251,8 +260,8 @@ final class Changes {
 
 extension Desk {
     /// Only from the simulation queue, after dressing the real rows and before publishing them.
-    public func dressChanges(_ rows: UnsafeMutableBufferPointer<CrowdBody>, _ n: Int) -> Int {
+    public func dressChanges(_ rows: UnsafeMutableBufferPointer<CrowdBody>, _ n: Int, city: [CrowdCostume]) -> Int {
         guard let realm else { return n }
-        return realm.changes.draw(rows, n, realm)
+        return realm.changes.draw(rows, n, realm, city: city)
     }
 }
