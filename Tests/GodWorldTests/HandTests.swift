@@ -317,7 +317,8 @@ final class HandTests: XCTestCase {
 
     @MainActor func testPointerHitsTheHeadNotTheTileBehindIt() async throws {
         let h = HandPicture(), s = h.session, r = try XCTUnwrap(s.desk.realm)
-        let a = try XCTUnwrap(r.create("human", at: h.centre) { $0.name = "Ada" })
+        // Use a jointed figure in the realm wardrobe; the app supplies the human.
+        let a = try XCTUnwrap(r.create("elf", at: h.centre) { $0.name = "Ada" })
         let b = try XCTUnwrap(h.people.being(a))
         let row = CrowdBody(kind: b.kind.rawValue, look: b.look, generation: UInt8(truncatingIfNeeded: a.generation))
         let pose = try XCTUnwrap(Silhouette.pose(row))
@@ -328,7 +329,7 @@ final class HandTests: XCTestCase {
         XCTAssertNotNil(Silhouette.pick(spot) { $0(Int(a.index), row, b.place) })
         XCTAssertNil(Silhouette.pick(spot) { $0(Int(a.index), cut, b.place) })
         XCTAssertFalse(try XCTUnwrap(Silhouette.pose(cut)).boxes.isEmpty, "the legs remain")
-        let other = try XCTUnwrap(r.create("human", at: tile) { $0.name = "Bo" })
+        let other = try XCTUnwrap(r.create("elf", at: tile) { $0.name = "Bo" })
         h.rows = [(Int(other.index), row, SIMD3(tile,0)), (Int(a.index), row, b.place)]
         for _ in 0..<8 { h.step() }
         h.send(.mouseMoved, tip)
