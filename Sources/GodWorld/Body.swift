@@ -44,7 +44,7 @@ public final class BodyDomain: Domain {
     private struct Kept: Codable { var ids: [BodyID], more: [More] }
     public func save(_ r: Realm) throws -> Data { let ids = more.keys.sorted(); return try PropertyListEncoder.binary.encode(Kept(ids: ids, more: ids.map { more[$0]! })) }
     public func load(_ d: Data, _ r: Realm) throws { begin(r); more = [:]; acts = [:]; paused = [:]; settled = [:]; sights = []; lastTime = r.time
-        for (g, x) in r.groups where x.ended == nil { if let m = x.make, !m.genes.isEmpty { settled[g] = (x.traits, m.genes) } }
+        for (g, x) in r.groups where x.ended == nil { if let m = x.make, !m.genes.isEmpty, !Self.isHollow(x.traits) { settled[g] = (x.traits, m.genes) } }
         muster(r); guard !d.isEmpty else { return }; let k = try PropertyListDecoder().decode(Kept.self, from: d)
         for (id, m) in zip(k.ids, k.more) { if let now = r.reborn[id] { var m = m; m.sire = m.sire.flatMap { r.reborn[$0] }; m.foe = m.foe.flatMap { r.reborn[$0] }; m.feeding = m.feeding.flatMap { r.reborn[$0] }; m.waitingFor = m.waitingFor.flatMap { r.reborn[$0] }; m.graveOf = m.graveOf.flatMap { r.reborn[$0] }; more[now] = m; if m.isHidden { r.people.hide(now, true) } } } }
 

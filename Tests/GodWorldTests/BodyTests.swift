@@ -83,6 +83,21 @@ final class BodyLivesTests: XCTestCase {
     }
     private func pursue(_ urge: UrgeID, _ id: BodyID, _ t: Trial, most: Int = 60) { for _ in 0..<most { let x = t.r.part(BodyDomain.self).pursue(urge, id, t.r); t.run(1.0 / 3); if x != .going { return } } }
 
+    func testThoseYouPutDownCanThinkWhateverTheLandMarksThemWith() throws {
+        for mark in ["aglow", "rooted", "giftwater", "bodysandwich", "comet"] {
+            let t = Trial(), r = t.r, body = r.part(BodyDomain.self), id = try XCTUnwrap(r.create("human", at: [30, 30]))
+            let g = r.found(.make, "Townsfolk of Nobody") { $0.traits = [mark]; $0.middle = [30, 30]; $0.make = Make(species: "human", diet: Lore.species["human"]!.diet) }
+            r.join(id, .make, g); t.run(1.5)
+            XCTAssertTrue(r.can(id, .reason) && r.can(id, .feeling) && r.can(id, .memory), mark); XCTAssertTrue(r.groups[g]!.traits.contains(mark)); XCTAssertTrue(r.groups[g]!.traits.contains("pairs"))
+            // A world kept while they were hollow heals when it is opened.
+            r.groups[g]!.traits = [mark]; XCTAssertFalse(r.can(id, .reason)); try body.load(Data(), r); XCTAssertTrue(r.can(id, .reason), mark)
+        }
+    }
+    func testAPlacedHandfulOfPeopleCanAllThink() throws {
+        let t = Trial(), r = t.r; r.land.tiles.indices.forEach { i in r.land.edit(i) { $0.biome = .meadow } }
+        for x in 0..<8 { _ = t.wield("hand.spawn.human", 6 + Float(x) * 7, 30) }; t.run(1.5)
+        let folk = r.souls.filter { $0.value.species == "human" }.keys; XCTAssertGreaterThanOrEqual(folk.count, 8); XCTAssertTrue(folk.allSatisfy { r.can($0, .reason) })
+    }
     func testAWishThatCannotBeginLeavesTheOldOneAlone() throws {
         let t = Trial(), a = try people(t, [9, 9])[0], body = t.r.part(BodyDomain.self)
         for _ in 0..<3 { XCTAssertEqual(body.pursue("body.mourn", a, t.r), .going); t.run(1.0 / 3) }

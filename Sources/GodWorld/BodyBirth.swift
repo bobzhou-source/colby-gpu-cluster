@@ -9,7 +9,8 @@ extension BodyDomain {
     func settle(_ g: Ref, _ r: Realm) { guard let x = r.groups[g], var m = x.make, x.ended == nil, let k = Lore.species[m.species] else { return }
         if m.genes.isEmpty { m.genes = BodyGenes.weave(k, &r.dice, isScrambled: r.isLaw("body.scramble")); r.groups[g]!.make = m }
         if let w = settled[g], w.traits == x.traits, w.genes == m.genes { return }
-        if x.traits.isEmpty, settled[g] == nil { r.groups[g]!.traits = Self.nature(k, r.land.index(x.middle).map { r.land[$0].biome } ?? .none, r) }
+        // The land may have left its mark on it before it had a nature; the mark stays, the nature comes first.
+        if settled[g] == nil, Self.isHollow(x.traits) { var t = Self.nature(k, r.land.index(x.middle).map { r.land[$0].biome } ?? .none, r); for mark in x.traits.sorted() { Self.add(mark, to: &t) }; r.groups[g]!.traits = t }
         let traits = r.groups[g]!.traits, now = BodyGenes.sum(m.genes, r.plan.seed); var base = Stats(); for n in BodyGenes.natural(k) { for (s, v) in BodyGenes.gene[n]!.add { base[s] += v } }
         func only(_ s: Stats) -> [Stat: Float] { var d: [Stat: Float] = [:]; for k in Stat.allCases where abs(s[k]) > 1e-4 { d[k] = s[k] }; return d }
         var plus = now.all; plus.all -= base.all; m.add = only(plus); m.his = only(now.his); m.hers = only(now.hers)
@@ -20,6 +21,8 @@ extension BodyDomain {
         if changed?.contains(where: { BodyMakes.cap[$0] != nil }) ?? true { m.limit = traits.compactMap { BodyMakes.cap[$0] }.max() ?? k.limit }
         r.groups[g]!.make = m; settled[g] = (traits, m.genes); for id in r.members[g] ?? [] { r.renew(id) } }
 
+    /// At most a mark or two from the land, and nothing about how many there are: nobody ever worked out what these are.
+    static func isHollow(_ t: Set<String>) -> Bool { t.count <= 3 && t.allSatisfy { BodyMakes.cap[$0] == nil } }
     /// What a kind's first make is like on this ground.
     static func nature(_ k: Species, _ ground: Biome, _ r: Realm) -> Set<String> { var t = Set<String>()
         t.insert(BodyMakes.caps.min { abs($0.most - k.limit) < abs($1.most - k.limit) }!.id); var left = k.diet; if left.isSuperset(of: .all) { t.insert("eatsall"); left.subtract(.all) }; if left.isSuperset(of: .plants) { t.insert("eatsplants"); left.subtract(.plants) }
