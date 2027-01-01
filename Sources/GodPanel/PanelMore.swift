@@ -12,7 +12,7 @@ struct DeskBounds: PreferenceKey {
 }
 extension View {
     func deskID(_ key: String) -> some View {
-        accessibilityIdentifier(key).anchorPreference(key: DeskBounds.self, value: .bounds) { [key: $0] }
+        accessibilityIdentifier(key).transformAnchorPreference(key: DeskBounds.self, value: .bounds) { $0[key] = $1 }
     }
 }
 

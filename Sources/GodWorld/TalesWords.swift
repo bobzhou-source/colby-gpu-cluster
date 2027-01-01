@@ -2,6 +2,28 @@ import Foundation
 import simd
 import WorldSim
 
+extension Soul {
+    /// Unnamed beings use the same species label on lists, pages and in the world.
+    var displayName: String { name.isEmpty ? Words.species(species) : name }
+    var displayKind: String { name.isEmpty ? "" : Words.species(species) }
+}
+
+extension Desk.View {
+    public static func countTitle(_ key: String) -> String {
+        if key == "souls" { return "Everyone" }
+        guard let dot = key.firstIndex(of: ".") else { return Words.species(key) }
+        let id = String(key[key.index(after: dot)...])
+        switch key[..<dot] {
+        case "land": return "Land: " + Words.name(.biome, id)
+        case "caught": return "Cases of " + Words.name(.illness, id)
+        case "died": return "Died of " + Words.plain(id)
+        case "event": return Words.title(id)
+        case "told": return Words.title(id) + " at last count"
+        default: return Words.title(key.replacingOccurrences(of: ".", with: " "))
+        }
+    }
+}
+
 /// Rules, urges and numbers in plain words, so that whatever any part adds explains itself on a page.
 enum Words {
     /// "fullMoon" becomes "full moon".

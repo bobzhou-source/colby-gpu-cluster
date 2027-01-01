@@ -192,7 +192,7 @@ extension GiftsDomain {
 
     // MARK: Pages
     func itemPage(_ k: Ref, _ r: Realm) -> [Page.Section] { guard let i = r.items[k] else { return [] }; let kind = Lore.find(.item, i.kind), stuff = Lore.find(.material, i.material); var at: Page.Line
-        switch i.holder { case let .being(b): at = .init("Carried by", r.souls[b]?.name ?? "somebody", link: .being(b)); case let .group(g): at = .init("Stored in", r.groups[g]?.name ?? "a village", link: .group(g)); case let .ground(t): at = .init("Lies on the ground", link: .tile(t)) }
+        switch i.holder { case let .being(b): at = .init("Carried by", r.souls[b]?.displayName ?? "somebody", link: .being(b)); case let .group(g): at = .init("Stored in", r.groups[g]?.name ?? "a village", link: .group(g)); case let .ground(t): at = .init("Lies on the ground", link: .tile(t)) }
         let grades = ["common", "rare", "epic", "legendary"], kinds = Lore.all(.item).filter { $0.group == i.slot.rawValue }.map { (id: $0.id, name: $0.name) }
         let cells = Lore.all(.quality).filter { Things.fits($0.id, i.slot) }.map { q in Page.Cell(q.id, q.name + (i.qualities[q.id].map { Things.graded.contains(q.id) ? " \($0)" : "" } ?? ""), q.line, colour: i.qualities[q.id] == nil ? 0x4F5561 : Things.graded.contains(q.id) ? 0x5FC9D6 : 0xA35BC9, glow: i.qualities[q.id] == nil ? 0 : 1) }
         var numbers: [Page.Line] = []; for s in Stat.allCases { let n = (kind?.add[s] ?? 0) + (i.slot.takes(s) ? stuff?.add[s] ?? 0 : 0) + i.qualities.reduce(0) { $0 + (Lore.find(.quality, $1.key)?.add[s] ?? 0) * Float($1.value) }; if n != 0 { numbers.append(.init("\(s)".capitalized, (n > 0 ? "+" : "") + String(format: abs(n) < 1 ? "%.2f" : "%.0f", n))) } }
@@ -207,7 +207,7 @@ extension GiftsDomain {
         if !arts.isEmpty { out.append(Page.Section("Spells and moves", tab: "Gear", arts.compactMap { a in Lore.find(.spell, a).map { e in Page.Line(e.name, "\(Spells.all[a].map { Int($0.cost) } ?? 0) sparks") } ?? Lore.find(.move, a).map { Page.Line($0.name, $0.line) } } + [.init("Puff", bar: s.puff), .init("Spark", bar: s.spark)])) }
         return out }
     func itemList(_ r: Realm) -> [Page.Line] { r.items.values.filter { $0.rarity.rawValue > 0 || $0.isFavourite || $0.isTouched }.sorted { ($0.isFavourite ? 1 : 0, $0.worth, $1.id) > ($1.isFavourite ? 1 : 0, $1.worth, $0.id) }.prefix(200).map { i in
-        let who: String = switch i.holder { case let .being(b): r.souls[b]?.name ?? ""; case let .group(g): r.groups[g]?.name ?? ""; case .ground: "nobody" }; return Page.Line(i.name, who, bar: i.wear, colour: Item.colour(i.rarity), link: .item(i.id)) } }
+        let who: String = switch i.holder { case let .being(b): r.souls[b]?.displayName ?? ""; case let .group(g): r.groups[g]?.name ?? ""; case .ground: "nobody" }; return Page.Line(i.name, who, bar: i.wear, colour: Item.colour(i.rarity), link: .item(i.id)) } }
     /// The workbench. `hit` is the item.
     func editItem(_ s: Stroke, _ what: String, _ r: Realm) -> String? { guard case let .item(k)? = s.hit, var i = r.items[k] else { return "Choose a thing first." }; r.heed(.item(k)); if case let .being(o) = i.holder { r.heed(.being(o)) }
         func again(_ tries: Int) { let old = i.qualities.filter { !Things.graded.contains($0.key) }; i.qualities = old; let open = Things.graded.sorted().filter { Things.fits($0, i.slot) }; for _ in 0..<tries { if let q = r.dice.pick(open), r.dice.roll() < 0.6 { i.qualities[q] = min(5, (i.qualities[q] ?? 0) + 1) } } }

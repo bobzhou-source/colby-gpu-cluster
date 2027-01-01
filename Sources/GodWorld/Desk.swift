@@ -12,6 +12,7 @@ public struct Drive: Sendable { public enum Deed: String, Sendable, CaseIterable
 public final class Desk: Companion, @unchecked Sendable { // `realm` belongs to the simulation's queue, the rest is behind the lock
     /// What the windows show. Renewed four times a second.
     public struct View: Sendable { public var year = 0.0, hour = 8.0, isFullMoon = false, isBloodMoon = false, age = Age.morning, ages = AgeClock(), plan = WorldPlan(), laws: [String: Bool] = [:], history: [Happening] = [], said: String?, foretold: String?, page: Page?, list: [Page.Line] = [], marks: [Mark] = []
+        public var hoverFact: HoverFact?
         public var chosen: [BodyID] = [], driven: [BodyID] = [], canUndo = false
         public var switches: Set<String> = [], chosenPlaces: [SIMD3<Float>] = []
         public var reply = 0, error = 0
@@ -48,7 +49,12 @@ public final class Desk: Companion, @unchecked Sendable { // `realm` belongs to 
     public func setAges(_ c: AgeClock) { mail.withLockUnchecked { $0.ages = c } }
     public func look(at s: Subject?) { mail.withLockUnchecked { $0.look = s; if s == nil { $0.view.page = nil } } }
     /// What a click here would do; read `View.foretold`.
-    public func hover(_ s: Stroke?) { mail.withLockUnchecked { $0.hover = s; if s == nil { $0.view.foretold = nil } } }
+    public func hover(_ s: Stroke?) { mail.withLockUnchecked { m in
+        if s?.hit != m.hover?.hit || s?.power != m.hover?.power || s?.at != m.hover?.at || s?.value?.isOn != m.hover?.value?.isOn {
+            m.view.foretold = nil; m.view.hoverFact = nil
+        }
+        m.hover = s
+    } }
     /// The god's loop: later strokes work on all of them. Empty lets go.
     public func choose(_ ids: [BodyID]) { mail.withLockUnchecked { $0.chosen = ids; $0.view.chosen = ids } }
     /// Walk and aim replace the previous reading. Button presses must survive a
@@ -114,12 +120,17 @@ public final class Desk: Companion, @unchecked Sendable { // `realm` belongs to 
             let relations = m.layer == .wars ? tales.relations(m.hover, r) : nil
             let zones = relations?.zones ?? r.parts.lazy.compactMap { $0.zones(m.layer, r) }.first ?? []
             let foretold = relations?.hint ?? m.hover.flatMap { h in r.parts.lazy.compactMap { $0.foretell(h, r) }.first }
+            let fact = relations == nil ? m.hover.flatMap { tales.hoverFact($0, r, foretold) } : nil
             let marks = r.parts.flatMap { $0.marks(r) }, switches = tales.on
             let places = r.loop.compactMap { people.being($0)?.place }
             let setups = r.part(HandDomain.self).kept.map(\.name)
             var counts = r.counts; counts["souls"] = r.souls.count - r.dead.count; for (id, s) in r.souls where !r.dead.contains(id) { counts[s.species, default: 0] += 1 }
             mail.withLockUnchecked { b in b.view.year = r.years; b.view.hour = r.hour; b.view.isFullMoon = r.isFullMoon; b.view.isBloodMoon = r.isBloodMoon; b.view.age = r.age; b.view.ages = r.ages; b.view.plan = r.plan; b.view.laws = r.laws; b.view.history = r.history; b.view.driven = r.driven; b.view.canUndo = !r.undone.isEmpty
-                if b.look == r.watched { b.view.page = page }; if b.hover?.power == m.hover?.power, b.hover?.at == m.hover?.at, b.hover?.hit == m.hover?.hit { b.view.foretold = foretold }; b.chosen.removeAll { r.souls[$0] == nil }; b.view.chosen = b.chosen; b.view.list = list; b.view.zones = zones; b.view.marks = marks
+                if b.look == r.watched { b.view.page = page }
+                if let h = b.hover, h.at == m.hover?.at, h.hit == m.hover?.hit, h.power == m.hover?.power, h.value?.isOn == m.hover?.value?.isOn {
+                    b.view.foretold = foretold; b.view.hoverFact = fact
+                }
+                b.chosen.removeAll { r.souls[$0] == nil }; b.view.chosen = b.chosen; b.view.list = list; b.view.zones = zones; b.view.marks = marks
                 b.view.switches = switches; b.view.chosenPlaces = places; b.view.setups = setups
                 b.view.origin = r.land.origin; b.view.width = r.land.width; b.view.counts = counts
                 if dt > 0, r.frames % 296 == 0 { for (k, n) in counts { b.view.statistics[k, default: []].append(n); if b.view.statistics[k]!.count > 2400 { b.view.statistics[k]!.removeFirst(300) } } } } }

@@ -140,7 +140,7 @@ public struct AimWorld: Sendable {
         ground = SpawnGround(r); seed = r.plan.seed; next = r.nextRef
         if let previous, previous.count == r.souls.count { names = previous } else {
             names.reserveCapacity(r.souls.count)
-            for (id, soul) in r.souls { names[Int(id.index)] = (UInt8(truncatingIfNeeded: id.generation), soul.name) }
+            for (id, soul) in r.souls { names[Int(id.index)] = (UInt8(truncatingIfNeeded: id.generation), soul.displayName) }
         }
         let hand = r.part(HandDomain.self); kept = hand.keptNow?.value; cut = hand.cut?.tiles
         if let s = r.part(LandDomain.self).kept.stamp { stamp = (s.width, s.depth, s.tiles) }
