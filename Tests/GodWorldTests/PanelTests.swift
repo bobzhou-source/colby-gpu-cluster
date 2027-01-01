@@ -235,6 +235,46 @@ import XCTest
         r.record("Bridges was founded.", of: .group(village))
         XCTAssertEqual(r.history.last?.banner, r.groups[village]?.banner)
     }
+    func testFirstMorningHasANearbyVillage() throws {
+        let p = Desk.firstValley, hamlet = Hamlet()
+        let desk = Desk(map: Land(origin: .zero, width: p.side, depth: p.side), plan: p, firstVillage: true)
+        _ = desk.step(hamlet, truth: Sitting.truth, events: [], dt: 1.0 / 30)
+        let r = try XCTUnwrap(desk.realm)
+        let village = try XCTUnwrap(r.groups.values.first { $0.kind == .village })
+        XCTAssertLessThan(simd_distance(village.middle, SIMD2<Float>(repeating: Float(p.side) / 2)), 14)
+        XCTAssertGreaterThanOrEqual(r.members[village.id]?.count ?? 0, 2)
+        XCTAssertEqual(r.hour, 8, accuracy: 0.1)
+    }
+    func testGraphKeepsCalendarAcrossSaveAndLoadsOlderWorld() throws {
+        let s = Sitting(); s.beat()
+        let realm = try XCTUnwrap(s.desk.realm)
+        let values = ["souls": [2, 3, 4]]
+        let copy = Sitting(opening: try realm.saved(statistics: values, sampleYears: [0.01, 0.6, 2.0]))
+        copy.beat()
+        XCTAssertEqual(copy.session.view.sampleYears, [0.01, 0.6, 2.0])
+        let old = Sitting(opening: try realm.saved(statistics: values))
+        old.beat()
+        XCTAssertEqual(old.session.view.sampleYears.count, 3)
+        XCTAssertEqual(old.session.view.statistics["souls"], [2, 3, 4])
+    }
+    func testDuplicateDoesNotStealResumeOrShareItsFile() throws {
+        let s = Sitting(), shelf = s.shelf
+        defer { try? FileManager.default.removeItem(at: shelf.folder) }
+        let original = KeptWorld(name: "River", date: .now, year: 3, souls: 9, age: .smog, shape: .valley)
+        try shelf.save(original, city: nil, world: Data([1]), played: true)
+        let copy = try shelf.duplicate(original)
+        XCTAssertNotEqual(copy.id, original.id)
+        XCTAssertEqual(shelf.lastPlayed?.id, original.id)
+        try shelf.delete(copy)
+        XCTAssertEqual(try shelf.open(original).world, Data([1]))
+        var backup = original; backup.id = UUID(); backup.autosaveOf = original.id
+        try shelf.save(backup, city: nil, world: Data([2]))
+        try Data([0]).write(to: shelf.file(original.id))
+        XCTAssertThrowsError(try shelf.lastWorld())
+        s.session.reopen(original)
+        XCTAssertEqual(s.session.backup?.id, backup.id)
+        XCTAssertEqual(try Data(contentsOf: shelf.file(original.id)), Data([0]))
+    }
     func testLawTextAndGroupAndChronicleControl() throws {
         let s = Sitting(); _ = PanelPictures.fill(s)
         s.session.visit(.laws)
