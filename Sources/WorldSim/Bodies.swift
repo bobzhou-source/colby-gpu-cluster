@@ -194,7 +194,7 @@ extension Life {
 }
 
 /// A part that came off, by its row in the body table: what it is and how it flies stands there.
-struct Limb { var row: Int32 = 0, generation: UInt32 = 0, rest: UInt32 = 0 }
+struct Limb { var row: Int32 = 0, generation: UInt32 = 0, rest: UInt32 = 0, held = false }
 
 extension Life {
     static let maxLimbs = 192, limbRest: UInt32 = 600
@@ -211,7 +211,8 @@ extension Life {
         if f.solids.isSolid(at) || f.solids.isSolid(at + SIMD3(0, 0, 0.04)) { at = SIMD3(c.place[i].x, c.place[i].y, c.height[i] + 0.1) }
         remark(w, .severed(f.id(i), part: part, at: at, velocity: velocity), 180)
         if limbCount == Self.maxLimbs {
-            var old = 0; for k in 1..<limbCount where limbs[k].rest > limbs[old].rest { old = k }
+            guard var old = (0..<limbCount).first(where: { !limbs[$0].held }) else { return }
+            for k in (old + 1)..<limbCount where !limbs[k].held && limbs[k].rest > limbs[old].rest { old = k }
             bury(w, old)
         }
         guard let id = w.store.spawn(.limb, at: SIMD2(at.x, at.y), height: at.z) else { return }
@@ -265,7 +266,9 @@ extension Life {
     func scatter(_ f: Frame, _ w: CrowdWorld) {
         let c = f.c, dt = Frame.dt; var k = 0
         while k < limbCount {
-            let i = Int(limbs[k].row); limbs[k].rest += 1
+            let i = Int(limbs[k].row)
+            if limbs[k].held, c.generation[i] == limbs[k].generation { k += 1; continue }
+            limbs[k].rest += 1
             guard c.generation[i] == limbs[k].generation, limbs[k].rest < Self.limbRest else { bury(w, k); continue }
             defer { k += 1 }
             let v = SIMD3(c.velocity[i].x, c.velocity[i].y, c.lift[i])

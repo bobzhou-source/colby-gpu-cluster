@@ -12,7 +12,7 @@ public extension Power {
         case "hand.made", "hand.kept", "hand.army", "hand.village", "hand.kingdom", "hand.family", "hand.unpack", "hand.stamp", "land.stamp",
              "ruin.tangle", "ruin.slumber", "ruin.gourd", "ruin.foundry", "ruin.backup", "ruin.egg", "ruin.harp", "ruin.mould", "ruin.screen": return .ghost
         case "hand.copy", "land.copy", "gore.blood", "gore.wash", "states.paint", "states.scissors": return .paint
-        case "gifts.rain", "land.gliderUp", "land.gliderDown": return .paint
+        case "gifts.rain", "land.gliderUp", "land.gliderDown", "hand.magnet", "hand.pack": return .paint
         case "hand.send", "hand.gather", "gifts.drop", "horror.reveal", "sky.lightning", "sky.great": return .impact
         case "gore.limb", "gore.brass", "gore.mend", "states.crown", "states.scheme", "states.hush", "life.rise": return .person
         default: break
@@ -134,8 +134,40 @@ public struct AimWorld: Sendable {
     public var land: Land { ground.land }
     var next: Ref = 1, towns: [(Ref, SIMD2<Float>, Double)] = []
     var names: [Int: (UInt8, String)] = [:], kept: Value?, cut: [SIMD2<Int32>: Tile]?
-    var stamp: (Int, Int, Data)?, basket: [(BodyKind, UInt16)] = []
+    var stamp: (Int, Int, Data)?, basket: [(BodyKind, UInt16)?] = []
     private var city = false
+    public struct Parcel: Sendable {
+        public let subject: Subject, at: SIMD3<Float>, above: Float, item: Item?
+        public var key: String { item.map { "gear.\($0.kind).\($0.material).\($0.rarity)" } ?? "bones" }
+        public func boxes() -> [Box] {
+            if let item { return LooseGear.boxes(item) }
+            return [Box(low: [-7,-2,0], high: [7,2,3], color: 0xe6dbba, material: .matte),
+                    Box(low: [-3,-6,3], high: [1,7,6], color: 0xf1e7c8, material: .matte)]
+        }
+    }
+    public private(set) var gear: [Ref: (low: SIMD3<Float>, high: SIMD3<Float>)] = [:], flying: [Parcel] = []
+    public struct Landing: Sendable {
+        public let subject: Subject, still: SIMD3<Float>, moving: SIMD3<Float>
+        public func position(throwing: Bool) -> SIMD3<Float> { throwing ? moving : still }
+    }
+    public private(set) var landings: [Landing] = []
+    public func loose(at p: SIMD2<Float>, height: Float, slope: Float) -> Subject? {
+        let origin = SIMD3(p,height), inverse = SIMD3(2*slope,2*slope,1)
+        var best = height - 0.02, hit: Subject?
+        for (id, bounds) in gear {
+            let near = ((bounds.high - origin) * inverse).min()
+            if near + height > best && ((bounds.low - origin) * inverse).max() <= near {
+                best = near + height; hit = .item(id)
+            }
+        }
+        if let hit { return hit }
+        guard let i = land.index(p), land[i].growth == .bones else { return nil }
+        return .tile(i)
+    }
+    public func fixed(at p: SIMD2<Float>) -> Bool {
+        guard let i = land.index(p) else { return false }
+        let t = land[i]; return t.isBuilt || t.growth == .tree || t.growth.isOre || t.cover.isWall
+    }
     init(_ land: Land, seed: UInt64) { ground = SpawnGround(land: land, seed: seed); self.seed = seed }
     init(_ r: Realm, names previous: [Int: (UInt8, String)]?) {
         ground = SpawnGround(r); seed = r.plan.seed; next = r.nextRef
@@ -146,7 +178,34 @@ public struct AimWorld: Sendable {
         }
         let hand = r.part(HandDomain.self); kept = hand.keptNow?.value; cut = hand.cut?.tiles
         if let s = r.part(LandDomain.self).kept.stamp { stamp = (s.width, s.depth, s.tiles) }
-        for id in hand.basket where r.isAlive(id) { if let b = r.people.being(id) { basket.append((b.kind, b.look)) } }
+        for x in hand.basket {
+            if case let .body(id) = x, let b = r.people.being(id) { basket.append((b.kind, b.look)) } else { basket.append(nil) }
+        }
+        gear = r.part(GiftsDomain.self).loose.bounds
+        func show(_ load: [HandDomain.Load], _ p: SIMD2<Float>, _ h: Float) -> [Parcel] {
+            load.compactMap { x in
+                let at = point(p + x.offset)
+                switch x.cargo {
+                case let .gear(item): return Parcel(subject: .item(item.id), at: at, above: h, item: item)
+                case let .bones(i): return Parcel(subject: .tile(i), at: at, above: h, item: nil)
+                default: return nil
+                }
+            }
+        }
+        if !hand.hung.isEmpty {
+            flying = show(hand.hung, hand.crane + SIMD2(Float(sin(r.seconds * 5)) * 0.12,0), HandDomain.height)
+            landings = hand.hung.map { x in
+                let subject: Subject = switch x.cargo {
+                case let .body(id): .being(id)
+                case let .part(part): .being(part.id)
+                case let .gear(item): .item(item.id)
+                case let .bones(i): .tile(i)
+                }
+                let still = hand.preview(x, velocity: .zero, r)
+                return Landing(subject: subject, still: still, moving: hand.pull == .zero ? still : hand.preview(x, velocity: hand.pull, r))
+            }
+        }
+        for f in hand.falling { let (p,h) = hand.flight(f.drop,r); flying += show(f.drop.load,p,h) }
         for v in r.part(TownsDomain.self).order { if let g = r.groups[v] { towns.append((v, g.middle, g.numbers["people"] ?? Double(BodyKind.civilian.rawValue))) } }
     }
     public func name(row: Int, generation: UInt8) -> String? {
@@ -173,7 +232,10 @@ public struct AimWorld: Sendable {
         case .ghost:
             if id == "hand.stamp" || id == "land.stamp" { printStamp(s, i, &out) }
             else if id == "hand.unpack" {
-                for (n,p) in s.unpacking(land, count: basket.count, seed: seed).enumerated() { out.add(Ghost(place: point(p), kind: basket[n].0, look: basket[n].1)) }
+                for (n,p) in s.unpacking(land, count: basket.count, seed: seed).enumerated() {
+                    if let (kind, look) = basket[n] { out.add(Ghost(place: point(p), kind: kind, look: look)) }
+                    else { out.impacts.append((point(p), 0.4)) }
+                }
                 if basket.isEmpty { out.why = "The basket is empty" }
             } else if id.hasPrefix("hand.") {
                 var s = s
@@ -215,7 +277,7 @@ public struct AimWorld: Sendable {
             if id == "land.copy" { brush.shape = .square }
             if id == "ruin.bitrot" { brush.radius = max(0, brush.radius - 1) }
             if id == "ruin.wick" { brush.radius = 0 }
-            let salted = id.hasPrefix("land.") || id == "sky.rain" || id == "sky.snow" || id.hasPrefix("gore.") || id == "life.coral"
+            let salted = id.hasPrefix("land.") || id == "sky.rain" || id == "sky.snow" || id.hasPrefix("gore.") || id == "life.coral" || id == "hand.magnet" || id == "hand.pack"
             let tint: UInt32 = id == "land.fire" ? 0xff7448 : id == "land.water" ? 0x69cafa : 0x92efcf
             let tiles = land.under(s.at, brush, salt: salted ? s.salt : 0)
             for j in tiles where accepts(id, land[j]) { out.cells.append((j, tint)) }

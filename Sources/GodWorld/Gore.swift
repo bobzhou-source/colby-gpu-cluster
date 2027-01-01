@@ -47,7 +47,9 @@ public final class GoreDomain: Domain {
     /// Counts of the living by species, and of people, renewed every month.
     private(set) var census: [String: Int] = [:], persons = 0
     public init() {}
-    public func begin(_ r: Realm) { fit(r); count(r); shown = r.gore; r.people.setGore(UInt8(shown.rawValue)) }
+    private weak var world: Realm?
+    public func begin(_ r: Realm) { world = r; fit(r); count(r); shown = r.gore; r.people.setGore(UInt8(shown.rawValue)) }
+    private func held(_ x: Remain) -> Bool { if let id = x.body { return world?.held.contains(id) == true }; return false }
     private func fit(_ r: Realm) { let n = r.land.tiles.count; if scent.count != n { scent = .init(repeating: 0, count: n); juice = .init(repeating: 0, count: n) } }
     @inline(__always) func smell(_ i: Int) -> Float { i < scent.count ? Float(scent[i]) / 255 : 0 }
     private var countedAt: UInt64?
@@ -129,7 +131,7 @@ public final class GoreDomain: Domain {
         if b.tags.meets([.spirit]) { r.erase(id); return }; let k = Lore.species[s.species]; var x = Remain(id: next, body: id, at: p, species: s.species, name: s.name, died: r.years, isPerson: b.tags.contains(.person) || k?.isSapient == true, cause: (t.cause ?? .age).rawValue, killer: t.other, village: s[.village], family: s[.family], isTainted: r.has(status: "infected", id) || r.has(status: "cursed", id) || r.has(status: "spored", id) || r.has(status: "sick", id), isMonster: b.tags.contains(.monster))
         if b.tags.meets([.machine, .mechanical]) { x.meat = 0 }; next += 1; remains.append(x); if juice(id, r) != .none, let c = t.cause, Self.cutting.contains(c) || c == .drained { spill(r, at: p, 0.5, juice(id, r)) }
         // In a crowded battle the oldest give way.
-        if remains.count > 400 { crumble(0, r); remains.removeFirst() }
+        if remains.count > 400, let i = remains.firstIndex(where: { !held($0) }) { crumble(i, r); remains.remove(at: i) }
         if let into = becomes(id, s, b, p, t.cause, r) { stirs.append(Stir(body: id, into: into, at: r.time + 2.5 + Double(r.dice.roll()) * 2)) } }
     /// What somebody carried decides what gets up.
     private func becomes(_ id: BodyID, _ s: Soul, _ b: Build, _ p: SIMD2<Float>, _ cause: Wound?, _ r: Realm) -> String? { let k = Lore.species[s.species]; guard b.tags.contains(.living), !b.tags.contains(.undead) else { return nil }
@@ -147,7 +149,7 @@ public final class GoreDomain: Domain {
     /// No more risen than the living can stand.
     private func room(_ r: Realm) -> Bool { ["zombie", "skeleton", "ghost", "mycel", "ghoul"].reduce(0) { $0 + (census[$1] ?? 0) } < 4 + persons / 5 }
     /// The dead gets up as something else, with its name and without its village.
-    @discardableResult func raise(_ id: BodyID, into species: String, by other: BodyID? = nil, _ r: Realm) -> Bool { guard let kind = Lore.species[species], r.hasRoom(for: kind), let s = r.souls[id], !r.isAlive(id), let at = r.place(id) else { return false }
+    @discardableResult func raise(_ id: BodyID, into species: String, by other: BodyID? = nil, _ r: Realm) -> Bool { guard !r.held.contains(id), let kind = Lore.species[species], r.hasRoom(for: kind), let s = r.souls[id], !r.isAlive(id), let at = r.place(id) else { return false }
         r.souls[id]!.statuses = [:]; r.lastBlow[id] = nil; r.renew(id); r.mend(id, max(1, r.stats(id)[.health])); guard r.isAlive(id) else { return false }
         if s.species != species { r.turn(id, into: species, by: other); r.souls[id]!.was = nil }; r.souls[id]!.turnsBack = nil; r.souls[id]!.urge = ""; for k in [GroupKind.village, .kingdom, .army, .clan, .alliance] where s[k] != 0 { r.join(id, k, 0) }
         r.souls[id]!.office = ""
@@ -160,18 +162,53 @@ public final class GoreDomain: Domain {
     /// Gone but for the bones.
     private func crumble(_ k: Int, _ r: Realm) { let x = remains[k]; if let b = x.body, !r.isAlive(b), r.souls[b] != nil { r.erase(b) }; if let i = r.land.index(x.at), !r.land[i].isBuilt, !r.land[i].soil.isSea, r.land[i].cover == .none, [.none, .grass, .flower].contains(r.land[i].growth) { r.land.edit(i) { $0.growth = .bones; $0.stage = 0; $0.strain = $0.biome } } }
     /// Taken out of the world without leaving anything.
-    func clear(_ n: Int, _ r: Realm) { guard let k = remains.firstIndex(where: { $0.id == n }) else { return }; if let b = remains[k].body, !r.isAlive(b), r.souls[b] != nil { r.erase(b) }; remains.remove(at: k) }
-    func nearest(_ p: SIMD2<Float>, within far: Float, _ ok: (Remain) -> Bool = { _ in true }) -> Remain? { var best = far, x: Remain?; for y in remains { let d = simd_distance(y.at, p); if d <= best, ok(y) { best = d; x = y } }; return x }
+    func clear(_ n: Int, _ r: Realm) { guard let k = remains.firstIndex(where: { $0.id == n }), !held(remains[k]) else { return }; if let b = remains[k].body, !r.isAlive(b), r.souls[b] != nil { r.erase(b) }; remains.remove(at: k) }
+    func nearest(_ p: SIMD2<Float>, within far: Float, _ ok: (Remain) -> Bool = { _ in true }) -> Remain? { var best = far, x: Remain?; for y in remains { let d = simd_distance(y.at, p); if d <= best, !held(y), ok(y) { best = d; x = y } }; return x }
+    func lifted(_ body: BodyID, _ r: Realm) {
+        guard let x = remains.first(where: { $0.body == body }) else { return }
+        let stirring = stirs.first { $0.body == body }
+        r.onUndo { [unowned self] _ in
+            if let k = remains.firstIndex(where: { $0.id == x.id }) { remains[k] = x } else { remains.append(x) }
+            if let stirring, !stirs.contains(where: { $0.body == body }) { stirs.append(stirring) }
+        }
+    }
+    func landed(_ body: BodyID, at p: SIMD2<Float>, _ r: Realm) {
+        guard let k = remains.firstIndex(where: { $0.body == body }), let i = r.land.index(p) else { return }
+        remains[k].at = p
+        let x = remains[k], t = r.land[i]
+        if t.fire > 0 {
+            r.land.edit(i) { $0.char = max($0.char, 160); $0.taint = 0 }
+            clear(x.id, r); r.tell(Tiding(.burnt, body, at: p, word: "remains")); return
+        }
+        if !t.soil.isSea, !t.isBuilt, grave(near: p, within: 1.5, r) != nil {
+            lay(x, at: p, by: nil, r); return
+        }
+        for (id, far) in r.around(p, 4) where r.isAlive(id) && !r.held.contains(id) {
+            guard let s = r.souls[id] else { continue }
+            if x.family != 0 && x.family == s[.family] || s.lover == body || s.friend == body {
+                r.heed(.being(id)); r.afflict(id, "mourning", for: Realm.month * 2)
+                r.cheer(id, -0.3, "I knew that face."); continue
+            }
+            if far <= 1.4, x.meat > 0, s[.food] < 0.55, r.diet(id).meets([.carrion, .meat]),
+               !r.has(id, tag: .person) || r.has(id, tag: .undead) || s.traits.contains("cannibal") {
+                r.heed(.being(id)); r.people.order(id, .feed(body)); r.souls[id]![.food] += x.meat
+                r.tell(Tiding(.ate, id, by: body, at: p, word: "carrion")); devour(x.id, x.meat, r); return
+            }
+            if x.isPerson, r.has(id, tag: .person), !r.has(id, tag: .undead) {
+                r.heed(.being(id)); r.cheer(id, -0.1, "A body fell from the sky.")
+            }
+        }
+    }
     /// A mouthful, 0...1 of what is on it. False: nothing left but bones.
     /// Unlike devour, this answers whether the bite was possible, including the last bite.
     func eatBody(_ body: BodyID, _ much: Float, _ r: Realm) -> Bool {
-        guard !r.isAlive(body), let x = remains.first(where: { $0.body == body }), x.meat > 0 else { return false }
+        guard !r.isAlive(body), !r.held.contains(body), let x = remains.first(where: { $0.body == body }), x.meat > 0 else { return false }
         devour(x.id, much, r); return true
     }
-    @discardableResult func devour(_ n: Int, _ much: Float, _ r: Realm) -> Bool { guard let k = remains.firstIndex(where: { $0.id == n }) else { return false }; if let b = remains[k].body, r.isAlive(b) { return false }; remains[k].meat -= much; if remains[k].meat <= 0.01 { crumble(k, r); remains.remove(at: k); return false }; return true }
+    @discardableResult func devour(_ n: Int, _ much: Float, _ r: Realm) -> Bool { guard let k = remains.firstIndex(where: { $0.id == n }), !held(remains[k]) else { return false }; if let b = remains[k].body, r.isAlive(b) { return false }; remains[k].meat -= much; if remains[k].meat <= 0.01 { crumble(k, r); remains.remove(at: k); return false }; return true }
 
     private func rot(_ r: Realm) { let slot = Int(r.steps % 30); var gone: [Int] = []
-        for k in stride(from: slot, to: remains.count, by: 30) { var x = remains[k]
+        for k in stride(from: slot, to: remains.count, by: 30) where !held(remains[k]) { var x = remains[k]
             if let b = x.body { if r.isAlive(b) { gone.append(x.id); continue }; if let p = r.place(b) { x.at = p } else { x.body = nil; x.rot = 1 } }
             guard let i = r.land.index(x.at) else { crumble(k, r); gone.append(x.id); continue }; let t = r.land[i]
             x.rot += (x.isPerson ? 1 / 75 : 1 / 50) * (t.frost > 60 || t.heat < -40 ? 0.1 : t.heat > 30 ? 2 : 1)
@@ -200,6 +237,7 @@ public final class GoreDomain: Domain {
     private func burns(_ x: Remain, _ r: Realm) -> Bool { x.isTainted || x.isMonster || r.part(HorrorDomain.self).dread(of: x.village) >= 3 }
     private func bury(_ id: BodyID, _ r: Realm) -> Pursuit { guard r.has(status: "gravebound", id), var d = digs[id], let k = remains.firstIndex(where: { $0.id == d.remain }), let p = r.place(id) else { digs[id] = nil; r.cure(id, "gravebound"); return .failed }; let x = remains[k]; defer { if digs[id] != nil { digs[id] = d } }
         func ends() -> Pursuit { digs[id] = nil; r.cure(id, "gravebound"); return .done }
+        if held(x) { return ends() }
         if let b = x.body, r.isAlive(b) { return ends() }; if !d.isCarried { let gap = simd_distance(p, x.at); guard gap < 28 else { return ends() }; if gap > 0.9 { r.people.order(id, .go(SIMD3(x.at, 0), run: false)); return .going }
             if burns(x, r) { r.people.order(id, .stay); d.work += 1; if d.work < 9 { return .going }; if let i = r.land.index(x.at), !r.land[i].soil.isSea { r.land.edit(i) { $0.char = 160; $0.heat = 60; $0.taint = 0; $0.fire = $0.isBuilt ? 0 : 60 } }; clear(x.id, r); r.tell(Tiding(.burnt, id, at: x.at, word: "remains")); r.cheer(id, -0.05, "Better ashes than visitors."); return ends() }
             d.isCarried = true; d.spot = plot(for: x, r) }
@@ -210,7 +248,7 @@ public final class GoreDomain: Domain {
     private func plot(for x: Remain, _ r: Realm) -> SIMD2<Float>? { guard x.village != 0 else { return nil }; let mine = graves.keys.sorted().filter { graves[$0]!.village == x.village && r.structures[$0] != nil }; var from: SIMD2<Float>
         if let a = mine.first { from = r.structures[a]!.middle; let n = mine.count; from += SIMD2(Float(n % 6), Float(n / 6)) * SIMD2(1, 1.4) } else { let m = r.groups[x.village]?.middle ?? x.at, a = Float(Dice.hash(UInt64(x.village), 77) % 628) / 100; from = m + SIMD2(cos(a), sin(a)) * 7 }
         for ring in 0..<12 { let q = from + SIMD2(Float(ring % 4), Float(ring / 4)); if simd_distance(q, x.at) < 24, let i = r.land.index(q), !r.land[i].isBuilt, !r.land[i].soil.isSea, !r.land[i].isBarred, r.land[i].cover == .none { return q } }; return nil }
-    private func lay(_ x: Remain, at p: SIMD2<Float>, by id: BodyID?, _ r: Realm) { if let b = x.body, r.isAlive(b) { return }; let s = x.body.flatMap { r.souls[$0] }; clear(x.id, r); guard let i = r.land.index(p) else { return }; if r.land[i].isBuilt || r.land[i].soil.isSea { return }
+    private func lay(_ x: Remain, at p: SIMD2<Float>, by id: BodyID?, _ r: Realm) { if held(x) { return }; if let b = x.body, r.isAlive(b) { return }; let s = x.body.flatMap { r.souls[$0] }; clear(x.id, r); guard let i = r.land.index(p) else { return }; if r.land[i].isBuilt || r.land[i].soil.isSea { return }
         let n = r.ref(); r.onUndo { [unowned self] _ in graves[n] = nil }; var g = Structure(id: n, kind: "grave", low: p - SIMD2(0.35, 0.25), high: p + SIMD2(0.35, 0.25)); g.group = x.village; g.name = x.name.isEmpty ? "A small grave" : "Here lies \(x.name)"; r.structures[n] = g; graves[n] = Grave(name: x.name, species: x.species, born: s?.born ?? x.died, died: x.died, cause: x.cause, family: x.family, village: x.village, sealed: s.flatMap { r.part(HorrorDomain.self).sealed($0, at: i, r) })
         r.land.edit(i) { $0.taint = 0; $0.growth = .flower; $0.stage = 0; $0.strain = $0.biome }; r.tell(Tiding(.buried, x.body, by: id, at: p, word: x.name, subject: .structure(n)))
         if let id { r.cheer(id, 0.05, "It is a good spot, with a view.") }; if x.family != 0 { for k in r.members[x.family] ?? [] { r.cure(k, "mourning"); r.cheer(k, 0.1, "At least there is a grave.") } }
@@ -245,7 +283,10 @@ public final class GoreDomain: Domain {
             case .ruled where t.word.hasPrefix("gore."): rule(t.word, r)
             case .struck: if let p = t.at, r.gore != .off, let x = nearest(p, within: 2), let b = x.body { r.people.launch(b, [0, 0, 3]) }
             default: break } }
-        if shown != r.gore { display(r) }; for s in stirs where s.at <= r.time && remains.contains(where: { $0.body == s.body }) { raise(s.body, into: s.into, r) }; stirs.removeAll { $0.at <= r.time }
+        if shown != r.gore { display(r) }
+        for i in stirs.indices where r.held.contains(stirs[i].body) { stirs[i].at += 1.0 / 30 }
+        for s in stirs where s.at <= r.time && remains.contains(where: { $0.body == s.body }) { raise(s.body, into: s.into, r) }
+        stirs.removeAll { $0.at <= r.time && !r.held.contains($0.body) }
         for id in r.rota[Int(r.steps % 30)] where r.isAlive(id) { tend(id, r) }; soak(r); rot(r); weather(r) }
     /// Bones are gathered by whoever owns the ground, or sink into it.
     private func weather(_ r: Realm) { for i in stride(from: Int(r.steps % 300), to: r.land.tiles.count, by: 300) where r.land[i].growth == .bones && r.dice.roll() < 0.05 { let v = r.land.owner[i]; if v != 0, r.groups[v] != nil { r.groups[v]!.goods[.bones, default: 0] += 1; r.land.edit(i) { $0.growth = .none } } else { r.land.edit(i) { $0.growth = $0.biome == .none ? .none : .flower; $0.stage = 0 } } } }
@@ -292,6 +333,7 @@ public final class GoreDomain: Domain {
     // MARK: Keeping
     public func save(_ r: Realm) throws -> Data { try PropertyListEncoder.binary.encode(Kept(scent: Data(scent), juice: Data(juice), remains: remains, graves: graves, stirs: stirs, next: next, digs: digs, noses: noses, bites: bites, shown: shown.rawValue)) }
     public func load(_ d: Data, _ r: Realm) throws { let k = try PropertyListDecoder().decode(Kept.self, from: d); func now(_ x: BodyID?) -> BodyID? { x.flatMap { r.reborn[$0] } }
+        world = r
         (scent, juice, graves, next) = ([UInt8](k.scent), [UInt8](k.juice), k.graves, k.next); remains = k.remains.map { var x = $0; (x.body, x.killer) = (now(x.body), now(x.killer)); return x }; stirs = k.stirs.compactMap { x in now(x.body).map { Stir(body: $0, into: x.into, at: x.at) } }; digs = [:]; noses = [:]; bites = [:]
         for (old, value) in k.digs ?? [:] { if let id = now(old) { digs[id] = value } }; for (old, value) in k.noses ?? [:] { if let id = now(old) { noses[id] = value; bites[id] = k.bites?[old] } }
         fit(r); countedAt = nil; count(r); // Rain and scavengers can clear visible blood before the scent dissipates.

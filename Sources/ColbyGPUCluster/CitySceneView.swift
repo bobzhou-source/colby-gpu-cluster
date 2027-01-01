@@ -1043,8 +1043,6 @@ private struct CitySceneWorld: View { let store: ClusterStore, palette: AppPalet
         var latest: CityScenePublication?
         lazy var feeder = EngineFeeder()
         var drag: CGSize?, magnification: CGFloat?
-        /// Who is held up in the God Box.
-        var grip: (row: Int, generation: UInt8, position: SIMD3<Float>)?
         var panQuiet: UInt8?
         override var isBusy: Bool { target != nil || drag != nil || magnification != nil || wheelQuiet != nil }
         // Quiet *presentations*, not elapsed milliseconds. A busy compositor
@@ -1160,7 +1158,7 @@ private struct CitySceneWorld: View { let store: ClusterStore, palette: AppPalet
         navigation.preparation = nil
         (navigation.wheelQuiet, navigation.target) = (nil, nil)
         navigation.prefetched = nil
-        if navigation.grip != nil { navigation.grip = nil; feeder.life.hold(nil) }
+        if !focused { box?.session?.loseFocus() }
         if let box, fittedCamera != nil, hasViewport { box.place = (camera.invert(CGPoint(x: viewportSize.width / 2, y: viewportSize.height / 2)), camera.scale) }
         (navigation.drag, navigation.magnification, navigation.panQuiet, navigation.deferredIngress) = (nil, nil, nil, false)
         (isSceneFocused, hover.point, bubble, cameraFlight) = (focused, nil, nil, nil)
@@ -1267,9 +1265,6 @@ private struct CitySceneWorld: View { let store: ClusterStore, palette: AppPalet
         h.fit = { if let fittedCamera { moveCamera(to: fittedCamera, animated: !reduceMotion) } }
         h.fly = { visit(CGPoint(x: CGFloat($0.x), y: CGFloat($0.y)), height: 0) }
         h.middle = { let q = IsoProjection.unproject(listener.invert(CGPoint(x: viewportSize.width / 2, y: viewportSize.height / 2))); return .init(Float(q.x), Float(q.y)) }
-        h.readyGrip = { seat, place in navigation.grip = (seat.row, seat.generation, place) }
-        h.carry = { seat, p in if let grip = navigation.grip, grip.row == seat.row, grip.generation == seat.generation { hover.point = nil; carry(grip, to: p) } }
-        h.letGo = { navigation.grip = nil; feeder.life.hold(nil) }
         h.cityDeed = { id, p in if let power = CityPower.named(id) { cast(power, at: p) } }
         h.city = { [weak box] in box?.city.flatMap { try? JSONEncoder().encode($0) } }
         if let door { h.start = door.start; h.leave = door.leave; if let enlarge = door.enlarge { h.enlarge = { enlarge(.window) } } }
@@ -1290,9 +1285,6 @@ private struct CitySceneWorld: View { let store: ClusterStore, palette: AppPalet
         var next = CityCamera.centered(on: IsoProjection.project(p.x, p.y, height), scale: max(fit.scale, listener.scale, min(1.5, viewportSize.width / 360)), in: viewportSize)
         next.clampTranslation(worldScreenBounds: worldBounds, viewport: viewportSize)
         moveCamera(to: next, animated: !reduceMotion) }
-    private func carry(_ grip: (row: Int, generation: UInt8, position: SIMD3<Float>), to point: CGPoint) {
-        let z = grip.position.z + 2.5, p = IsoProjection.unproject(listener.invert(point), z: CGFloat(z))
-        feeder.life.hold(.init(row: grip.row, generation: grip.generation, at: .init(Float(p.x), Float(p.y), z))) }
     private var controls: some View {
         HStack(spacing: 0) {
             control("+", "Zoom in") { zoomFromControl(by: 1.4) }

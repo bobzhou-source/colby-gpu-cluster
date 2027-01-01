@@ -28,7 +28,9 @@ public final class Realm {
     public internal(set) var nights = 0, isBloodMoon = false
     public var plan: WorldPlan, dice: Dice, land: Land
     public internal(set) var age = Age.morning; public var ages = AgeClock()
-    public var souls: [BodyID: Soul] = [:], groups: [Ref: Group] = [:], items: [Ref: Item] = [:], structures: [Ref: Structure] = [:], clouds: [Ref: Cloud] = [:]
+    public var souls: [BodyID: Soul] = [:], groups: [Ref: Group] = [:], structures: [Ref: Structure] = [:], clouds: [Ref: Cloud] = [:]
+    public var items: [Ref: Item] = [:] { didSet { itemsChanged = true } }
+    var itemsChanged = false
     /// Who belongs to a group, in the order they came. Changed by `join` and by death.
     public internal(set) var members: [Ref: [BodyID]] = [:]
     public internal(set) var laws: [String: Bool] { didSet { refreshUrges() } }
@@ -289,6 +291,9 @@ public final class Realm {
             s.hit = .structure(house.id)
         }
         if s.isLast, !s.isFirst, Self.paint.contains(s.power) { return nil }
+        // Only the lift and its eventual landing change the world. Intermediate samples
+        // must not attach the current selection to an unrelated edit made in flight.
+        if !s.isFirst, s.power == "hand.lift" || s.power == "hand.magnet" { return part(HandDomain.self).magnet(s, self) }
         let k = String(s.power.prefix { $0 != "." }); guard let d = byName[k] else { return nil }; beforehand(s); defer { afterwards(s) }; return d.wield(s, self) }
     func page(_ s: Subject) -> Page { let all = parts.flatMap { $0.describe(s, self) }; var p = Page(s, "", "", all)
         switch s { case let .being(id): if let x = souls[id] { p.title = x.displayName; p.subtitle = x.displayKind; p.portrait = Lore.species[x.species]?.kind; p.isFavourite = x.isFavourite; p.isTouched = x.isTouched; if let y = people.being(id) { p.place = SIMD2(y.place.x, y.place.y); p.portrait = y.kind; p.look = y.look } }
@@ -304,6 +309,23 @@ public final class Realm {
     // MARK: Undo
     /// What a stroke changed, as it was. Time that has passed since is not taken back.
     struct Before { var pendingStep: UInt64 = 0, pendingStart = 0, pendingEnd = 0
+        final class Lift {
+            var parts: [BodyID] = [], gear: [Ref] = [], bones: [Int] = []
+            var landed = false
+            func reversible(_ r: Realm, _ change: Before) -> Bool {
+                for id in parts where (r.people as? CrowdWorld)?.loosePart(Int(id.index))?.id != id { return false }
+                for (id, old) in change.souls where !old.fell {
+                    guard let soul = r.souls[id], soul.species == old.soul.species,
+                          r.people.being(id) != nil, r.isAlive(id) == (old.health > 0) else { return false }
+                }
+                if landed {
+                    for id in gear where r.items[id] == nil { return false }
+                    for i in bones where r.land[i].growth != .bones { return false }
+                }
+                return true
+            }
+        }
+        var lift: Lift?
         struct Body { var soul: Soul, place: SIMD3<Float>, kind: BodyKind, look: UInt16, health: Float, after: Float = 0, fell = false }
         var tiles: [Int: Tile] = [:], owners: [Int: Ref] = [:], souls: [BodyID: Body] = [:], groups: [Ref: Group] = [:], items: [Ref: Item] = [:], structures: [Ref: Structure] = [:], clouds: [Ref: Cloud] = [:], born: [BodyID] = [], made: [Ref] = [], wars: Set<SIMD2<Ref>>?, owner: [Ref] = [], skipped = 0.0, also: [(Realm) -> Void] = []
         var world: (plan: WorldPlan, laws: [String: Bool], age: Age, ages: AgeClock)?
@@ -326,13 +348,22 @@ public final class Realm {
     /// The calendar goes on, or back, and nobody's clock notices.
     func skip(_ s: Double) { time += s; before?.skipped += s; for id in souls.keys { souls[id]!.statuses = souls[id]!.statuses.mapValues { $0 > 1e9 ? $0 : $0 + s }; souls[id]!.rests = souls[id]!.rests.mapValues { $0 + s }; if let t = souls[id]!.turnsBack { souls[id]!.turnsBack = t + s } } }
     func beforehand(_ s: Stroke) { before = Before(pendingStep: steps, pendingStart: told.count, owner: land.owner); land.before = [:]; for id in s.beings { heed(.being(id)) }; for x in [s.hit, s.from] { if let x { heed(x) } } }
-    func afterwards(_ s: Stroke) { if lostBodies { clearVacancies() }; guard var b = before else { return }; let owner = b.owner; b.owner = []; before = nil; b.pendingEnd = told.count; b.tidy(); b.tiles = land.before ?? [:]; land.before = nil
+    func afterwards(_ s: Stroke, landing: Before.Lift? = nil) { if lostBodies { clearVacancies() }; guard var b = before else { return }; let owner = b.owner; b.owner = []; before = nil; b.pendingEnd = told.count; b.tidy(); b.tiles = land.before ?? [:]; land.before = nil
         if land.owner != owner { for i in owner.indices where land.owner[i] != owner[i] { b.owners[i] = owner[i] } }
         for id in b.souls.keys { let y = people.being(id); b.souls[id]!.after = y?.health ?? 0; b.souls[id]!.fell = souls[id] == nil || (b.souls[id]!.health > 0 && dead.contains(id)) }
+        if let landing {
+            landing.landed = true
+            if let k = undone.lastIndex(where: { $0.lift === landing }) { undone[k].add(b) }
+            return
+        }
         // A drag is one deed, even if its first touch changed nothing.
         if s.isFirst { isDragged = false }; guard !b.isEmpty else { return }; defer { isDragged = true }
         if !s.isFirst, isDragged, !undone.isEmpty { undone[undone.count - 1].add(b) } else { undone.append(b); if undone.count > 30 { undone.removeFirst() } } }
     func undo() -> String { renamed = [:]; guard let b = undone.popLast() else { return "There is nothing to take back." }
+        if let lift = b.lift, !lift.reversible(self, b) {
+            isDragged = false
+            return "What you moved has changed. The lift can no longer be undone."
+        }
         isDragged = false; if b.pendingStep == steps, b.pendingStart < b.pendingEnd, b.pendingEnd <= told.count { told.removeSubrange(b.pendingStart..<b.pendingEnd) }; for f in b.also.reversed() { f(self) }; if b.skipped != 0 { skip(-b.skipped) }
         for (i, t) in b.tiles.sorted(by: { $0.key < $1.key }) { land.edit(i) { $0 = t } }; for (i, o) in b.owners { land.owner[i] = o }
         let new = Set(b.born); for id in b.born { erase(id) }
