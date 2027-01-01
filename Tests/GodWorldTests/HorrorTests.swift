@@ -198,9 +198,22 @@ final class NightFolkTests: XCTestCase {
     }
 
     func testAMournersGhostRestsOnceTheBodyIsBuried() {
-        let t = quiet(), r = t.r, a = person(t, 30, 30, "Ada"); r.afflict(a, "mourning", for: 200); r.harm(a, 9999, .hunger)
+        // A ghost is one of the dead that may rise, and `quiet` forbids those.
+        let t = quiet(), r = t.r, a = person(t, 30, 30, "Ada"); r.setLaw("gore.risen", true); r.afflict(a, "mourning", for: 200); r.harm(a, 9999, .hunger)
         func crying() -> Bool { r.souls.values.contains { $0.species == "banshee" } }
         XCTAssertTrue(until(t, 2) { crying() }); t.run(12); XCTAssertTrue(crying(), "not before the burial"); t.wield("gore.bury", 30, 30, radius: 1); XCTAssertTrue(until(t, 12) { !crying() })
+    }
+    func testTheRidersVictimDoesNotBecomeTheNextRider() {
+        let t = quiet(visitors: true), r = t.r, a = person(t, 15, 15, "Ada"); for k in 0..<9 { _ = person(t, 50 + Float(k % 3), 50 + Float(k / 3), "P\(k)") }
+        let x = r.create("headlessRider", at: [16, 15])!; r.harm(a, 9999, .claw, by: x); gore(t).cut(a, .head, by: x, r); r.erase(x)
+        t.run(Realm.day * 1.5); XCTAssertFalse(r.souls.values.contains { $0.species == "headlessRider" })
+    }
+    func testALoneWatchmanDoesNotFightTheRider() {
+        let t = quiet(hunters: true), r = t.r, (v, all) = village(t, 8); horror(t).frighten(v, 1.5, at: [40, 30], r); dial(t, to: 16.9)
+        XCTAssertTrue(until(t, 5) { all.contains { r.has(status: "sentry", $0) && r.souls[$0]!.urge == "horror.guard" } }, "nobody keeps watch")
+        guard let w = all.first(where: { r.has(status: "sentry", $0) }), let p = r.place(w) else { return XCTFail("no watchman") }
+        dial(t, to: 20.5); _ = r.create("headlessRider", at: p + [8, 0])
+        XCTAssertTrue(until(t, 3) { r.has(status: "shuttered", w) }, "stayed out there alone"); XCTAssertFalse(r.has(status: "onthehunt", w)); XCTAssertTrue(said(t, "under the bed"))
     }
     func testABodyIsNotLostWhereNobodyCanDig() {
         let t = quiet(), r = t.r, far = person(t, 20, 20, "Far"), near = person(t, 45, 45, "Near")

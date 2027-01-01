@@ -125,7 +125,10 @@ public final class GoreDomain: Domain {
     // MARK: Remains
     private func fell(_ t: Tiding, _ r: Realm) { guard let id = t.who, !r.isAlive(id), let s = r.souls[id], let p = t.at ?? r.place(id), let b = r.build(id) else { return }
         if b.tags.meets([.spirit]) { r.erase(id); return }; let k = Lore.species[s.species]; var x = Remain(id: next, body: id, at: p, species: s.species, name: s.name, died: r.years, isPerson: b.tags.contains(.person) || k?.isSapient == true, cause: (t.cause ?? .age).rawValue, killer: t.other, village: s[.village], family: s[.family], isTainted: r.has(status: "infected", id) || r.has(status: "cursed", id) || r.has(status: "spored", id) || r.has(status: "sick", id), isMonster: b.tags.contains(.monster))
-        if b.tags.meets([.machine, .mechanical, .plant, .stone, .undead]) { x.meat = 0 }; if s.traits.contains("vampirism") { x.isDust = true; x.meat = 0 }; next += 1; remains.append(x); if juice(id, r) != .none, let c = t.cause, Self.cutting.contains(c) || c == .drained { spill(r, at: p, 0.5, juice(id, r)) }
+        if b.tags.meets([.machine, .mechanical, .plant, .stone, .undead]) { x.meat = 0 }; if s.traits.contains("vampirism") { x.isDust = true; x.meat = 0 }
+        // The rider has the head, or has just ridden off with it. Its victims do not get up to look: one rider does not leave another behind.
+        if let k = t.other, r.souls[k].map({ $0.species == "headlessRider" }) ?? (s.lost & Part.head.mark != 0) { x.isJudged = true }
+        next += 1; remains.append(x); if juice(id, r) != .none, let c = t.cause, Self.cutting.contains(c) || c == .drained { spill(r, at: p, 0.5, juice(id, r)) }
         // In a crowded battle the oldest give way.
         if remains.count > 400, let i = remains.firstIndex(where: { !held($0) }) { crumble(i, r); remains.remove(at: i) }
         if x.isDust != true, let into = becomes(id, s, b, p, t.cause, t.other, r) { stirs.append(Stir(body: id, into: into, at: r.time + 2.5 + Double(r.dice.roll()) * 2)) } }
