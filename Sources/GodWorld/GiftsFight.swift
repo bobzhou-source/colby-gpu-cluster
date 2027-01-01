@@ -101,8 +101,8 @@ extension GiftsDomain {
                 case "leap": if let hit { r.harm(hit, strength * 0.8, .crush, by: f.by); r.afflict(hit, "stunned", for: 1) }; case "throwsnow": if let hit { r.harm(hit, 1, .frost, by: f.by); r.afflict(hit, "slowed", for: 3); r.souls[hit]?[.warmth] -= 0.1 }
                 default: strike(f.art, f.by, hit ?? (Spells.all[f.art]?.isHostile == true ? nil : f.target), f.at, r) } }
 
-    /// Somebody to be angry at: whoever hurt him, or the nearest he cannot stand; the raving take anybody.
-    func enemy(_ id: BodyID, _ r: Realm) -> BodyID? { if let f = fights[id]?.foe, r.isAlive(f) { return f }; guard let p = r.place(id) else { return nil }; let isMad = r.has(status: "mad", id) || r.has(status: "raging", id) || r.has(status: "tantrum", id); var best: (BodyID, Float)?
-        r.people.near(p, 3 + r.stats(id)[.sight] * 0.6) { b in guard b.id != id, !b.isDead, !b.isIndoors, r.isAlive(b.id), !r.has(status: "invisible", b.id) else { return true }; let d = simd_distance(SIMD2(b.place.x, b.place.y), p); if d < best?.1 ?? .infinity, isMad || r.regard(id, b.id) < -0.2 && !isTooHot(b.id, for: id, r) && !isBeaten(b.id, by: id, r) { best = (b.id, d) }; return true }
+    /// Somebody to be angry at: whoever hurt him, or the nearest he cannot stand; the raving take anybody. No beast that he and the neighbours together are no match for.
+    func enemy(_ id: BodyID, _ r: Realm) -> BodyID? { let body = r.part(BodyDomain.self); if let f = fights[id]?.foe, r.isAlive(f), body.takesOn(id, f, r) { return f }; guard let p = r.place(id) else { return nil }; let isMad = r.has(status: "mad", id) || r.has(status: "raging", id) || r.has(status: "tantrum", id); var best: (BodyID, Float)?
+        r.people.near(p, 3 + r.stats(id)[.sight] * 0.6) { b in guard b.id != id, !b.isDead, !b.isIndoors, r.isAlive(b.id), !r.has(status: "invisible", b.id) else { return true }; let d = simd_distance(SIMD2(b.place.x, b.place.y), p); if d < best?.1 ?? .infinity, isMad || r.regard(id, b.id) < -0.2 && !isTooHot(b.id, for: id, r) && !isBeaten(b.id, by: id, r) && body.takesOn(id, b.id, r) { best = (b.id, d) }; return true }
         return best?.0 }
 }
