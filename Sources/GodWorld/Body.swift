@@ -170,7 +170,7 @@ public final class BodyDomain: Domain {
             more[id]?.due = nil; more[id]?.sire = nil; for k in ["pregnant", "budding", "rooting"] { r.cure(id, k) }; r.join(id, .make, 0) }
         case .hurt, .bitten: if isBody { scare(id, t, r) }
             guard isBody, let by = t.other, by != id, r.souls[by] != nil, ![Wound.hunger, .age, .sickness, .drowning, .hand].contains(t.cause) else { if isBody, t.cause == .burn { r.souls[id]![.safety] -= 0.2; if r.dice.roll() < 0.02 { r.gain(id, "singed") } }; return }
-            r.souls[id]![.safety] -= 0.25; more[id, default: More()].foe = by; more[id]!.foeUntil = r.time + 12; r.feel(id, for: by, -0.12); if r.has(status: "asleep", id) { r.cure(id, "asleep") }
+            r.souls[id]![.safety] -= 0.25; more[id, default: More()].foe = by; more[id]!.foeUntil = r.time + 12; r.feel(id, for: by, -0.12, isBlow: true); if r.has(status: "asleep", id) { r.cure(id, "asleep") }
             if t.cause != .burn { learn(by, 0.4, r); if t.amount > 0.05 { if r.dice.roll() < 0.006 { r.gain(id, "limping") } else if r.dice.roll() < 0.004 { r.gain(id, "oneeyed") } } }
             if r.has(id, tag: .person) { muse(id, "hurt", r) }
         case .died: fell(id, by: t.other, r)
@@ -269,6 +269,7 @@ public final class BodyDomain: Domain {
             var kept = s.feelings
             for (o, v) in s.feelings where o != s.lover && o != s.friend && o != s.mother && o != s.father && r.souls[o]?.mother != id && r.souls[o]?.father != id { kept[o] = abs(v) < 0.03 ? nil : v * 0.9 }
             r.souls[id]!.feelings = kept
+            if let bruises = s.bruises { r.souls[id]!.bruises = bruises.compactMapValues { $0 < 0.03 ? nil : $0 * 0.9 } }
         }
         if let l = s.lover, r.isAlive(l) {
             if let since = more[id]?.wed { if r.years - since >= 15 { mark(id, "wed", ["content", "sunny"], "Spent fifteen years with \(r.say(l))", r) } } else { more[id, default: More()].wed = r.years }

@@ -195,6 +195,8 @@ public struct Soul: Sendable, Codable {
     public var awe: Double?
     /// At most a dozen each, the weakest forgotten first.
     public var memories: [Memory] = [], thoughts: [Thought] = [], feelings: [BodyID: Float] = [:]
+    /// How much of a bad feeling is only the blows of a quarrel, and not something done to it or its own.
+    public var bruises: [BodyID: Float]?
     /// What it does now and why: the urge that won, those that nearly did, and those the god switched off.
     public var urge: UrgeID = "", nearly: [UrgeID] = [], hushed: Set<UrgeID> = [], rests: [UrgeID: Double] = [:]
     /// The one word for what it does now, for the window about it: "hunting", "plotting".
