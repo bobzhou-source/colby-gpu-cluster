@@ -108,12 +108,16 @@ extension LifeDomain {
         case .killed: guard let by = t.other, let k = r.souls[by], let id = t.who, let o = r.souls[id], let prey = Lore.species[o.species] else { return }
             // Somebody with a village brings the hide home.
             if k[.village] != 0, !prey.isSapient, r.groups[k[.village]] != nil { for (good, count) in prey.drops { r.groups[k[.village]]!.goods[good, default: 0] += count } }
+            // Its own kind saw who it was, and knows where that one lives.
+            if k[.village] != 0, k.species != o.species, let c = Creature.of[o.species], c.e.urges["life.raid"] ?? 0 > 0, let p = t.at { r.people.near(p, 14) { b in if b.id != id, !b.isDead, r.souls[b.id]?.species == o.species { r.feel(b.id, for: by, -0.6) }; return true } }
 
         case .ruined: if case let .structure(x)? = t.subject, Self.ownMarks.contains(t.word) {
             guard let mark = r.structures[x], mark.health <= 0 else { return }
             for b in r.souls.keys where r.souls[b]?.maker == x { r.souls[b]?.maker = 0 }
             r.structures[x] = nil; return
         }
+            // What hatched from it knows who pulled it down.
+            if case let .structure(x)? = t.subject, let by = t.who, r.souls[by]?[.village] ?? 0 != 0 { for b in r.souls.keys where b != by && r.souls[b]?.maker == x { r.feel(b, for: by, -0.7) } }
             // A house fallen in gives up its rats.
             if let p = t.at, census["rat"] ?? 0 < 60, r.dice.roll() < 0.4 { for k in 0..<2 { r.create("rat", at: about(p, 1.5, r), shape: { $0.sex = k == 0 ? .female : .male }) } }
         default: break } }
@@ -148,8 +152,39 @@ extension LifeDomain {
         if heals, !k.e.tags.contains(.undead), !k.e.tags.contains(.monster) { return 0 }; let n = liking(v.id, x, r); return n < -0.4 ? -n : 0 } }
     /// Nobody starts anything with a leg missing.
     private func isFit(_ v: Life, _ r: Realm) -> Bool { !hasHeart(v) || health(v.id, r) > 0.5 }
-    func raid(_ v: Life, _ r: Realm) -> Pursuit { guard !r.isLaw("life.peace") else { return .failed }; let fight = feud(v, r, 14); if fight != .failed { return fight }; guard isFit(v, r) else { return finish(v.id, .failed) }
-        guard let a = aim(v.id, v.urge, r, { var best: Aim?, near: Float = 50, target: Ref = 0; for g in r.groups.values where g.kind == .village && g.ended == nil { let d = simd_distance(g.middle, v.p); if (d, g.id) < (near, target) { near = d; target = g.id; best = Aim(urge: v.urge, until: r.time + 20, at: g.middle) } }; return best }) else { return .failed }; if simd_distance(v.p, a.at) < 4 { return finish(v.id) }; return go(v.id, a.at, r) ? .going : finish(v.id, .failed) }
+    /// Into a village, for somebody it has a score to settle with or for something that lies there, and out again. Without either it has no business there.
+    func raid(_ v: Life, _ r: Realm) -> Pursuit { guard !r.isLaw("life.peace") else { return finish(v.id, .failed) }
+        // Done or beaten: on the way out.
+        if let a = aims[v.id], a.urge == v.urge, a.phase >= 2 { return r.time < a.until && !(a.phase == 3 && simd_distance(v.p, a.at) < 3) ? .going : finish(v.id) }
+        guard let a = aim(v.id, v.urge, r, { isFit(v, r) ? grievance(v, r) ?? errand(v, r) : nil }) else { return .failed }
+        if let x = a.who { guard r.isAlive(x), let q = r.place(x) else { return finish(v.id) }; if !isFit(v, r) || isOutdone(v, r) { return retreat(v, from: q, r) }
+            if simd_distance(q, v.p) > 9 { return go(v.id, q, run: true, r) ? .going : finish(v.id, .failed) }; return quarrel(v, r, sight: 14, isPetty: true) { _, _ in 0 } }
+        if !isFit(v, r) || isOutdone(v, r) { return retreat(v, from: a.at, r) }
+        let g = Ref(a.tile); guard let town = r.groups[g], town.ended == nil, let good = wanted(v, town) else { return leave(v, a.at, r) }
+        if simd_distance(a.at, v.p) > 2 { return go(v.id, a.at, r) ? .going : finish(v.id, .failed) }
+        if a.phase == 0 { aims[v.id]!.phase = 1; aims[v.id]!.next = r.time + 2; r.people.order(v.id, .stay); return .going }; if r.time < a.next { return .going }
+        let n = min(3, town.goods[good] ?? 0); if n > 0 { r.groups[g]!.goods[good]! -= n; if good.isFood { ate(v.id, 0.5, good, r) } else { r.souls[v.id]!.loot += n } } else { let coins = min(10, town.money); r.groups[g]!.money -= coins; r.souls[v.id]!.money += coins; r.souls[v.id]!.loot += 1 }
+        r.tell(Tiding(.stole, town.leader, by: v.id, at: a.at, amount: Float(max(1, n)), word: good.rawValue, subject: .group(g))); return leave(v, a.at, r) }
+    /// Whoever hurt it, its own kind or its nest.
+    private func grievance(_ v: Life, _ r: Realm) -> Aim? { guard hasHeart(v) else { return nil }; var who: BodyID?, near: Float = 50
+        for (x, n) in v.s.feelings where n <= -0.5 && r.isAlive(x) && r.souls[x]?[.village] ?? 0 != 0 { let d = far(x, v.p, r); if d < near || d == near && who.map({ x < $0 }) ?? false { near = d; who = x } }
+        return who.map { Aim(urge: v.urge, until: r.time + 20 + Double(near), who: $0) } }
+    private func errand(_ v: Life, _ r: Realm) -> Aim? { guard !v.c.wants.isEmpty else { return nil }; var best: Group?, near: Float = 50
+        for g in r.groups.values where g.kind == .village && g.ended == nil && g.id != v.s[.village] { let d = simd_distance(g.middle, v.p); if d < near || d == near && best.map({ g.id < $0.id }) ?? false, wanted(v, g) != nil { near = d; best = g } }
+        return best.map { Aim(urge: v.urge, until: r.time + 20 + Double(near), at: $0.middle, tile: Int($0.id)) } }
+    /// What of this it would carry off now. Whoever eats it must be hungry; of the rest there is such a thing as enough.
+    private func wanted(_ v: Life, _ g: Group) -> Good? { v.c.wants.first { k in guard k.isFood ? v.s[.food] < 0.5 : v.s.loot < 6 else { return false }; return g.goods[k] ?? 0 > 0 || k == .gold && g.money >= 5 } }
+    /// More guards about than it can take on.
+    private func isOutdone(_ v: Life, _ r: Realm) -> Bool { guard hasHeart(v) else { return false }; var might: Float = 0
+        func isGuard(_ o: Soul) -> Bool { if o.statuses["sentry"] != nil || o.job == "soldier" || o.office == "captain" { return true }; return (Creature.of[o.species]?.e.urges["life.guard"] ?? 0) > 0 }
+        r.people.near(v.p, 7) { b in guard b.id != v.id, !b.isDead, let o = r.souls[b.id], o.statuses["asleep"] == nil, o[.village] != v.s[.village], isGuard(o) else { return true }; might += r.stats(b.id)[.health] * b.health; return true }
+        return might > r.stats(v.id)[.health] * health(v.id, r) }
+    private func leave(_ v: Life, _ q: SIMD2<Float>, _ r: Realm) -> Pursuit { let home = r.structures[v.s.maker]?.middle, d = v.p - q, out = home ?? q + (simd_length(d) > 0.1 ? simd_normalize(d) : SIMD2(1, 0)) * 20
+        aims[v.id] = Aim(urge: v.urge, until: r.time + 12, at: out, phase: 3); if !go(v.id, out, run: true, r) { r.people.order(v.id, .flee(SIMD3(q, r.people.being(v.id)?.place.z ?? 0))) }; return .going }
+    /// Goes after what burns: dry grass, woods, standing corn nobody owns. What it lights it lives on.
+    func kindle(_ v: Life, _ r: Realm) -> Pursuit { guard r.age != .greatRain, let a = aim(v.id, v.urge, r, { let f = feet(v.s, v.c, r)
+            return tile(near: v.p, 24, r, tries: 24, feet: f) { t in guard t.fire == 0, t.water < 30, t.frost < 60, !t.isBuilt else { return 0 }; switch t.growth { case .tree: return 1; case .bush, .wheat: return 0.7; case .grass: return 0.4; default: return 0 } }.flatMap { r.land.owner[$0] == 0 ? Aim(urge: v.urge, until: r.time + 20, at: r.land.middle($0), tile: $0) : nil } }) else { return .failed }
+        if simd_distance(a.at, v.p) > 1.6 { return go(v.id, a.at, r) ? .going : finish(v.id, .failed) }; r.land.edit(a.tile) { $0[.fire] = max($0[.fire], 0.6); $0.isTouched = true }; ate(v.id, 0.5, .wood, r); return finish(v.id) }
     func ambush(_ v: Life, _ r: Realm) -> Pursuit { guard var a = aims[v.id], a.urge == v.urge else { aims[v.id] = Aim(urge: v.urge, until: r.time + 14); r.people.order(v.id, .stay); return .going }; if r.time > a.until { return finish(v.id) }; let d = diet(v.id, r)
         if a.who == nil { a.who = nearest(v.id, 2.4, r) { x, o in isPrey(x, o, v, d, r) || (v.s[.food] < 0.8 && !r.isLaw("life.peace") && !isBeast(o) && liking(v.id, x, r) < -0.35) }; guard let x = a.who else { return .going }; ready[v.id] = 0; r.people.order(v.id, .attack(x)); strike(v, x, r, 2.5); a.until = r.time + 5; aims[v.id] = a }
         guard let x = a.who, let q = r.place(x) else { return finish(v.id) }; if !r.isAlive(x) { ate(v.id, 0.6, .meat, by: x, r); return finish(v.id) }; if far(v.id, q, r) > 5 { return finish(v.id) }; go(v.id, q, run: true, r); strike(v, x, r); return .going }
