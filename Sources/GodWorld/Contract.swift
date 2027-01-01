@@ -194,7 +194,7 @@ public struct Diet: OptionSet, Sendable, Hashable, Codable { public let rawValue
 public enum Habitat: UInt8, Sendable { case land, water, both, air }
 /// A kind of creature. Its body is `BodyKind`; its tags, numbers, urges, likes and rules are its `Entry` of kind `.species` with the same id.
 public struct Species: Sendable, Identifiable { public let id: String, kind: BodyKind, diet: Diet, habitat: Habitat
-    public enum Birth: UInt8, Sendable { case live, eggs, spores, budding, division, made, none }
+    public enum Birth: UInt8, Sendable { case live, eggs, spores, budding, division, made, none, pattern }
     /// Can found villages; keeps together; how it multiplies; most of them alive in the world by themselves.
     public var isSapient = false, isHerd = false, birth = Birth.live, limit = 200
     /// Hunts whoever stands lower, 0 (mouse) ... 10 (kaiju).

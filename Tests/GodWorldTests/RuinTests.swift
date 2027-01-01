@@ -44,7 +44,25 @@ final class RuinTests: XCTestCase {
     func testOnlyOneEggAndItsAdmirersComeHomeWhenItBreaks() { let (t, d) = green(), a = still(t, 22, 20), hard = still(t, 23, 21); t.r.gain(hard, "strongminded"); let v = t.r.found(.village, "Rackham", by: a); t.r.join(a, .village, v); t.wield("ruin.egg", 20.5, 20.5); t.run(40); XCTAssertEqual(t.r.souls[a]![.village], 0); XCTAssertNotNil(d.kept.flock[a]); XCTAssertNil(d.kept.flock[hard]); XCTAssertEqual(t.wield("ruin.egg", 40.5, 40.5), "There is one already, and one is plenty.")
         let ref = t.r.structures.values.first { $0.kind == "egg" }!.id; t.r.batter(ref, 2); t.run(0.5); XCTAssertEqual(t.r.souls[a]![.village], v); XCTAssertTrue(d.kept.flock.isEmpty) }
 
-    func testTheWhirlStripsThrowsAndEnds() { let (t, d) = green(), a = still(t, 25, 24); t.wield("ruin.whirl", 24.5, 24.5); t.run(0.4); XCTAssertGreaterThan(simd_length(t.hamlet.being(a)!.velocity), 0.5); t.run(4); XCTAssertGreaterThan(t.r.land.tiles.filter { $0.growth == .none }.count, 8); let w = d.kept.whirls[0]; t.r.tell(Tiding(.struck, at: w.at)); t.run(0.1); XCTAssertEqual(d.kept.whirls.count, 2); t.run(60); XCTAssertTrue(d.kept.whirls.isEmpty); XCTAssertGreaterThan(t.r.land.tiles.filter { $0.growth == .grass }.count, 1800) }
+    func testTheWhirlStripsThrowsAndEnds() {
+        let (t, d) = green(), a = still(t, 25, 24)
+        // Whirls pull on staggered physical frames, including those between calendar ticks.
+        func run(_ seconds: Double) {
+            for _ in 0..<Int(seconds * 30) { t.hamlet.walk(1 / 30); t.r.advance(1 / 30) }
+        }
+        t.wield("ruin.whirl", 24.5, 24.5)
+        run(0.4)
+        XCTAssertGreaterThan(simd_length(t.hamlet.being(a)!.velocity), 0.5)
+        run(4)
+        XCTAssertGreaterThan(t.r.land.tiles.filter { $0.growth == .none }.count, 8)
+        let w = d.kept.whirls[0]
+        t.r.tell(Tiding(.struck, at: w.at))
+        run(0.1)
+        XCTAssertEqual(d.kept.whirls.count, 2)
+        run(60)
+        XCTAssertTrue(d.kept.whirls.isEmpty)
+        XCTAssertGreaterThan(t.r.land.tiles.filter { $0.growth == .grass }.count, 1800)
+    }
     func testAMeteorLeavesMetal() { let (t, _) = green(); t.wield("ruin.meteor", 24.5, 24.5); t.run(3); XCTAssertEqual(t.r.structures.values.first { $0.kind == "meteorstone" }?.goods[.starmetal], 4); XCTAssertLessThan(t.r.land[t.r.land.index([24.5, 24.5])!].rise, 0) }
 
     func testEachPowerChangesTheWorld() { var idle: [String] = []

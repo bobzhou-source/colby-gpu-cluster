@@ -217,7 +217,9 @@ public struct AimWorld: Sendable {
             if id == "ruin.wick" { brush.radius = 0 }
             let salted = id.hasPrefix("land.") || id == "sky.rain" || id == "sky.snow" || id.hasPrefix("gore.") || id == "life.coral"
             let tint: UInt32 = id == "land.fire" ? 0xff7448 : id == "land.water" ? 0x69cafa : 0x92efcf
-            for j in land.under(s.at, brush, salt: salted ? s.salt : 0) where accepts(id, land[j]) { out.cells.append((j, tint)) }
+            let tiles = land.under(s.at, brush, salt: salted ? s.salt : 0)
+            for j in tiles where accepts(id, land[j]) { out.cells.append((j, tint)) }
+            if id == "land.fire" { out.number = out.cells.count + ground.people(under: s, tiles: tiles) }
         case .impact, .pair:
             let radius: Float = switch id {
             case "ruin.gust": 3 + 2 * min(3, s.held)
@@ -252,7 +254,7 @@ public struct AimWorld: Sendable {
     }
     private func accepts(_ id: String, _ t: Tile) -> Bool {
         switch id {
-        case "land.fire": return t.fire == 0 && t.cover != .solder && LandDomain.fuel(t) > 0.02
+        case "land.fire": return LandDomain.takesSpark(t)
         case "land.water": return !t.isBuilt && t.frost <= 128 && (t.water < 255 || t.fire > 0 || t.cover == .solder || t.cover == .etchant)
         case "land.axe": return !t.isBuilt && t.growth == .tree
         case "land.sickle": return !t.isBuilt && t.growth.isPlant && t.growth != .tree

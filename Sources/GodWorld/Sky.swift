@@ -60,7 +60,7 @@ public final class SkyDomain: Domain {
         for _ in 0..<many { let a = r.dice.roll() * .pi * 2, l = c.size * r.dice.roll().squareRoot(); guard let i = r.land.index(p + SIMD2(cos(a), sin(a)) * l) else { continue }
             switch c.kind {
             case "raincloud", "thundercloud": land.rain(i, r)
-            case "snowcloud": r.land.edit(i) { t in t.frost = UInt8(min(255, Int(t.frost) + 40)); if t.heat > -30 { t.heat = max(-30, t.heat - 4) }; if t.fire > 0 { t.fire = UInt8(max(0, Int(t.fire) - 60)) } }; if r.land[i].cover == .solder { land.cool(i, r) }
+            case "snowcloud": r.land.edit(i) { t in t.frost = UInt8(min(255, Int(t.frost) + 40)); if !t.isBuilt, t.heat > -30 { t.heat = max(-30, t.heat - 4) } }; if r.land[i].cover == .solder { land.cool(i, r) }
             case "seedcloud": seed(i, r, land)
             case "sootcloud": r.land.edit(i) { t in if t.taint < 120 { t.taint = min(120, t.taint + 5) }; if !t.isBuilt, t.char < 70 { t.char = min(70, t.char + 4) } }
             case "straycloud": r.land.edit(i) { $0.magic = UInt8(min(255, Int($0.magic) + 40)) }

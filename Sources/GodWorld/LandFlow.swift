@@ -1,6 +1,23 @@
 import Foundation
 import simd
 
+extension Tile {
+    // Unmarked rising lights in old worlds may have come from creatures. Let those fade harmlessly.
+    private static let hand: UInt8 = 0x80
+    var isLight: Bool { cover == .gliderUp || cover == .gliderDown }
+    var isHandLaid: Bool { cover == .gliderDown || (cover == .gliderUp && depth & Self.hand != 0) }
+    var wildLight: Bool { cover == .gliderUp && !isHandLaid }
+    var depthShown: UInt8 {
+        get { isLight ? depth & ~Self.hand : depth }
+        set { depth = isLight ? min(newValue, Self.hand - 1) | (isHandLaid ? Self.hand : 0) : newValue }
+    }
+    mutating func light(_ kind: Cover, age: UInt8 = 0, byHand: Bool) {
+        cover = kind; depth = byHand ? Self.hand | age : age
+        if byHand { isTouched = true }
+    }
+    var sunnyGround: Bool { !isBuilt && soil.isFertile && water < 6 && frost < 60 && fire == 0 && !growth.isOre && growth != .tree }
+}
+
 extension Realm {
     /// Don't retain a value copy of Land while editing its neighbours: the first
     /// write in each visit would have to detach the whole map and dirty list.
@@ -26,9 +43,11 @@ extension LandDomain {
             if moved { r.land.edit(i) { $0.water = UInt8(left) }; water.add(i); r.land.around(i) { j in if r.land[j].water > 0 { water.add(j) } } } } }
     /// One drop of rain, on whatever is there.
     func rain(_ i: Int, _ r: Realm) { let t = r.land[i]; if t.cover == .solder { cool(i, r); return }
-        if t.isBuilt && t.fire == 0 && t.blood == 0 && t.char == 0 { return }
+        if t.isBuilt && t.blood == 0 && t.char == 0 { return }
         if t.cover == .bath { r.part(RuinDomain.self).light(i, after: 0, r) }
-        r.land.edit(i) { t in t.fire = UInt8(max(0, Int(t.fire) - 90)); t.char = UInt8(max(0, Int(t.char) - 16)); t.blood = UInt8(max(0, Int(t.blood) - 24)); t.taint = UInt8(max(0, Int(t.taint) - 4)); if t.heat > 0 { t.heat -= min(t.heat, 6) }
+        r.land.edit(i) { t in
+            if !t.isBuilt { t.fire -= min(t.fire, 90); if t.heat > -12 { t.heat = max(-12, t.heat - 6) } }
+            t.char -= min(t.char, 16); t.blood -= min(t.blood, 24); t.taint -= min(t.taint, 4)
             // The sea is filled up to its brim; on land it stands in puddles and soaks away.
             if t.soil.isSea { let room = -t.surface; if room > 0 { t.water += UInt8(min(room, 8, 255 - Int(t.water))) } } else if !t.isBuilt, t.water < 24 { t.water += 6 }
             switch t.growth { case .wheat: t.stage = UInt8(min(200, Int(t.stage) + 8)); case .none, .stone, .copper, .silicon, .gold, .cobalt, .moonstone, .bones: break; default: if t.stage < 200 { t.stage = UInt8(min(200, Int(t.stage) + 6)) } }
@@ -37,24 +56,143 @@ extension LandDomain {
         if t.cover == .wallHedge, t.depth >= 90, r.dice.roll() < 0.004 { var free: [Int] = []; r.land.around(i) { if r.land[$0].isOpen, r.land[$0].cover == .none { free.append($0) } }; if let j = r.dice.pick(free) { r.land.wall(j, .wallHedge); r.land.edit(j) { $0.depth = 20 } } } }
 
     // MARK: Fire
-    /// How readily this tile burns now, 0...1.
-    func tinder(_ t: Tile, _ r: Realm) -> Float { Self.fuel(t) }
-    static func fuel(_ t: Tile) -> Float { guard t.water <= 20, t.frost <= 64, !t.soil.isSea || t.cover.burns > 0 else { return 0 }; if t.cover.isSealed { return t.cover.burns }
-        return max(t.cover.burns, t.growth.burns * (t.biome.burnt == 0 ? 0.3 : 1), t.biome.burnt) * max(0, 1 - Float(t.char) / 170) }
-    /// Sets light to it, if it will burn.
-    @discardableResult public func ignite(_ i: Int, _ r: Realm) -> Bool { let t = r.land[i]; guard t.fire == 0, t.cover != .solder, tinder(t, r) > 0.02 else { return false }; r.land.edit(i) { $0.fire = 90; $0.isTouched = true }; fires.add(i); tell(.burnt, i, r); return true }
-    /// Five times a second. It eats what there is and dies where nothing is left, at water, on stone and on its own ashes. A large one draws its own breath away and slows.
-    func burn(_ r: Realm) { guard !fires.list.isEmpty else { return }; let all = fires.take(), haste = r.age.climate.fire * max(0.4, 1 - Float(all.count) / Float(r.land.tiles.count) * 12), spreads = !r.isLaw("ruin.mercy")
+    /// Moisture held by the fuel, separate from the water standing on it. Read the sky once per fire beat.
+    private struct Air {
+        let damp: Float, wind: SIMD2<Float>, pace: Float
+        init(_ r: Realm) {
+            let season: Float = switch r.month { case 5...7: -8; case 11, 0, 1: 12; default: 3 }
+            let climate = r.age.climate, angle = r.part(SkyDomain.self).kept.wind
+            damp = season + (r.hour >= 5 && r.hour < 10 ? 9 : 0) - climate.warmth
+            pace = climate.fire
+            wind = [cos(angle), sin(angle) * 0.6]
+        }
+    }
+
+    /// Whether a spark can act on this tile. Snow may consume it before the wood chars.
+    public static func takesSpark(_ t: Tile) -> Bool { t.fire == 0 && fuel(t) > 0 }
+    private static func fuel(_ t: Tile) -> Float {
+        guard t.char < 160, t.cover != .road, t.water <= 20, !t.soil.isSea else { return 0 }
+        if t.cover.isSealed { return t.cover.burns }
+        guard t.soil.isFertile || t.isBuilt, !t.growth.isOre else { return 0 }
+        // Only a dry grassland carries a continuous bed of litter. Elsewhere a clearing breaks the canopy.
+        let litter = t.biome.info.tags.contains(.dry) ? t.biome.burnt : t.biome.burnt * 0.25
+        return max(t.cover.burns, t.growth.burns * (t.biome.burnt == 0 ? 0.3 : 1), litter)
+    }
+
+    private func moisture(_ t: Tile, _ air: Air) -> Float {
+        if t.isBuilt || t.cover.isCharge { return 0 }
+        let sap: Float = switch t.growth { case .tree, .fruit, .bush: 26; case .grass, .flower: 9; default: 0 }
+        let ground: Float = t.biome.info.tags.contains(.wet) ? 36 : 0
+        return max(0, air.damp + sap + ground - Float(t.heat) - t.biome.warmth)
+    }
+
+    func tinder(_ t: Tile, _ r: Realm) -> Float {
+        let wet = t.isBuilt ? 0 : Int(t.water) * 3 + Int(t.frost) * 5 / 8
+        return Self.fuel(t) * max(0, 1 - (Float(wet) + moisture(t, Air(r))) / 90)
+    }
+
+    /// A spark can spend itself just thawing the wood. Don't announce a fire until it catches.
+    @discardableResult public func ignite(_ i: Int, _ r: Realm) -> Bool {
+        guard Self.takesSpark(r.land[i]) else { return false }
+        return kindle(i, 90, r)
+    }
+
+    @discardableResult private func kindle(_ i: Int, _ strength: Int, _ r: Realm) -> Bool {
+        guard strength > 0 else { return false }
+        r.land.edit(i) { $0.fire = UInt8(strength); $0.isTouched = true }
+        fires.add(i)
+        return true
+    }
+
+    /// A layer takes 16 heat to melt and another 24 to boil away. Let the water run between beats.
+    private func dry(_ i: Int, _ t: Tile, _ strength: Int, _ r: Realm) -> Int {
+        if t.isBuilt { return strength }
+        let drops = min(Int(t.water), strength / 3)
+        if drops > 0 { r.land.edit(i) { $0.water -= UInt8(drops) } }
+        guard drops == Int(t.water) else { return 0 }
+        let left = strength - drops * 3
+        if t.frost > 0, left > 0 {
+            let snow = min(Int(t.frost), left * 4, 64)
+            melt(i, snow, r)
+            // A buried spark also loses heat to the snow above it. Loose powder
+            // lets more air through than packed snow; a single layer is exposed.
+            let buried = Int(t.frost) - snow
+            let smothered = buried > 0 ? Int(Float(buried) * r.dice.roll() / 4) : 0
+            return max(0, left - (snow + 3) / 4 - smothered)
+        }
+        return left
+    }
+
+    /// Falling precipitation cools the whole footprint, even between individual drops.
+    private func falling(_ i: Int, _ r: Realm) -> Bool {
+        guard !r.clouds.isEmpty else { return false }
+        let p = r.land.middle(i)
+        for c in r.clouds.values where c.kind == "raincloud" || c.kind == "snowcloud" || c.kind == "thundercloud" {
+            if simd_distance_squared(p, SIMD2(c.at.x, c.at.y)) <= c.size * c.size { return true }
+        }
+        return false
+    }
+
+    func burn(_ r: Realm) { guard !fires.list.isEmpty else { return }; let all = fires.take(), air = Air(r), spreads = !r.isLaw("ruin.mercy")
         if all.count > max(150, r.land.tiles.count / 40), r.years - (kept.told["great"] ?? -99) > 4 { kept.told["great"] = r.years; r.record("A great fire runs over the land.", 0xE88A3A, at: r.land.middle(Int(all[0])), in: .disasters) }
-        for n in all { let i = Int(n), t = r.land[i]; guard t.fire > 0 else { continue }; if t.water > 20 || t.frost > 128 { r.land.edit(i) { $0.fire = 0 }; puff(i, r); continue }
-            let fuel = tinder(t, r), eats = r.dice.roll() < 0.12
-            r.land.edit(i) { t in t.fire = UInt8(fuel > 0.05 ? min(255, Int(t.fire) + Int(fuel * 45)) : max(0, Int(t.fire) - 34)); t.char = UInt8(min(255, Int(t.char) + 8)); if t.heat < 40 { t.heat = min(40, t.heat + 4) }; if t.frost > 0 { t.frost = 0 }
+        for n in all {
+            let i = Int(n), t = r.land[i]
+            guard t.fire > 0 else { continue }
+            var heat = Int(t.fire)
+            if !t.isBuilt, falling(i, r) { heat = max(0, heat - 60) }
+            if t.water > 20 || t.soil.isSea { heat = 0 }
+            if heat > 0, !t.isBuilt, t.frost > 0 || t.water > 0 {
+                heat = dry(i, t, heat, r)
+                if t.frost > 0, heat > 0 {
+                    r.land.edit(i) { $0.fire = UInt8(heat) }; fires.add(i); continue
+                }
+            }
+            let wood = Self.fuel(t), damp = moisture(t, air)
+            if heat <= Int(damp) || wood == 0 {
+                r.land.edit(i) { $0.fire = 0 }
+                if t.water > 0 || t.frost > 0 { puff(i, r) }
+                continue
+            }
+            if t.char == 0 { tell(.burnt, i, r) }
+            let eats = r.dice.roll() < 0.12
+            let gain = wood * (1 - Float(t.char) / 160) * 42
+            heat = min(255, max(0, heat + Int(gain - damp - 9)))
+            r.land.edit(i) { t in
+                t.char += 8
+                if t.heat < 40 { t.heat = min(40, t.heat + 3) }
                 if eats, t.growth.burns > 0 { t.growth = .none; t.stage = 0; t.strain = .none }
-                if t.cover.isWall, t.cover.burns > 0 { if t.depth > 6 { t.depth -= 6 } else { t.cover = .none; t.depth = 0 } } else if eats, t.cover == .road || t.cover == .field || t.cover == .vines || t.cover == .tangle || t.cover == .slumber { t.cover = .none; t.depth = 0 } }
+                if t.cover.isWall, t.cover.burns > 0 { if t.depth > 6 { t.depth -= 6 } else { t.cover = .none; t.depth = 0 } } else if eats, t.cover == .field || t.cover == .vines || t.cover == .tangle || t.cover == .slumber { t.cover = .none; t.depth = 0 } }
             if t.cover.isCharge { r.part(RuinDomain.self).light(i, after: 0, r) }
-            if r.land[i].fire > 0 { fires.add(i) }
-            guard spreads, r.land[i].fire > 40 else { continue }
-            r.editNeighbours(i) { j in let u = r.land[j]; guard u.fire == 0 else { return }; if u.frost > 0, r.dice.roll() < 0.1 { r.land.edit(j) { $0.frost = UInt8(max(0, Int($0.frost) - 80)) } }; let p = tinder(u, r); if p > 0.02, r.dice.roll() < min(0.6, p * 0.17 * haste) * (u.cover == .wick ? 5 : 1) { ignite(j, r) } } } }
+            if spreads, heat > 40 {
+                let w = r.land.width
+                func cast(_ j: Int, _ wind: Float, ember: Bool = false) {
+                    let u = r.land[j]
+                    guard u.fire == 0, u.char == 0, heat > 40 else { return }
+                    let p = Self.fuel(u)
+                    guard p > 0 else { return }
+                    let readiness = max(0, 1 - (moisture(u, air) + Float(u.water) * 2 + Float(u.frost) / 2) / 100)
+                    // Dry litter catches readily but a gap without standing stalks seldom carries a flame.
+                    let contact: Float = u.cover == .wick ? 1 : u.cover == .none && u.growth == .none ? 0.025 : 0.17
+                    let chance = p * readiness * air.pace * (1 + wind * 0.75) * contact
+                    guard r.dice.roll() < chance else { return }
+                    let spark = min(90, Int(Float(heat) * (ember ? 0.25 : 0.5 + wind * 0.2)))
+                    let left = dry(j, u, spark, r)
+                    heat -= spark - left
+                    if r.land[j].frost == 0 { kindle(j, left, r) }
+                }
+                r.editNeighbours(i) { j in
+                    let along = abs(j - i) == 1 ? air.wind.x : air.wind.y
+                    cast(j, j > i ? along : -along)
+                }
+                if heat > 160, i % w + 2 < w, r.dice.roll() < 0.04 * air.wind.x {
+                    let across = r.land[i + 1]
+                    if across.soil.isFertile, across.cover == .none, across.water == 0, across.frost == 0, across.char == 0, !across.growth.isOre { cast(i + 2, air.wind.x, ember: true) }
+                }
+            }
+            r.land.edit(i) { $0.fire = UInt8(heat) }
+            if heat > 0 { fires.add(i) }
+        }
+    }
 
     // MARK: Solder and etchant
     /// Pours levels of something that runs. Etchant that comes a second time is marked: it leaves rust.
@@ -63,14 +201,15 @@ extension LandDomain {
         let was = t.cover == c ? Int(t.depth & 0x7F) : 0, second: UInt8 = c == .etchant && (t.cover == .etched || t.cover == .etchant && t.depth & 0x80 != 0) ? 0x80 : 0
         r.land.edit(i) { t in t.cover = c; t.depth = UInt8(min(4, was + levels)) | second; t.isTouched = true; if c == .solder { t.heat = 100; t.fire = 0; t.frost = 0; t.water = 0; t.char = 255; if t.biome != .emberfield { t.biome = .none }; if t.growth.isPlant { t.growth = .none; t.stage = 0 } } }; molten.add(i) }
     /// Solder meets water: steam, and new ground where the water was.
-    func quench(_ i: Int, _ r: Realm) { puff(i, r); r.land.edit(i) { t in let gone = min(Int(t.water), 85); t.water -= UInt8(gone); t.rise = min(12, t.rise + 1); t.cover = .slag; t.depth = 1; t.heat = 30; Land.settle(&t, raised: true); t.isTouched = true }; water.add(i); r.land.around(i) { water.add($0) } }
+    func quench(_ i: Int, _ r: Realm) { puff(i, r); r.land.edit(i) { t in let gone = min(Int(t.water), 85); t.water -= UInt8(gone); if t.soil.isSea { t.rise += 1; Land.settle(&t, raised: true) }; t.cover = .slag; t.depth = 1; t.heat = 30; t.isTouched = true }; water.add(i); r.land.around(i) { water.add($0) } }
     /// Rain, frost or coolant on solder: a level less, and slag in the end.
-    public func cool(_ i: Int, _ r: Realm) { guard r.land[i].cover == .solder else { return }; puff(i, r); let d = r.land[i].depth; r.land.edit(i) { t in if d > 1 { t.depth = d - 1; t.heat = 70 } else { t.cover = .slag; t.depth = 1; t.heat = 30; if t.rise >= 0, t.rise < 4 { t.rise += 1; Land.settle(&t, raised: true) } } } }
+    public func cool(_ i: Int, _ r: Realm) { guard r.land[i].cover == .solder else { return }; puff(i, r); let d = r.land[i].depth; r.land.edit(i) { t in if d > 1 { t.depth = d - 1; t.heat = 70 } else { t.cover = .slag; t.depth = 1; t.heat = 30 } } }
     /// Three times a second.
     func creep(_ r: Realm) { guard !molten.list.isEmpty else { return }; let all = molten.take(), forever = r.isLaw("land.moltenforever")
         for n in all { let i = Int(n), t = r.land[i]
             if t.cover == .solder { if t.water > 30 { quench(i, r); continue }; if t.heat != 100 || t.depth == 0 { r.land.edit(i) { $0.heat = 100; $0.depth = max(1, $0.depth) } }; var d = max(1, Int(t.depth))
-                r.editNeighbours(i) { j in guard d > 0 else { return }; let u = r.land[j]; if u.frost > 0 { r.land.edit(j) { $0.frost = 0 } }; if u.isBuilt { return }
+                r.editNeighbours(i) { j in guard d > 0 else { return }; let u = r.land[j]; if u.isBuilt { return }
+                    if u.frost > 0 { melt(j, min(64, Int(u.frost)), r); return }
                     if u.cover.isWall { if [.wallPlank, .wallHedge].contains(u.cover) { ignite(j, r) } else if u.cover == .wallIce { r.land.bare(j) }; return }
                     if u.water > 30 { if d > 1 || r.dice.roll() < 0.2 { quench(j, r); d -= 1 }; return }
                     if u.cover != .solder { ignite(j, r) }
@@ -86,14 +225,64 @@ extension LandDomain {
         r.land.edit(i) { t in t.growth = .none; t.stage = 0; if second != 0, t.soil.isFertile { t.biome = .rustland; t.cover = .none } else { t.biome = .none; t.cover = .etched }; t.depth = 0; t.isTouched = true } }
 
     // MARK: Living ground
-    /// Twice a second, by the old rule: three neighbours wake a cell, two or three keep it. A cell that goes leaves the ground a step higher or lower. Whoever sits still too long goes too.
-    func live(_ r: Realm) { guard !cells.list.isEmpty else { return }; let w = r.land.width, h = r.land.depth; var near: [Int: (up: Int, down: Int)] = [:]; let all = cells.take().map(Int.init).filter { r.land[$0].cover == .gliderUp || r.land[$0].cover == .gliderDown }
-        for i in all { let up = r.land[i].cover == .gliderUp, x = i % w, y = i / w; for dy in -1...1 { for dx in -1...1 where dx != 0 || dy != 0 { let a = x + dx, b = y + dy; guard a >= 0, b >= 0, a < w, b < h else { continue }; if up { near[b * w + a, default: (0, 0)].up += 1 } else { near[b * w + a, default: (0, 0)].down += 1 } } } }
-        let isIn = Set(all); var births: [(Int, Cover)] = [], ends: [Int] = []
-        for i in all { let n = near[i] ?? (0, 0); if !(2...3).contains(n.up + n.down) || r.land[i].depth > 40 { ends.append(i) } else { r.land.edit(i) { $0.depth += 1 }; cells.add(i) } }
-        for i in near.keys.sorted() where !isIn.contains(i) { let n = near[i]!; if n.up + n.down == 3, !r.land[i].isBuilt, !r.land[i].cover.isWall, r.land[i].cover != .solder { births.append((i, n.up >= n.down ? .gliderUp : .gliderDown)) } }
-        for i in ends { let up = r.land[i].cover == .gliderUp; r.land.bare(i); if up ? r.land[i].rise < 5 : r.land[i].rise > -2 { r.land.lift(i, up ? 1 : -1) }; water.add(i); r.land.around(i) { water.add($0) } }
-        for (i, c) in births { r.land.edit(i) { $0.cover = c; $0.depth = 0; $0.isTouched = true }; cells.add(i) } }
+    /// Three neighbours wake a cell, two or three keep it. Only a spell moves earth.
+    func live(_ r: Realm) {
+        guard !cells.list.isEmpty else { return }
+        let w = r.land.width, h = r.land.depth, all = cells.take()
+        // Daughters inherit the age of the pattern, not a fresh spell.
+        let duration = UInt8(3 * Realm.month)
+        struct Neighbours {
+            var up = 0, down = 0, wild = 0
+            var age: UInt8 = 0
+            var count: Int { up + down + wild }
+        }
+        var near: [Int: Neighbours] = [:]
+        for n in all {
+            let i = Int(n), t = r.land[i], x = i % w, y = i / w
+            guard t.isLight else { continue }
+            if t.wildLight {
+                guard !r.isNight, t.sunnyGround else { continue }
+                if t.depthShown >= 4 {
+                    var tended = false
+                    r.people.near(r.land.middle(i), 6) { b in
+                        tended = !b.isDead && r.souls[b.id]?.species == "gliderling"
+                        return !tended
+                    }
+                    if !tended { continue }
+                }
+            }
+            for dy in -1...1 { for dx in -1...1 where dx != 0 || dy != 0 {
+                let a = x + dx, b = y + dy
+                guard a >= 0, b >= 0, a < w, b < h else { continue }
+                let j = b * w + a
+                var group = near[j] ?? Neighbours()
+                if t.wildLight { group.wild += 1 } else if t.cover == .gliderUp { group.up += 1 } else { group.down += 1 }
+                group.age = max(group.age, t.depthShown); near[j] = group
+            } }
+        }
+        for i in near.keys.sorted() {
+            let n = near[i]!, t = r.land[i]
+            guard n.count == 3, n.age < duration, t.cover == .none, !t.isBuilt else { continue }
+            if n.wild > 0, !t.sunnyGround || r.land.owner[i] != 0 { continue }
+            let kind: Cover = n.wild > 0 || n.up >= n.down ? .gliderUp : .gliderDown
+            r.land.edit(i) { $0.light(kind, age: n.age + 1, byHand: n.wild == 0) }
+            cells.add(i)
+        }
+        for k in all {
+            let i = Int(k), t = r.land[i]
+            guard t.isLight else { continue }
+            if (2...3).contains(near[i]?.count ?? 0), t.depthShown < duration, !t.wildLight || (!r.isNight && t.sunnyGround) {
+                r.land.edit(i) { $0.depthShown += 1 }; cells.add(i)
+            } else if t.wildLight {
+                r.land.edit(i) { $0.cover = .none; $0.depth = 0; $0.magic = UInt8(clamping: Int($0.magic) + 12) }
+            } else {
+                r.land.bare(i)
+                let up = t.cover == .gliderUp
+                if up ? t.rise < 5 : t.rise > -2 { r.land.lift(i, up ? 1 : -1) }
+                water.add(i); r.land.around(i) { water.add($0) }
+            }
+        }
+    }
 
     // MARK: Vents
     /// Something that erupts. Nil where there is no room.
