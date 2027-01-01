@@ -87,12 +87,20 @@ public final class Gore: @unchecked Sendable {
         (nearer, over) = (state(true), state(false)) }
 
     /// What happened in one step, drawn from `time` on, spread over `duration`. From any thread.
-    public func add(_ bursts: [Burst], at time: Double, over duration: Double) { guard !bursts.isEmpty else { return }
+    public func add(_ bursts: [Burst], at time: Double, over duration: Double, stains: Bool = true, blood: Bool = true) { guard !bursts.isEmpty else { return }
         lock.lock(); defer { lock.unlock() }
         // Pools that touch in one step become one bigger pool, so a burst of them reads as a soaked patch and not as copies of one blot.
-        var merged: [Burst] = []; for b in bursts { if b.kind == .pool, let k = merged.firstIndex(where: { $0.kind == .pool && $0.dark == b.dark && abs($0.at.z - b.at.z) < 0.6 && simd_length(SIMD2(($0.at.x - b.at.x) * 5.5, ($0.at.y - b.at.y) * 3.4)) < 15 * ($0.force + b.force) * 0.8 }) {
+        var merged: [Burst] = []; for b in bursts {
+            if !stains || !blood, b.kind == .pool || b.kind == .smear { continue }
+            if !blood, b.kind == .spray || b.kind == .stump || b.kind == .drip { continue }
+            if b.kind == .pool, let k = merged.firstIndex(where: { $0.kind == .pool && $0.dark == b.dark && abs($0.at.z - b.at.z) < 0.6 && simd_length(SIMD2(($0.at.x - b.at.x) * 5.5, ($0.at.y - b.at.y) * 3.4)) < 15 * ($0.force + b.force) * 0.8 }) {
                 let w1 = merged[k].force * merged[k].force, w2 = b.force * b.force, d = simd_length(SIMD2((merged[k].at.x - b.at.x) * 5.5, (merged[k].at.y - b.at.y) * 3.4)) / 5.5; merged[k].at = (merged[k].at * w1 + b.at * w2) / (w1 + w2); merged[k].force = min(4, max(merged[k].force, b.force) + 0.45 * d / 15) } else { merged.append(b) } }
-        var made: [(GoreThrow, Double)] = []; for b in merged { seed &+= 0x9E37_79B9; let start = time + duration * Double(seed >> 8 & 0xFFFF) / 65536; for (t, delay) in Self.throws(b, seed) { made.append((t, start + Double(delay))) } }
+        var made: [(GoreThrow, Double)] = []; for b in merged { seed &+= 0x9E37_79B9; let start = time + duration * Double(seed >> 8 & 0xFFFF) / 65536
+            for (var t, delay) in Self.throws(b, seed) {
+                if !stains { if t.bit == .lay { continue }; t.ring.w = 0 }
+                made.append((t, start + Double(delay)))
+            }
+        }
         // A siege throws more than anyone can see: every throw of a crowded step gives up the same share.
         // What starts out of sight throws nothing but its stains, and the middle of the picture goes first.
         var want = [0, 0, 0], marks = 0; for i in made.indices { let t = made[i].0; if let eye, t.bit != .tracer { let p = projected(SIMD3(t.at.x, t.at.y, t.at.z) / 36), half = (eye.high - eye.low) / 2, off = simd_abs(p - eye.low - half); if off.x > half.x + 25 || off.y > half.y + 25 { made[i].0.ring.y = 0 } else if made.count > 60, t.bit.ring < 2 { made[i].0.ring.y = min(t.ring.y, max(1, UInt32(Float(t.ring.y) * (1 - 0.6 * min(1, simd_length(off / half)))))) } }

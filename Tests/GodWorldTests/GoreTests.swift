@@ -12,7 +12,11 @@ final class GoreTests: XCTestCase {
         for _ in 0..<45 { t.run(0.2); for id in [wolf, h] { closest[id] = min(closest[id]!, simd_distance(r.place(id)!, [36, 30])) }; XCTAssertFalse(r.has(status: "scenting", full)) }
         for id in [wolf, h] { XCTAssertLessThan(closest[id]!, 2.5, "\(id) never reached the blood") } }
     func testGoreOffTakesTheBloodAwayAndNothingElse() { var ends: [(Float, Float, Bool)] = []
-        for law in ["gore.full", "gore.off"] { let t = Trial(), r = t.r, a = person(t, 30, 30), wolf = r.create("wolf", at: [22, 30])!; r.souls[wolf]![.food] = 0.3; r.setLaw(law, true); t.run(0.2); XCTAssertEqual(["gore.off", "gore.some", "gore.full"].filter(r.isLaw), [law]); r.harm(a, 30, .bullet); t.run(6); let i = r.land.index([30, 30])!; let seen = r.land.tiles.reduce(0) { $0 + Int($1.blood) }; if law == "gore.off" { XCTAssertEqual(seen, 0) } else { XCTAssertGreaterThan(seen, 50) }
+        for law in ["gore.full", "gore.off"] { let t = Trial(), r = t.r, a = person(t, 30, 30), wolf = r.create("wolf", at: [22, 30])!; r.souls[wolf]![.food] = 0.3; r.setLaw(law, true); t.run(0.2); XCTAssertEqual(["gore.off", "gore.some", "gore.full"].filter(r.isLaw), [law]); r.harm(a, 30, .bullet); t.run(6); let i = r.land.index([30, 30])!
+            Picture().draw(r)
+            var seen = 0
+            for change in r.news.scene { if case let .patch(_, _, _, _, _, skin) = change { seen += skin.reduce(0) { $0 + $1[.blood] } } }
+            if law == "gore.off" { XCTAssertEqual(seen, 0) } else { XCTAssertGreaterThan(seen, 0) }
             ends.append((r.people.being(a)!.health, r.level(.blood, at: i), r.has(status: "bleeding", a))) }
         XCTAssertEqual(ends[0].0, ends[1].0, accuracy: 0.001); XCTAssertEqual(ends[0].1, ends[1].1, accuracy: 0.02); XCTAssertEqual(ends[0].2, ends[1].2); XCTAssertLessThan(ends[0].0, 0.7, "it goes on bleeding") }
     func testBloodDriesAndRainTakesItSooner() { let t = Trial(), r = t.r; t.wield("gore.blood", 30, 30, radius: 1); let i = r.land.index([30, 30])!; let first = r.level(.blood, at: i); t.run(30); let later = r.level(.blood, at: i); XCTAssertLessThan(later, first); XCTAssertGreaterThan(later, 0); t.run(150); XCTAssertEqual(r.level(.blood, at: i), 0) }

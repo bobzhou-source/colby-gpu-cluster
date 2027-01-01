@@ -16,7 +16,7 @@ final class ContractTests: XCTestCase {
         let gore = a.r.part(GoreDomain.self)
         gore.spill(a.r, at: a.r.land.middle(70), 0.3, .red)
         a.r.land.edit(70) { $0.blood = 0 }
-        XCTAssertGreaterThan(gore.smell(70), 0)
+        XCTAssertEqual(gore.smell(70), 0, "No scent should survive cleaning the tile")
         let (s, l) = try Realm.read(a.r.saved()), b = Trial(seed: 9); let spare = try XCTUnwrap(b.hamlet.spawn(.hen, at: .zero, look: 0))
         b.hamlet.remove(spare); try b.r.open(s, l)
         XCTAssertEqual(b.r.land[70].cover, .solder); XCTAssertEqual(b.r.land.owner[70], v)

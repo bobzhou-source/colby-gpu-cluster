@@ -45,9 +45,10 @@ extension LandDomain {
     func rain(_ i: Int, _ r: Realm) { let t = r.land[i]; if t.cover == .solder { cool(i, r); return }
         if t.isBuilt && t.blood == 0 && t.char == 0 { return }
         if t.cover == .bath { r.part(RuinDomain.self).light(i, after: 0, r) }
+        if t.blood > 0 { r.part(GoreDomain.self).wash(i, 24, r) }
         r.land.edit(i) { t in
             if !t.isBuilt { t.fire -= min(t.fire, 90); if t.heat > -12 { t.heat = max(-12, t.heat - 6) } }
-            t.char -= min(t.char, 16); t.blood -= min(t.blood, 24); t.taint -= min(t.taint, 4)
+            t.char -= min(t.char, 16); t.taint -= min(t.taint, 4)
             // The sea is filled up to its brim; on land it stands in puddles and soaks away.
             if t.soil.isSea { let room = -t.surface; if room > 0 { t.water += UInt8(min(room, 8, 255 - Int(t.water))) } } else if !t.isBuilt, t.water < 24 { t.water += 6 }
             switch t.growth { case .wheat: t.stage = UInt8(min(200, Int(t.stage) + 8)); case .none, .stone, .copper, .silicon, .gold, .cobalt, .moonstone, .bones: break; default: if t.stage < 200 { t.stage = UInt8(min(200, Int(t.stage) + 6)) } }
@@ -158,7 +159,7 @@ extension LandDomain {
             let gain = wood * (1 - Float(t.char) / 160) * 42
             heat = min(255, max(0, heat + Int(gain - damp - 9)))
             r.land.edit(i) { t in
-                t.char += 8
+                t.char += 8; t.blood = 0
                 if t.heat < 40 { t.heat = min(40, t.heat + 3) }
                 if eats, t.growth.burns > 0 { t.growth = .none; t.stage = 0; t.strain = .none }
                 if t.cover.isWall, t.cover.burns > 0 { if t.depth > 6 { t.depth -= 6 } else { t.cover = .none; t.depth = 0 } } else if eats, t.cover == .field || t.cover == .vines || t.cover == .tangle || t.cover == .slumber { t.cover = .none; t.depth = 0 } }

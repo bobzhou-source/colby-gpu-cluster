@@ -100,6 +100,9 @@ extension GroundCells {
     /// `rise` of the eight neighbours, or nil where water stands or the map ends: a slope climbs over the half tiles along its foot, so whoever walks there takes two small steps and not one big one.
     init(_ t: Tile, fresh: Bool, verge: Float? = nil, rises: (Int, Int) -> Int?) { let own = Float(t.rise) * 0.25, solder: Float = t.cover == .solder || t.cover == .etchant ? min(0.5, Float(max(1, t.depth & 0x7F)) * 0.1) : 0
         var look = GroundLook.ground(t, fresh: fresh)
+        if t.growth == .grass, t.stage >= 160, t.soil.isFertile, !t.hasPool, t.cover == .none {
+            look.base = GroundLook.mix(look.base, 0x58A240, 0.16)
+        }
         if let verge, t.soil == .soil, t.cover == .none, !t.hasPool {
             let base = GroundLook.mix(look.base, 0x6E994D, verge)
             if verge > 0.5 { look = GroundLook(.turf, base, 0x84AE58, 0xEEDDAA, (1 - verge) * 0.35) }
@@ -114,6 +117,6 @@ extension GroundCells {
     /// Only what lies on ground that is somebody else's.
     init(loose t: Tile) { heights = SIMD4(repeating: .nan); lay(t) }
     private mutating func lay(_ t: Tile) { func force(_ v: UInt8) -> Int { v < 8 ? 0 : max(1, Int(v) >> 4) }
-        skin[.blood] = force(t.blood); skin[.char] = force(t.char); skin[.taint] = force(t.taint); skin[.magic] = force(t.magic); skin[.fire] = force(t.fire)
+        skin[.char] = force(t.char); skin[.taint] = force(t.taint); skin[.magic] = force(t.magic); skin[.fire] = force(t.fire)
         skin[.frost] = t.snowDepth; skin[.wet] = !t.hasPool && t.water > 1 ? 4 + Int(t.water) : 0 }
 }
