@@ -366,8 +366,8 @@ public struct GodOverlay: View { let session: GodSession, theme: GodTheme
             let p = project(parcel.at)
             let shade = CGRect(x: p.x-unit*0.32, y: p.y-unit*0.14, width: unit*0.64, height: unit*0.28)
             c.fill(Path(ellipseIn: shade), with: .color(.black.opacity(0.3)))
-            if let target = f.destination(for: parcel.subject) { drawSprite(image, at: target, scale: 1.4, target: false, blocked: false) }
-            drawSprite(image, at: parcel.at + [0,0,parcel.above], scale: 1.4, target: false, blocked: false, alpha: 1)
+            if let target = f.destination(for: parcel.subject) { drawSprite(image, at: target, scale: parcel.scale, target: false, blocked: false) }
+            drawSprite(image, at: parcel.at + [0,0,parcel.above], scale: parcel.scale, target: false, blocked: false, alpha: 1)
         }
         if let grip = f.landing {
             let target = f.world.landings.first { x in

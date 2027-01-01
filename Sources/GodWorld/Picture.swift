@@ -186,6 +186,7 @@ public final class Picture {
         (r.people as? CrowdWorld)?.obstacle(id); r.news.scene.append(.remove(id))
     }
     private func plant(_ r: Realm, _ i: Int, _ key: UInt32, _ z: Float) { let g = Growth(rawValue: UInt8(key >> 24 & 127)) ?? .none
+        if shown[i].plant >> 24 & 127 == UInt32(Growth.bones.rawValue) { r.part(GiftsDomain.self).loose.bones[i] = nil }
         let room = g == .tree || g.isRocky ? Self.full : Self.crowded
         guard key != 0, g != .none, plants[i] != 0 || plantCount < room else { if plants[i] != 0 { remove(r, plants[i]); plants[i] = 0; plantCount -= 1 }; return }
         let condition = Plants.Condition(rawValue: UInt8(key >> 2 & 3)) ?? .healthy
@@ -194,6 +195,13 @@ public final class Picture {
         let off = Self.plantOffset(g, i), scale = Self.plantScale(g, stage)
         var x = Instance(model: id, position: SIMD3(r.land.middle(i) + off, z), yaw: g == .wheat ? 0 : UInt8(h >> 16 & 3) * 64, scale: scale); x.solid = false; x.castsShadow = g != .grass && g != .wheat
         x.snow = UInt8(key >> 4 & 15)
+        if g == .bones {
+            let boxes = LooseShape.bones[(v % 2) * 4 + Int(x.yaw / 64)]
+            let lo = boxes.reduce(SIMD3<Float>(repeating: .infinity)) { simd_min($0, $1.low) }
+            let hi = boxes.reduce(SIMD3<Float>(repeating: -.infinity)) { simd_max($0, $1.high) }
+            let p = x.position, unit = x.scale / 36
+            r.part(GiftsDomain.self).loose.bones[i] = LooseShape(low: p + lo * unit, high: p + hi * unit, at: p, scale: x.scale, boxes: boxes)
+        }
         if plants[i] == 0 { plants[i] = r.instance(); plantCount += 1 }; put(r, plants[i], &x, Self.trunk(g, b, v)) }
     private func loose(_ r: Realm, _ i: Int, _ key: UInt32, _ z: Float) { guard key != 0, let c = Cover(rawValue: UInt8(key >> 8 & 255)) else { if looses[i] != 0 { remove(r, looses[i]); looses[i] = 0 }; return }
         let l = Int(key & 255), id = "god.loose.\(c).\(l)"; need(r, id) { Plants.loose(c, l) ?? Kit() }

@@ -136,15 +136,13 @@ public struct AimWorld: Sendable {
     var names: [Int: (UInt8, String)] = [:], kept: Value?, cut: [SIMD2<Int32>: Tile]?
     var stamp: (Int, Int, Data)?, basket: [(BodyKind, UInt16)?] = []
     public struct Parcel: Sendable {
-        public let subject: Subject, at: SIMD3<Float>, above: Float, item: Item?
-        public var key: String { item.map { "gear.\($0.kind).\($0.material).\($0.rarity)" } ?? "bones" }
-        public func boxes() -> [Box] {
-            if let item { return LooseGear.boxes(item) }
-            return [Box(low: [-7,-2,0], high: [7,2,3], color: 0xe6dbba, material: .matte),
-                    Box(low: [-3,-6,3], high: [1,7,6], color: 0xf1e7c8, material: .matte)]
-        }
+        public let subject: Subject, at: SIMD3<Float>, above: Float, item: Item?, scale: Float
+        private var boneKey: Int { if case let .tile(i) = subject { return LooseShape.boneKey(i) }; return 0 }
+        public var key: String { item.map { "gear.\($0.kind).\($0.material).\($0.rarity)" } ?? "bones.\(boneKey)" }
+        public func boxes() -> [Box] { item.map(LooseGear.boxes) ?? LooseShape.bones[boneKey] }
     }
-    public private(set) var gear: [Ref: (low: SIMD3<Float>, high: SIMD3<Float>)] = [:], flying: [Parcel] = []
+    private(set) var gear: [Ref: LooseShape] = [:], bones: [Int: LooseShape] = [:]
+    public private(set) var flying: [Parcel] = []
     public struct Landing: Sendable {
         public let subject: Subject, still: SIMD3<Float>, moving: SIMD3<Float>
         public func position(throwing: Bool) -> SIMD3<Float> { throwing ? moving : still }
@@ -152,16 +150,14 @@ public struct AimWorld: Sendable {
     public private(set) var landings: [Landing] = []
     public func loose(at p: SIMD2<Float>, height: Float, slope: Float) -> Subject? {
         let origin = SIMD3(p,height), inverse = SIMD3(2*slope,2*slope,1)
-        var best = height - 0.02, hit: Subject?
-        for (id, bounds) in gear {
-            let near = ((bounds.high - origin) * inverse).min()
-            if near + height > best && ((bounds.low - origin) * inverse).max() <= near {
-                best = near + height; hit = .item(id)
-            }
+        var best: Float = -0.02, hit: Subject?
+        for (id, shape) in gear {
+            if let d = shape.hit(origin, inverse, above: best) { best = d; hit = .item(id) }
         }
-        if let hit { return hit }
-        guard let i = land.index(p), land[i].growth == .bones else { return nil }
-        return .tile(i)
+        for (i, shape) in bones {
+            if let d = shape.hit(origin, inverse, above: best) { best = d; hit = .tile(i) }
+        }
+        return hit
     }
     public func fixed(at p: SIMD2<Float>) -> Bool {
         guard let i = land.index(p) else { return false }
@@ -179,13 +175,14 @@ public struct AimWorld: Sendable {
         for x in hand.basket {
             if case let .body(id) = x, let b = r.people.being(id) { basket.append((b.kind, b.look)) } else { basket.append(nil) }
         }
-        gear = r.part(GiftsDomain.self).loose.bounds
+        let loose = r.part(GiftsDomain.self).loose
+        gear = loose.bounds; bones = loose.bones
         func show(_ load: [HandDomain.Load], _ p: SIMD2<Float>, _ h: Float) -> [Parcel] {
             load.compactMap { x in
                 let at = point(p + x.offset)
                 switch x.cargo {
-                case let .gear(item): return Parcel(subject: .item(item.id), at: at, above: h, item: item)
-                case let .bones(i): return Parcel(subject: .tile(i), at: at, above: h, item: nil)
+                case let .gear(item): return Parcel(subject: .item(item.id), at: at, above: h, item: item, scale: x.scale ?? 1)
+                case let .bones(i): return Parcel(subject: .tile(i), at: at, above: h, item: nil, scale: x.scale ?? 1)
                 default: return nil
                 }
             }

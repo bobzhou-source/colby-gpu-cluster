@@ -84,6 +84,26 @@ final class GiftsLooseTests: XCTestCase {
         }
     }
 
+    func testPointerMissesEmptyCornersOfGearAndBones() throws {
+        let t = Trial(), r = t.r, g = r.part(GiftsDomain.self)
+        let k = try XCTUnwrap(g.forge("hammer", of: "brass", for: .ground(100), r))
+        r.land.edit(110) { $0.growth = .bones }
+        r.part(LandDomain.self).draw(r)
+        let aim = AimWorld(r, names: nil)
+        let gear = try XCTUnwrap(aim.gear[k])
+        let slope: Float = 3.4 / 5.5
+        let empty = SIMD2(gear.low.x + 0.005, gear.high.y - 0.005)
+        XCTAssertNil(aim.loose(at: empty, height: 0, slope: slope))
+        let bone = try XCTUnwrap(aim.bones[110])
+        let corner = r.land.middle(110) + SIMD2<Float>(repeating: 0.49)
+        XCTAssertNil(aim.loose(at: corner, height: 0, slope: slope))
+        for (shape, subject) in [(gear, Subject.item(k)), (bone, .tile(110))] {
+            let box = try XCTUnwrap(shape.boxes.first)
+            let p = shape.at + (box.low + box.high) * (shape.scale / 72)
+            XCTAssertEqual(aim.loose(at: SIMD2(p.x, p.y) - p.z / (2 * slope), height: 0, slope: slope), subject)
+        }
+    }
+
     func testSwordCannotRecolourTheHelmetOrBreastplate() throws {
         let t = Trial(), r = t.r, g = r.part(GiftsDomain.self)
         let id = try XCTUnwrap(r.create("human", at: [20, 20]) { $0.isGrown = true })
