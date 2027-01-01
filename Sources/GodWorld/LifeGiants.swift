@@ -17,10 +17,33 @@ extension LifeDomain {
 
     // MARK: Moving
 
+    /// Begin the creature's own last journey, including returning any passengers.
+    func sendAway(_ id: BodyID, _ r: Realm) -> String? {
+        guard let s = r.souls[id], Self.giants.contains(s.species), r.isAlive(id),
+              let p = r.place(id), !r.driven.contains(id) else { return "Choose a free giant." }
+        enrol(id, s, r)
+        guard var b = beasts[id] else { return nil }
+        let old = b
+        r.onUndo { [weak self] r in self?.beasts[id] = old; r.people.order(id, nil) }
+        b.prey = nil; b.mode = .leave; b.until = r.time + 40; b.at = out(p, r)
+        switch s.species {
+        case "golem": b.naps = 3; b.mode = .sleep; b.until = r.time
+        case "deepOne": b.at = tile(near: p, 40, r, tries: 60) { $0.soil == .deep ? 2 : isWet($0) ? 1 : 0 }.map { r.land.middle($0) } ?? b.at
+        case "giftbot": b.runs = 1
+        default: break
+        }
+        beasts[id] = b; r.renew(id)
+        return "On the way out."
+    }
+
     func stir(_ r: Realm) { for id in beasts.keys.sorted() { guard var b = beasts[id] else { continue }; guard let s = r.souls[id], Self.giants.contains(s.species) else { release(&b, nil, r); beasts[id] = nil; r.renew(id); continue }; guard r.isAlive(id), let p = r.place(id) else { continue }
             if s.species != "saucer", !b.away.isEmpty { release(&b, p, r) }
             while let k = b.due.firstIndex(where: { $0 < r.time }) { release(&b, p, r, only: b.away[k]) }
             let mode = b.mode
+            if b.mode == .leave, s.species == "giantCrab" {
+                if isOff(id, p, b, r) { gone(id, &b, "The giant crab went out with the tide.", r) }
+                continue
+            }
             defer { if r.souls[id] != nil { beasts[id] = b; if mode != b.mode { r.renew(id) } } }
             if r.held.contains(id) || r.has(status: "ordered", id) || r.has(status: "follower", id) { continue }
             if r.driven.contains(id) { if s.species == "wyrm" || s.species == "greatWyrm" { b.runs = 0; b.village = 0; b.prey = nil }; b.wasDriven = true; b.mode = .roam; if s.species != "kaiju", r.time >= b.next { b.next = r.time + Realm.duration(0.5); crush(id, p, 2.2, 30, 0.08, r); if s.species == "giantCrab" { scorch(p, 2, 60, r) } }; continue }

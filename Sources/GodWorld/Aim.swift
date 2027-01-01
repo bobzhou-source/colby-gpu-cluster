@@ -135,7 +135,73 @@ public struct AimWorld: Sendable {
     let ground: SpawnGround, seed: UInt64
     public var land: Land { ground.land }
     var next: Ref = 1, towns: [(Ref, SIMD2<Float>, Double)] = []
-    var names: [Int: (UInt8, String)] = [:], kept: Value?, cut: [SIMD2<Int32>: Tile]?
+    /// The same names and identities for pointing, the wheel and eyedropper. Reused between publications.
+    public struct Face: Sendable {
+        public let id: BodyID, name, species: String, place: SIMD3<Float>
+        public let dead, indoors, resists, favourite, danger: Bool
+        public var giant: Bool { LifeDomain.giants.contains(species) }
+    }
+    public struct Site: Sendable {
+        public let id: Ref, kind, name: String, low, high: SIMD2<Float>
+        public let needsRepair, canImprove, occupied, town: Bool
+        public let fireBlock: String?
+        public var middle: SIMD2<Float> { (low + high) / 2 }
+    }
+    struct Directory: Sendable {
+        var people: [Int: Face] = [:], sites: [Ref: Site] = [:]
+        var villages: [Ref: (String, SIMD2<Float>, Ref, Int)] = [:]
+        var items: [Ref: (String, Float, Item.Holder, Bool)] = [:]
+        var favourites: [Subject] = []
+        init() {}
+        init(_ r: Realm) {
+            people.reserveCapacity(r.souls.count)
+            for (id, s) in r.souls {
+                guard let b = r.people.being(id) else { continue }
+                let dead = b.isDead || !r.isAlive(id)
+                let danger = s.isFavourite && !dead && (b.health < 0.5 || s.statuses["burning"] != nil || s.statuses["bleeding"] != nil || s.statuses["starving"] != nil)
+                let resists = s.traits.contains("strongminded") || (r.builds[id]?.stats[.will] ?? Lore.find(.species, s.species)?.add[.will] ?? 0) >= 10
+                people[Int(id.index)] = Face(id: id, name: s.displayName, species: s.species, place: b.place, dead: dead, indoors: b.isIndoors, resists: resists, favourite: s.isFavourite, danger: danger)
+            }
+            favourites = people.values.filter(\.favourite).map(\.id).sorted().map(Subject.being)
+            let t = r.part(TownsDomain.self)
+            for (id, x) in r.structures {
+                let town = t.isMine(x) || t.boats[id] != nil
+                let name = x.name.isEmpty ? Lore.find(.building, x.kind)?.name ?? Lore.find(.landmark, x.kind)?.name ?? Words.title(x.kind) : x.name
+                let fire: String?
+                if x.fire > 0 { fire = "Already on fire" }
+                else if x.health <= 0 { fire = "Already a ruin" }
+                else if town && !r.isLaw("towns.fires") { fire = "Fires are off" }
+                else if town && t.protectedRoof(x, r) { fire = "Protected roof" }
+                else if town && !t.isBurnable(x) { fire = "Stone roof" }
+                else { fire = nil }
+                let better = x.health <= 0 && town || x.done >= 1 && x.tier + 1 < (Blueprint.all[x.kind]?.tiers.count ?? 0)
+                sites[id] = Site(id: id, kind: x.kind, name: name, low: x.low, high: x.high,
+                                 needsRepair: x.health < 1 || x.done < 1 || x.fire > 0, canImprove: better,
+                                 occupied: t.occupants[id]?.isEmpty == false || t.boats[id]?.riders.isEmpty == false,
+                                 town: town, fireBlock: fire)
+            }
+            for (id, g) in r.groups where g.kind == .village && g.ended == nil {
+                villages[id] = (g.name, g.middle, g.parent, g.goods[.grain] ?? 0)
+            }
+            for (id, i) in r.items { items[id] = (i.name, i.wear, i.holder, i.isClingy) }
+            favourites += r.groups.compactMap { $0.value.isFavourite ? $0.key : nil }.sorted().map(Subject.group)
+            favourites += r.structures.compactMap { $0.value.isFavourite ? $0.key : nil }.sorted().map(Subject.structure)
+            favourites += r.items.compactMap { $0.value.isFavourite ? $0.key : nil }.sorted().map(Subject.item)
+        }
+    }
+    var names = Directory(), kept: Value?, cut: [SIMD2<Int32>: Tile]?
+    public var favourites: [Subject] { names.favourites }
+    public func face(row: Int, generation: UInt8) -> Face? {
+        guard let f = names.people[row], UInt8(truncatingIfNeeded: f.id.generation) == generation else { return nil }
+        return f
+    }
+    public func face(_ id: BodyID) -> Face? { names.people[Int(id.index)].flatMap { $0.id == id ? $0 : nil } }
+    public func site(_ id: Ref) -> Site? { names.sites[id] }
+    public func site(at p: SIMD2<Float>) -> Site? {
+        names.sites.values.lazy.filter { all(p .>= $0.low) && all(p .< $0.high) }.min { $0.id < $1.id }
+    }
+    public func village(_ id: Ref) -> (name: String, middle: SIMD2<Float>, kingdom: Ref, grain: Int)? { names.villages[id] }
+    public func item(_ id: Ref) -> (name: String, wear: Float, holder: Item.Holder, clingy: Bool)? { names.items[id] }
     var stamp: (Int, Int, Data)?, basket: [(BodyKind, UInt16)?] = []
     private var city = false, art: (any PlaceArt)?
     public struct Parcel: Sendable {
@@ -167,13 +233,10 @@ public struct AimWorld: Sendable {
         let t = land[i]; return t.isBuilt || t.growth == .tree || t.growth.isOre || t.cover.isWall
     }
     init(_ land: Land, seed: UInt64) { ground = SpawnGround(land: land, seed: seed); self.seed = seed }
-    init(_ r: Realm, names previous: [Int: (UInt8, String)]?) {
+    init(_ r: Realm, names previous: Directory?) {
         ground = SpawnGround(r); seed = r.plan.seed; next = r.nextRef
         city = r.plan.shape == .city; art = r.placeArt
-        if let previous, previous.count == r.souls.count { names = previous } else {
-            names.reserveCapacity(r.souls.count)
-            for (id, soul) in r.souls { names[Int(id.index)] = (UInt8(truncatingIfNeeded: id.generation), soul.displayName) }
-        }
+        if let previous, previous.people.count == r.souls.count { names = previous } else { names = Directory(r) }
         let hand = r.part(HandDomain.self); kept = hand.keptNow?.value; cut = hand.cut?.tiles
         if let s = r.part(LandDomain.self).kept.stamp { stamp = (s.width, s.depth, s.tiles) }
         for x in hand.basket {
@@ -208,7 +271,7 @@ public struct AimWorld: Sendable {
         for v in r.part(TownsDomain.self).order { if let g = r.groups[v] { towns.append((v, g.middle, g.numbers["people"] ?? Double(BodyKind.civilian.rawValue))) } }
     }
     public func name(row: Int, generation: UInt8) -> String? {
-        guard let (g, name) = names[row], generation == g, !name.isEmpty else { return nil }; return name
+        guard let name = face(row: row, generation: generation)?.name, !name.isEmpty else { return nil }; return name
     }
     private func surface(_ i: Int, _ tile: Tile, neighbors: (Int) -> Tile) -> GroundCells {
         let w = land.width, d = land.depth

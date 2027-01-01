@@ -329,6 +329,18 @@ public enum BookTab: String, CaseIterable, Sendable {
     @ObservationIgnored private var waited = 0.0
     private enum Gesture { case none, press(CGPoint, Spot?), pan(CGPoint), carry, paint, loop, sling(Spot), pair(CGPoint), inspect(Spot?) }
     private(set) var grip: Spot?
+    var wheel: ActionWheel?
+    var giving: Subject?
+    func lift(_ subject: Subject, at p: SIMD2<Float>, chosen: [BodyID]) {
+        drop(); shut(); tab = nil; following = false
+        var s = Stroke("hand.lift", at: p, hit: subject); s.chosen = chosen
+        gesture = .carry; grip = Spot(ground: p); changed = true; life.used += 1
+        usher.hand(s); say("Click to drop.")
+    }
+    func beginPair(_ power: Power, at p: SIMD2<Float>, from subject: Subject) {
+        drop(); shut(); tab = nil; take(power); first = p
+        usher.hand(Stroke(power.id, at: p, hit: subject), part: .first)
+    }
     @ObservationIgnored private var motion: (at: SIMD2<Float>, time: Double, velocity: SIMD2<Float>)?
     private func moveGrip(_ p: SIMD2<Float>) {
         let now = ProcessInfo.processInfo.systemUptime
@@ -491,8 +503,7 @@ public enum BookTab: String, CaseIterable, Sendable {
         guard let p = power(named: id) else { return }
         if p.id == "hand.possess" { possess(); return }
         changed = true
-        var s = Stroke(p.id, at: view.page?.place ?? pointer ?? middle, hit: .being(who))
-        s.chosen = [who]; s.isLast = true; desk.wield(s); life.used += 1
+        apply(p.id, to: .being(who), at: view.page?.place ?? pointer ?? middle, chosen: [who])
     }
     /// Is the switch on? A law of the same name knows better than the panel.
     func isOn(_ p: Power) -> Bool {
@@ -506,6 +517,7 @@ public enum BookTab: String, CaseIterable, Sendable {
     /// Lays down what is in the hand.
     public func drop() { drop(keepsPower: false) }
     private func drop(keepsPower: Bool) {
+        giving = nil
         if case .carry = gesture { carry(nil, last: true, cancel: true) }
         motion = nil; grip = nil
         if power?.id == "hand.magnet", let paint = painting, let power { send(power, paint.spot, at: pointerAt ?? .zero, first: false, last: true) }
@@ -563,6 +575,13 @@ public enum BookTab: String, CaseIterable, Sendable {
         return spot
     }
     public func down(_ at: CGPoint, shift: Bool = false) { let spot = pointed(at); pointerAt = at; pointer = spot?.ground; lastSeat = spot?.seat
+        if grip != nil { return }
+        if let giving {
+            guard let spot, let seat = spot.seat, let face = desk.aim.face(row: seat.row, generation: seat.generation), !face.dead else {
+                say("Choose somebody living."); return
+            }
+            give(giving, to: .being(face.id), at: spot.ground); self.giving = nil; return
+        }
         if !view.driven.isEmpty { act(.strike); return }
         if room == .basket { say("Choose Paint with it first."); return }
         if power == nil, shift || tool == .loop { gesture = .loop; trace = [at]; loop = spot.map { [$0.ground] } ?? []; return }
@@ -719,7 +738,7 @@ public enum BookTab: String, CaseIterable, Sendable {
     private func nextTab(_ by: Int) { let all = tabs; guard !all.isEmpty else { return }; tab = tab.flatMap(all.firstIndex(of:)).map { all[($0 + by + all.count) % all.count] } ?? all[0] }
     /// One step back: the first of two, the power, the loop, the window, the drawer. False: nothing was open.
     public func back() -> Bool {
-        if grip != nil { drop() }
+        if grip != nil || giving != nil { drop() }
         else if isHidden { isHidden = false }
         else if choosing != nil { choosing = nil }
         else if isSearching { if query.isEmpty { isSearching = false } else { query = "" } }
@@ -747,7 +766,15 @@ public enum BookTab: String, CaseIterable, Sendable {
     static func heading(x: Float, y: Float) -> SIMD2<Float> { let d = SIMD2(x + y, y - x); return d == .zero ? .zero : simd_normalize(d) }
     private func steer(_ deeds: [Drive.Deed] = []) { var d = Drive(); d.walk = Self.heading(x: (pressed.contains(.right) ? 1 : 0) - (pressed.contains(.left) ? 1 : 0), y: (pressed.contains(.down) ? 1 : 0) - (pressed.contains(.up) ? 1 : 0)); if let pointer { lastAim = pointer }; d.aim = lastAim; d.deeds = deeds; desk.drive(d) }
     func act(_ deed: Drive.Deed) { changed = true; steer([deed]) }
-    func possess() { guard isAnybodyChosen else { say("Choose somebody first."); return }; changed = true; var s = Stroke("hand.possess", hit: chosenBeing.map(Subject.being)); s.chosen = view.chosen.isEmpty ? chosenBeing.map { [$0] } ?? [] : view.chosen; s.isLast = true; desk.wield(s); following = true; drop(); tab = nil; if room == .page { close() } }
+    func possess() { possess(only: nil) }
+    func possess(only who: BodyID?) {
+        guard who != nil || isAnybodyChosen else { say("Choose somebody first."); return }
+        changed = true
+        let ids = who.map { [$0] } ?? (view.chosen.isEmpty ? chosenBeing.map { [$0] } ?? [] : view.chosen)
+        var s = Stroke("hand.possess", hit: (who ?? chosenBeing).map(Subject.being))
+        s.chosen = ids; s.isLast = true; desk.wield(s); following = true; drop(); tab = nil
+        if room == .page { close() }
+    }
     func follow() { if following { following = false } else if !view.driven.isEmpty || isAnybodyChosen { following = true } else if let p = pointer ?? host.middle() { usher.ask(at: p, seat: nil, reach: 12) { who in Task { @MainActor [weak self] in if let who { self?.open(who); self?.following = true } } } } }
     /// Whom the camera goes after, and where that is now.
     public var followed: SIMD3<Float>? {
