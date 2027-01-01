@@ -4,6 +4,38 @@ import VoxelEngine
 @testable import WorldSim
 
 final class CoreTests: XCTestCase {
+    func testLightningUsesTopAtStrikeNotNearestStreet() throws {
+        let w = world(BoxWorld())
+        let p = SIMD2<Float>(40, 23)
+        let id = try XCTUnwrap(w.reopen(.orc, at: SIMD3(p, 0), look: 1, health: 1))
+        XCTAssertEqual(w.strikeHeight(p, ground: 0), BodyRoom(.orc).height, accuracy: 0.01)
+        w.hide(id, true)
+        w.obstacle(1001, at: SIMD3(p, 0), size: [36, 36, 108])
+        XCTAssertEqual(w.strikeHeight(p, ground: 0), 3, accuracy: 0.01)
+    }
+
+    func testRealRiderUsesOwnRowWithoutLeavingHiding() throws {
+        let w = world(BoxWorld())
+        let id = try XCTUnwrap(w.reopen(.orc, at: [40, 23, 0], look: 0x04B8, health: 1))
+        w.hide(id, true)
+        w.aboard(id, at: [21, 33, 1], yaw: 64)
+        var rows = Array(repeating: CrowdBody(), count: 8000)
+        func rider() -> CrowdBody {
+            _ = rows.withUnsafeMutableBufferPointer { w.writeCrowd(into: $0) }
+            return rows[Int(id.index)]
+        }
+        let b = rider()
+        XCTAssertEqual(b.kind, BodyKind.orc.rawValue)
+        XCTAssertEqual(b.look, 0x04B8)
+        XCTAssertEqual([b.x, b.y, b.z], [1344, 2112, 64])
+        XCTAssertEqual(b.yaw, 64)
+        XCTAssertTrue(try XCTUnwrap(w.being(id)).isIndoors)
+        w.clearDeck()
+        XCTAssertEqual(rider().generation, 0)
+        w.hide(id, false)
+        XCTAssertNotEqual(rider().generation, 0)
+    }
+
     func testAHandleNeverNamesALaterBody() {
         let store = Store(capacity: 512), draw = Keyed(seed: 7)
         var held: [BodyID] = [], gone: [BodyID] = [], seen = Set<BodyID>()
@@ -284,6 +316,44 @@ final class CoreTests: XCTestCase {
         // While an edit waits the ground on file would be the old one.
         old.apply(.box(low: [12, 3, 0], high: [16, 22, 3], char: false), to: 0); XCTAssertTrue(first.survey().isEmpty)
         for _ in 0..<60 { first.step(SimInput(truth: truth(old, 2400))) }; XCTAssertFalse(first.survey().isEmpty)
+    }
+
+    /// A vanished deck must stop affecting clearance, including on the street in the next tile.
+    /// A second deck stays up throughout: the two height-sensitive neighbourhoods overlap.
+    func testUpperStoreysLeaveNoTraceInAReusedSurvey() throws {
+        let high = SIMD2<Float>(40, 32), street = SIMD3<Float>(4, 4, 0)
+        func blank() -> Footing { Footing(low: .zero, high: high, upperTiles: 2) }
+        func city(_ deck: Bool) -> BoxWorld {
+            let box = BoxWorld(open: true)
+            box.place(low: [25, 10, 3], high: [30, 15, 4], material: .stone, instance: 6000)
+            if deck { box.place(low: [10, 10, 3], high: [15, 15, 4], material: .stone, instance: 6001) }
+            return box
+        }
+        func fresh(_ box: BoxWorld) -> Footing {
+            let f = blank(); f.bake(box, from: [street])
+            _ = f.extend(box, from: [[27, 12, 4], [12, 12, 4]], high: true)
+            return f
+        }
+        // The whole footing, including the private arrays of measured distances, nearest rows and tile indices.
+        func survey(_ f: Footing) -> Data {
+            var writer = SurveyWriter(reserve: 0); f.save(&writer); return writer.sealed(1)
+        }
+        var file = survey(fresh(city(true)))
+        for deck in [false, true, false] {
+            let box = city(deck), want = fresh(box), got = blank()
+            try file.withUnsafeBytes { bytes in
+                var reader = try XCTUnwrap(SurveyReader(bytes, key: 1))
+                XCTAssertTrue(got.load(&reader)); XCTAssertTrue(reader.isDone)
+            }
+            let cell = got.view.cellOf([12, 12])
+            XCTAssertEqual(got.view.node(cell, 4) >= 0, !deck)
+            got.rebake(box, low: [10, 10], high: [15, 15])
+            _ = got.extend(box, from: [[12, 12, 4]], high: true)
+            XCTAssertEqual(got.view.node(cell, 4) >= 0, deck)
+            XCTAssertEqual(got.view.upper[2 + got.view.tilesAcross], -2, "the other deck still needs this neighbour")
+            file = survey(got)
+            XCTAssertEqual(file, survey(want), "deck present: \(deck)")
+        }
     }
 
     /// The file knows an island at one height, today it is at another, higher or lower.

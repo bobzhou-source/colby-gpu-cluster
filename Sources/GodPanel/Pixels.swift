@@ -20,6 +20,7 @@ extension Font { static let small = Font.system(size: 11), plain = Font.system(s
     static func icon(_ rows: [String]) -> CGImage? { if let i = icons[rows] { return i }; let w = rows.map(\.count).max() ?? 0; guard w > 0 else { return nil }
         let palette = w == 24 ? PowerArt.palette : Icon.palette
         let p = rows.flatMap { r in let c = r.map { palette[$0].map { $0 == 0 ? 0 : $0 | 0xFF00_0000 } ?? 0 }; return c + .init(repeating: 0, count: w - c.count) }; let i = image(p, w); icons[rows] = i; return i }
+    static var placeArt: (any PlaceArt)?
     static var giant: ((String) -> [Box]?)?
     static var actionPoses: [BodyKind: CrowdCostume] = [:]
     static var portraits: [String: CGImage] = [:]
@@ -37,7 +38,7 @@ extension Font { static let small = Font.system(size: 11), plain = Font.system(s
             }
             boxes = giant?(species)
         } else {
-            boxes = PowerModels.boxes(for: id)
+            boxes = PowerModels.boxes(for: id, art: placeArt)
         }
         guard let boxes, let image = raster(boxes, [0x6E7F99, 0x3E4657]) else {
             withoutPortrait.insert(id)
@@ -85,6 +86,12 @@ extension Font { static let small = Font.system(size: 11), plain = Font.system(s
     // Pick their actual action frames instead of painting different uniforms.
     Pictures.actionPoses[.heavy] = costumes.first { $0.kind == BodyKind.heavy.rawValue && $0.posture == Posture.aiming.rawValue }
     Pictures.actionPoses[.runner] = costumes.first { $0.kind == BodyKind.runner.rawValue && $0.posture == Posture.running.rawValue }
+    Pictures.withoutPortrait.removeAll()
+}
+
+@MainActor public func lendPowerPlaces(_ art: any PlaceArt) {
+    Pictures.placeArt = art
+    Pictures.portraits.removeAll()
     Pictures.withoutPortrait.removeAll()
 }
 

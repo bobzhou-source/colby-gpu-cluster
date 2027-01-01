@@ -3,6 +3,12 @@ import simd
 import VoxelEngine
 import WorldSim
 
+/// One hit, sampled before the blow launches bodies or changes the ground.
+public struct LightningStrike: Sendable {
+    public let id: UInt64, at: SIMD3<Float>, since: Double
+    public internal(set) var age: Double = 0, pulse: Float = 0
+}
+
 /// Clouds and what falls from them, lightning, moons, the order of ages.
 public final class SkyDomain: Domain {
     public static let name = "sky"
@@ -10,7 +16,8 @@ public final class SkyDomain: Domain {
     func duration(_ age: Age) -> Double { kept.lengths?[age.rawValue] ?? age.climate.years }
     var kept = Kept()
     /// Flashes to be shown: where, and since when.
-    var flashes: [(at: SIMD2<Float>, since: Double)] = []
+    var flashes: [LightningStrike] = []
+    private var serial: UInt64 = 0
     public init() {}
     public func begin(_ r: Realm) { r.ages.left = duration(r.age) }
 
@@ -60,7 +67,7 @@ public final class SkyDomain: Domain {
         for _ in 0..<many { let a = r.dice.roll() * .pi * 2, l = c.size * r.dice.roll().squareRoot(); guard let i = r.land.index(p + SIMD2(cos(a), sin(a)) * l) else { continue }
             switch c.kind {
             case "raincloud", "thundercloud": land.rain(i, r)
-            case "snowcloud": r.land.edit(i) { t in t.frost = UInt8(min(255, Int(t.frost) + 40)); if t.heat > -30 { t.heat = max(-30, t.heat - 4) }; if t.fire > 0 { t.fire = UInt8(max(0, Int(t.fire) - 60)) } }; if r.land[i].cover == .solder { land.cool(i, r) }
+            case "snowcloud": r.land.edit(i) { t in t.frost = UInt8(min(255, Int(t.frost) + 40)); if !t.isBuilt, t.heat > -30 { t.heat = max(-30, t.heat - 4) } }; if r.land[i].cover == .solder { land.cool(i, r) }
             case "seedcloud": seed(i, r, land)
             case "sootcloud": r.land.edit(i) { t in if t.taint < 120 { t.taint = min(120, t.taint + 5) }; if !t.isBuilt, t.char < 70 { t.char = min(70, t.char + 4) } }
             case "straycloud": r.land.edit(i) { $0.magic = UInt8(min(255, Int($0.magic) + 40)) }
@@ -78,7 +85,12 @@ public final class SkyDomain: Domain {
 
     // MARK: Lightning
     /// `strength` 1: a storm's; 2: the god's; 3: a great one. Wakes and stills vents, lights what is dry, runs along water and brass.
-    public func strike(_ p: SIMD2<Float>, _ strength: Float, _ r: Realm) { guard let i = r.land.index(p) else { return }; let land = r.part(LandDomain.self); flashes.append((p, r.seconds)); r.note("weather.lightning"); r.tell(Tiding(.struck, at: p, amount: strength))
+    public func strike(_ p: SIMD2<Float>, _ strength: Float, _ r: Realm) { guard let i = r.land.index(p) else { return }; let land = r.part(LandDomain.self)
+        let tile = r.land[i], ground = Float(tile.rise) * 0.25 + Float(tile.water) / 255 * 0.75
+        let z = (r.people as? CrowdWorld)?.strikeHeight(p, ground: ground) ?? ground
+        serial &+= 1
+        flashes.append(.init(id: serial, at: SIMD3(p, z), since: r.seconds))
+        r.note("weather.lightning"); r.tell(Tiding(.struck, at: p, amount: strength))
         for j in r.land.under(p, Brush(radius: Int(strength) - 1)) { r.land.edit(j) { t in t.heat = Int8(min(100, Int(t.heat) + Int(26 * strength))); t.isTouched = true }; land.ignite(j, r) }
         // Where the current goes: tiles of water, brass and copper that touch.
         var hit: Set<Int> = [i], edge = [i]; while let j = edge.popLast(), hit.count < 40 { r.land.around(j) { k in let t = r.land[k]; if !hit.contains(k), t.isSwum || t.cover == .wallBrass || t.cover == .tracks || t.growth == .copper || (t.biome == .copperleaf && t.frost == 0 && r.dice.roll() < 0.3) { hit.insert(k); edge.append(k) } } }

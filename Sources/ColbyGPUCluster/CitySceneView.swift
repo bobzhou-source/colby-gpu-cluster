@@ -4,6 +4,7 @@ import GodWorld
 import Metal
 import os
 import QuartzCore
+import simd
 import SwiftUI
 import VoxelEngine
 import WorldSim
@@ -131,14 +132,15 @@ final class CityScenePublication: Sendable {
     let nextWorldBoundary: Date?
     let date: Date, palette: CityPaletteFrame, skySample: CityPalette.Sample, frame: CityFrameState, densityStages: [String: Int]
     init(director: CityWorldSimulation, scape: CityScape, paths: CitySceneStaticPaths,
-         date: Date, band: ZoomBand, reduceMotion: Bool, preview: CitySceneChoice?, hour: Double? = nil) {
+         date: Date, band: ZoomBand, reduceMotion: Bool, preview: CitySceneChoice?, hour: Double? = nil, wind: SIMD2<Float> = .zero, lightning: [LightningStrike]? = nil) {
+        if preview == .godBox { director.decree?.wind = wind }
         self.date = date
         let day = hour.map { $0 / 24 } ?? preview?.dayFraction, showcase = preview?.showcase, demo = preview == .demoCycle
         palette = CityPalette.frame(date: date, demo: demo, beat: director.beat(at: date), dayFraction: day)
         skySample = day == nil ? CityPalette.skySample(date: date, demo: demo, beat: director.beat(at: date)) : palette.sample
         densityStages = director.stages
         frame = director.frame(scape: scape, staticPaths: paths, date: date, band: band,
-                               reduceMotion: reduceMotion, sample: palette.sample, fantasyShowcase: showcase, demo: demo || preview?.dayFraction != nil)
+                               reduceMotion: reduceMotion, gameFlash: lightning, sample: palette.sample, fantasyShowcase: showcase, demo: demo || preview?.dayFraction != nil || preview == .godBox)
         nextWorldBoundary = director.nextWorldBoundary
     }
 }
@@ -316,7 +318,7 @@ enum CitySceneChoice: String, CaseIterable {
     func prepareCapture(on paths: CitySceneStaticPaths, clock: @escaping @Sendable () -> Double,
                         events: @escaping @Sendable ([SimEvent]) -> Void) {
         feeder = EngineFeeder(clock: clock, figures: true, capture: events)
-        settle(on: groundwork(paths))
+        settle(on: groundwork(paths), shelf: Shelf(folder: URL.temporaryDirectory.appending(path: UUID().uuidString)), store: nil)
     }
     @ObservationIgnored fileprivate var layout: RetainedCity?
     /// Where the camera was when it was last on screen.
@@ -338,10 +340,13 @@ enum CitySceneChoice: String, CaseIterable {
             let g = GodGround(around: paths)
             // A later version of the app may lay the same city out differently. Then its land stands alone.
             if let land, !g.fits(land) { return GodGround(under: land) }; return g } }
-    fileprivate func settle(on g: GodGround) { guard session == nil else { return }
+    fileprivate func settle(on g: GodGround, shelf: Shelf = .usual, store: UserDefaults? = .standard) { guard session == nil else { return }
         lendFigures(CityWardrobe.realm.models, CityWardrobe.realm.costumes)
+        lendPowerModels { GiantPose.usesRig($0) ? CityGiantArt.portrait($0) : nil }
+        lendPowerPlaces(CityPlaceArt())
         var host = GodHost(); if !g.isWild { host.cityPowers = CityPower.kind.map { $0.power("Kindness to the city") } + CityPower.cruel.map { $0.power("Trouble for the city") } }
-        let s = GodSession(desk: opened ?? Desk(map: g.land, plan: plan), host: host, kept: kept)
+        let s = GodSession(desk: opened ?? Desk(map: g.land, plan: plan), host: host, shelf: shelf, store: store, kept: kept)
+        s.desk.placeArt = CityPlaceArt()
         if opened != nil, !isWild, g.isWild { s.say("This version of the app lays your city out differently, so the land stands without it.") }
         (ground, session) = (g, s); feeder.join(s.desk); feeder.life.join(s.usher); if greets { s.visit(.start) } else if opened == nil, isMade { s.createdWorld() } }
     /// The city's own time. It stops with the world and never runs faster than the clock on the wall.
@@ -349,9 +354,12 @@ enum CitySceneChoice: String, CaseIterable {
     /// What the sky shows, 0..<24.
     var hour: Double? { guard let v = session?.desk.view else { return nil }; return v.age == .blackout ? 0 : v.hour }
     /// The ages of the god's world that are weather too.
-    fileprivate func weather(for director: CitySceneDriver) { guard let now = session?.desk.view.age, now != age else { return }; let isFirst = age == nil; age = now
+    func updateWeather(_ apply: (CityDecree.Weather?) -> Void) {
+        guard let now = session?.desk.view.age, now != age else { return }
+        let isFirst = age == nil; age = now
         let w: CityDecree.Weather? = switch now { case .greatRain: .rain; case .deepFreeze: .snow; case .longNoon: .sun; default: nil }
-        if w != nil || !isFirst { director.enqueue { $0.decree?.weather = w } } }
+        if w != nil || !isFirst { apply(w) }
+    }
 }
 /// What a God Box can ask of whichever window shows it.
 struct GodDoor {
@@ -461,7 +469,7 @@ extension CityPower {
         guard let w = window else { return }
         if w.isMiniaturized { w.deminiaturize(nil) }
         w.makeKeyAndOrderFront(nil); NSApp.activate(ignoringOtherApps: true)
-        if !transitioning, w.styleMask.contains(.fullScreen) != (choice == .full) { w.toggleFullScreen(nil) }
+        if !transitioning, w.styleMask.contains(.fullScreen) != (choice == .full) { saveFrame(); w.toggleFullScreen(nil) }
     }
     /// A handoff is not a departure: the same world goes on in the other view.
     func take() -> CityScenePreview? {
@@ -482,7 +490,7 @@ extension CityPower {
     }
     func escape() -> Bool {
         if let s = preview?.box?.session {
-            if s.isHidden { s.isHidden = false; return true }
+            if s.isHidden { return s.back() }
             if s.key(Key(.escape)) { return true }
         }
         guard place == .full else { return false }
@@ -571,25 +579,29 @@ private struct GameMenu: View {
                 Toggle("Keep on top", isOn: $home.onTop).disabled(home.place == .full)
             }
             Divider()
-            Button("Hide panel    H") { session.isHidden = true }
-            Picker("Picture resolution", selection: $home.pixels) {
-                ForEach([50, 75, 100], id: \.self) { Text("\($0)%").tag($0) }
-            }.pickerStyle(.menu)
-            Picker("Panel text", selection: $home.text) {
-                ForEach([90, 100, 110, 120], id: \.self) { Text("\($0)%").tag($0) }
-            }.pickerStyle(.menu)
-            Divider()
-            Toggle("Mute game sounds", isOn: $muted)
-            Toggle("Pause when hidden or minimized", isOn: $home.pauseHidden)
-            Picker("Speed", selection: Binding(get: { session.speed }, set: { session.setSpeed($0) })) {
-                Text("Paused").tag(0.0)
-                ForEach(GodSession.speeds, id: \.self) { Text("\($0.formatted())×").tag($0) }
-            }.pickerStyle(.menu)
-            Picker("Autosave", selection: $session.autosaveMinutes) {
-                Text("On close only").tag(0)
-                ForEach([1, 5, 10, 15], id: \.self) { Text("Every \($0) min").tag($0) }
-            }.pickerStyle(.menu)
-            Button("Save now") { session.saveNow() }.disabled(session.isSaving)
+            Button("Hide panel (H)") { session.isHidden = true }
+            Menu("Picture and text") {
+                Picker("Picture resolution", selection: $home.pixels) {
+                    ForEach([50, 75, 100], id: \.self) { Text("\($0)%").tag($0) }
+                }.pickerStyle(.menu)
+                Divider()
+                Picker("Panel text", selection: $home.text) {
+                    ForEach([90, 100, 110, 120], id: \.self) { Text("\($0)%").tag($0) }
+                }.pickerStyle(.menu)
+            }
+            Menu("Game settings") {
+                Toggle("Mute game sounds", isOn: $muted)
+                Toggle("Pause when hidden or minimized", isOn: $home.pauseHidden)
+                Picker("Speed", selection: Binding(get: { session.speed }, set: { session.setSpeed($0) })) {
+                    Text("Paused").tag(0.0)
+                    ForEach(GodSession.speeds, id: \.self) { Text("\($0.formatted())×").tag($0) }
+                }.pickerStyle(.menu)
+                Picker("Autosave", selection: $session.autosaveMinutes) {
+                    Text("On close only").tag(0)
+                    ForEach([1, 5, 10, 15], id: \.self) { Text("Every \($0) min").tag($0) }
+                }.pickerStyle(.menu)
+                Button("Save now") { session.saveNow() }.disabled(session.isSaving)
+            }
         } label: { Text("View").font(.system(size: 12, weight: .medium)).padding(.horizontal, 6).frame(height: 28) }
         .menuStyle(.button).buttonStyle(.plain).fixedSize().help("Window, picture, panel, sound and time")
     }
@@ -930,7 +942,7 @@ private struct CitySceneWorld: View { let store: ClusterStore, palette: AppPalet
         // The pad tells of no end to a pan, so a few still pictures are one.
         if let quiet = navigation.panQuiet { if quiet < 6 { navigation.panQuiet = quiet + 1 } else { (navigation.panQuiet, navigation.drag) = (nil, nil); settleCamera() } }
         if cameraFlight == nil, navigation.drag == nil, let p = box.session?.followed { follow(p) }
-        if publish { box.weather(for: director); publishSimulation(at: box.now) }
+        if publish { box.updateWeather { w in director.enqueue { $0.decree?.weather = w } }; publishSimulation(at: box.now) }
     }
     /// The camera drifts after somebody without ever catching up at once.
     private func follow(_ p: SIMD3<Float>) {
@@ -1039,8 +1051,6 @@ private struct CitySceneWorld: View { let store: ClusterStore, palette: AppPalet
         var latest: CityScenePublication?
         lazy var feeder = EngineFeeder()
         var drag: CGSize?, magnification: CGFloat?
-        /// Who is held up in the God Box.
-        var grip: (row: Int, generation: UInt8, position: SIMD3<Float>)?
         var panQuiet: UInt8?
         override var isBusy: Bool { target != nil || drag != nil || magnification != nil || wheelQuiet != nil }
         // Quiet *presentations*, not elapsed milliseconds. A busy compositor
@@ -1111,13 +1121,13 @@ private struct CitySceneWorld: View { let store: ClusterStore, palette: AppPalet
         guard isSceneLive, let layout, pendingWorld == nil, publicationSource == requestedSource,
               director.previousObservation != nil else { return }
         let opening = publication?.frame.directives.world.step ?? 0
-        director.submit { [reduceMotion, cadence, choice = preview?.choice, feeder, god = box?.ground, hour = box?.hour,
+        director.submit { [reduceMotion, cadence, choice = preview?.choice, feeder, god = box?.ground, hour = box?.hour, wind = box?.session?.desk.view.wind, lightning = box?.session?.desk.lightning,
                            pulse = preview == nil ? PulseWatch.shared.reading(at: date, identity: identity) : nil,
                            lens = listener, viewport = viewportSize, density = displayScale] world in
             world.watch(feeder.life.road)
             // The engine decides detail by itself, so its world is always the full one.
             let next = CityScenePublication(director: world, scape: layout.scape, paths: layout.paths, date: date, band: .street,
-                                            reduceMotion: reduceMotion, preview: choice, hour: hour)
+                                            reduceMotion: reduceMotion, preview: choice, hour: hour, wind: wind ?? .zero, lightning: lightning)
             feeder.step(.init(scape: layout.scape, paths: layout.paths, frame: next.frame, sample: next.palette.sample, stages: next.densityStages,
                                   date: date, reduceMotion: reduceMotion, interval: Float(cadence), density: lens.scale * density,
                                   window: CityBaseLayerPolicy.visibleProjectedRect(camera: lens, viewport: viewport), pulse: pulse, god: god))
@@ -1145,7 +1155,7 @@ private struct CitySceneWorld: View { let store: ClusterStore, palette: AppPalet
                       lastSoundSimulation.duration(to: now) < .seconds(cadence * 0.97) { return }
         }
         soundEngine.publish(owner: soundOwner, frame: publication.frame, scape: layout.scape, camera: listener,
-                            viewport: viewportSize, night: publication.palette.sample.night)
+                            viewport: viewportSize, night: publication.palette.sample.night, giants: box?.feeder.giants?.sounds() ?? [], wild: box?.ground?.isWild == true)
         lastSoundPublish = now
         lastSoundCamera = listener
         if !cameraOnly { lastSoundSimulation = now }
@@ -1156,7 +1166,7 @@ private struct CitySceneWorld: View { let store: ClusterStore, palette: AppPalet
         navigation.preparation = nil
         (navigation.wheelQuiet, navigation.target) = (nil, nil)
         navigation.prefetched = nil
-        if navigation.grip != nil { navigation.grip = nil; feeder.life.hold(nil) }
+        if !focused { box?.session?.loseFocus() }
         if let box, fittedCamera != nil, hasViewport { box.place = (camera.invert(CGPoint(x: viewportSize.width / 2, y: viewportSize.height / 2)), camera.scale) }
         (navigation.drag, navigation.magnification, navigation.panQuiet, navigation.deferredIngress) = (nil, nil, nil, false)
         (isSceneFocused, hover.point, bubble, cameraFlight) = (focused, nil, nil, nil)
@@ -1258,14 +1268,12 @@ private struct CitySceneWorld: View { let store: ClusterStore, palette: AppPalet
         h.spot = { [desk = session.desk] p in surface()?.painted(at: p, land: desk.aim.land) }
         h.project = { p in surface()?.picture.project(p) }
         h.crowd = { visit in surface()?.visitPicture(visit) }
+        h.rigs = { [art = box.feeder.giants] contains in art?.inside(contains) ?? [] }
         h.pan = { by in cameraFlight = nil; if navigation.drag == nil { navigation.drag = .zero }; navigation.panQuiet = 0; pan(by: by) }
         h.zoom = { zoomFromControl(by: $0) }
         h.fit = { if let fittedCamera { moveCamera(to: fittedCamera, animated: !reduceMotion) } }
         h.fly = { visit(CGPoint(x: CGFloat($0.x), y: CGFloat($0.y)), height: 0) }
         h.middle = { let q = IsoProjection.unproject(listener.invert(CGPoint(x: viewportSize.width / 2, y: viewportSize.height / 2))); return .init(Float(q.x), Float(q.y)) }
-        h.readyGrip = { seat, place in navigation.grip = (seat.row, seat.generation, place) }
-        h.carry = { seat, p in if let grip = navigation.grip, grip.row == seat.row, grip.generation == seat.generation { hover.point = nil; carry(grip, to: p) } }
-        h.letGo = { navigation.grip = nil; feeder.life.hold(nil) }
         h.cityDeed = { id, p in if let power = CityPower.named(id) { cast(power, at: p) } }
         h.city = { [weak box] in box?.city.flatMap { try? JSONEncoder().encode($0) } }
         if let door { h.start = door.start; h.leave = door.leave; if let enlarge = door.enlarge { h.enlarge = { enlarge(.window) } } }
@@ -1286,9 +1294,6 @@ private struct CitySceneWorld: View { let store: ClusterStore, palette: AppPalet
         var next = CityCamera.centered(on: IsoProjection.project(p.x, p.y, height), scale: max(fit.scale, listener.scale, min(1.5, viewportSize.width / 360)), in: viewportSize)
         next.clampTranslation(worldScreenBounds: worldBounds, viewport: viewportSize)
         moveCamera(to: next, animated: !reduceMotion) }
-    private func carry(_ grip: (row: Int, generation: UInt8, position: SIMD3<Float>), to point: CGPoint) {
-        let z = grip.position.z + 2.5, p = IsoProjection.unproject(listener.invert(point), z: CGFloat(z))
-        feeder.life.hold(.init(row: grip.row, generation: grip.generation, at: .init(Float(p.x), Float(p.y), z))) }
     private var controls: some View {
         HStack(spacing: 0) {
             control("+", "Zoom in") { zoomFromControl(by: 1.4) }
@@ -1655,10 +1660,12 @@ final class EngineFeeder: @unchecked Sendable { // `feed` belongs to the lane th
     private var dressed = false, layout: UUID?
     /// Also the peoples, animals and monsters of a God Box.
     fileprivate let figures: Bool
+    fileprivate let giants: CityGiantArt?
     /// Where the surveyed ground is kept.
     static let ground = CityEngine.cache?.deletingLastPathComponent().appendingPathComponent("ground")
     /// A clock of one's own keeps time by hand, for captures.
     init(clock: (@Sendable () -> Double)? = nil, figures: Bool = false, capture: (@Sendable ([SimEvent]) -> Void)? = nil) { let box = OSAllocatedUnfairLock(uncheckedState: Box()), now = clock ?? { CACurrentMediaTime() }; (self.box, self.figures) = (box, figures)
+        let art = figures ? CityGiantArt() : nil; giants = art
         var hooks = SimDriver.Hooks(now: now) { world, time, duration in
             let events = world.events // valid until the next step
             capture?(events)
@@ -1668,13 +1675,15 @@ final class EngineFeeder: @unchecked Sendable { // `feed` belongs to the lane th
                 box.withLockUnchecked { b in b.walls.dress(rows, n, events)
                     // No duration: a cut or a still city, and neither bleeds.
                     if duration > 0, let gore = b.world?.gore { gore.add(b.fight.bursts(events, rows, n), at: time, over: duration) }; FightMarks.dress(rows, n, figures: figures) }
-                return n }
+                let drawn = figures ? (box.withLockUnchecked { $0.desk }?.dressChanges(rows, n, city: CityWardrobe.realm.costumes) ?? n) : n
+                art?.hideCostumes(rows, n)
+                return drawn }
         }
         if !figures { hooks.cache = Self.ground }; hooks.dress = CityWindowWear.model
         life = SimDriver(hooks, automatic: clock == nil) }
     /// Whose land is whose, over the ground of a God Box.
     var veil: GroundVeil? { get { box.withLockUnchecked { $0.veil } } set { box.withLockUnchecked { $0.veil = newValue } } }
-    func join(_ desk: Desk) { box.withLockUnchecked { $0.desk = desk } }
+    func join(_ desk: Desk) { desk.giantArt = giants; box.withLockUnchecked { $0.desk = desk } }
     /// Where the people are drawn.
     func populate(_ world: any VoxelRenderer) {
         if figures { Figures.fitCity(CityWardrobe.shared.models, CityWardrobe.shared.costumes) }
@@ -1685,6 +1694,7 @@ final class EngineFeeder: @unchecked Sendable { // `feed` belongs to the lane th
         let restart = box.withLockUnchecked { b in defer { b.restart = false }; return b.restart }
         if restart { feed.reset(); if figures { dressed = false; box.withLockUnchecked { $0.desk }?.redraw() } }
         feed.road = life.road
+        var input = input; if input.god != nil { input.fullMoon = box.withLockUnchecked { $0.desk }?.view.isFullMoon == true }
         let changes = feed.update(input), targets = feed.targets, cars = feed.drawnCars
         life.drive(feed.movers, over: input.reduceMotion ? 0 : input.interval); life.warn(CityEngineFeed.perils(input))
         // New models are unpacked here, before the main thread meets them.
@@ -2006,7 +2016,7 @@ private struct EngineCity: NSViewRepresentable {
         private(set) var picture = GodPicture()
         func painted(at location: CGPoint, land: Land) -> Spot? {
             guard let stage else { return nil }
-            return picture.spot(location, query: stage.world.query, land: land)
+            return picture.spot(location, query: stage.world.query, land: land) { feeder?.giants?.pick($0) }
         }
         func visitPicture(_ visit: (Int, CrowdBody, SIMD3<Float>) -> Void) {
             (stage?.world as? EngineRenderer)?.crowd.visitPicture(at: picture.time, visit)
@@ -2150,4 +2160,205 @@ private struct EngineCity: NSViewRepresentable {
     weak var surface: (any CitySurface)?
     var target: CityCamera?
     var isBusy: Bool { target != nil }
+}
+
+/// A body keeps its place in the crowd for physics, commands and saves. Its visible parts
+/// are city instances instead of a second, atlas-sized rendition. Only the hit and sound
+/// mailboxes leave the simulation lane.
+final class CityGiantArt: GiantArt, @unchecked Sendable {
+    typealias Point = SIMD3<Float>
+    typealias Sound = (CitySoundscape.EventKind, CGPoint)
+    private struct Selection { let seat: Usher.Seat, instance: Instance, boxes: [VoxelEngine.Box] }
+    private struct Mail { var hits: [UInt32: Spot] = [:], selection: [Selection] = [], sounds: [Sound] = [], last = 0.0 }
+    private var selection: [Selection] = []
+    private let mail = OSAllocatedUnfairLock(uncheckedState: Mail())
+    private struct Part { var id: InstanceID, instance: Instance }
+    private var models: [String: (outline: Bool, boxes: [VoxelEngine.Box])] = [:], parts: [BodyID: [Part]] = [:], visible = Set<BodyID>()
+    private var hits: [UInt32: Spot] = [:], lights: [Light] = [], beams: [Plume] = []
+    private var ambient: [Light] = [], weather: [Plume] = [], lit = false, beaming = false
+    private weak var owner: Realm?
+    func hideCostumes(_ rows: UnsafeMutableBufferPointer<CrowdBody>, _ n: Int) {
+        for id in parts.keys { let i = Int(id.index)
+            if i < n, rows[i].generation == UInt8(truncatingIfNeeded: id.generation) { rows[i].generation = 0 }
+        }
+    }
+    func pick(_ tag: UInt32) -> Spot? { mail.withLockUnchecked { $0.hits[tag] } }
+    func inside(_ contains: (Point) -> Bool) -> [Usher.Seat] {
+        let snapshot = mail.withLockUnchecked { $0.selection }
+        var seats: [Usher.Seat] = []
+        // Parts of one body are contiguous; stop at the first box in the loop.
+        for part in snapshot where seats.last != part.seat {
+            let x = part.instance
+            for box in part.boxes {
+                let middle = (box.low + box.high) * (0.5 / Float(CityScale.groundTexelsPerWorldUnit))
+                if contains(x.position + CityVoxelStack.rotated(middle, angle: Int(x.yaw))) {
+                    seats.append(part.seat); break
+                }
+            }
+        }
+        return seats
+    }
+    func sound(at p: SIMD2<Float>, roar: Bool) {
+        record(at: p, roar ? .roar : .kaijuStep)
+    }
+    private func record(at p: SIMD2<Float>, _ kind: CitySoundscape.EventKind) {
+        let now = CACurrentMediaTime(), at = IsoProjection.project(CGFloat(p.x), CGFloat(p.y))
+        mail.withLockUnchecked { m in
+            if now - m.last > 0.25 { m.sounds.removeAll(keepingCapacity: true) }
+            if m.sounds.count < 16 { m.sounds.append((kind, at)) }; m.last = now
+        }
+    }
+    func sounds() -> [Sound] { mail.withLockUnchecked { m in
+        defer { m.sounds.removeAll() }; return CACurrentMediaTime() - m.last < 0.25 ? m.sounds : []
+    } }
+    static func kaiju(_ p: GiantPose) -> KaijuRig {
+        let step = Double(p.walked / GiantPose.stride), walk = p.moving && !p.asleep
+        let age = p.chargeAge ?? 0, pulse = CityWorldDirector.torrent(age / WorldClock.dt, charging: age < GiantPose.windup)
+        var k = CityWorldDirector.KaijuPose.travelling(at: .zero, heading: -1, step: step, cycle: CGFloat(GiantPose.stride), walking: walk,
+                                                       height: 0, recoil: 0, still: p.asleep, time: p.time, breath: 5.2)
+        k.roar = p.roaring ? 1 : 0; k.travelYaw = CGFloat(p.yaw)
+        if !p.asleep { k.dorsalCharge = CitySkyOmens.phi(log1p(Double(p.warmth) * 2)) }
+        if !p.asleep, let target = p.target { let q = target - p.body.place
+            k.target = CGPoint(x: CGFloat(q.x), y: CGFloat(q.y)); k.targetZ = CGFloat(q.z)
+            k.dorsalCharge = max(k.dorsalCharge, pulse.charge); k.skyBeam = pulse.beam
+        }
+        return KaijuRig(k, still: p.asleep, night: p.night ? 1 : 0)
+    }
+    func mouth(_ p: GiantPose) -> Point { p.body.place + Self.kaiju(p).mouth }
+    func foot(_ p: GiantPose, near: Bool) -> (SIMD2<Float>, Float) {
+        let q = Self.kaiju(p).footContact(near: near), a = p.body.place
+        return (SIMD2(a.x, a.y) + SIMD2(Float(q.x), Float(q.y)), CityScale.footRadius)
+    }
+    func draw(_ p: GiantPose, in r: Realm) {
+        if owner !== r { parts.removeAll(); models.removeAll(); owner = r; ambient = []; weather = [] }
+        let b = p.body, id = b.id, base = b.place, dead = b.isDead
+        let tag = UInt32(0x8000_0000) | UInt32(truncatingIfNeeded: id.index) << 9 | UInt32(truncatingIfNeeded: id.generation) << 1 & 510
+        let seat = Usher.Seat(row: Int(id.index), generation: UInt8(truncatingIfNeeded: id.generation))
+        hits[tag] = Spot(ground: [base.x, base.y], seat: seat, height: base.z)
+        visible.insert(id)
+        var pieces = parts.removeValue(forKey: id) ?? [], slot = 0
+        if p.species == "golem", p.moving, pieces.count == 3, let leg = pieces.last,
+           leg.instance.model.hasSuffix(".0"), Int(p.walked / GiantPose.stride * 4).isMultiple(of: 2) {
+            record(at: [base.x, base.y], .golem)
+        }
+        let remains = dead ? min(4, max(1, Int(ceil(p.meat * 4)))) : 4
+        let rest = dead ? Float(0.28) : p.asleep && p.species != "golem" ? 0.72 : 1
+        func place(_ q: Point) -> Point { base + q * SIMD3(1, 1, rest) }
+        func emit(_ key: String, _ stack: () -> CityVoxelStack, _ yaw: Int, _ size: CGFloat, _ at: Point, _ opacity: Float) {
+            let name = "realm.giant." + key + (dead ? ".fallen.\(remains)" : rest < 1 ? ".sleep" : "")
+            if models[name] == nil {
+                let model = stack(); var boxes = model.engineBoxes()
+                if rest < 1 {
+                    if remains < 4 { let top = (boxes.lazy.map(\.high.z).max() ?? 0) * Float(remains) / 4; boxes.removeAll { $0.low.z > top } }
+                    for i in boxes.indices { boxes[i].low.z *= rest; boxes[i].high.z *= rest; boxes[i].emission = 0 }
+                }
+                // The city supplies coordinates in the sculptor's grid. Convert once, not on
+                // the instance: one engine cell is always one world texel, including at zoom.
+                let pitch = Float(size)
+                for i in boxes.indices { boxes[i].low *= pitch; boxes[i].high *= pitch }
+                models[name] = (model.drawsOutline, boxes)
+                r.news.scene.append(.define(name, boxes))
+            }
+            var x = Instance(model: name, position: place(at), yaw: UInt8(yaw & 15))
+            let model = models[name]!
+            x.tag = tag; x.solid = false; x.opacity = opacity; x.outline = model.outline
+            if opacity > 0 { selection.append(Selection(seat: seat, instance: x, boxes: model.boxes)) }
+            x.castsShadow = opacity == 1 && !key.hasPrefix("saucer.lights") && p.species != "deepOne" && p.species != "kraken"
+            if slot == pieces.count { let number = r.instance(); pieces.append(Part(id: number, instance: x)); r.news.scene.append(.put(number, x)) }
+            else if pieces[slot].instance != x { let last = pieces[slot]
+                if last.instance.model == name && last.instance.scale == x.scale && last.instance.opacity == opacity {
+                    r.news.scene.append(.move(last.id, to: x.position, yaw: x.yaw, duration: 1 / 30))
+                } else { r.news.scene.append(.put(last.id, x)) }
+                pieces[slot].instance = x
+            }; slot += 1
+        }
+        func shine(_ l: CityPixelLight, _ size: Float) {
+            guard !p.asleep else { return }; var lamp = CityEngineFeed.light(l)
+            lamp.position = place(lamp.position * size); lamp.radius *= size; lights.append(lamp)
+        }
+        func beam(_ start: Point, _ end: Point, _ radius: SIMD2<Float>, _ power: Float, _ color: UInt32) {
+            beams.append(Plume(id: 0x4749_414E_0000_0000 | UInt64(tag), kind: .glow, base: place(start), reach: place(end) - place(start), radius: radius, strength: power, rate: 0, color: color))
+        }
+        let floor = p.carrying ? r.people.footing(near: SIMD2(base.x, base.y))?.z ?? 0 : 0
+        Self.assemble(p, floor: floor, emit: emit, shine: shine, beam: beam)
+        while pieces.count > slot { r.news.scene.append(.remove(pieces.removeLast().id)) }; parts[id] = pieces
+    }
+    static func portrait(_ species: String) -> [VoxelEngine.Box] {
+        var boxes: [VoxelEngine.Box] = []
+        assemble(.portrait(species), floor: 0, emit: { _, stack, yaw, scale, at, _ in
+            let d = at * Float(CityScale.groundTexelsPerWorldUnit)
+            for var box in stack().engineBoxes() {
+                let center = CityVoxelStack.rotated((box.low + box.high) * 0.5, angle: yaw) * Float(scale) + d
+                let size = (box.high - box.low) * (Float(scale) * 0.5), axis = abs(CityVoxelStack.directions[yaw & 15])
+                let extent = Point(axis.x * size.x + axis.y * size.y, axis.y * size.x + axis.x * size.y, size.z)
+                box.low = center - extent; box.high = center + extent; boxes.append(box)
+            }
+        }, shine: { _, _ in }, beam: { _, _, _, _, _ in })
+        return boxes
+    }
+    private static func assemble(_ p: GiantPose, floor: Float,
+                                 emit: (String, () -> CityVoxelStack, Int, CGFloat, Point, Float) -> Void,
+                                 shine: (CityPixelLight, Float) -> Void,
+                                 beam: (Point, Point, SIMD2<Float>, Float, UInt32) -> Void) {
+        func show(_ key: String, _ stack: @autoclosure @escaping () -> CityVoxelStack, _ yaw: Int, _ size: CGFloat, _ at: Point = .zero, opacity: Float = 1) {
+            emit(key, stack, yaw, size, at, opacity)
+        }
+        func actor(_ key: String, _ m: ActorModel, _ q: Point = .zero) { show(key, m.stack, m.angle, m.scale, q) }
+        func light(_ l: CityPixelLight, size: Float = 1) { shine(l, size) }
+        let b = p.body, base = b.place
+        let clock = p.asleep ? 0 : p.time, yaw = CityVoxelStack.angleStep(heading: CGFloat(p.yaw))
+        typealias Sea = CityVoxelEldritch
+        switch p.species {
+        case "kaiju":
+            let rig = Self.kaiju(p); rig.forEachPart { actor($0, $1, $2) }; rig.lights { light($0) }
+            if rig.beam > 0 { beam(rig.mouth, rig.beamTip, [0.5, 1.2], min(1, Float(rig.beam) * 1.25), 0x17D4FF) }
+        case "golem":
+            let phase = Int(p.walked / GiantPose.stride * 4) & 3
+            let titan = CityVoxelTitan(wake: p.asleep ? 0 : 1, load: Double(b.health), winking: false, beat: clock, reduceMotion: p.asleep,
+                                       yaw: (yaw + 12) & 15, gait: p.moving && !p.asleep ? .stride : .rest, step: [1, 0, -1, 0][phase], braced: b.posture == .striking)
+            actor(titan.body.key, titan.body.model)
+            if let legs = titan.legs { actor(legs.far.key, legs.far.model); actor(legs.near.key, legs.near.model) }
+            for l in titan.lights { light(l, size: Float(CityVoxelTitan.scale)) }
+        case "saucer":
+            typealias Ship = CityVoxelAerial
+            let frame = Ship.ufoFrame(at: clock, reduceMotion: p.asleep), size = Ship.ufoScale
+            let pivot: Point = [0, 0, -Float(Ship.ufoWorld(Ship.ufoKeel))]
+            show("saucer.hull", Ship.ufoHull(), 0, size, pivot)
+            show("saucer.lights.\(frame)", Ship.ufoBeacons(frame: frame), 0, size, pivot)
+            show("saucer.glass", Ship.ufoCanopy(), 0, size, pivot, opacity: p.night ? 0.84 : 0.7)
+            light(Ship.ufoBeaconLight(at: pivot, frame: frame))
+            if p.carrying && !p.asleep {
+                let z = floor + 0.04 - base.z, t = Motion.cycle(clock * 0.28, period: 1), a = clock * 2.7
+                beam(.zero, [0, 0, z], SIMD2(0.55, 1) * Float(Ship.beamRadius), 0.5, 0x65FFCF)
+                show("ufo.tractor.crystal", CityRenderer.tractorCrystal(), CityVoxelStack.angleStep(heading: a), CityScale.tractorCrystalScale,
+                     [Float(cos(a) * 0.65), Float(sin(a) * 0.65), z * Float(1 - t)], opacity: Float(min(1, t * 12, (1 - t) * 12))) }
+        case "deepOne", "kraken":
+            let beat = Int(clock * 1.3) & 3, deep = p.species == "deepOne"
+            if deep { let z = Float(Sea.cthulhuBaseZ), u = Float(CityScale.world(1) * Sea.cthulhuScale)
+                actor(Sea.cthulhuKey(beat, stirring: false), Sea.cthulhuModel(beat), [0, 0, z])
+                light(.world([10 * u, -2 * u, z + 48 * u], 0x9FFFE0, 12 * u, 2.6))
+            }
+            for i in 0..<6 { let v = i % 3, wave = (beat + i) & 3, a = Float(i) * .pi / 3 + p.yaw
+                let q = Point(cos(a), sin(a), 0) * (deep ? 12 : 2) + Point(0, 0, Float(Sea.abyssBaseZ))
+                let m = Sea.rimTentacleModel(variant: v, beat: wave)
+                show(Sea.cthulhuTentacleKey(variant: v, beat: wave), m.stack, CityVoxelStack.angleStep(heading: CGFloat(a)), m.scale, q)
+                light(.world([q.x, q.y, 1.1], 0x53BDA7, 2.1, 0.32))
+            }
+        case "yellowKing":
+            let beat = Int(clock * 1.7) & 3
+            actor(Sea.yellowKingKey(beat: beat), Sea.yellowKingModel(beat)); light(.world([0, 0, 0.19], 0xFFE385, 2.7, 0.86))
+        case "wyrm", "greatWyrm":
+            let dragon = CityFantasyFrame.Dragon(x: 0, y: 0, z: 0, heading: CGFloat(p.yaw), wing: Motion.cycle(clock * 0.85, period: 1), opacity: 1).pose(still: p.asleep)
+            show(CityVoxelFantasy.dragonKey(wing: dragon.phase), CityVoxelFantasy.dragon(wing: dragon.phase), dragon.angle, CityVoxelFantasy.dragonScale)
+        default: preconditionFailure("No city rig for \(p.species)")
+        }
+    }
+    func finish(_ r: Realm, whole: Bool) {
+        for id in parts.keys where !visible.contains(id) { for part in parts.removeValue(forKey: id) ?? [] { r.news.scene.append(.remove(part.id)) } }
+        if let a = r.news.lights { ambient = a }; if let a = r.news.plumes { weather = a }
+        if lit || !lights.isEmpty { r.news.lights = ambient + lights }; if beaming || !beams.isEmpty { r.news.plumes = weather + beams }
+        lit = !lights.isEmpty; beaming = !beams.isEmpty; lights.removeAll(keepingCapacity: true); beams.removeAll(keepingCapacity: true)
+        mail.withLockUnchecked { swap(&$0.hits, &hits); swap(&$0.selection, &selection) }
+        selection.removeAll(keepingCapacity: true); hits.removeAll(keepingCapacity: true); visible.removeAll(keepingCapacity: true)
+    }
 }

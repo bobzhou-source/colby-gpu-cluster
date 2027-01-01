@@ -6,7 +6,14 @@ import WorldSim
 extension Item.Slot { /// A copper helmet makes nobody hit harder: a material lends only what its place can use.
     func takes(_ s: Stat) -> Bool { switch s { case .damage, .accuracy, .push: self == .weapon; case .armour: self == .helmet || self == .armour || self == .boots; default: true } } }
 extension Item {
-    var rarity: Entry.Rarity { switch qualities.filter({ Things.graded.contains($0.key) }).values.max() ?? 0 { case 5...: .legendary; case 4: .epic; case 2...3: .rare; default: qualities.keys.contains { !Things.graded.contains($0) && $0 != "touched" } ? .epic : .common } }
+    var rarity: Entry.Rarity {
+        var grade = 0, magic = false
+        for (key, value) in qualities {
+            if Things.graded.contains(key) { grade = max(grade, value) }
+            else if key != "touched" { magic = true }
+        }
+        switch grade { case 5...: return .legendary; case 4: return .epic; case 2...3: return .rare; default: return magic ? .epic : .common }
+    }
     /// It outlives whoever holds it.
     var isLasting: Bool { isFavourite || isEverlasting || isTouched || rarity == .legendary }
     public static func colour(_ r: Entry.Rarity) -> UInt32 { switch r { case .common: 0xF4F1E6; case .rare: 0x5FC9D6; case .epic: 0xA35BC9; case .legendary: 0xF3CF55 } } }
@@ -17,7 +24,7 @@ struct Handling { var spread: ClosedRange<Float> = 0.8...1.2, shot: Shot?, range
 enum Things {
     private static func item(_ slot: Item.Slot, _ id: String, _ name: String, _ line: String, _ shape: (inout Entry) -> Void) -> Entry { Entry(.item, id, name, line) { $0.group = slot.rawValue; $0.affectedBy = ["urge.gifts.equip", "urge.gifts.repair"]; shape(&$0) } }
     static let handling: [String: Handling] = [
-        "sword": Handling(spread: 0.85...1.15, way: "forge.sword"), "axe": Handling(spread: 0.65...1.4, way: "forge.axe"), "hammer": Handling(spread: 0.4...1.7, way: "forge.hammer"), "spear": Handling(spread: 0.8...1.2, way: "forge.spear"), "bow": Handling(spread: 0.7...1.2, shot: .arrow, range: 7, way: "forge.bow"),
+        "sword": Handling(spread: 0.85...1.15, way: "forge.sword"), "axe": Handling(spread: 0.65...1.4, way: "forge.axe"), "hammer": Handling(spread: 0.4...1.7, way: "forge.hammer"), "spear": Handling(spread: 0.8...1.2, shot: .spear, range: 4, way: "forge.spear"), "bow": Handling(spread: 0.7...1.2, shot: .arrow, range: 7, way: "forge.bow"),
         "stick": Handling(way: "forge.staves", isSpecial: true), "solderingiron": Handling(way: "forge.flame", isSpecial: true), "soldermaul": Handling(spread: 0.4...1.7, way: "forge.flame", isSpecial: true), "frostmallet": Handling(spread: 0.4...1.7, way: "forge.ice", isSpecial: true),
         "umbrella": Handling(way: "forge.staves", isSpecial: true), "lanternstaff": Handling(shot: .ice, range: 6, way: "forge.staves", isSpecial: true), "mosscrook": Handling(shot: .web, range: 6, pellets: 2, way: "forge.staves", isSpecial: true), "boilerstaff": Handling(shot: .fireball, range: 6, pellets: 3, way: "forge.staves", isSpecial: true), "bonerattle": Handling(shot: .bone, range: 6, way: "forge.staves", isSpecial: true),
         "loudhorn": Handling(spread: 0.5...1.1, shot: .cog, range: 5, pellets: 6, way: "forge.odd", isSpecial: true), "saucertorch": Handling(shot: .beam, range: 8, way: "forge.odd", isSpecial: true)]
@@ -119,7 +126,7 @@ extension GiftsDomain {
     /// Onto a shelf of a village or the ground, out of whoever's hands it was in.
     func lay(_ item: Ref, _ to: Item.Holder, _ r: Realm) { guard var i = r.items[item] else { return }; r.heed(.item(item)); if case let .being(o) = i.holder, r.souls[o]?.items[i.slot] == item { r.souls[o]!.items[i.slot] = nil; r.renew(o) }; i.holder = to; r.items[item] = i; shelve(item, r) }
     private func shelve(_ item: Ref, _ r: Realm) { switch r.items[item]?.holder { case let .ground(t)?: lying[t, default: []].append(item); case let .group(g)?: shelves[g, default: []].append(item); default: break } }
-    /// Once a second: where everything is, and what nobody missed rusts away.
+    /// Once a second: where everything is, and what the weather is wearing away.
     func tidy(_ r: Realm, age: Bool = false) { barracks.removeAll(keepingCapacity: true)
         for x in r.structures.values where x.group != 0 && x.kind == "barracks" && x.health > 0 && x.done >= 1 {
             if x.id < barracks[x.group] ?? .max { barracks[x.group] = x.id }
@@ -129,7 +136,23 @@ extension GiftsDomain {
         for g in shelves.keys { shelves[g]!.sort() }
         for k in lost.sorted() { guard let i = r.items[k] else { continue }; var at: Int?; switch i.holder { case let .being(b): at = r.place(b).flatMap(r.land.index) ?? r.souls[b]?.lastTile; case let .group(g): at = r.groups[g].flatMap { r.land.index($0.middle) }; case .ground: break }
             if i.isLasting, let at { r.items[k]!.holder = .ground(at); loose.append(k) } else { r.items[k] = nil } }
-        for k in loose.sorted() { guard let i = r.items[k], case let .ground(t) = i.holder else { continue }; if age, !i.isLasting, r.dice.roll() < 0.004 { r.items[k] = nil } else { lying[t, default: []].append(k) } } }
+        for k in loose.sorted() { guard let i = r.items[k], case let .ground(t) = i.holder else { continue }
+            if age, !i.isLasting, let damage = weathering(r.land[t]) {
+                if i.wear <= damage.loss {
+                    r.items[k] = nil; r.counts[damage.cause, default: 0] += 1
+                    r.record("\(i.name) \(damage.cause).", 0xB98254, at: r.land.middle(t), in: .places)
+                    continue
+                }
+                r.items[k]!.wear -= damage.loss
+            }
+            lying[t, default: []].append(k) } }
+
+    private func weathering(_ tile: Tile) -> (loss: Float, cause: String)? {
+        if tile.cover == .etchant { return (0.25, "dissolved in etchant") }
+        if tile.cover == .solder { return (0.2, "melted in solder") }
+        if tile.fire >= 40 { return (Float(tile.fire) / 1024, "burned away") }
+        if tile.water >= 8, !tile.isIce { return (0.008, "crumbled under water") }
+        return nil }
 
     /// What somebody would give for having it in his hand now: a broken one is worth little.
     func value(_ item: Ref?, _ r: Realm) -> Float { item.flatMap { r.items[$0] }.map { Float($0.worth) * (0.15 + 0.85 * $0.wear) } ?? 0 }
@@ -192,7 +215,8 @@ extension GiftsDomain {
 
     // MARK: Pages
     func itemPage(_ k: Ref, _ r: Realm) -> [Page.Section] { guard let i = r.items[k] else { return [] }; let kind = Lore.find(.item, i.kind), stuff = Lore.find(.material, i.material); var at: Page.Line
-        switch i.holder { case let .being(b): at = .init("Carried by", r.souls[b]?.name ?? "somebody", link: .being(b)); case let .group(g): at = .init("Stored in", r.groups[g]?.name ?? "a village", link: .group(g)); case let .ground(t): at = .init("Lies on the ground", link: .tile(t)) }
+        switch i.holder { case let .being(b): at = .init("Carried by", r.souls[b]?.displayName ?? "somebody", link: .being(b)); case let .group(g): at = .init("Stored in", r.groups[g]?.name ?? "a village", link: .group(g)); case let .ground(t): at = .init("Lies on the ground", link: .tile(t)) }
+        if case let .ground(t) = i.holder, !i.isLasting, weathering(r.land[t]) != nil { at = .init("Wearing away outside", link: .tile(t)) }
         let grades = ["common", "rare", "epic", "legendary"], kinds = Lore.all(.item).filter { $0.group == i.slot.rawValue }.map { (id: $0.id, name: $0.name) }
         let cells = Lore.all(.quality).filter { Things.fits($0.id, i.slot) }.map { q in Page.Cell(q.id, q.name + (i.qualities[q.id].map { Things.graded.contains(q.id) ? " \($0)" : "" } ?? ""), q.line, colour: i.qualities[q.id] == nil ? 0x4F5561 : Things.graded.contains(q.id) ? 0x5FC9D6 : 0xA35BC9, glow: i.qualities[q.id] == nil ? 0 : 1) }
         var numbers: [Page.Line] = []; for s in Stat.allCases { let n = (kind?.add[s] ?? 0) + (i.slot.takes(s) ? stuff?.add[s] ?? 0 : 0) + i.qualities.reduce(0) { $0 + (Lore.find(.quality, $1.key)?.add[s] ?? 0) * Float($1.value) }; if n != 0 { numbers.append(.init("\(s)".capitalized, (n > 0 ? "+" : "") + String(format: abs(n) < 1 ? "%.2f" : "%.0f", n))) } }
@@ -207,7 +231,7 @@ extension GiftsDomain {
         if !arts.isEmpty { out.append(Page.Section("Spells and moves", tab: "Gear", arts.compactMap { a in Lore.find(.spell, a).map { e in Page.Line(e.name, "\(Spells.all[a].map { Int($0.cost) } ?? 0) sparks") } ?? Lore.find(.move, a).map { Page.Line($0.name, $0.line) } } + [.init("Puff", bar: s.puff), .init("Spark", bar: s.spark)])) }
         return out }
     func itemList(_ r: Realm) -> [Page.Line] { r.items.values.filter { $0.rarity.rawValue > 0 || $0.isFavourite || $0.isTouched }.sorted { ($0.isFavourite ? 1 : 0, $0.worth, $1.id) > ($1.isFavourite ? 1 : 0, $1.worth, $0.id) }.prefix(200).map { i in
-        let who: String = switch i.holder { case let .being(b): r.souls[b]?.name ?? ""; case let .group(g): r.groups[g]?.name ?? ""; case .ground: "nobody" }; return Page.Line(i.name, who, bar: i.wear, colour: Item.colour(i.rarity), link: .item(i.id)) } }
+        let who: String = switch i.holder { case let .being(b): r.souls[b]?.displayName ?? ""; case let .group(g): r.groups[g]?.name ?? ""; case .ground: "nobody" }; return Page.Line(i.name, who, bar: i.wear, colour: Item.colour(i.rarity), link: .item(i.id)) } }
     /// The workbench. `hit` is the item.
     func editItem(_ s: Stroke, _ what: String, _ r: Realm) -> String? { guard case let .item(k)? = s.hit, var i = r.items[k] else { return "Choose a thing first." }; r.heed(.item(k)); if case let .being(o) = i.holder { r.heed(.being(o)) }
         func again(_ tries: Int) { let old = i.qualities.filter { !Things.graded.contains($0.key) }; i.qualities = old; let open = Things.graded.sorted().filter { Things.fits($0, i.slot) }; for _ in 0..<tries { if let q = r.dice.pick(open), r.dice.roll() < 0.6 { i.qualities[q] = min(5, (i.qualities[q] ?? 0) + 1) } } }

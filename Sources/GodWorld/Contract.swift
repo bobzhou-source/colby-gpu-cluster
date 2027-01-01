@@ -151,6 +151,8 @@ public struct Soul: Sendable, Codable {
     public var name = "", species = "human", sex = Sex.none
     /// What it was before it was turned, and when it turns back, in calendar units of `Realm.time`.
     public var was: String?, turnsBack: Double?
+    /// Animal growth stages also use the outfit byte. Keep the old outfit through a temporary shape.
+    var wasLook: UInt16?
     /// In years of the realm, see `Realm.year`.
     public var born = 0.0, generation = 0, isEgg = false, isGrown = true
     /// By `Need`.
@@ -194,7 +196,7 @@ public struct Diet: OptionSet, Sendable, Hashable, Codable { public let rawValue
 public enum Habitat: UInt8, Sendable { case land, water, both, air }
 /// A kind of creature. Its body is `BodyKind`; its tags, numbers, urges, likes and rules are its `Entry` of kind `.species` with the same id.
 public struct Species: Sendable, Identifiable { public let id: String, kind: BodyKind, diet: Diet, habitat: Habitat
-    public enum Birth: UInt8, Sendable { case live, eggs, spores, budding, division, made, none }
+    public enum Birth: UInt8, Sendable { case live, eggs, spores, budding, division, made, none, pattern }
     /// Can found villages; keeps together; how it multiplies; most of them alive in the world by themselves.
     public var isSapient = false, isHerd = false, birth = Birth.live, limit = 200
     /// Hunts whoever stands lower, 0 (mouse) ... 10 (kaiju).

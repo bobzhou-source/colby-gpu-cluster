@@ -3,6 +3,16 @@ import simd
 import VoxelEngine
 import WorldSim
 
+extension Tile {
+    mutating func plantWithBrush(_ g: Growth, stage: UInt8) {
+        plant(g, stage: stage)
+        if g == .wheat { cover = .field }
+    }
+    var stamped: Tile {
+        var copy = self; copy.isBuilt = false; copy.isTouched = true; return copy
+    }
+}
+
 // What the god does to the ground, and what it reads there.
 extension LandDomain {
     private static func block(_ a: String, _ b: String, _ c: String? = nil) -> [String] { let l = { (x: String) in String(repeating: x, count: 8) }; let t = c ?? "."; return [".." + String(repeating: t, count: 4) + "..", "." + String(repeating: t, count: 6) + ".", l(a), l(a), l(a), l(b), l(b), l(b)] }
@@ -31,7 +41,7 @@ extension LandDomain {
     public func wield(_ s: Stroke, _ r: Realm) -> String? { let id = String(s.power.dropFirst(5))
         if id.hasPrefix("plant."), let g = Self.plants.first(where: { "\($0.0)" == id.dropFirst(6) })?.0 {
             let (stage, places) = s.planting(g, on: SpawnGround(r), seed: r.plan.seed)
-            for i in places { r.land.plant(i, g, stage: stage); if g == .wheat { r.land.edit(i) { $0.cover = .field } } }
+            for i in places { r.land.edit(i) { $0.plantWithBrush(g, stage: stage) } }
             return nil
         }
         let all = r.land.under(s.at, s.brush, salt: s.salt), free = all.filter { !r.land[$0].isBuilt }
@@ -47,7 +57,7 @@ extension LandDomain {
         case "stir": for i in free { if let j = r.dice.pick(free) { let a = r.land[i], b = r.land[j]; r.land.edit(i) { $0 = b; $0.isTouched = true }; r.land.edit(j) { $0 = a; $0.isTouched = true }; wake(i, r) } }
         case "copy": let k = s.brush.radius, w = 2 * k + 1; guard let c = r.land.index(s.at) else { return nil }; let x = c % r.land.width, y = c / r.land.width; var t: [Tile] = []; for dy in -k...k { for dx in -k...k { let a = x + dx, b = y + dy; t.append(a >= 0 && b >= 0 && a < r.land.width && b < r.land.depth ? r.land[b * r.land.width + a] : Tile()) } }; kept.stamp = Stamp(width: w, depth: w, tiles: t.withUnsafeBytes { Data($0) }); return "Copied \(w) by \(w). Now stamp it."
         case "stamp": guard let m = kept.stamp, let c = r.land.index(s.at) else { return "Copy some land first." }; let t = m.tiles.withUnsafeBytes { Array($0.bindMemory(to: Tile.self)) }, x = c % r.land.width - m.width / 2, y = c / r.land.width - m.depth / 2
-            for k in t.indices { let a = x + k % m.width, b = y + k / m.width; guard a >= 0, b >= 0, a < r.land.width, b < r.land.depth else { continue }; let i = b * r.land.width + a; if !r.land[i].isBuilt { r.land.edit(i) { $0 = t[k]; $0.isBuilt = false; $0.isTouched = true }; wake(i, r) } }
+            for k in t.indices { let a = x + k % m.width, b = y + k / m.width; guard a >= 0, b >= 0, a < r.land.width, b < r.land.depth else { continue }; let i = b * r.land.width + a; if !r.land[i].isBuilt { r.land.edit(i) { $0 = t[k].stamped }; wake(i, r) } }
         case "sponge": for i in all { r.land.edit(i) { t in t.char = 0; t.taint = 0; t.blood = 0; t.magic = 0; if [.slag, .etched, .bitrot, .saltsand].contains(t.cover) { t.cover = .none; t.depth = 0 }; if t.growth == .bones { t.growth = .none } } }
         case "sickle": for i in free where r.land[i].growth.isPlant && r.land[i].growth != .tree { r.land.edit(i) { $0.growth = .none; $0.stage = 0 } }
         case "axe": for i in free where r.land[i].growth == .tree { r.land.edit(i) { $0.growth = .none; $0.stage = 0 } }
@@ -57,12 +67,16 @@ extension LandDomain {
         case "wreck": for i in free { let c = r.land[i].cover; if c.isWall || c == .road || c == .field { r.land.edit(i) { $0.cover = .none; $0.depth = 0 } } }; for n in r.structures.keys.sorted() { if let b = r.structures[n], b.kind.hasPrefix("vent"), simd_distance(b.middle, s.at) <= Float(s.brush.radius) + 1 { r.heed(.structure(n)); r.structures[n] = nil; if let i = r.land.index(b.middle) { r.land.edit(i) { $0.isBuilt = false; $0.isTouched = true } } } }
         case "road": for i in free where !r.land[i].soil.isSea { r.land.edit(i) { $0.cover = .road; $0.depth = 0; $0.isTouched = true; if $0.growth.isPlant { $0.growth = .none } } }
         case "gliderUp", "gliderDown": let c: Cover = id == "gliderUp" ? .gliderUp : .gliderDown
-            for i in s.glider(r.land, seed: r.plan.seed) { r.land.edit(i) { $0.cover = c; $0.depth = 0; $0.isTouched = true }; cells.add(i) }
+            for i in s.glider(r.land, seed: r.plan.seed) { r.land.edit(i) { $0.light(c, byHand: true) }; cells.add(i) }
         case "compost": for i in free where r.land[i].isOpen { if r.land[i].growth == .none { if r.dice.roll() < 0.4 { sprout(i, r) } } else if r.land[i].growth.isPlant { r.land.edit(i) { $0.stage = max($0.stage, 200) } }; r.land.edit(i) { $0.char -= min($0.char, 60) } }
         case "treefeed": for i in free where r.land[i].isOpen && r.land[i].soil.isFertile { if r.land[i].growth == .tree { r.land.edit(i) { $0.stage = max($0.stage, 200) } } else if r.land[i].growth == .none, r.land[i].biome != .none, r.dice.roll() < 0.12 { r.land.plant(i, .tree) } }
-        case "water": for i in free where r.land[i].frost <= 128 { if r.land[i].cover == .solder { cool(i, r); continue }; r.land.edit(i) { t in t.water = UInt8(min(255, Int(t.water) + 60)); t.fire = 0; if t.cover == .etchant { t.cover = .etched; t.depth = 0 } }; wake(i, r) }
+        case "water": for i in free where !r.land[i].isFrozen { if r.land[i].cover == .solder { cool(i, r); continue }; r.land.edit(i) { t in t.water = UInt8(min(255, Int(t.water) + 60)); t.fire = 0; if t.cover == .etchant { t.cover = .etched; t.depth = 0 } }; wake(i, r) }
         case "coolant": for i in all { cool(i, r); r.land.edit(i) { t in t.fire = 0; t.heat = min(t.heat, 0); t.char -= min(t.char, 20); if !t.isBuilt, t.water < 24 { t.water = 24 } } }; for id in under(s, r) { r.cure(id, "burning"); r.cure(id, "angry"); r.afflict(id, "wet", for: 8) }
-        case "fire": var n = 0; for i in all { if ignite(i, r) { n += 1 } }; for id in under(s, r) { r.afflict(id, "burning", for: 6) }; return n == 0 && s.isFirst ? "Nothing here wants to burn." : nil
+        case "fire":
+            var n = 0
+            for i in all where ignite(i, r) { n += 1 }
+            for id in under(s, r) { r.afflict(id, "burning", for: 6); n += 1 }
+            return n == 0 && s.isFirst ? "Nothing here wants to burn." : nil
         case "solder": for i in free { pour(.solder, i, 3, r) }
         case "etchant": for i in free { pour(.etchant, i, 2, r) }
         case "heat", "cold": let up = id == "heat" ? 14 : -14; for i in all { r.land.edit(i) { t in t.heat = Int8(max(-100, min(100, Int(t.heat) + up))); if up < 0 { t.fire = UInt8(max(0, Int(t.fire) - 80)); if t.cover != .solder, t.heat < -40 { t.frost = UInt8(min(255, Int(t.frost) + 64)) } } else if t.frost > 0, t.heat > 15 { t.frost -= min(t.frost, 64) } }; if up < 0 { cool(i, r) } else if r.land[i].cover == .solder { pour(.solder, i, 1, r) } else { wake(i, r) } }; flip(near: s.at, Float(s.brush.radius) + 1, r, to: up > 0)
@@ -107,7 +121,14 @@ extension LandDomain {
         r.land.edit(i) { $0.isTouched = true }; wake(i, r); return nil }
 
     public func foretell(_ s: Stroke, _ r: Realm) -> String? { guard s.power.hasPrefix("land."), let i = r.land.index(s.at) else { return nil }; let t = r.land[i], id = s.power.dropFirst(5)
-        if t.isBuilt, !["sponge", "coolant", "fire", "bucket", "heat", "cold"].contains(id) { return "Built ground stays as it is." }; switch id { case "fire": let k = tinder(t, r); return k <= 0.02 ? "will not burn" : k > 0.6 ? "burns like paper" : "burns"; case "solder": return t.water > 30 ? "turns to slag and new ground" : nil; case "stamp": return kept.stamp == nil ? "Copy some land first." : nil
+        if t.isBuilt, !["sponge", "coolant", "fire", "bucket", "heat", "cold"].contains(id) { return "Built ground stays as it is." }
+        switch id {
+        case "fire":
+            let tiles = r.land.under(s.at, s.brush, salt: s.salt)
+            guard let j = tiles.first(where: { Self.takesSpark(r.land[$0]) }) else { return under(s, r).isEmpty ? "will not burn" : "burns" }
+            let k = tinder(r.land[j], r)
+            return k == 0 ? nil : k > 0.6 ? "burns like paper" : "burns"
+        case "solder": return t.water > 30 ? "turns to slag and new ground" : nil; case "stamp": return kept.stamp == nil ? "Copy some land first." : nil
         default: if id.hasPrefix("seed."), !t.soil.isFertile, t.soil != .sand { return "needs soil" }; if id.hasPrefix("plant."), !(t.isOpen && t.soil.isFertile) { return "needs open soil" }; if id.hasPrefix("vent"), t.soil.isSea { return "needs dry ground" }; return nil } }
 
     public func describe(_ s: Subject, _ r: Realm) -> [Page.Section] { switch s {

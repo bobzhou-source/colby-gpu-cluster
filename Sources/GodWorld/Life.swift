@@ -21,7 +21,7 @@ public final class LifeDomain: Domain {
         for t in r.tidings { hear(t, r) }
         if r.steps % 30 == 0 { count(r) }; if r.steps % 900 == 7 { survey(r); tidy(r) }
         let slot = Int(r.steps % 30), half = r.steps / 30 % 2; for id in r.rota[slot] where UInt64(id.index / 30) % 2 == half { feel(id, r) }
-        if r.steps % 6 == 0 { walk(r) }; command(r); if r.steps % 5 == 0 { stir(r) }; landmarks(r); reefs(r)
+        if r.steps % 6 == 0 { walk(r) }; command(r); if r.steps % 5 == 0 { stir(r) }; advanceGiants(r); landmarks(r); reefs(r)
         let m = Int(r.time / Realm.month); if m != month { month = m; arrivals(r); omens(r) }
         if !glows.isEmpty { glows.removeAll { $0.1 < r.time } } }
 

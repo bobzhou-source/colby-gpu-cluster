@@ -25,10 +25,21 @@ public struct SpawnGround: Sendable {
             bodies.append(SIMD4(b.place, room.radius))
         }
     }
+    /// Match the brush's outdoor targets without looking up live bodies on the pointer thread.
+    func people(under s: Stroke, tiles: [Int]) -> Int {
+        if !s.chosen.isEmpty { return s.chosen.count }
+        let footprint = tiles.count > 1 ? Set(tiles) : nil
+        var count = 0
+        for b in bodies {
+            guard let i = land.index(SIMD2(b.x, b.y)) else { continue }
+            if footprint?.contains(i) ?? (tiles.first == i) { count += 1 }
+        }
+        return count == 0 ? s.beings.count : count
+    }
     static func root(_ g: Growth, _ t: Tile, _ i: Int, _ stage: UInt8) -> SIMD3<Float>? {
         let b = t.strain == .none ? t.biome : t.strain
         guard let shape = Picture.trunk(g, b, Int(Dice.hash(UInt64(i), 77) % 3)) else { return nil }
-        let yaw = UInt8(Dice.hash(UInt64(i), 91) >> 16 & 3) * 64
+        let yaw = Picture.plantYaw(g, i)
         return Picture.orient(shape, yaw) * (Picture.plantScale(g, stage < 70 ? 0 : stage < 150 ? 1 : 2) / 36)
     }
     public func admits(_ g: Growth, at i: Int, stage: UInt8) -> Bool {
@@ -50,7 +61,7 @@ public struct SpawnGround: Sendable {
         var bottom = Float.infinity, top = -Float.infinity
         for y in a / l.width...b / l.width { for x in a % l.width...b % l.width {
             let i = y * l.width + x, t = l[i]
-            guard !t.isBuilt, !t.isBarred, t.water <= 102 || t.frost > 128, Picture.furniture(t.cover, 0) == nil,
+            guard !t.isBuilt, !t.isBarred, t.water <= 102 || t.isFrozen, Picture.furniture(t.cover, 0) == nil,
                   Self.root(t.growth, t, i, t.stage) == nil else { return false }
             bottom = min(bottom, Float(t.rise)); top = max(top, Float(t.rise))
         } }
@@ -82,7 +93,7 @@ public struct SpawnGround: Sendable {
         let wet = s.habitat == .water, air = s.habitat == .air
         return BodyRoom.nearest(simd_clamp(p, low, high), within: wet ? 12 : 6) { q in
             guard all(q .>= low), all(q .<= high), let i = l.index(q) else { return nil }
-            let t = l[i], depth: Float = t.water >= 8 && t.frost <= 128 ? Float(t.water) * (0.75 / 255) : 0
+            let t = l[i], depth: Float = t.hasPool && !t.isFrozen ? Float(t.water) * (0.75 / 255) : 0
             if s.habitat == .land && (depth > 0.3 || t.soil == .summit) || wet && depth <= 0.12 { return nil }
             guard clear(q, radius: room.radius, flying: air ? room.hover : 0) else { return nil }
             let z = Float(t.rise) * 0.25 + room.hover + (air ? depth : wet ? max(0, depth - 0.2) : 0)
@@ -95,7 +106,7 @@ public struct SpawnGround: Sendable {
             }
             let cells = GroundCells(t, fresh: false) { dx, dy in
                 guard let j = l.index(l.middle(i) + SIMD2(Float(dx), Float(dy))) else { return nil }
-                let o = l[j]; return o.water >= 8 || o.isBarred ? nil : Int(o.rise)
+                let o = l[j]; return o.hasPool || o.isBarred ? nil : Int(o.rise)
             }
             let m = l.middle(i), floor = cells.heights[(q.x < m.x ? 0 : 1) + (q.y < m.y ? 0 : 2)]
             return floor + room.hover + (air ? depth : wet ? max(0, depth - 0.2) : 0)
@@ -262,8 +273,9 @@ extension HandDomain {
             }
             return "Begins a new line of \(Words.species(kind))." }
         let n = { self.meant(s, r).count }
-        switch part[1] { case "magnet", "pack", "clone", "erase", "kill", "heal", "revive", "traits", "statuses", "turn", "groups", "home", "favourite": let k = n(); return k == 0 ? "Nobody here." : k == 1 ? "One is meant." : "\(k) are meant."
-        case "unpack": return basket.isEmpty ? "The basket is empty." : "\(name(basket[0], r)) comes out first."; case "stamp": return cut == nil ? "Copy some land first." : "Lays \(cut!.tiles.count) tiles down."
+        switch part[1] { case "magnet", "pack": let k = loose(s, r).count; return k == 0 ? "Nothing loose here." : "\(k) to pick up."
+        case "clone", "erase", "kill", "heal", "revive", "traits", "statuses", "turn", "groups", "home", "favourite": let k = n(); return k == 0 ? "Nobody here." : k == 1 ? "One is meant." : "\(k) are meant."
+        case "unpack": return basket.isEmpty ? "The basket is empty." : "\(basket[0].name(r)) comes out first."; case "stamp": return cut == nil ? "Copy some land first." : "Lays \(cut!.tiles.count) tiles down."
         case "send": return r.people.footing(near: s.at) == nil ? "Nobody can stand there." : nil; default: return nil } }
 
     // MARK: Whole groups

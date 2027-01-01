@@ -6,16 +6,16 @@ import XCTest
 
 final class FigureSizeTests: XCTestCase {
     func testGrowingAddsRowsWithoutMultiplyingPixelsOrLosingFineFeatures() {
-        let body = [Box(low: [-2, -2, 0], high: [2, 2, 9], color: 1),
-                    Box(low: [-3, -4, 9], high: [3, 4, 17], color: 2),
-                    Box(low: [-2, -3, 17], high: [3, 3, 23], color: 3),
-                    Box(low: [3, 1, 20], high: [4, 2, 21], color: 4)]
+        let body = [Box(low: [-2, -2, 0], high: [2, 2, 9], color: 1, material: .matte),
+                    Box(low: [-3, -4, 9], high: [3, 4, 17], color: 2, material: .matte),
+                    Box(low: [-2, -3, 17], high: [3, 3, 23], color: 3, material: .matte),
+                    Box(low: [3, 1, 20], high: [4, 2, 21], color: 4, material: .matte)]
         var last: Float = 0
         for input: Float in [0.1, 0.82, 1, 1.18, 12] {
             let size = FigureSize.nearest(input)
             let cut = FigureSize.cut(body, size: size, joints: [9,17,0])
-            XCTAssertEqual(cut.joints?.x, cut.boxes[0].high.z)
-            XCTAssertEqual(cut.joints?.y, cut.boxes[2].low.z)
+            XCTAssertEqual(cut.joints!.x, cut.boxes[0].high.z)
+            XCTAssertEqual(cut.joints!.y, cut.boxes[2].low.z)
             XCTAssertGreaterThan(cut.boxes[2].high.z, last)
             last = cut.boxes[2].high.z
             for b in cut.boxes {

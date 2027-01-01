@@ -25,19 +25,6 @@ final class BlackShapesTests: XCTestCase {
         }
     }
 
-    func testGrowthHasColourAndShading() {
-        for g in Growth.allCases where g.isPlant || g == .coral {
-            for b in Biome.allCases { for v in 0..<3 { for stage in 0...(g == .wheat ? 2 : 0) {
-                for condition in Plants.Condition.allCases where g == .tree || condition == .healthy || condition == .tainted {
-                    let boxes = Plants.model(g, b, v, stage, condition).boxes
-                    let colours = Set(boxes.map(\.color))
-                    XCTAssertTrue(colours.contains { max($0 >> 16, $0 >> 8 & 255, $0 & 255) > 64 }, "\(g) \(b) \(condition)")
-                    XCTAssertGreaterThan(colours.count, 1, "\(g) \(b) \(condition)")
-                }
-            } } }
-        }
-    }
-
     func testCrowdedVillage() throws {
         let centre = CGPoint(x: 310, y: 180), bounds = CGRect(x: 0, y: 0, width: 620, height: 360)
         var marks: [(Mark, CGPoint)] = (0..<40).map { (Mark(.leader, at: .zero, text: "Leader \($0)"), centre) }

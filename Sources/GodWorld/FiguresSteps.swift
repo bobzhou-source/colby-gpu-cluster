@@ -80,6 +80,7 @@ extension Figures {
     }
     /// Distance per complete cycle in the model's texels, before body scaling.
     static func travel(_ kind: BodyKind, _ look: UInt16) -> SIMD2<Float> {
+        if kind == .kaiju || kind == .golem { return SIMD2(repeating: GiantPose.stride * 36) }
         let build = Int(look >> 8)
         if let lengths = FiguresPeoples.steps[kind] {
             return lengths[FiguresPeoples.Wear.all[build % FiguresPeoples.Wear.all.count].dress == .child ? 1 : 0]

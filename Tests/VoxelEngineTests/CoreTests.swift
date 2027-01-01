@@ -34,6 +34,34 @@ final class CoreTests: XCTestCase {
         r.settle(file: file, line: line); let fresh = try Rig(g, now, scale: r.camera.scale, size: r.camera.viewport); fresh.camera = r.camera; fresh.engine.world.finishEdits(); fresh.settle(file: file, line: line)
         XCTAssertEqual(zip(r.picture, fresh.picture).filter { $0 != $1 }.count, 0, "\(what): pixels differ from a fresh redraw", file: file, line: line) }
 
+    /// The host city is snowed in. The valley has its own weather: only the frosted meadow should turn white.
+    func testValleyKeepsItsOwnSnowAtEveryZoom() throws {
+        let g = try gear(), n = 128 * 128
+        var sky = Sky(); sky.snow = 1; sky.season.y = 1
+        let heights = [Float](repeating: 0, count: n), water = [Float](repeating: -9999, count: n)
+        let paint = [UInt32](repeating: 0x7DBB58, count: n)
+        for frost in [0, 15] {
+            var grass = GroundSkin(.turf, accent: 0x9CD064, second: 0xFFF0F4); grass[.frost] = frost
+            let r = try Rig(g, [.sky(sky), .terrain(origin: [-32, -32], cell: 0.5, columns: 128, heights: heights, paint: paint, water: water),
+                .patch(low: .zero, size: [128, 128], heights: heights, paint: paint, water: water, skin: .init(repeating: grass, count: n))], scale: 1)
+            var means = [SIMD3<Float>]()
+            for scale: CGFloat in [0.5, 1, 2, 4, 8, 16] {
+                r.camera.scale = scale; r.camera.translation = CGSize(width: 80 - 250 * scale, height: 70 - 30 * scale)
+                r.settle()
+                let pixels = r.picture, radius = Int(8 * scale)
+                var sum = SIMD3<Float>.zero
+                for y in (140 - radius)..<(140 + radius) { for x in (160 - radius)..<(160 + radius) {
+                    let c = pixels[y * r.target.width + x]
+                    sum += SIMD3(Float(c >> 16 & 255), Float(c >> 8 & 255), Float(c & 255))
+                } }
+                let mean = sum / Float(4 * radius * radius)
+                if frost == 0 { XCTAssertGreaterThan(mean.y - mean.z, 45, "Grass at \(scale): \(mean)") }
+                else { XCTAssertGreaterThan(mean.z, 160, "Snow at \(scale): \(mean)") }
+                means.append(mean)
+            }
+            for mean in means { XCTAssertLessThan(simd_reduce_max(simd_abs(mean - means[0])), 18, "\(means)") }
+        }
+    }
     func testMovingPanningAndRemovingEqualAFreshRedraw() throws { let g = try gear()
         for scale in [0.6, 2.55] as [CGFloat] { let r = try Rig(g, town(), scale: scale); r.settle(); let before = r.picture; XCTAssertGreaterThan(Set(before).count, 8, "the town is on screen")
             for i in 0..<6 { r.engine.apply([.move(UInt64(10 + i), to: SIMD3(Float(i) * 1.5 - 2, 5.5, 0), yaw: 4, duration: 0.2)]) }; for _ in 0..<20 { r.frame() }
@@ -135,6 +163,20 @@ final class CoreTests: XCTestCase {
         XCTAssertTrue(r.engine.crowd.step(capacity: 4, at: r.time, duration: duration) { $0[0] = body; return 1 }, "no buffer was free", file: file, line: line) }
     /// Draw until every pose on screen is traced.
     private func finish(_ r: Rig, file: StaticString = #filePath, line: UInt = #line) { for _ in 0..<300 { if !r.frame(0).moving { return }; usleep(1000) }; XCTFail("the crowd never came to rest", file: file, line: line) }
+
+    func testRemovedPartsLeaveNeitherPictureNorShadow() throws {
+        let r = try crowded(gear(), scale: 2.55)
+        var sky = r.engine.world.sky; sky.contactShadows = true
+        r.engine.apply([.sky(sky)]); r.settle()
+        let empty = r.picture
+        stand(r, 4.5, 0.5); finish(r)
+        XCTAssertTrue(r.picture != empty)
+        var row = CrowdBody(x: 288, y: 32, z: 11, kind: 1, generation: 1)
+        row.flags = 32 | 8 | 16 // above the belt and both legs
+        XCTAssertTrue(r.engine.crowd.step(capacity: 4, at: r.time, duration: 0) { $0[0] = row; return 1 })
+        finish(r)
+        XCTAssertEqual(zip(r.picture, empty).filter { $0 != $1 }.count, 0)
+    }
 
     /// A body shows on open ground, near its feet and nowhere else, and not at all behind a tower. Neither traces a tile.
     func testCrowdShowsOnOpenGroundAndHidesBehindATower() throws { let g = try gear()

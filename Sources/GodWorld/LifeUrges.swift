@@ -56,7 +56,7 @@ extension LifeDomain {
         own("lure", "Singing", "Come closer. Closer.", .wish, 1, rest: 10, .chance(0.4)),
         own("deliver", "Delivering", "Sign here.", .wish, 1, rest: 25, .chance(0.3)),
         own("root", "Putting down roots", "Yes. Here.", .wish, 1, rest: 60, .chance(0.05), .not(.ground(.char, above: 0.1))),
-        own("pattern", "Drawing itself", "Two, three, survive.", .wish, 1, rest: 60, .chance(0.1)),
+        own("pattern", "Drawing itself", "Two, three, survive.", .wish, 1, rest: Float(Realm.month), .not(.night), .not(.need(.sleep, below: 0.4)), .not(.need(.current, below: 0.4))),
         own("stride", "Going about its size", "Mind your heads.", .idle, 5, rest: 0)]
 
     public func pursue(_ urge: UrgeID, _ id: BodyID, _ r: Realm) -> Pursuit { guard let p = r.place(id), let s = r.souls[id], let c = Creature.of[s.species] else { return .failed }

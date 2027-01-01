@@ -25,7 +25,7 @@ extension BodyDomain {
         t.insert(BodyMakes.caps.min { abs($0.most - k.limit) < abs($1.most - k.limit) }!.id); var left = k.diet; if left.isSuperset(of: .all) { t.insert("eatsall"); left.subtract(.all) }; if left.isSuperset(of: .plants) { t.insert("eatsplants"); left.subtract(.plants) }
         for d in BodyMakes.diets where !["eatsall", "eatsplants"].contains(d.id) && !left.isDisjoint(with: d.diet) { t.insert(d.id) }
         if !k.diet.subtracting([.sunlight, .current, .dreams, .souls]).isEmpty { t.insert("stomach") }; if k.isSapient { t.formUnion(["reason", "memory", "feeling", "speech"]) } else if k.rank > 1 { t.formUnion(["memory", "feeling"]) }
-        switch k.birth { case .live: t.formUnion(["pairs", "carries", k.isSapient ? "carry3" : k.rank < 3 ? "carry1" : "carry2"]); case .eggs: t.formUnion(["pairs", "lays", k.habitat == .water ? "eggroe" : BodyMakes.eggs[Int(Dice.hash(r.plan.seed, UInt64(k.kind.rawValue)) % UInt64(BodyMakes.eggs.count))].id]); case .spores: t.insert("spores"); case .budding: t.insert("budding"); case .division: t.insert("division"); case .made, .none: break }
+        switch k.birth { case .live: t.formUnion(["pairs", "carries", k.isSapient ? "carry3" : k.rank < 3 ? "carry1" : "carry2"]); case .eggs: t.formUnion(["pairs", "lays", k.habitat == .water ? "eggroe" : BodyMakes.eggs[Int(Dice.hash(r.plan.seed, UInt64(k.kind.rawValue)) % UInt64(BodyMakes.eggs.count))].id]); case .spores: t.insert("spores"); case .budding: t.insert("budding"); case .division: t.insert("division"); case .made, .none, .pattern: break }
         if k.habitat == .water { t.insert("aquatic") }; if let h = BodyMakes.homely.first(where: { $0.biome == ground || k.biomes == [$0.biome] }) { t.insert(h.id) }
         if k.isSapient || r.dice.roll() < 0.35, let c = r.dice.pick(BodyMakes.coats.filter { $0.biome == ground }) { t.insert(c.id) }
         if r.isLaw("body.oddmakes") {
@@ -57,7 +57,7 @@ extension BodyDomain {
     // MARK: Having children
     static func most(_ id: BodyID, _ r: Realm) -> Int { max(0, Int(r.stats(id)[.fertility] * 5 + 0.5)) }
     /// Whether somebody could have a child now.
-    public func mayBear(_ id: BodyID, _ r: Realm) -> Bool { guard r.isAlive(id), let s = r.souls[id], s.isGrown, !s.isEgg, let k = Lore.species[s.species], k.birth != .made, k.birth != .none, s[.food] >= 0.5, r.isLaw(k.isSapient ? "body.births" : "body.littleones"), !["afterglow", "pregnant", "budding", "rooting"].contains(where: { r.has(status: $0, id) }), more[id]?.due == nil else { return false }
+    public func mayBear(_ id: BodyID, _ r: Realm) -> Bool { guard r.isAlive(id), let s = r.souls[id], s.isGrown, !s.isEgg, let k = Lore.species[s.species], k.birth != .made, k.birth != .none, k.birth != .pattern, s[.food] >= 0.5, r.isLaw(k.isSapient ? "body.births" : "body.littleones"), !["afterglow", "pregnant", "budding", "rooting"].contains(where: { r.has(status: $0, id) }), more[id]?.due == nil else { return false }
         guard s.turnsBack == nil, s.children < Self.most(id, r), r.years - s.born < Double(r.stats(id)[.lifespan]) * 0.75, crowd[s.species, default: 0] < k.limit, r.souls.count < 23_000 else { return false }
         if let m = r.groups[s[.make]], let x = m.make, (r.members[m.id] ?? []).count >= x.limit { return false }
         return true }

@@ -51,8 +51,8 @@ extension LifeDomain {
         if r.groups[v.s[.village]] != nil { r.groups[v.s[.village]]!.goods[.cloth, default: 0] += 1; r.cheer(v.id, 0.1, "Another day's work.") }; r.people.near(v.p, 3) { b in if let s = r.souls[b.id], !isBeast(s), b.id != v.id, !b.isDead { r.cheer(b.id, -0.1, "The kettle filled itself again."); r.souls[b.id]?[.safety] -= 0.2; r.tell(Tiding(.touched, b.id, by: v.id, at: v.p)) }; return true }; return finish(v.id) }
     func wail(_ v: Life, _ r: Realm) -> Pursuit { guard let a = aim(v.id, v.urge, r, { (nearest(v.id, 22, r) { x, s in !isBeast(s) && (r.people.being(x)?.health ?? 1) < 0.5 } ?? nearest(v.id, 14, r) { _, s in !isBeast(s) }).map { Aim(urge: v.urge, until: r.time + 14, who: $0) } }), let x = a.who, let q = r.place(x), r.isAlive(x) else { return finish(v.id, .failed) }; if simd_distance(q, v.p) > 3 { return go(v.id, q, r) ? .going : finish(v.id, .failed) }
         var heard: [BodyID] = []; r.people.near(v.p, 7) { b in if b.id != v.id, !b.isDead, r.souls[b.id] != nil { heard.append(b.id) }; return true }; for h in heard { r.souls[h]?[.safety] -= 0.5; r.afflict(h, "afraid", for: 5); if (r.people.being(h)?.health ?? 1) < 0.35 { r.harm(h, 12, .curse, by: v.id) } else { r.cheer(h, -0.1, "I heard it sing. Not for me, I hope.") } }; return finish(v.id) }
-    func brew(_ v: Life, _ r: Realm) -> Pursuit { guard let a = aim(v.id, v.urge, r, { nearest(v.id, 9, r) { [self] x, s in s.species != "frog" && beasts[x] == nil && s.office.isEmpty && liking(v.id, x, r) < 0.2 }.map { Aim(urge: v.urge, until: r.time + 10, who: $0) } }), let x = a.who, let q = r.place(x), let b = r.people.being(x), r.isAlive(x) else { return finish(v.id, .failed) }; if simd_distance(q, v.p) > 4 { return go(v.id, q, r) ? .going : finish(v.id, .failed) }
-        if let me = r.people.being(v.id) { r.people.shoot(.bottle, from: me.place + [0, 0, 0.6], to: b.place, by: v.id, harm: 0) }; let n = r.dice.below(6); if n == 0 { r.turn(x, into: "frog", forSeconds: 25, by: v.id); r.cheer(x, -0.2, "I was a frog. It was fine. It was not fine.") } else { r.afflict(x, ["slowed", "confused", "asleep", "hasty", "cursed"][n - 1], for: 12) }; r.tell(Tiding(.spell, x, by: v.id, at: q, word: "potion")); return finish(v.id) }
+    func brew(_ v: Life, _ r: Realm) -> Pursuit { guard let a = aim(v.id, v.urge, r, { nearest(v.id, 9, r) { [self] x, s in s.species != "frog" && beasts[x] == nil && s.office.isEmpty && liking(v.id, x, r) < 0.2 }.map { Aim(urge: v.urge, until: r.time + 10, who: $0) } }), let x = a.who, let q = r.place(x), r.isAlive(x) else { return finish(v.id, .failed) }; if simd_distance(q, v.p) > 4 { return go(v.id, q, r) ? .going : finish(v.id, .failed) }
+        r.send(.bottle, by: v.id, at: x, effect: .brew); return finish(v.id) }
     func lure(_ v: Life, _ r: Realm) -> Pursuit { if aims[v.id]?.urge == v.urge, let a = aims[v.id], let x = a.who { if r.time > a.until || !r.isAlive(x) { if !r.isAlive(x) { ate(v.id, 0.6, .meat, by: x, r) }; return finish(v.id) }; lures[x] = v.p; if let q = r.place(x), simd_distance(q, v.p) < 1.4 { r.cure(x, "lured"); strike(v, x, r, 1.5) }; return .going }
         guard !r.isLaw("life.peace"), let x = nearest(v.id, 12, r, { [self] x, s in !isBeast(s) && liking(v.id, x, r) < 0 && s[.safety] > 0.3 }) else { return .failed }; aims[v.id] = Aim(urge: v.urge, until: r.time + 14, who: x); lures[x] = v.p; r.afflict(x, "lured", for: 10); r.people.order(v.id, .stay); return .going }
     /// From one village's store to another's, with a receipt.
@@ -60,7 +60,39 @@ extension LifeDomain {
         if a.phase == 0 { guard let k = good(g, r), let to = r.dice.pick(villages(r).filter { $0.id != g }) else { return finish(v.id, .failed) }; let n = min(3, r.groups[g]!.goods[k]!); r.groups[g]!.goods[k]! -= n; a.phase = 1 + all.firstIndex(of: k)! * 4 + n; (a.at, a.tile) = (to.middle, Int(to.id)); aims[v.id] = a; return .going }
         guard r.groups[g] != nil else { return finish(v.id, .failed) }; let k = all[(a.phase - 1) / 4], n = max(1, (a.phase - 1) % 4); r.groups[g]!.goods[k, default: 0] += n; r.tell(Tiding(.gave, r.groups[g]!.leader, by: v.id, at: a.at, amount: Float(n), word: k.rawValue)); return finish(v.id) }
     func root(_ v: Life, _ r: Realm) -> Pursuit { guard v.c.s.kind == .walkingTree, r.years - v.s.born > 1.5, let i = r.land.index(v.p), r.land[i].isOpen, r.land[i].growth == .none, r.land[i].biome != .none else { return .failed }; r.land.edit(i) { $0.growth = .tree; $0.stage = 200; $0.strain = $0.biome }; r.tell(Tiding(.sprouted, by: v.id, at: v.p, subject: .tile(i))); r.erase(v.id); return .done }
-    /// Leaves its own likeness in the grass, and the land's rule takes it from there.
-    func pattern(_ v: Life, _ r: Realm) -> Pursuit { var cells: [Int] = []; for q in [SIMD2<Float>(0, 1), SIMD2(1, 0), SIMD2(-1, -1), SIMD2(0, -1), SIMD2(1, -1)] { guard let i = r.land.index(v.p + q), r.land[i].cover == .none, r.land[i].isOpen, r.land.owner[i] == 0 else { return .failed }; cells.append(i) }
-        for i in cells { r.land.edit(i) { $0.cover = .gliderUp; $0.depth = max(1, $0.depth) } }; return .done }
+    /// Tend a wandering light. Another drawing can catch in the fading trail, even one's own.
+    func pattern(_ v: Life, _ r: Realm) -> Pursuit {
+        guard !r.isNight, v.s.isGrown else { return finish(v.id, .failed) }
+        if let a = aims[v.id], a.urge == v.urge {
+            let near = r.land.under(a.at, Brush(radius: 4))
+            guard near.contains(where: { r.land[$0].wildLight }) else { return finish(v.id) }
+            r.people.order(v.id, .stay)
+            return .going
+        }
+        var cells: [Int] = []
+        for q in [SIMD2<Float>(0, 1), SIMD2(1, 0), SIMD2(-1, -1), SIMD2(0, -1), SIMD2(1, -1)] {
+            guard let i = r.land.index(v.p + q), r.land[i].cover == .none, r.land[i].sunnyGround, r.land.owner[i] == 0 else { return finish(v.id, .failed) }
+            cells.append(i)
+        }
+        let land = r.part(LandDomain.self)
+        var meeting = false
+        for i in cells {
+            if r.land[i].magic > 0 { meeting = true }
+            r.land.around(i) { if r.land[$0].wildLight { meeting = true } }
+        }
+        for i in cells {
+            r.land.edit(i) { $0.light(.gliderUp, byHand: false); $0.magic -= min(8, $0.magic) }
+            land.cells.add(i)
+        }
+        aims[v.id] = Aim(urge: v.urge, until: r.time + Realm.month, at: v.p)
+        r.souls[v.id]?[.current] -= 0.12
+        if meeting, r.isLaw("life.births"), r.isLaw("body.littleones"), !r.has(status: "afterglow", v.id) {
+            var neighbours = 0
+            r.people.near(v.p, 5) { b in if r.isAlive(b.id), r.souls[b.id]?.species == v.s.species { neighbours += 1 }; return true }
+            if r.dice.roll() < 0.45 / Float(max(1, neighbours)), body(r).child(v.id, nil, r) != nil {
+                r.afflict(v.id, "afterglow", for: Realm.year)
+            }
+        }
+        return .going
+    }
 }

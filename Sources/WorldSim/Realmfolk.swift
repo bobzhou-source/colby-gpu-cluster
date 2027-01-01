@@ -64,6 +64,22 @@ extension CrowdWorld {
             if q != p { put(i, at: SIMD3(q, c.height[i])); folk.arrived(i) }
         }
     }
+    /// Same column queried by Turf, including the roof rather than the nearest walkable street.
+    public func strikeHeight(_ p: SIMD2<Float>, ground: Float) -> Float {
+        let support = solids.support(SIMD3(p, Turf.top)).z
+        var z = max(ground, support, solids.water(at: p) ?? -.infinity)
+        if folk.isOn {
+            z = max(z, folk.turf.view.walls.top(p, p, 0))
+            near(p, 3) { b in
+                let i = Int(b.id.index), radius = bodyRoom(b).radius
+                if simd_distance_squared(p, self.c.place[i]) <= radius * radius {
+                    z = max(z, b.place.z + self.folk.tall(i, self.c))
+                }
+                return true
+            }
+        }
+        return z
+    }
     public func clearShot(from a: SIMD3<Float>, to b: SIMD3<Float>) -> Bool {
         solids.trace(from: a, to: b) == nil
     }
@@ -96,6 +112,11 @@ extension CrowdWorld: Populace {
         var b = Being(id: store.id(i), kind: c.kind[i], place: SIMD3(c.place[i].x, c.place[i].y, c.height[i]), velocity: SIMD3(c.velocity[i].x, c.velocity[i].y, c.lift[i]), health: Float(c.health[i]) / 255, posture: c.posture[i], look: c.look[i], home: c.home[i] == Store.none ? nil : Int(c.home[i]))
         b.isIndoors = c.posture[i] == .working; if b.isIndoors, folk.isOn, folk.isOwn(i, c) { b.posture = c.health[i] == 0 ? .dead : .standing }; return b }
     public func being(_ id: BodyID) -> Being? { store.contains(id) ? being(Int(id.index)) : nil }
+    /// The same wall-clipped step that moves a crowd costume, before quantising for the GPU.
+    public func gait(of id: BodyID) -> (yaw: Float, phase: Float)? {
+        guard store.contains(id) else { return nil }; let i = Int(id.index)
+        return (Float(c.yaw[i]) * (2 * .pi / 65536), Float(c.stride[i]) / 65536)
+    }
     public func striker(of id: BodyID) -> BodyID? { guard folk.isOn, let i = row(id), folk.isKnown(i, c), let s = folk.errants[i].striker, store.contains(s) else { return nil }; return s }
 
     public func near(_ p: SIMD2<Float>, _ r: Float, _ visit: (Being) -> Bool) { var on = true
@@ -144,6 +165,8 @@ extension CrowdWorld: Populace {
             let g = c.generation[i]; life.minds[i] = Mind(); life.minds[i].generation = g; life.minds[i].post = c.place[i]; c.kind[i] = .civilian; c.health[i] = 255; c.flags[i] = .alive; c.posture[i] = .standing; c.velocity[i] = .zero; c.lift[i] = 0; c.timer[i] = 0
             if hasDoor(i) { goIn(i) } else { frame.settle(i) } }
         for m in folk.flying where m.row >= 0 { store.remove(BodyID(index: UInt32(m.row), generation: m.generation)) }
+        for shaft in folk.embedded { store.remove(shaft.id) }; folk.embedded = []
+        clearDeck()
         folk.end() }
 
     // MARK: Coming, going, changing
@@ -223,8 +246,61 @@ extension CrowdWorld: Populace {
     public func setGore(_ level: UInt8) { on(); let next = min(2, level); if folk.gore != next { folk.gore = next; posed = false } }
 
     public func shoot(_ shot: Shot, from a: SIMD3<Float>, to b: SIMD3<Float>, by id: BodyID?, harm: Float) { on(); folk.fire(self, shot, from: a, to: b, by: id, harm: harm) }
+    public func seeShots(_ watch: any ShotWatch) { folk.watch = watch }
+    public func safeArea(_ p: SIMD3<Float>, radius: Float, by id: BodyID, target: BodyID?) -> Bool {
+        on(); guard let i = row(id) else { return false }
+        return folk.danger(frame, i, folk.row(target, frame) ?? -1, folk.errants[i].camp, p, p, 0, 0, 0, radius) == nil
+    }
+    public func send(_ shot: Shot, from a: SIMD3<Float>, to b: SIMD3<Float>, by id: BodyID?, target: BodyID?, camp: UInt16, radius: Float, land: any Landing) -> Bool {
+        on(); return folk.fire(self, shot, from: a, to: b, by: id, harm: 0, target: target, camp: camp, area: radius, judge: true, land: land)
+    }
 
     // MARK: Moving about
+
+    // Severed parts have a row and a generation but never a mind or a soul of their own.
+    public struct LoosePart: Codable, Sendable {
+        public var id: BodyID { BodyID(index: index, generation: generation) }
+        public var place: SIMD3<Float>
+        var index, generation: UInt32
+        var look, yaw, marks: UInt16, part, source: UInt8
+    }
+    public func loosePart(_ row: Int) -> LoosePart? {
+        guard row >= 0, row < store.rows, c.flags[row].contains(.alive), c.kind[row] == .limb else { return nil }
+        return LoosePart(place: SIMD3(c.place[row], c.height[row]), index: UInt32(row), generation: c.generation[row], look: c.look[row], yaw: c.yaw[row],
+                         marks: life.minds[row].marks, part: c.health[row], source: c.infection[row])
+    }
+    public func parts(_ visit: (LoosePart) -> Void) {
+        for k in 0..<life.limbCount where !life.limbs[k].held {
+            if let part = loosePart(Int(life.limbs[k].row)), part.id.generation == life.limbs[k].generation { visit(part) }
+        }
+    }
+    public func isHeldPart(_ id: BodyID) -> Bool {
+        (0..<life.limbCount).contains { life.limbs[$0].row == Int32(id.index) && life.limbs[$0].generation == id.generation && life.limbs[$0].held }
+    }
+    public func movePart(_ id: BodyID, to p: SIMD3<Float>, held: Bool, hidden: Bool = false) {
+        let i = Int(id.index)
+        guard store.contains(id), c.kind[i] == .limb,
+              let k = (0..<life.limbCount).first(where: { life.limbs[$0].row == Int32(i) && life.limbs[$0].generation == id.generation }) else { return }
+        life.limbs[k].held = held
+        c.place[i] = SIMD2(p.x,p.y); c.height[i] = p.z; c.velocity[i] = .zero; c.lift[i] = 0
+        c.posture[i] = hidden ? .working : .dead
+    }
+    public func reopenPart(_ part: LoosePart) -> LoosePart? {
+        guard life.limbCount < Life.maxLimbs,
+              let id = store.spawn(.limb, at: SIMD2(part.place.x, part.place.y), height: part.place.z) else { return nil }
+        let i = Int(id.index)
+        c.flags[i].insert([.limp, .ordered]); c.posture[i] = .dead; c.look[i] = part.look; c.yaw[i] = part.yaw
+        c.health[i] = part.part; c.infection[i] = part.source
+        life.minds[i] = Mind(); life.minds[i].generation = id.generation; life.minds[i].marks = part.marks
+        life.limbs[life.limbCount] = Limb(row: Int32(i), generation: id.generation); life.limbCount += 1
+        return loosePart(i)
+    }
+    public func suspend(_ id: BodyID, at p: SIMD3<Float>) {
+        place(id, at: p)
+        guard let i = row(id), !isAtWork(i) else { return }
+        c.place[i] = SIMD2(p.x,p.y); c.height[i] = p.z
+        if life.minds[i].act != .dead { c.posture[i] = .grabbed }
+    }
 
     public func hide(_ id: BodyID, _ isHidden: Bool) { on(); guard let i = row(id), !isAtWork(i) else { return }; become(i); let e = folk.fresh(i, c); guard e.pointee.isHidden != isHidden else { return }; e.pointee.isHidden = isHidden
         if life.minds[i].doll != Store.none { life.drop(Int(life.minds[i].doll)) }
@@ -234,14 +310,32 @@ extension CrowdWorld: Populace {
     public func place(_ id: BodyID, at p: SIMD3<Float>) { on(); guard let i = row(id), !isAtWork(i) else { return }; become(i); if life.minds[i].doll != Store.none { let isDead = life.minds[i].act == .dead; life.drop(Int(life.minds[i].doll)); if !isDead { life.minds[i].act = .none; c.flags[i] = [.alive, .ordered]; c.posture[i] = .standing } }
         c.velocity[i] = .zero; c.lift[i] = 0; c.flags[i].remove(.airborne); put(i, at: p); if !folk.errants[i].isHidden { folk.arrived(i) } }
     /// On the ground there, unless it is meant to be above it.
-    private func put(_ i: Int, at p: SIMD3<Float>) {
+    public func landing(_ id: BodyID, at p: SIMD3<Float>) -> SIMD3<Float>? {
+        guard let i = row(id), !isAtWork(i) else { return nil }
+        return landing(i, at: p).position
+    }
+    private func landing(_ i: Int, at p: SIMD3<Float>) -> (position: SIMD3<Float>, level: Float) {
         let t = folk.turf.view, edge = t.low + 0.7, far = t.low + SIMD2(Float(t.width), Float(t.depth)) * Turf.cell - 0.7, e = folk.fresh(i, c)
         let n = folk.nature(i, c).pointee, room = BodyRoom(c.kind[i], size: e.pointee.tuning.size)
         let at = simd_clamp(SIMD2(p.x, p.y), edge, far)
         let q = t.escape(at, room.width, n.isGiant ? room.height * 0.32 : 0, above: n.element == .air ? p.z : -.infinity, n.element), k = t.cellOf(q)
         let under = solids.support([q.x, q.y, max(p.z, t.z[k]) + 0.3]).z, low = under > -.infinity ? under : t.z[k], sea = t.wet[k] > Turf.deep ? t.z[k] + t.wet[k] - 0.4 : -.infinity
-        c.place[i] = q; c.height[i] = max(p.z, low, sea); e.pointee.level = low; e.pointee.home = q; e.pointee.turns = 0; e.pointee.held = 0; e.pointee.patience = 0; if c.gait[i].raise > 0 { c.gait[i].level() } }
+        return (SIMD3(q, max(p.z, low, sea)), low)
+    }
+    private func put(_ i: Int, at p: SIMD3<Float>) {
+        let (position, low) = landing(i, at: p), q = SIMD2(position.x, position.y), e = folk.errants + i
+        c.place[i] = q; c.height[i] = position.z; e.pointee.level = low; e.pointee.home = q; e.pointee.turns = 0; e.pointee.held = 0; e.pointee.patience = 0; if c.gait[i].raise > 0 { c.gait[i].level() } }
 
+    public func shotHeight(_ id: BodyID) -> Float? { row(id).map { folk.tall($0, c) } }
+    public func airborne(_ id: BodyID) -> UInt8? {
+        guard let i = row(id), c.flags[i].contains(.airborne) else { return nil }
+        return c.posture[i].rawValue
+    }
+    public func resumeThrow(_ id: BodyID, velocity: SIMD3<Float>, posture: UInt8) {
+        guard let i = row(id), let pose = Posture(rawValue: posture) else { return }
+        c.velocity[i] = SIMD2(velocity.x, velocity.y); c.lift[i] = velocity.z
+        c.flags[i].insert(.airborne); c.posture[i] = pose
+    }
     public func launch(_ id: BodyID, _ v: SIMD3<Float>) { on(); guard let i = row(id), !isAtWork(i), simd_length(v) > 0.01 else { return }; become(i); let e = folk.fresh(i, c); guard !e.pointee.isHidden else { return }
         if life.minds[i].doll != Store.none { return }
         c.velocity[i] = SIMD2(v.x, v.y); c.lift[i] = v.z; e.pointee.turns = 0; e.pointee.swing = 0

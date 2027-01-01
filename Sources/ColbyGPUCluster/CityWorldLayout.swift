@@ -4152,7 +4152,7 @@ final class CityEngineFeed {
     /// Measured memory, idle holders and the queue. Nil: this hub tells nothing, or the scene is a preview.
     var pulse: CityPulse? = nil
     /// The ground of a God Box, wider than the city or without one.
-    var god: GodGround? = nil }
+    var god: GodGround? = nil, fullMoon = false }
   enum Kind: UInt8, CaseIterable, Sendable { case terrain, forest, plotTree, podium, building, fittings, ruin, vacantLot, scaffold, roofGear, storefront, verge
     case island, islandHall, islandGear, relic, lamp, signal, furniture, plaza, cafe, festival, parking, camp, hospital, cluster, bridge, waterfront, shore
     case telemetry, skybridge, leisure, landingPad, compound, cordon, person, vehicle, wreck, boat, aircraft, giant, creature, meteor, spark }
@@ -4415,19 +4415,33 @@ final class CityEngineFeed {
     let n = min(48, max(1, Int((simd_distance(a, b) / 0.12).rounded(.up))))
     for i in 0...n { spark(name, i, a + (b - a) * (Float(i) / Float(n)), i.isMultiple(of: 2) ? color : second ?? color, texels: 2, glow: 0) } }
   private func plume(_ name: String, _ index: Int, _ kind: Plume.Kind, _ base: SIMD3<Float>, _ reach: SIMD3<Float>, _ r0: Double, _ r1: Double, strength: Double, rate: Double, color: UInt32 = 0, age: Double = -1) {
-    guard strength > 0.015 else { return }
+    if let p = Self.effect(Self.id(name, index), kind, base, reach, r0, r1, strength: strength, rate: rate, color: color, age: age) { plumes.append(p) }
+  }
+  static func effect(_ id: UInt64, _ kind: Plume.Kind, _ base: SIMD3<Float>, _ reach: SIMD3<Float>, _ r0: Double, _ r1: Double, strength: Double, rate: Double, color: UInt32 = 0, age: Double = -1) -> Plume? {
+    guard strength > 0.015 else { return nil }
     // Coarse steps: a plume that breathes by a hair is not a change.
     func q(_ v: Double, _ n: Double) -> Float { Float((v * n).rounded() / n) }
-    plumes.append(.init(id: Self.id(name, index), kind: kind, base: base, reach: reach, radius: .init(q(r0, 64), q(r1, 64)), strength: q(min(1, strength), 32), rate: q(rate, 32), color: color, age: age < 0 ? -1 : Float(age))) }
+    return .init(id: id, kind: kind, base: base, reach: reach, radius: .init(q(r0, 64), q(r1, 64)), strength: q(min(1, strength), 32), rate: q(rate, 32), color: color, age: age < 0 ? -1 : Float(age)) }
   /// Same shape as Parcels.vapor: rises, leans with the wind, widens.
   private func vapor(_ s: Step, _ name: String, _ index: Int, _ p: SIMD3<Float>, rise: Double, strength: Double, rate: Double = 1, _ kind: Plume.Kind = .steam, color: UInt32 = 0) {
     let lean = (s.wind * 16).rounded() / 16
     plume(name, index, kind, p, Self.at(1.7 * lean, -0.384 * lean, rise), 0.11, 0.29, strength: strength * 0.72, rate: 0.39 * rate, color: color) }
   /// Tongues of flame with the smoke they feed.
   private func fire(_ s: Step, _ name: String, _ index: Int, _ p: SIMD3<Float>, size: Double, strength: Double) {
-    let z = Float(size), lean = (s.wind * 16).rounded() / 16
-    plume(name, index * 2, .fire, p, Self.at(0.29 * lean * size, -0.18 * lean * size, 2.35 * size), 0.52 * size, 0.08 * size, strength: strength, rate: 1)
-    plume(name, index * 2 + 1, .smoke, p + .init(0, 0, 0.74 * z), Self.at(1.7 * lean * size, -0.94 * lean * size, 5.1 * size), 0.55 * size, 1.07 * size, strength: strength * 0.8, rate: 0.18) }
+    Self.flames(p, size: size, strength: strength, lean: (s.wind * 16).rounded() / 16) { kind, base, reach, r0, r1, strength, rate in
+      plume(name, index * 2 + (kind == .fire ? 0 : 1), kind, base, reach, r0, r1, strength: strength, rate: rate)
+    } }
+  static func blastFlash(_ id: UInt64, _ point: SIMD3<Float>, _ age: Float, _ energy: Float, hot: Bool) -> Plume? {
+    effect(id, .glow, point, .init(0, 0, 0.6), 0.6, 2, strength: Double((1 - Curve.ss(0, 0.35, age)) * Curve.phi(energy * 0.35)), rate: 0, color: hot ? 0xB5F2FF : 0xFFC98E, age: Double(min(1, age / 0.35)))
+  }
+  static func meteorTrail(_ id: UInt64, at point: SIMD3<Float>, path: SIMD3<Float>, size: Double, fall: Double) -> Plume {
+    effect(id, .fire, point, path * Float(size * (0.18 + fall * 0.22)), size, size * 0.3, strength: 1, rate: 1.7)!
+  }
+  static func flames(_ p: SIMD3<Float>, size: Double, strength: Double, lean: Double,
+                     _ emit: (Plume.Kind, SIMD3<Float>, SIMD3<Float>, Double, Double, Double, Double) -> Void) {
+    let z = Float(size)
+    emit(.fire, p, Self.at(0.29 * lean * size, -0.18 * lean * size, 2.35 * size), 0.52 * size, 0.08 * size, strength, 1)
+    emit(.smoke, p + .init(0, 0, 0.74 * z), Self.at(1.7 * lean * size, -0.94 * lean * size, 5.1 * size), 0.55 * size, 1.07 * size, strength * 0.8, 0.18) }
   /// The guardian's heart and eyes. The painter lit only his own stamp with them; here they reach the snow at his feet as well.
   private func guardian(_ s: Step) -> [CityPixelLight] { let w = s.frame.warden(in: s.input.scape, at: s.input.date), g = s.frame.fantasy.golem, scale = Float(CityVoxelTitan.scale)
     return CityVoxelTitan(wake: w.wake, load: max(s.frame.titanLoad, g.runes), winking: w.wink != nil, beat: s.frame.beat, reduceMotion: s.still, yaw: w.pose.angle, gait: g.gait, step: w.pose.phase, braced: g.ward > 0)
@@ -5031,10 +5045,24 @@ extension CityEngineFeed {
     (out.ambient, out.direct, out.local) = (Float(l.ambientIntensity), Float(l.directionalIntensity), Float(f.localIntensity))
     (out.horizon, out.tint, out.night) = (.init(Float(p.skyHorizon.r), Float(p.skyHorizon.g), Float(p.skyHorizon.b)), Float(p.tintAmount), Float(p.night))
     // The wilderness has no street lamps. Give the moon enough fill for dark coats and faces.
-    if s.input.god != nil { out.ambient += 0.23 * out.night; out.night *= 0.87 }
+    if s.input.god != nil {
+      out.ambient += 0.23 * out.night; out.night *= 0.87
+      out.contactShadows = true
+      // Diffuse sky still leaves a short cast. On a moonless night only the feet stay dark.
+      let moon: Float = s.input.fullMoon ? 0.23 : 0.045
+      out.shadowOpacity = max(out.shadowOpacity, 0.17 + (moon - 0.17) * Float(p.night))
+    }
     (out.overcast, out.wet, out.snow, out.chill, out.dread) = (Float(g.overcast), Float(g.wet), Float(g.snow), Float(g.chill), Float(g.dread))
     (out.season, out.mist) = (.init(Float(c.x), Float(c.y), Float(c.z)) / 15, .init(Float(sky.mist.r), Float(sky.mist.g), Float(sky.mist.b)))
+    // Snowfall is weather. Snow on the ground is a local fact in the God Box.
+    if s.input.god != nil { out.snow = 0; out.season = .zero }
     (out.flash, out.pools, out.shroud) = (Float(f.flash) / 2, q(f.poolGain), s.frame.directives.shroud)
+    if out.flash > 0, let strikes = s.frame.strikes {
+      for hit in strikes {
+        let level = CityVoxelFrame.flashLevel(Double(hit.pulse))
+        if level > 0 { out.bolts.append(SIMD4(hit.at, Float(level) / 2)) }
+      }
+    }
     (out.wind, out.rain, out.snowfall, out.ash) = (.init(q(a.wind.x), q(a.wind.y)), q(a.liquid), q(a.frozen), q(a.ash))
     return out }
 
@@ -5288,9 +5316,9 @@ extension CityEngineFeed {
       for (i, b) in frame.wildlife.swifts.enumerated() { bird("dragon.swift", i, b, F.dragonSwiftKey(beat: b.beat), F.dragonSwiftScale) { F.dragonSwift(beat: b.beat) } }
       for (i, m) in frame.wildlife.motes.enumerated() { spark("dragon.mote", i, Self.at(m.x, m.y, m.z), m.bright ? 0xFFE5A2 : 0xF7BC62, texels: m.bright ? 3 : 2) } }
     for (i, m) in f.meteors.enumerated() { guard let fall = m.fall else { continue }
-      let id = m.plotID ?? "", size: Double = m.grand ? 1.6 : 1.12, q = CityWorldDirector.meteorPosition(site: m.site, fall: fall), o = CityWorldDirector.meteorPosition(site: m.site, fall: 0), p = Self.at(q.x, q.y, q.z + m.z)
+      let id = m.plotID ?? "", size = F.fallSize(m.grand), q = CityWorldDirector.meteorPosition(site: m.site, fall: fall), o = CityWorldDirector.meteorPosition(site: m.site, fall: 0), p = Self.at(q.x, q.y, q.z + m.z)
       place(.meteor, "meteor." + id, i, model(F.meteorKey, F.meteor), p, yaw: Int(s.time * 6), scale: size * CityScale.meteorScale, casts: false, hit: .meteor(id))
-      plume("meteor.tail." + id, i, .fire, p, Self.at(o.x - m.site.x, o.y - m.site.y, o.z) * Float(size * (0.18 + fall * 0.22)), size, size * 0.3, strength: 1, rate: 1.7) }
+      plumes.append(Self.meteorTrail(Self.id("meteor.tail." + id, i), at: p, path: Self.at(o.x - m.site.x, o.y - m.site.y, o.z), size: size, fall: fall)) }
     if let c = f.cropCircle, c.opacity > 0.02 { place(.creature, "crop", model("fantasy.crop-circle", CityRenderer.cropCircle), at(c.center), opacity: c.opacity, casts: false) }
     for (i, a) in (f.alien?.scouts ?? []).enumerated() where a.opacity > 0.02 { let beat = Int((a.phase * 4).rounded(.down)) & 3, scan = a.emote != nil
       place(.creature, "scout", i, model(F.scoutKey(beat: beat, walking: a.walking, scanning: scan)) { F.scout(beat: beat, walking: a.walking, scanning: scan) }, Self.at(a.x, a.y, a.z), yaw: CityVoxelStack.angleStep(heading: a.heading), opacity: a.opacity, hit: .fantasy(.alien))
@@ -5358,7 +5386,8 @@ extension CityEngineFeed {
     for (i, p) in w.landed.enumerated() where p.kind == .water || p.kind == .decon { let t = Curve.unit((now - Double(p.land)) / 2)
       if t < 1 { plume("splash", i, w.field.heat[Int(p.cell)] > 0 ? .steam : .spray, p.position(Double(p.land)), .init(0.62, 0.62, 0.8), 0.13, 0.35, strength: 0.8 * (1 - t), rate: 0, color: p.kind == .decon ? 0x8CFFFF : 0, age: t) } }
     for b in w.blasts { let age = max(0, b.age + Float(WorldClock.dt) * Float(w.alpha - 1)), t = Double(b.r / max(0.01, b.rMax))
-      plume("blast", Int(b.id), .dust, b.o, .init(b.r, b.r, 0.6), 0.3, 0.8, strength: 0.55 * (1 - Curve.ss(0, 1, t)), rate: 0, age: min(1, t)); plume("blast.flash", Int(b.id), .glow, b.o, .init(0, 0, 0.6), 0.6, 2, strength: Double((1 - Curve.ss(0, 0.35, age)) * Curve.phi(b.e * 0.35)), rate: 0, color: b.heat > 0.7 ? 0xB5F2FF : 0xFFC98E, age: Double(min(1, age / 0.35))) }
+      plume("blast", Int(b.id), .dust, b.o, .init(b.r, b.r, 0.6), 0.3, 0.8, strength: 0.55 * (1 - Curve.ss(0, 1, t)), rate: 0, age: min(1, t))
+      if let p = Self.blastFlash(Self.id("blast.flash", Int(b.id)), b.o, age, b.e, hot: b.heat > 0.7) { plumes.append(p) } }
     for (i, e) in w.motion.events.enumerated() where e.kind == .blast || e.kind == .breach || e.kind == .splash { let age = (Double(w.step - e.step) + w.alpha) * WorldClock.dt, heavy = e.kind == .blast, splash = e.kind == .splash, shot = e.kind == .rifle || heavy || e.kind == .miss, length = splash ? 0.76 : heavy ? 0.54 : 0.35
       guard (0..<length).contains(age) else { continue }
       if shot, age < 0.14, !s.still { beam("tracer.\(i)", e.from, e.to, 0.03, heavy ? 0.08 : 0.05, 0xFFE87A, 1); plume("muzzle", i, .glow, e.from, simd_normalize(e.to - e.from + .init(0, 0, 1e-4)) * (heavy ? 1.15 : 0.72), 0.12, 0.3, strength: 1 - age / 0.14, rate: 0, color: 0xFF6B1A, age: age / 0.14) }

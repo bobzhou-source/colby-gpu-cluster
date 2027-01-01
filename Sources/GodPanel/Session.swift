@@ -8,7 +8,7 @@ import WorldSim
 /// What of the scene lies under the pointer.
 public struct Spot: Sendable, Equatable { public var ground: SIMD2<Float>, seat: Usher.Seat?, reach: Float
     public var height: Float
-    var body: CrowdBody?, feet: SIMD3<Float>?
+    var body: CrowdBody?, feet: SIMD3<Float>?, loose: Subject?
     public init(ground: SIMD2<Float>, seat: Usher.Seat? = nil, reach: Float = 0, height: Float = 0) {
         (self.ground, self.seat, self.reach, self.height) = (ground, seat, reach, height)
     }
@@ -27,7 +27,7 @@ public struct GodPicture: Sendable {
         return CGPoint(x: (250 + CGFloat(p.x - p.y) * 5.5) * c.scale + c.translation.width,
                        y: (30 + CGFloat(p.x + p.y) * 3.4 - CGFloat(p.z) * 5.5) * c.scale + c.translation.height)
     }
-    public func spot(_ location: CGPoint, query: any WorldQuery, land: Land) -> Spot? {
+    public func spot(_ location: CGPoint, query: any WorldQuery, land: Land, rig: (UInt32) -> Spot? = { _ in nil }) -> Spot? {
         guard let c = camera else { return nil }
         // AppKit and the lens speak points. Only the depth lookup converts them to device pixels.
         let x = ((location.x - c.translation.width) / c.scale - 250) / 5.5
@@ -36,7 +36,9 @@ public struct GodPicture: Sendable {
             let sum = (y + CGFloat(z) * 5.5) / 3.4
             return [Float((sum + x) / 2), Float((sum - x) / 2)]
         }
-        let depth = query.pick(location, camera: c)?.position.z
+        let hit = query.pick(location, camera: c), actor = hit.flatMap { rig($0.tag) }
+        // A wing identifies its owner but does not change where a brush lands.
+        let depth = actor == nil ? hit?.position.z : nil
         var z = depth ?? 0
         // During motion the published depth buffer may already belong to the next frame.
         // Water isn't a solid: do not stop at the lake bed.
@@ -51,7 +53,10 @@ public struct GodPicture: Sendable {
             z = height
         }
         let p = ground(z)
-        return land.index(p) == nil ? nil : Spot(ground: p, height: z)
+        guard land.index(p) != nil || actor != nil else { return nil }
+        var spot = Spot(ground: p, seat: actor?.seat, height: z)
+        if let actor { spot.feet = SIMD3(actor.ground, actor.height) }
+        return spot
     }
 }
 
@@ -68,10 +73,9 @@ public enum GodStart: Sendable { case city(WorldPlan), world(WorldPlan), kept(Ke
     public var fly: (SIMD2<Float>) -> Void = { _ in }
     /// The middle of what is on screen.
     public var middle: () -> SIMD2<Float>? = { nil }
-    /// Picks up whoever the picture shows here and carries them along; nil puts them down.
-    public var carry: (Usher.Seat, CGPoint) -> Void = { _, _ in }, letGo: () -> Void = {}
-    public var readyGrip: (Usher.Seat, SIMD3<Float>) -> Void = { _, _ in }
     public var crowd: (((Int, CrowdBody, SIMD3<Float>) -> Void) -> Void)?
+    /// Full-sized actors don't have crowd costumes. Test their visible parts on loop release.
+    public var rigs: ((_ contains: (SIMD3<Float>) -> Bool) -> [Usher.Seat])?
     /// The city's own powers, which act on buildings and never pass the desk.
     public var cityPowers: [Power] = [], cityDeed: (String, CGPoint?) -> Void = { _, _ in }, cityState: () -> String? = { nil }
     /// What a saved world needs to put up the same city again.
@@ -103,8 +107,35 @@ public struct Key: Equatable, Sendable { public enum Code: Equatable, Sendable {
     // In the hand.
     public private(set) var power: Power?
     public private(set) var tool = Tool.hand
-    public var brush = Brush() { didSet { store?.set([brush.radius, Brush.Shape.allCases.firstIndex(of: brush.shape)!], forKey: "godBox.brush") } }
-    public var amount = 1
+    /// A brush picked with an empty hand is the starting brush for unconfigured families.
+    @ObservationIgnored private var startingBrush = Brush()
+    public var brush = Brush() {
+        didSet {
+            if power == nil { startingBrush = brush }
+            else if oldValue != brush { saveTool() }
+        }
+    }
+    public var amount = 1 { didSet { if oldValue != amount { saveTool() } } }
+    @ObservationIgnored private var settings: [String: [Int]] = [:]
+    @ObservationIgnored private var restoring = false
+    func amount(for p: Power) -> Int? {
+        guard p.takesAmount else { return nil }
+        return settings[family(of: p)?.id ?? p.id]?.last ?? 1
+    }
+    private func saveTool() {
+        guard !restoring, let p = power else { return }
+        let id = family(of: p)?.id ?? p.id
+        settings[id] = [brush.radius, Brush.Shape.allCases.firstIndex(of: brush.shape)!, amount]
+        store?.set(settings, forKey: "godBox.settings")
+    }
+    private func restoreTool(_ p: Power) {
+        restoring = true; defer { restoring = false }
+        let saved = settings[family(of: p)?.id ?? p.id]
+        if let b = saved, b.count == 3, Brush.Shape.allCases.indices.contains(b[1]) {
+            brush = Brush(radius: min(Self.widest, max(0, b[0])), shape: Brush.Shape.allCases[b[1]])
+            amount = min(200, max(1, b[2]))
+        } else { brush = startingBrush; amount = 1 }
+    }
     /// What every basket was filled with, by power.
     private(set) var baskets: [String: [String: Value]] = [:]
     /// The first of two was picked, and where.
@@ -122,11 +153,60 @@ public struct Key: Equatable, Sendable { public enum Code: Equatable, Sendable {
     // Open.
     public var tab: PowerTab? { didSet { if tab != nil { isSearching = false }; if tab != oldValue { candidate = nil; choosing = nil } } }
     private(set) var candidate: Power?
-    var filters: [PowerTab: String] = [:] { didSet { candidate = nil } }
-    /// Which member of a family the button stands for, remembered while the world is open.
     private(set) var variants: [String: String] = [:]
-    /// An instant family waiting for the player to say which of its members.
-    private(set) var choosing: PowerFamily?
+    private(set) var choosing: PowerFamily? { didSet { typed = ""; gridChoice = choosing.map(variant) } }
+    static let gridColumns = 10
+    /// These are the people of the live city, rather than the other peoples of a realm.
+    static let cityCrew = ["hand.spawn.human": "Townsfolk", "hand.spawn.worker": "Tech", "hand.spawn.rifle": "Soldier",
+                           "hand.spawn.heavy": "Heavy", "hand.spawn.hazmat": "Hazmat", "hand.spawn.firefighter": "Firefighter", "hand.spawn.medic": "Medic"]
+    static func gridOrder(_ f: PowerFamily) -> [String] {
+        guard f.members.contains("hand.spawn.hazmat") else { return f.members }
+        return f.members.filter { cityCrew[$0] != nil } + f.members.filter { cityCrew[$0] == nil }
+    }
+    private static let aliases = ["hand.spawn.human": "townsfolk civilian human citizens", "hand.spawn.worker": "technician worker mechanic",
+                                  "hand.spawn.rifle": "soldiers rifle guards", "hand.spawn.heavy": "heavy soldiers",
+                                  "hand.spawn.hazmat": "hazmat crew hazmat workers", "hand.spawn.medic": "medics doctors", "hand.spawn.firefighter": "firefighters fire crew"]
+    private static func matches(_ p: Power, _ text: String) -> Bool {
+        if p.name.localizedStandardContains(text) { return true }
+        guard p.id.hasPrefix("hand.spawn.") else { return false }
+        return aliases[p.id]?.localizedStandardContains(text) == true || p.id.dropFirst(11).localizedStandardContains(text)
+    }
+    private(set) var gridChoice: Power?
+    private(set) var typed = ""
+    var gridName: String { gridChoice?.name ?? "No match" }
+    func showGrid(_ f: PowerFamily) { choosing = choosing?.id == f.id ? nil : f }
+    func pointTo(_ p: Power) { gridChoice = p; typed = "" }
+    func choose(_ p: Power) {
+        if power?.id == p.id { choosing = nil } else { take(p) }
+    }
+    private func gridKey(_ k: Key.Code, in f: PowerFamily) -> Bool {
+        let order = Self.gridOrder(f), total = order.count, current = gridChoice.flatMap { order.firstIndex(of: $0.id) } ?? 0
+        switch k {
+        case .left, .right, .up, .down:
+            let crew = order.prefix { Self.cityCrew[$0] != nil }.count
+            let by: Int
+            switch k {
+            case .left: by = -1
+            case .right: by = 1
+            case .up where current >= crew && current < crew + Self.gridColumns && crew > 0: by = min(crew - 1, current - crew) - current
+            case .up: by = -Self.gridColumns
+            default: by = current < crew ? crew : Self.gridColumns
+            }
+            let i = (current + by % total + total) % total
+            if let p = power(named: order[i]) { pointTo(p) }
+            return true
+        case .enter: if let p = gridChoice { choose(p) }; return true
+        case .escape: choosing = nil; return true
+        case .char("/"): search(); return true
+        case .delete: if !typed.isEmpty { typed.removeLast() }
+        case .space: typed.append(" ")
+        case let .char(c): if typed.count < 32 { typed.append(c) }
+        default: return false
+        }
+        let all = members(f)
+        gridChoice = typed.isEmpty ? variant(f) : all.first { $0.name.range(of: typed, options: [.anchored, .caseInsensitive, .diacriticInsensitive]) != nil } ?? all.first { Self.matches($0, typed) }
+        return true
+    }
     var query = "" { didSet { if oldValue != query { catalogue = false; candidate = nil } } }
     var catalogue = false
     var searchTab: String? { didSet { candidate = nil } }
@@ -134,13 +214,13 @@ public struct Key: Equatable, Sendable { public enum Code: Equatable, Sendable {
     var browsing: Bool { tab != nil || isSearching }
     private var searchOrigin: (String, String?, Bool)?
     private(set) var sourceSetup: Int?
+    var canChange: Bool { searchOrigin != nil || tab == nil || power.flatMap(family(of:))?.tab != tab }
     func change() {
         guard let power else { return }
         if let (text, filter, all) = searchOrigin {
             search(); query = text; searchTab = filter; catalogue = all
         } else {
             tab = family(of: power)?.tab ?? power.tab
-            if let tab, let f = family(of: power), let group = filters[tab], groupName(f) != group { filters[tab] = nil }
         }
         candidate = power
     }
@@ -148,7 +228,6 @@ public struct Key: Equatable, Sendable { public enum Code: Equatable, Sendable {
         if room != nil { close() }
         tab = tab == next ? nil : next
     }
-    private(set) var needsGuide = true
     func chooseResult() { if let p = candidate ?? results.first { take(p) } }
     func showCatalogue() { query = ""; searchTab = nil; catalogue = true; candidate = nil }
     private func selectPower(_ by: Int) {
@@ -162,7 +241,8 @@ public struct Key: Equatable, Sendable { public enum Code: Equatable, Sendable {
     private(set) var trail: [Subject] = []
     private(set) var pageTab = ""
     public var isHidden = false
-    public var showsMap = false
+    public var showsMap = false { didSet { if !showsMap { mapGroup = nil } } }
+    var mapGroup: Int?
     private(set) var recent: [String] = []
     private(set) var slots: [Int: String] = [:]
     public private(set) var layer = Layer.none
@@ -183,10 +263,11 @@ public struct Key: Equatable, Sendable { public enum Code: Equatable, Sendable {
     public private(set) var isSaving = false
     public var autosaveMinutes = 5 { didSet { store?.set(autosaveMinutes, forKey: "godBox.autosaveMinutes") } }
     var note: String?
-    var life = Lifetime() { didSet { if life.used > oldValue.used { usedPower() } } }
+    var life = Lifetime()
 
     @ObservationIgnored private var painter = Painter()
-    @ObservationIgnored private var gesture = Gesture.none
+    private var gesture = Gesture.none
+    var acting: Bool { if case .none = gesture { return false }; return true }
     @ObservationIgnored private var painting: (spot: Spot, since: Double, next: Double)?
     @ObservationIgnored private var pressed: Set<Move> = []
     @ObservationIgnored private var turn = 0
@@ -198,9 +279,7 @@ public struct Key: Equatable, Sendable { public enum Code: Equatable, Sendable {
     @ObservationIgnored private var before = 1.0
     @ObservationIgnored private var flight: Subject?
     @ObservationIgnored private var lastAim = SIMD2<Float>.zero
-    @ObservationIgnored private var changed = false {
-        didSet { if changed, needsGuide, power?.id.hasPrefix("city.") == true { usedPower() } }
-    }
+    @ObservationIgnored private var changed = false
     @ObservationIgnored private var pending: (KeptWorld, isAuto: Bool)?
     @ObservationIgnored private var saveAgain = false
     @ObservationIgnored private var after: (() -> Void)?
@@ -209,7 +288,30 @@ public struct Key: Equatable, Sendable { public enum Code: Equatable, Sendable {
     /// How much was done in all worlds before this one.
     @ObservationIgnored private var usedBefore = 0
     @ObservationIgnored private var waited = 0.0
-    private enum Gesture { case none, press(CGPoint, Spot?), pan(CGPoint), carry(Usher.Seat), paint, loop, sling(Spot), pair(CGPoint), inspect(Spot?) }
+    private enum Gesture { case none, press(CGPoint, Spot?), pan(CGPoint), carry, paint, loop, sling(Spot), pair(CGPoint), inspect(Spot?) }
+    private(set) var grip: Spot?
+    @ObservationIgnored private var motion: (at: SIMD2<Float>, time: Double, velocity: SIMD2<Float>)?
+    private func moveGrip(_ p: SIMD2<Float>) {
+        let now = ProcessInfo.processInfo.systemUptime
+        var v = SIMD2<Float>.zero
+        if let m = motion {
+            let d = p - m.at, speed = simd_length(d) / Float(max(now - m.time, 1 / 60.0))
+            if speed > 5 { v = simd_normalize(d) * min(10, (speed - 5) * 0.25) }
+        }
+        motion = (p, now, v)
+    }
+    var momentum: SIMD2<Float> {
+        guard let m = motion, ProcessInfo.processInfo.systemUptime - m.time < 0.1 else { return .zero }
+        return m.velocity
+    }
+    private func carry(_ spot: Spot?, last: Bool = false, cancel: Bool = false) {
+        guard let p = spot?.ground ?? motion?.at ?? grip?.ground else { return }
+        if !last { moveGrip(p) }
+        var s = Stroke("hand.lift", at: p, isFirst: false); s.isLast = last
+        s.pull = cancel ? .zero : momentum
+        if last { grip = nil; motion = nil }
+        usher.hand(s)
+    }
     private enum Move { case left, right, up, down }
 
     public init(desk: Desk, host: GodHost = .init(), powers: [Power] = Realm.powers, shelf: Shelf = .usual, store: UserDefaults? = .standard, kept: UUID? = nil) {
@@ -217,11 +319,11 @@ public struct Key: Equatable, Sendable { public enum Code: Equatable, Sendable {
         recent = store?.stringArray(forKey: "godBox.recent") ?? []
         autosaveMinutes = store?.object(forKey: "godBox.autosaveMinutes") as? Int ?? 5
         for (k, v) in store?.dictionary(forKey: "godBox.slots") as? [String: String] ?? [:] { if let n = Int(k) { slots[n] = v } }
-        if let b = store?.array(forKey: "godBox.brush") as? [Int], b.count == 2, Brush.Shape.allCases.indices.contains(b[1]) { brush = Brush(radius: min(Self.widest, max(0, b[0])), shape: Brush.Shape.allCases[b[1]]) }
+        settings = store?.dictionary(forKey: "godBox.settings") as? [String: [Int]] ?? [:]
+        variants = store?.dictionary(forKey: "godBox.variants") as? [String: String] ?? [:]
         if let m = store?.stringArray(forKey: "godBox.marks") { marksShown = Set(m.compactMap(Mark.Kind.init)) }
         life = store?.data(forKey: "godBox.life").flatMap { try? JSONDecoder().decode(Lifetime.self, from: $0) } ?? Lifetime()
         usedBefore = life.used
-        needsGuide = life.used == 0 && store?.bool(forKey: "godBox.usedPower") != true
         if kept != nil { refreshWorlds() }
     }
     static let widest = 15
@@ -246,24 +348,29 @@ public struct Key: Equatable, Sendable { public enum Code: Equatable, Sendable {
         }
         return page.subtitle
     }
+    /// These rows are already newest first; the last button in Remembers is not a memory.
+    var latest: String? {
+        guard let page, case .being? = page.subject else { return nil }
+        for section in page.sections where section.title == "Remembers" || section.title == "In the chronicle" {
+            for case let .lines(rows) in section.blocks {
+                if let event = rows.first(where: { $0.power == nil }) { return event.label + " · " + event.value }
+            }
+        }
+        for section in page.sections where section.title == "Mood" {
+            for case let .lines(rows) in section.blocks {
+                if let thought = rows.first(where: { $0.power == nil }) { return thought.label }
+            }
+        }
+        return nil
+    }
     /// A family's own picture and name: whichever of its members was last used.
-    func variant(_ f: PowerFamily) -> Power { byID[variants[f.id] ?? f.members[0]]! }
+    func variant(_ f: PowerFamily) -> Power {
+        if let id = variants[f.id], f.members.contains(id), let p = byID[id] { return p }
+        return byID[f.members[0]]!
+    }
     func members(_ f: PowerFamily) -> [Power] { f.members.compactMap(power(named:)) }
     func family(of p: Power) -> PowerFamily? { Families.family(of: p.id, in: families) }
-    /// The headline a family stands under; only the crowded tabs show them as chips.
-    func groupName(_ f: PowerFamily) -> String { power(named: f.members[0])?.group ?? f.name }
-    func strip(_ t: PowerTab) -> [PowerFamily] {
-        let group = filters[t]
-        return families.filter { $0.tab == t && (group == nil || groupName($0) == group) }
-    }
-    /// Chips appear where one screenful of buttons is not enough.
-    func groupNames(_ t: PowerTab) -> [String] {
-        guard t == .life else { return [] }
-        let all = families.filter { $0.tab == t }
-        guard all.count > 16 else { return [] }
-        let names = Set(all.map(groupName))
-        return Families.chips.filter(names.contains) + names.subtracting(Families.chips).sorted()
-    }
+    func strip(_ t: PowerTab) -> [PowerFamily] { families.filter { $0.tab == t } }
     var hits: [Power] { catalogue ? powers : found(query) }
     var results: [Power] { matching(hits) }
     func matching(_ hits: [Power]) -> [Power] {
@@ -272,14 +379,19 @@ public struct Key: Equatable, Sendable { public enum Code: Equatable, Sendable {
     }
     /// By name first, then by what the hint says.
     func found(_ q: String) -> [Power] { let q = q.trimmingCharacters(in: .whitespaces); guard !q.isEmpty else { return recent.compactMap(power(named:)) }
-        func rank(_ p: Power) -> Int? { p.name.range(of: q, options: [.caseInsensitive, .anchored, .diacriticInsensitive]) != nil ? 0 : p.name.localizedStandardContains(q) ? 1 : p.group.localizedStandardContains(q) || p.hint.localizedStandardContains(q) ? 2 : nil }
+        func rank(_ p: Power) -> Int? {
+            if p.name.range(of: q, options: [.caseInsensitive, .anchored, .diacriticInsensitive]) != nil { return 0 }
+            if Self.matches(p, q) { return 1 }
+            return p.group.localizedStandardContains(q) || p.hint.localizedStandardContains(q) ? 2 : nil
+        }
         return powers.enumerated().compactMap { i, p in rank(p).map { ($0, i, p) } }.sorted { ($0.0, $0.1) < ($1.0, $1.1) }.map(\.2) }
     func power(named id: String) -> Power? { byID[id] }
 
     /// One click on a family: the member last used, or a choice when nothing can be done without one.
     func take(_ f: PowerFamily) {
         let p = variant(f)
-        if !f.single, p.use == .instant || p.use == .toggle { choosing = choosing?.id == f.id ? nil : f; return }
+        if !f.single, f.isCreature || f.members.count > 5 || p.use == .instant || p.use == .toggle { showGrid(f); return }
+        choosing = nil
         if power?.id == p.id { drop() } else { take(p) }
     }
     func selectSetup(_ i: Int) {
@@ -288,19 +400,22 @@ public struct Key: Equatable, Sendable { public enum Code: Equatable, Sendable {
     }
     /// Takes a power into the hand, or does it at once.
     public func take(_ p: Power) {
-        if let f = family(of: p) { variants[f.id] = p.id }
+        if let f = family(of: p), !f.single, variants[f.id] != p.id {
+            variants[f.id] = p.id; store?.set(variants, forKey: "godBox.variants")
+        }
         choosing = nil
         if p.use != .instant && p.use != .toggle {
             searchOrigin = isSearching ? (query, searchTab, catalogue) : nil
         }
         remember(p); tool = .hand; drop(keepsPower: true)
+        let fromSearch = isSearching
         isSearching = false
         if room == .basket { room = nil }
         switch p.use {
         case .instant: use(p)
         case .toggle: use(p); if lasting.remove(p.id) == nil { lasting.insert(p.id) }
-        case .basket: power = p; visit(.basket)
-        default: power = power?.id == p.id ? nil : p; if room == .basket { room = nil } }
+        case .basket: power = p; restoreTool(p); visit(.basket)
+        default: power = !fromSearch && power?.id == p.id ? nil : p; if power != nil { restoreTool(p) } }
         if power != nil, searchOrigin != nil, room == nil { tab = family(of: p)?.tab ?? p.tab }
     }
     /// Everything the strip offers about one being, as the power it really is.
@@ -320,23 +435,28 @@ public struct Key: Equatable, Sendable { public enum Code: Equatable, Sendable {
         if p.id == "sky.hold" { return view.ages.isHeld }
         if p.id.hasPrefix("tales.") { return view.switches.contains(String(p.id.dropFirst(6))) }
         return p.use == .toggle ? view.laws[p.id] ?? lasting.contains(p.id) : power?.id == p.id || host.cityPowers.contains(p) && host.cityState() == p.id }
-    private func usedPower() {
-        if needsGuide { needsGuide = false; store?.set(true, forKey: "godBox.usedPower") }
-    }
-    private func use(_ p: Power) { usedPower(); if p.id.hasPrefix("city.") { changed = true; host.cityDeed(p.id, nil); return }
+    private func use(_ p: Power) { if p.id.hasPrefix("city.") { changed = true; host.cityDeed(p.id, nil); return }
         var s = Stroke(p.id, at: pointer ?? host.middle() ?? middle, brush: brush); s.isLast = true; s.amount = p.takesAmount ? amount : 1; s.hit = subject; s.value = p.use == .toggle ? .switched(!isOn(p)) : nil; desk.wield(s); life.used += 1 }
     private var middle: SIMD2<Float> { usher.land.origin + SIMD2(Float(usher.land.width), Float(usher.land.depth)) / 2 }
     private func remember(_ p: Power) { recent.removeAll { $0 == p.id }; recent.insert(p.id, at: 0); recent = Array(recent.prefix(12)); store?.set(recent, forKey: "godBox.recent") }
     /// Lays down what is in the hand.
     public func drop() { drop(keepsPower: false) }
     private func drop(keepsPower: Bool) {
-        switch gesture { case .carry: host.letGo(); case let .press(_, spot) where spot?.seat != nil: host.letGo(); default: break }
+        if case .carry = gesture { carry(nil, last: true, cancel: true) }
+        motion = nil; grip = nil
         if power?.id == "hand.magnet", let paint = painting, let power { send(power, paint.spot, at: pointerAt ?? .zero, first: false, last: true) }
         if !keepsPower { power = nil; if room == .basket { room = nil } }; if first != nil { first = nil; usher.forget() }; painting = nil; pull = nil; loop = []; trace = []; held = 0; gesture = .none; usher.hover(nil) }
     public func pick(_ t: Tool) { drop(); tool = tool == t ? .hand : t }
     func widen(_ by: Int) { brush.radius = min(Self.widest, max(0, brush.radius + by)) }
     /// Puts what is in the hand into a slot; with an empty hand the slot is cleared.
-    func keep(_ n: Int, _ p: Power? = nil) { let power = p ?? power; slots[n] = power?.id; store?.set(Dictionary(uniqueKeysWithValues: slots.map { ("\($0.key)", $0.value) }), forKey: "godBox.slots"); say(power.map { "\($0.name) is in slot \(n)." } ?? "Slot \(n) is empty.") }
+    static let pinOrder = [1, 2, 3, 4, 5, 6, 7, 8, 9, 0]
+    func keep(_ n: Int, _ p: Power? = nil) {
+        guard let p = p ?? power else { unpin(n); return }
+        if let old = slots.first(where: { $0.value == p.id })?.key { slots[old] = slots[n] }
+        slots[n] = p.id; savePins(); say("\(p.name) is in slot \(n).")
+    }
+    func unpin(_ n: Int) { slots[n] = nil; savePins(); say("Slot \(n) is empty.") }
+    private func savePins() { store?.set(Dictionary(uniqueKeysWithValues: slots.map { ("\($0.key)", $0.value) }), forKey: "godBox.slots") }
     public func say(_ text: String) { said = text; saidAt = .now }
 
     // MARK: Baskets
@@ -356,27 +476,36 @@ public struct Key: Equatable, Sendable { public enum Code: Equatable, Sendable {
     private func send(_ p: Power, _ spot: Spot, at: CGPoint, first: Bool = true, last: Bool = false) {
         if p.id.hasPrefix("city.") { if first { changed = true; host.cityDeed(p.id, at) }; return }
         life.used += first ? 1 : 0
+        if p.id == "hand.magnet" {
+            var s = stroke(p, spot, first: first, last: last)
+            if first { grip = spot; motion = nil }
+            else if last { s.pull = momentum; grip = nil; motion = nil }
+            else if motion?.at != spot.ground { moveGrip(spot.ground); s.pull = momentum }
+            usher.hand(s, seat: first ? spot.seat : nil); return
+        }
         let target = p.aim == .person
         usher.hand(stroke(p, spot, first: first, last: last), seat: spot.seat, reach: 0, singular: target) }
 
     /// Resolve against the drawn camera now, including a stationary mouse over a moving picture.
     func pointed(_ at: CGPoint, inspecting: Bool = false) -> Spot? {
         guard var spot = host.spot(at) else { return nil }
-        if let crowd = host.crowd, inspecting || power == nil || power?.aim == .person || power?.use == .pair || power?.id == "hand.flick" {
-            if let hit = Silhouette.pick(spot, crowd) {
+        let loose = inspecting || power == nil || power?.id == "hand.magnet" || power?.id == "hand.pack"
+        if let crowd = host.crowd, grip == nil, loose || power?.aim == .person || power?.use == .pair || power?.id == "hand.flick" {
+            if spot.seat == nil, let hit = Silhouette.pick(spot, crowd), loose || hit.body.kind != BodyKind.limb.rawValue {
                 spot.seat = hit.seat; spot.feet = hit.feet; spot.body = hit.body
             }
         }
+        if inspecting || power == nil, spot.seat == nil, grip == nil { spot.loose = desk.aim.loose(at: spot.ground, height: spot.height, slope: Silhouette.Ray.slope) }
         return spot
     }
     public func down(_ at: CGPoint, shift: Bool = false) { let spot = pointed(at); pointerAt = at; pointer = spot?.ground; lastSeat = spot?.seat
         if !view.driven.isEmpty { act(.strike); return }
         if room == .basket { say("Choose Paint with it first."); return }
-        if shift && power == nil || tool == .loop { gesture = .loop; trace = [at]; loop = spot.map { [$0.ground] } ?? []; return }
-        guard let p = power, let spot else {
-            if let spot, let seat = spot.seat { host.readyGrip(seat, spot.feet ?? SIMD3(spot.ground, spot.height)) }
+        if power == nil, shift || tool == .loop { gesture = .loop; trace = [at]; loop = spot.map { [$0.ground] } ?? []; return }
+        guard let p = power else {
             gesture = .press(at, spot); return
         }
+        guard let spot else { return }
         if p.requiresPerson(second: first != nil), spot.seat == nil, view.chosen.isEmpty { return }
         switch p.use {
         case .pair: gesture = .pair(at)
@@ -392,15 +521,24 @@ public struct Key: Equatable, Sendable { public enum Code: Equatable, Sendable {
     public func drag(_ at: CGPoint) { pointerAt = at; let spot = pointed(at); pointer = spot?.ground
         switch gesture {
         case let .press(from, was): guard hypot(at.x - from.x, at.y - from.y) > 3 else { return }
-            if let seat = was?.seat { gesture = .carry(seat); host.carry(seat, at) } else { gesture = .pan(at); following = false; host.pan(CGSize(width: at.x - from.x, height: at.y - from.y)) }
+            following = false
+            if let was, was.seat != nil || was.loose != nil {
+                gesture = .carry; grip = was; changed = true; life.used += 1
+                usher.hand(Stroke("hand.lift", at: was.ground, hit: was.loose), seat: was.seat)
+                carry(spot)
+            } else {
+                if let was, desk.aim.fixed(at: was.ground) { say("Fixed to the ground.") }
+                gesture = .pan(at); host.pan(CGSize(width: at.x - from.x, height: at.y - from.y))
+            }
         case let .pan(from): gesture = .pan(at); host.pan(CGSize(width: at.x - from.x, height: at.y - from.y))
-        case let .carry(seat): host.carry(seat, at)
+        case .carry: if let spot { carry(spot) }
         case .loop: if trace.last != at { trace.append(at); if let g = spot?.ground { loop.append(g) } }
         case let .sling(from): if let g = spot?.ground { pull = (from.ground, g) }
         case .paint: guard let p = power, let spot, painting != nil else { return }; painting?.spot = spot
             guard p.use == .brush || p.use == .basket else { return }
-            if p.aim == .person {
-                if p.id == "hand.magnet" || spot.seat != lastSeat && spot.seat != nil { send(p, spot, at: at, first: false) }
+            if p.id == "hand.magnet" { send(p, spot, at: at, first: false) }
+            else if p.aim == .person {
+                if spot.seat != lastSeat && spot.seat != nil { send(p, spot, at: at, first: false) }
                 lastSeat = spot.seat
             } else {
                 for q in painter.drag(to: spot.ground, origin: usher.land.origin) { send(p, Spot(ground: q), at: at, first: false) }
@@ -409,8 +547,8 @@ public struct Key: Equatable, Sendable { public enum Code: Equatable, Sendable {
     public func up(_ at: CGPoint, shift: Bool = false) { defer { gesture = .none; painting = nil; held = 0 }; let spot = pointed(at)
         pointerAt = at; pointer = spot?.ground
         switch gesture {
-        case let .press(_, origin): if origin?.seat != nil { host.letGo() }; if let origin { look(there: origin) }
-        case .carry: host.letGo()
+        case let .press(_, origin): if let origin { look(there: origin) }
+        case .carry: carry(spot, last: true)
         case .loop: if trace.last != at { trace.append(at); if let spot { loop.append(spot.ground) } }; finishLoop(adds: shift && tool == .hand)
         case let .sling(from): if let p = power, let (a, b) = pull { var s = stroke(p, from, last: true); s.pull = a - (spot?.ground ?? b); usher.hand(s, seat: from.seat, reach: from.reach); life.used += 1 }; pull = nil
         case .paint: if let p = power, let s = painting { if p.use == .hold { var x = stroke(p, spot ?? s.spot, first: false, last: true); x.held = held; usher.hand(x) } else if p.use == .brush || p.use == .basket { send(p, spot ?? s.spot, at: at, first: false, last: true) } }
@@ -419,6 +557,7 @@ public struct Key: Equatable, Sendable { public enum Code: Equatable, Sendable {
         case let .inspect(origin): if let origin { look(there: origin, details: power != nil || view.chosen.count > 1 || !view.driven.isEmpty) }
         case .pan, .none: break } }
     public func rightDown(_ at: CGPoint) {
+        if grip != nil { drop(keepsPower: true) }
         let spot = pointed(at, inspecting: true)
         pointerAt = at; pointer = spot?.ground; gesture = .inspect(spot)
     }
@@ -436,6 +575,8 @@ public struct Key: Equatable, Sendable { public enum Code: Equatable, Sendable {
         let seats = host.crowd.map { Silhouette.inside(path, host, $0) }
         usher.gather(line, seats: seats) { all in desk.choose(old + all.filter { !old.contains($0) }) } }
     private func look(there spot: Spot, details: Bool = false) { let land = usher.land
+        if let x = spot.loose { open(x); return }
+        if spot.body?.kind == BodyKind.limb.rawValue, let i = land.index(spot.ground) { open(.tile(i)); return }
         usher.ask(at: spot.ground, seat: spot.seat, reach: 0) { who in
             Task { @MainActor [weak self] in
                 if let who { self?.open(who, tab: details ? "Mind" : "") }
@@ -453,7 +594,7 @@ public struct Key: Equatable, Sendable { public enum Code: Equatable, Sendable {
         if !view.driven.isEmpty { steer(); return }
         // With an empty hand this asks who or what is there; with Shift, for the group instead of the being.
         var s = power.map { stroke($0, spot) } ?? Stroke("look", at: spot.ground, value: .switched(shiftHeld)); if let first { s.from = usher.land.index(first).map(Subject.tile) }
-        usher.hover(s, seat: spot.seat) }
+        s.hit = spot.loose; usher.hover(s, seat: spot.seat) }
     func panView(_ by: CGSize) {
         guard case .none = gesture else { return }
         following = false; host.pan(by)
@@ -463,6 +604,7 @@ public struct Key: Equatable, Sendable { public enum Code: Equatable, Sendable {
 
     public func key(_ k: Key, isDown: Bool = true) -> Bool {
         if isDown, k.code == .escape, isHidden || room != nil { return back() }
+        if isDown, let choosing, !k.command, !k.control, gridKey(k.code, in: choosing) { return true }
         if !view.driven.isEmpty, !k.command, driveKey(k, isDown) { return true }
         guard isDown else { return false }
         switch k.code {
@@ -511,7 +653,8 @@ public struct Key: Equatable, Sendable { public enum Code: Equatable, Sendable {
     private func nextTab(_ by: Int) { let all = tabs; guard !all.isEmpty else { return }; tab = tab.flatMap(all.firstIndex(of:)).map { all[($0 + by + all.count) % all.count] } ?? all[0] }
     /// One step back: the first of two, the power, the loop, the window, the drawer. False: nothing was open.
     public func back() -> Bool {
-        if isHidden { isHidden = false }
+        if grip != nil { drop() }
+        else if isHidden { isHidden = false }
         else if choosing != nil { choosing = nil }
         else if isSearching { if query.isEmpty { isSearching = false } else { query = "" } }
         else if room != nil { goBack() }
@@ -603,7 +746,8 @@ public struct Key: Equatable, Sendable { public enum Code: Equatable, Sendable {
     public private(set) var speed = 1.0
     public func pause() { setSpeed(speed > 0 ? 0 : before) }
     public func setSpeed(_ x: Double) { if speed > 0 { before = speed }; speed = x; if x > 0 { before = x }; desk.setHaste(x) }
-    private func hurry(_ by: Int) { let i = Self.speeds.firstIndex(of: speed > 0 ? speed : before) ?? 1; setSpeed(Self.speeds[min(Self.speeds.count - 1, max(0, i + by))]) }
+    var speedIndex: Int { Self.speeds.firstIndex(of: speed > 0 ? speed : before) ?? 1 }
+    private func hurry(_ by: Int) { setSpeed(Self.speeds[min(Self.speeds.count - 1, max(0, speedIndex + by))]) }
     func setLaw(_ id: String, _ on: Bool) { changed = true; desk.setLaw(id, on); view.laws[id] = on }
     func setAges(_ c: AgeClock) { changed = true; desk.setAges(c); view.ages = c }
     func beginAge(_ c: AgeClock, at i: Int) { var c = c; c.now = i; c.left = 20; setAges(c); desk.setAge(c.slots[i]) }
@@ -645,7 +789,7 @@ public struct Key: Equatable, Sendable { public enum Code: Equatable, Sendable {
         if plan.switches["animals"] == false { plan.amounts["wildlife"] = 0 }
         depart { [host] in host.start(plan.shape == .city ? .city(plan) : .world(plan)) } }
     func leave() { depart { [host] in host.leave() } }
-    func loseFocus() { releaseKeys(); drop(keepsPower: true); pointer = nil; pointerAt = nil }
+    public func loseFocus() { releaseKeys(); drop(keepsPower: true); pointer = nil; pointerAt = nil }
     public func detach() { loseFocus(); let city = host.cityPowers; host = GodHost(); host.cityPowers = city }
     private func keepLife() { store?.set(try? JSONEncoder().encode(life), forKey: "godBox.life") }
 
@@ -655,6 +799,7 @@ public struct Key: Equatable, Sendable { public enum Code: Equatable, Sendable {
     public func tick(_ dt: Double = 0.05) { clock += dt; beat += 1
         if let at = pointerAt, let spot = pointed(at) {
             if pointer != spot.ground { pointer = spot.ground }
+            if case .carry = gesture, motion?.at != spot.ground { carry(spot) }
             hover(spot); painting?.spot = spot
         } else if pointer != nil { pointer = nil; usher.hover(nil) }
         if let p = power, let paint = painting, let at = pointerAt, pointer != nil { switch p.use {

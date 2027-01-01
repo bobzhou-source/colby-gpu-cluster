@@ -12,8 +12,14 @@ public struct CrowdCostume: Sendable, Equatable {
     /// Coat and trousers, picked by the low byte of `look`. They replace the two key colours below.
     public var cloth: [SIMD2<UInt32>]
     public static let coat: UInt32 = 0xFF00FE, trousers: UInt32 = 0xFE00FF
-    /// The key colour of whatever its smith chose: blades, buckles, armour. `CrowdBody.metal` says which metal.
-    public static let metal: UInt32 = 0xFD00FD
+    /// Weapon RGB and two four-bit swatches (breastplate, helmet) share CrowdBody.metal.
+    public static let metal: UInt32 = 0xFD00FD, plate: UInt32 = 0xFC00FC, helm: UInt32 = 0xFB00FB
+    public static let smith: [UInt32] = [0xAEB8C4, 0xB8864A, 0xEBDFC0, 0x8A5636, 0x6E6A78, 0xD07A45, 0xD9A441, 0x7A86A8, 0x3F6FD8, 0xF6C343, 0xBFD8FF, 0xC08AF7]
+    public static func forged(_ key: UInt32, _ metal: UInt32) -> UInt32 {
+        if key == Self.metal { return metal == 0 ? smith[0] : metal & 0xFFFFFF }
+        let i = Int(metal >> (key == plate ? 24 : 28) & 15)
+        return i < smith.count ? smith[i] : smith[0]
+    }
     /// The legs in the model are its own and are always drawn, even for a body whose soles are followed: robes, hooves, a giant's.
     public var ownLegs = false
     /// `Box.emission` shows: eyes, lanterns and hot iron keep their light after dark.
@@ -105,7 +111,8 @@ final class CrowdPass {
     private struct Pose { let id: ModelID, joints: SIMD3<Float>?, recipe: FineFigure.Recipe?; var number = -1, level = -1, sheet = Sheet(), wantedAt = -1, carvedAt = -1
         /// Lies in a pose of its own, see `CorpsePose`: traced piece by piece on the spot, never kept in a sheet.
         var isLaid: Bool { (joints?.x ?? 0) < -1.5 }
-        var fineNumber = 0, fineRecord: UInt32 = 0, fineSize: UInt32 = 0, fineFoot: UInt32 = 0 }
+        var fineNumber = 0, fineRecord: UInt32 = 0, fineSize: UInt32 = 0, fineFoot: UInt32 = 0
+        var footprint: UInt32 = 0 }
 
     let steps: CrowdSteps
     var costumes: [CrowdCostume] = [] { didSet { if costumes != oldValue { lay() } } }
@@ -134,6 +141,8 @@ final class CrowdPass {
     /// Cloth is dyed by its key colour, and coarser levels hold only averages of that: such a figure waits for the finest.
     private var dyed: Set<ModelID> = []
     private func lay() { closeUps.empty(); dyed = Set(costumes.lazy.filter { !$0.cloth.isEmpty }.flatMap { $0.frames.joined() }); poses = []; entries = []; builds = []; cloth = []; outfit = .init(repeating: 0, count: 256 * 32); var known: [ModelID: UInt32] = [:], runs: [UInt32] = []; clear()
+        // First sixteen slots are the armour palette, before any costume's cloth offset.
+        for i in 0..<16 { cloth.append(SIMD2(CrowdCostume.forged(CrowdCostume.plate, UInt32(i) << 24), 0)) }
         for c in costumes where c.frames.isEmpty { for p in 0..<32 { outfit[Int(c.kind) * 32 + p] = Self.tornOff } }
         for c in costumes where c.posture < 32 && c.frames.contains(where: { !$0.isEmpty }) {
             entries.append(SIMD4(UInt32(builds.count), 0, UInt32(cloth.count), UInt32(min(255, max(1, c.cloth.count))) | c.blood << 8)); cloth += (c.cloth.isEmpty ? [SIMD2(0x7A7F8A, 0x4A4E5A)] : c.cloth).map { SIMD2($0.x | (c.edged ? 1 << 24 : 0) | (c.fallen ? 1 << 25 : 0) | (c.clings ? 1 << 26 : 0) | (c.cloth.count > 1 ? 1 << 27 : 0) | (c.ownLegs ? 1 << 28 : 0) | (c.shines ? 1 << 29 : 0), $0.y) }
@@ -210,8 +219,9 @@ final class CrowdPass {
         if size != cell { cell = size; clear() }
         // Below five pixels nobody can tell a pose.
         let close = 40 * texel / pixel >= 5, shows = CloseFigures.shows(v); guard close || hasLargeFigures, !poses.isEmpty else { return false }
-        if seen != step.serial || seenView != v { (seen, seenView) = (step.serial, v); let pad = SIMD2<Float>(repeating: hasLargeFigures ? 64 : 12), low = v.low - pad, high = v.high + pad
-            for i in active { wantedWays[i] = 0; poses[i].sheet.close = .zero; poses[i].wantedAt = -1; poses[i].carvedAt = -1 }
+        let shadows = world.drawn.contactShadows
+        if seen != step.serial || seenView != v || shadows != casting { (seen, seenView, casting) = (step.serial, v, shadows); let pad = SIMD2<Float>(repeating: hasLargeFigures ? 64 : 12), low = v.low - pad, high = v.high + pad
+            for i in active { wantedWays[i] = 0; poses[i].sheet.close = .zero; poses[i].sheet.record = 0; poses[i].wantedAt = -1; poses[i].carvedAt = -1 }
             active.removeAll(keepingCapacity: true)
             for b in step.rows where b.generation != 0 && (close || b.size > 32 || b.kind >= 32) {
                 let at = Extent(low: Self.place(b), high: Self.place(b)).projected.low
@@ -219,7 +229,7 @@ final class CrowdPass {
                     let laid = poses[p].isLaid, carved = laid || isCarved(b)
                     if shows, !laid { wantedWays[p] |= 1 << ((UInt16(b.yaw) + 8) >> 4 & 15) }
                     if poses[p].wantedAt != frame { poses[p].wantedAt = frame; active.append(p) }
-                    if carved { poses[p].carvedAt = frame } } }
+                    if carved || shadows { poses[p].carvedAt = frame } } }
             active.sort(); latest = frame }
         var orders: [Order] = [], missing = false
         for i in active {
@@ -240,6 +250,8 @@ final class CrowdPass {
                     // Start over with what is on screen now. If that alone is too much, the rest stays flat.
                     if poses.contains(where: { $0.sheet.offset != .max && $0.wantedAt != latest }) { clear(); orders = []; missing = true; break }; continue }
                 let tall = b.high.z, j = poses[i].joints ?? SIMD3(tall * 0.36, tall * 0.72, 0)
+                // Pack the pose's actual length and breadth in quarter texels, without brick padding.
+                poses[i].footprint = UInt32((b.high.x - b.low.x) * 4) | UInt32((b.high.y - b.low.y) * 4) << 16
                 poses[i].sheet = Sheet(offset: UInt32(used), size: UInt32(w | h << 16), foot: UInt32(side | up << 16), record: poses[i].sheet.record, body: SIMD4(tall, j.x, j.y, j.z)); used += cells }
             poses[i].level = r.level; let s = poses[i].sheet; orders.append(Order(record: UInt32(r.record), offset: s.offset, size: s.size, foot: s.foot, cell: cell)); if r.level != 0, !world.store.hasGivenUp(n, 0) { missing = true } }
         // Close up: the finer figure traced at half the cell, one direction at a time, only where a body in view is turned that way.
@@ -272,6 +284,7 @@ final class CrowdPass {
                     fineOrders.append(Order(record: poses[i].fineRecord, offset: UInt32(used), size: poses[i].fineSize, foot: poses[i].fineFoot, cell: fineCell, pad0: 0.5, way: UInt32(way)))
                     used += cells } }
         } else if closeUps.isInUse { closeUps.rest(); for i in poses.indices { poses[i].sheet.close = .zero } }
+        if shadows { for i in active { let span = poses[i].footprint; poses[i].sheet.close.x = span } }
         let coarseOrders = orders.count
         orders += fineOrders
         if !orders.isEmpty { tally.traced += orders.count
@@ -280,7 +293,7 @@ final class CrowdPass {
             let e = c.commands.compute("crowd poses")!; e.setComputePipelineState(tracing); c.use(e); e.setBuffer(c.scene, offset: c.sceneOffset, index: 1); e.setBuffer(sheets, offset: 0, index: 2)
             for (k, var o) in orders.enumerated() { e.setBytes(&o, length: MemoryLayout<Order>.stride, index: 3); e.dispatchThreads(MTLSize(width: Int(o.size & 0xFFFF), height: Int(o.size >> 16), depth: k < coarseOrders ? 16 : 1), threadsPerThreadgroup: MTLSize(width: 8, height: 8, depth: 1)) }; e.endEncoding() }
         return missing }
-    private var latest = 0
+    private var latest = 0, casting = false
     let closeUps = CloseFigures()
 
     /// Over the lit picture and the water, under smoke and rain. Returns whether something on screen is still on its way.
@@ -311,7 +324,7 @@ final class CrowdPass {
         table.values.withUnsafeBytes { e.setVertexBytes($0.baseAddress!, length: $0.count, index: 13); e.setFragmentBytes($0.baseAddress!, length: $0.count, index: 13) }
         for (i, b) in [(c.scene, c.sceneOffset), (blank, 0)].enumerated() { e.setFragmentBuffer(b.0, offset: b.1, index: i + 1) }; e.setFragmentBuffer(corpses, offset: 0, index: 9); for (i, b) in [(c.rays, 0), (c.layer, 0), (c.tiles, c.tilesOffset)].enumerated() { e.setFragmentBuffer(b.0, offset: b.1, index: i + 5) }
         func quads(_ pipe: MTLRenderPipelineState, _ d: MTLDepthStencilState) { e.setRenderPipelineState(pipe); e.setDepthStencilState(d); e.drawPrimitives(type: .triangleStrip, vertexStart: 0, vertexCount: 4, instanceCount: to.count) }
-        if c.frame.sunRay.w > 0, 40 * Float(5.5 / 36) / (v.sample * Float(v.side)) >= 5 { quads(feet, once) }; quads(bodies, nearer)
+        if c.frame.sunRay.w > 0, c.frame.sunRay.w > 1 || 40 * Float(5.5 / 36) / (v.sample * Float(v.side)) >= 5 { quads(feet, once) }; quads(bodies, nearer)
         guard poses.contains(where: \.isLaid) else { return }; var rows: [UInt32] = []; for (i, b) in to.rows.enumerated() where b.generation != 0 { if let p = pose(b), poses[p].isLaid { rows.append(UInt32(i)) } }
         guard !rows.isEmpty, let list = device.makeBuffer(bytes: rows, length: rows.count * 4, options: .storageModeShared) else { return }
         e.setVertexBuffer(list, offset: 0, index: 16); e.setRenderPipelineState(fallen); e.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: CorpsePose.pieces * 6, instanceCount: rows.count) }

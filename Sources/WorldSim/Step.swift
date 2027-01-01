@@ -716,11 +716,29 @@ public final class CrowdWorld: Simulation {
         return body(UnsafeBufferPointer(start: poses, count: store.rows))
     }
 
+    /// Deck occupants stay hidden from simulation. Only their existing render rows move.
+    private var deck: [(BodyID, SIMD3<Float>, UInt8)] = []
+    public func clearDeck() { deck.removeAll(keepingCapacity: true) }
+    public func aboard(_ id: BodyID, at p: SIMD3<Float>, yaw: UInt8) { deck.append((id, p, yaw)) }
+
     public func writeCrowd(into buffer: UnsafeMutableBufferPointer<CrowdBody>) -> Int {
         guard store.rows > 0 else { return 0 }
         precondition(buffer.count >= store.rows, "the crowd needs room for \(store.rows) rows, not \(buffer.count)")
         let out = buffer.baseAddress!
         present { out[$0] = $1 } empty: { out[$0].generation = 0 }
+        if !deck.isEmpty, folk.isOn {
+            let c = store.columns
+            func fixed(_ v: Float) -> Int16 { Int16(clamping: Int((v * 64).rounded())) }
+            for (id, p, yaw) in deck where store.contains(id) {
+                let i = Int(id.index)
+                guard folk.isKnown(i, c), folk.errants[i].isHidden, c.health[i] > 0 else { continue }
+                var body = CrowdBody(x: fixed(p.x), y: fixed(p.y), z: fixed(p.z), yaw: yaw, kind: c.kind[i].rawValue,
+                                     posture: Posture.standing.rawValue, look: c.look[i], health: c.health[i],
+                                     generation: UInt8(truncatingIfNeeded: id.generation), flags: life.minds[i].marks & Mind.shown)
+                folk.present(&body, i, c)
+                out[i] = body
+            }
+        }
         return store.rows
     }
 

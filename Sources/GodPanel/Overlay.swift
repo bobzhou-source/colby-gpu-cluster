@@ -17,12 +17,20 @@ import WorldSim
     private static var cache: [String: Sprite] = [:]
     static func scale(_ b: CrowdBody) -> Float { b.size == 0 ? 1 : Float(b.size) / 32 }
     static func pose(_ b: CrowdBody) -> Pose? {
+        guard let kind = BodyKind(rawValue: b.kind) else { return nil }
+        if kind == .limb {
+            let part = Part(rawValue: b.health & 15)
+            let half: SIMD3<Float> = part == .head ? [5,5,5] : part == .waist ? [10,7,5] : [7,3,3]
+            let boxes = [Box(low: [-half.x,-half.y,0], high: [half.x,half.y,2*half.z], color: 0xb8856e, material: .matte),
+                         Box(low: [-half.x-1,-half.y,0], high: [1-half.x,half.y,2*half.z], color: 0x8d2630, material: .matte)]
+            return Pose(key: "part.\(b.health & 15).\(b.yaw >> 4)", boxes: boxes, way: Int(b.yaw >> 4))
+        }
         let code = UInt16(b.kind) << 8 | UInt16(b.posture)
         guard let c = poses[code] ?? Pictures.costumes[b.kind], !c.frames.isEmpty else { return nil }
         let build = c.frames[Int(b.look >> 8) % c.frames.count]; guard !build.isEmpty else { return nil }
         let model = build[Int(b.phase) * build.count >> 8]
-        if Pictures.models[model] == nil, let k = BodyKind(rawValue: b.kind) {
-            Pictures.models.merge(Pictures.boxes(Ghost.clothes(k, look: b.look))) { a,_ in a }
+        if Pictures.models[model] == nil {
+            Pictures.models.merge(Pictures.boxes(Ghost.clothes(kind, look: b.look))) { a,_ in a }
         }
         let id = b.size == 0 ? model : "cut.\(b.size).\(model)"
         if b.size != 0, Pictures.models[id] == nil, let base = Pictures.models[model] {
@@ -32,7 +40,49 @@ import WorldSim
         var cloth = c.cloth.isEmpty ? SIMD2<UInt32>(0x6e7f99, 0x3e4657) : c.cloth[Int(b.look & 255) % c.cloth.count]
         if b.coat != 0 { cloth.x = b.coat & 0xffffff }
         let way = ((Int(b.yaw) + 8) >> 4) & 15
-        return Pose(key: "\(id):\(way):\(cloth.x):\(cloth.y):\(b.metal)", boxes: boxes, way: way, cloth: cloth, metal: b.metal)
+        let lost = b.flags & 63
+        let visible = lost == 0 ? boxes : carved(boxes, lost, c.joints[model])
+        return Pose(key: "\(id):\(way):\(cloth.x):\(cloth.y):\(b.metal):\(lost)", boxes: visible, way: way, cloth: cloth, metal: b.metal)
+    }
+    // Subtract the half-open regions used by TraceCrowd.partBox. A box may cross a
+    // joint: retain the slabs outside the cut for clicks, loop selection and outlines.
+    private static func carved(_ boxes: [Box], _ lost: UInt16, _ joints: SIMD3<Float>?) -> [Box] {
+        var result = boxes
+        func cut(_ low: SIMD3<Float>, _ high: SIMD3<Float>) {
+            var kept = [Box]()
+            for var box in result {
+                let a = simd_max(low, box.low), b = simd_min(high, box.high)
+                if (b - a).min() <= 0 { kept.append(box); continue }
+                for axis in 0..<3 {
+                    if box.low[axis] < a[axis] {
+                        var slab = box; slab.high[axis] = a[axis]; kept.append(slab); box.low[axis] = a[axis]
+                    }
+                    if box.high[axis] > b[axis] {
+                        var slab = box; slab.low[axis] = b[axis]; kept.append(slab); box.high[axis] = b[axis]
+                    }
+                }
+            }
+            result = kept
+        }
+        let height = joints == nil ? boxes.map(\.high.z).max() ?? 0 : 0
+        let j = joints ?? SIMD3(height * 0.36, height * 0.72, 0)
+        let n: Float = -1000, p: Float = 1000
+        if j.x < 0 {
+            if lost & 1 != 0 { cut([7,-4.5,n], [p,4.5,p]) }
+            if lost & 32 != 0 { cut([-2,n,n], [p,p,p]) }
+            if lost & 2 != 0 { cut([-2,n,n], [7,-3.5,p]); cut([7,n,n], [14,-4.5,p]) }
+            if lost & 4 != 0 { cut([-2,3.5,n], [7,p,p]); cut([7,4.5,n], [14,p,p]) }
+            if lost & 8 != 0 { cut([n,n,n], [-2,0,p]) }
+            if lost & 16 != 0 { cut([n,0,n], [-2,p,p]) }
+        } else {
+            if lost & 1 != 0 { cut([n,n,j.y], [p,p,p]) }
+            if lost & 32 != 0 { cut([n,n,j.x], [p,p,p]) }
+            if lost & 2 != 0 { cut([n,n,j.x], [p,-3,j.y]); cut([j.z+4,n,j.x], [p,0,j.y]) }
+            if lost & 4 != 0 { cut([n,3,j.x], [p,p,j.y]); cut([j.z+4,0,j.x], [p,p,j.y]) }
+            if lost & 8 != 0 { cut([n,n,n], [p,0,j.x]) }
+            if lost & 16 != 0 { cut([n,0,n], [p,p,j.x]) }
+        }
+        return result
     }
     struct Ray {
         static let slope: Float = 3.4 / 5.5
@@ -76,21 +126,60 @@ import WorldSim
         let bounds = polygon.boundingBox.insetBy(dx: -2, dy: -2)
         guard let a = host.project(.zero), let b = host.project([1,0,0]) else { return [] }
         let unit = abs(a.x-b.x) / 36
-        var seats: [Usher.Seat] = []
+        guard unit > 0 else { return [] }
+        // A coarse depth buffer counts visible area, not boxes: a glove or an
+        // obscured foot just inside the line should not select its owner.
+        let pitch = unit * 3
+        var front: [SIMD2<Int>: (Int, Float)] = [:], seats: [Usher.Seat] = []
         crowd { row, body, feet in
+            guard body.kind != BodyKind.limb.rawValue else { return }
             let scale = unit
             guard let p = host.project(feet), bounds.insetBy(dx: -180*scale, dy: -288*scale).contains(p), let model = pose(body) else { return }
-            let ray = Ray(model.way)
+            let ray = Ray(model.way), index = seats.count
+            seats.append(.init(row: row, generation: body.generation))
+            let origin = SIMD2(Float(p.x / pitch), Float(p.y / pitch)), step = Float(scale / pitch)
             for box in model.boxes {
-                let d = ray.project((box.low + box.high) * 0.5)
-                let q = CGPoint(x: p.x + CGFloat(d.x)*scale, y: p.y + CGFloat(d.y)*scale)
-                if bounds.contains(q), polygon.contains(q) { seats.append(.init(row: row, generation: body.generation)); break }
+                let mid = origin + ray.project((box.low + box.high) * 0.5) * step
+                let h = (box.high - box.low) * (0.5 * step)
+                let a = abs(ray.co - ray.si), b = abs(ray.co + ray.si)
+                let half = SIMD2(a*h.x + b*h.y, (b*h.x + a*h.y)*Ray.slope + h.z)
+                let lo = mid - half, hi = mid + half
+                for y in Int(ceil(lo.y))..<(Int(floor(hi.y))+1) {
+                    for x in Int(ceil(lo.x))..<(Int(floor(hi.x))+1) {
+                        let key = SIMD2(x,y), d = (SIMD2<Float>(key) - origin) / step
+                        guard let hit = ray.hit(box, ray.origin(d.x,d.y)) else { continue }
+                        let z = feet.z + hit.min() * Self.scale(body) / 36
+                        if z > (front[key]?.1 ?? -.infinity) { front[key] = (index,z) }
+                    }
+                }
+            }
+        }
+        var votes = Array(repeating: 0, count: seats.count)
+        for (pixel, winner) in front {
+            let q = CGPoint(x: CGFloat(pixel.x)*pitch, y: CGFloat(pixel.y)*pitch)
+            votes[winner.0] += bounds.contains(q) && polygon.contains(q) ? 1 : -1
+        }
+        seats = seats.indices.compactMap { votes[$0] > 0 ? seats[$0] : nil }
+        if let rigs = host.rigs {
+            seats += rigs { point in
+                guard let q = host.project(point) else { return false }
+                return bounds.contains(q) && polygon.contains(q)
             }
         }
         return seats
     }
+    static func sprite(_ parcel: AimWorld.Parcel) -> Sprite? {
+        let key = parcel.key
+        return cache[key] ?? sprite(Pose(key: key, boxes: parcel.boxes(), way: 0))
+    }
     static func sprite(_ g: Ghost) -> Sprite? {
         let way = Int((g.yaw * 8 / .pi).rounded()) & 15
+        if let giant = g.giant {
+            let key = g.key + ":\(way)"
+            if let image = cache[key] { return image }
+            guard let boxes = Pictures.giant?(giant) else { return nil }
+            return sprite(Pose(key: key, boxes: boxes, way: way))
+        }
         if let k = g.kind {
             var body = CrowdBody(yaw: UInt8(way * 16), kind: k.rawValue, look: g.look)
             body.size = FigureSize.code(g.size)
@@ -120,7 +209,7 @@ import WorldSim
             switch rgb {
             case CrowdCostume.coat: rgb = pose.cloth.x
             case CrowdCostume.trousers: rgb = pose.cloth.y
-            case CrowdCostume.metal: rgb = pose.metal == 0 ? 0x9ca8b8 : pose.metal
+            case CrowdCostume.metal, CrowdCostume.plate, CrowdCostume.helm: rgb = CrowdCostume.forged(rgb, pose.metal)
             default: break
             }
             let top = rgb | 0xff000000, light = top - ((rgb >> 3) & 0x1f1f1f), dark = top - ((rgb >> 2) & 0x3f3f3f)
@@ -143,16 +232,25 @@ import WorldSim
 struct AimFrame {
     var at: CGPoint, spot: Spot, world: AimWorld, style: AimStyle, footprint = Footprint()
     var label: String?, target: Silhouette.Sprite?, origin: SIMD3<Float>?, small = false
+    var landing: Spot?
+    var throwing = false
+    func destination(for subject: Subject) -> SIMD3<Float>? {
+        world.landings.first { $0.subject == subject }?.position(throwing: throwing)
+    }
 }
 extension GodSession {
     func aimFrame() -> AimFrame? {
         guard let at = pointerAt, view.driven.isEmpty, trace.isEmpty, let spot = pointed(at) else { return nil }
         let world = desk.aim, style = power?.aim ?? .none
         var frame = AimFrame(at: at, spot: spot, world: world, style: style)
+        if let grip { frame.landing = grip; frame.throwing = momentum != .zero; return frame }
+        if case .tile? = spot.loose { frame.label = "Bones" }
         if power == nil || (power?.requiresPerson(second: first != nil) == true && pull == nil) {
             if let seat = spot.seat, let b = spot.body, let pose = Silhouette.pose(b) {
                 frame.target = Silhouette.sprite(pose)
                 frame.label = world.name(row: seat.row, generation: seat.generation) ?? BodyKind(rawValue: b.kind).map { String(describing: $0).capitalized }
+            } else if let seat = spot.seat {
+                frame.label = world.name(row: seat.row, generation: seat.generation)
             } else if power != nil { frame.label = "Point at somebody" }
         }
         if let power, style != .person {
@@ -222,7 +320,7 @@ struct MapLabels {
 public struct GodOverlay: View { let session: GodSession, theme: GodTheme
     public init(_ s: GodSession, theme: GodTheme) { (session, self.theme) = (s, theme) }
 
-    private var isNeeded: Bool { !session.view.marks.isEmpty || session.pointerAt != nil || !session.trace.isEmpty || !session.view.chosen.isEmpty }
+    private var isNeeded: Bool { !session.view.marks.isEmpty || session.pointerAt != nil || !session.trace.isEmpty || !session.view.chosen.isEmpty || !session.desk.aim.flying.isEmpty }
     public var body: some View {
         TimelineView(.animation(paused: !isNeeded)) { _ in
             let frame = session.aimFrame()
@@ -238,6 +336,9 @@ public struct GodOverlay: View { let session: GodSession, theme: GodTheme
             c.stroke(ring, with: .color(brass), lineWidth: 1.5)
         }
         if let frame { Self.drawAim(frame, &c, size, host) }
+        else if !session.desk.aim.flying.isEmpty {
+            Self.drawAim(AimFrame(at: .zero, spot: Spot(ground: .zero), world: session.desk.aim, style: .none), &c, size, host)
+        }
         if session.trace.count > 1 { var path = Path(); path.addLines(session.trace); path.closeSubpath(); c.stroke(path, with: .color(brass), style: .init(lineWidth: 1.5, dash: [6,5])) }
         if session.held > 0, let p = session.pointerAt { let r = CGRect(x: p.x - 16, y: p.y - 16, width: 32, height: 32); c.stroke(Path(ellipseIn: r), with: .color(.black.opacity(0.4)), lineWidth: 5); c.stroke(Path { $0.addArc(center: p, radius: 16, startAngle: .degrees(-90), endAngle: .degrees(-90 + Double(min(1, session.held / 4)) * 360), clockwise: false) }, with: .color(brass), lineWidth: 3) }
         labels(&c, size)
@@ -305,7 +406,7 @@ public struct GodOverlay: View { let session: GodSession, theme: GodTheme
             spot(p, coral)
         }
         var top = f.at
-        func drawSprite(_ image: Silhouette.Sprite, at feet: SIMD3<Float>, scale: Float, target: Bool, blocked: Bool) {
+        func drawSprite(_ image: Silhouette.Sprite, at feet: SIMD3<Float>, scale: Float, target: Bool, blocked: Bool, alpha: CGFloat = 0.66) {
             let p = project(feet), s = unit * CGFloat(scale) / 36
             let rect = CGRect(x: p.x + s*image.offset.x, y: p.y + s*image.offset.y, width: s*CGFloat(image.image.width), height: s*CGFloat(image.image.height))
             if rect.minY < top.y { top = CGPoint(x: rect.midX, y: rect.minY) }
@@ -320,9 +421,30 @@ public struct GodOverlay: View { let session: GodSession, theme: GodTheme
                     for i in 0..<8 { let a = CGFloat(i) * .pi / 4; tint(bounds.offsetBy(dx: 2*cos(a), dy: 2*sin(a))) }
                     g.setBlendMode(.clear); tint(bounds); g.endTransparencyLayer()
                 } else {
-                    g.setAlpha(0.66); g.draw(image.image, in: bounds)
+                    g.setAlpha(alpha); g.draw(image.image, in: bounds)
                     if blocked { g.setFillColor(red: 1, green: 0.09, blue: 0.05, alpha: 1); tint(bounds) }
                 }
+            }
+        }
+        for parcel in f.world.flying {
+            guard let image = Silhouette.sprite(parcel) else { continue }
+            let p = project(parcel.at)
+            let shade = CGRect(x: p.x-unit*0.32, y: p.y-unit*0.14, width: unit*0.64, height: unit*0.28)
+            c.fill(Path(ellipseIn: shade), with: .color(.black.opacity(0.3)))
+            if let target = f.destination(for: parcel.subject) { drawSprite(image, at: target, scale: parcel.scale, target: false, blocked: false) }
+            drawSprite(image, at: parcel.at + [0,0,parcel.above], scale: parcel.scale, target: false, blocked: false, alpha: 1)
+        }
+        if let grip = f.landing {
+            let target = f.world.landings.first { x in
+                if case let .being(id) = x.subject, let seat = grip.seat { return Int(id.index) == seat.row }
+                return x.subject == grip.loose
+            } ?? f.world.landings.first
+            let feet = target?.position(throwing: f.throwing) ?? SIMD3(f.spot.ground, f.spot.height), p = project(feet)
+            let shadow = Path(ellipseIn: CGRect(x: p.x-unit*0.44, y: p.y-unit*0.19, width: unit*0.88, height: unit*0.38))
+            c.fill(shadow, with: .color(.black.opacity(0.36)))
+            c.stroke(shadow, with: .color(mint.opacity(0.85)), lineWidth: 1)
+            if let b = grip.body, let pose = Silhouette.pose(b), let image = Silhouette.sprite(pose) {
+                drawSprite(image, at: feet, scale: 1, target: false, blocked: false)
             }
         }
         for g in plan.ghosts { if let image = Silhouette.sprite(g) { drawSprite(image, at: g.place, scale: g.kind == nil ? g.size : 1, target: false, blocked: g.failure != nil) } }
@@ -345,16 +467,18 @@ struct MapView: View { let session: GodSession, width: CGFloat; @Environment(\.g
     private var flat: CGAffineTransform { let v = session.view, w = max(1, CGFloat(v.width)), d = max(1, CGFloat(v.ground.isEmpty ? v.zones.count : v.ground.count) / w), k = width / (w + d), l = height / (w + d); return CGAffineTransform(a: k, b: l, c: -k, d: l, tx: d * k, ty: 0) }
     var body: some View {
         Canvas { c, _ in
-            guard let picture else { return }
+            guard let picture = picture ?? draw() else { return }
             c.withCGContext { g in g.saveGState(); g.concatenate(flat); g.interpolationQuality = .none; g.translateBy(x: 0, y: CGFloat(picture.height)); g.scaleBy(x: 1, y: -1); g.draw(picture, in: CGRect(x: 0, y: 0, width: picture.width, height: picture.height)); g.restoreGState() }
             let o = session.view.origin
             for p in session.usher.dots(true) { let q = CGPoint(x: Double(p.x - o.x), y: Double(p.y - o.y)).applying(flat); c.fill(Path(CGRect(x: q.x - 0.75, y: q.y - 0.75, width: 1.5, height: 1.5)), with: .color(.white)) }
             if let m = session.host.middle() { let q = CGPoint(x: Double(m.x - o.x), y: Double(m.y - o.y)).applying(flat), r = CGRect(x: q.x - 11, y: q.y - 7, width: 22, height: 14); c.stroke(Path(r), with: .color(.black.opacity(0.5)), lineWidth: 3); c.stroke(Path(r), with: .color(Color(rgb: 0xF3CF55)), lineWidth: 1.5) } }
             .frame(width: width, height: height).contentShape(.rect)
             .gesture(DragGesture(minimumDistance: 0).onChanged { g in let p = g.location.applying(flat.inverted()), v = session.view; guard p.x >= 0, p.y >= 0, p.x < CGFloat(v.width), p.y < CGFloat(session.usher.land.depth) else { return }; session.go(to: v.origin + SIMD2(Float(p.x), Float(p.y))) })
-            .onChange(of: session.view.ground, initial: true) { draw() }.onChange(of: session.view.zones) { draw() }
+            .onChange(of: session.view.ground, initial: true) { picture = draw() }
+            .onChange(of: session.view.zones) { if session.layer != .none { picture = draw() } }
+            .onChange(of: session.layer) { picture = draw() }
             .onDisappear { _ = session.usher.dots(false) }
             .accessibilityElement().accessibilityLabel("Map of the whole land") }
-    private func draw() { let v = session.view; var p = v.ground.map { $0 | 0xFF00_0000 }
+    private func draw() -> CGImage? { let v = session.view; var p = v.ground.map { $0 | 0xFF00_0000 }
         if session.layer != .none, p.count == v.zones.count { for i in p.indices where v.zones[i] != 0 { let a = p[i], b = v.zones[i]; p[i] = 0xFF00_0000 | (a >> 2 & 0x3F3F3F) + (b >> 1 & 0x7F7F7F) + (b >> 2 & 0x3F3F3F) } }
-        picture = Pictures.image(p, v.width) } }
+        return Pictures.image(p, v.width) } }

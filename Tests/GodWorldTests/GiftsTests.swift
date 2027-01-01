@@ -28,7 +28,12 @@ final class GiftsTests: XCTestCase {
         do { let (t, a) = after("asleep", 1); XCTAssertEqual(t.hamlet.bodies[Int(a.index)].errand, .sleep) }
         do { let (t, a) = after("confused", 3); XCTAssertGreaterThan(simd_distance(t.r.place(a)!, [20, 20]), 0.2, "staggers") }
         do { let (t, a) = after("shielded", 1); t.r.harm(a, 50, .blast); XCTAssertEqual(health(t, a), 1, "nothing gets through a bubble") } }
-    func testTheFrightenedRunAndTheRavingAttack() { let t = workshop(), a = human(t, 20, 20), b = human(t, 21, 20); t.r.harm(a, 5, .claw, by: b); t.r.afflict(a, "afraid", for: 5); t.run(3); XCTAssertGreaterThan(simd_distance(t.r.place(a)!, t.r.place(b)!), 3)
+    func testTheFrightenedRunAndTheRavingAttack() { let t = workshop(), a = human(t, 20, 20), b = human(t, 21, 20); t.r.harm(a, 5, .claw, by: b); t.r.afflict(a, "afraid", for: 5)
+        // The attacker gives chase. Check the lead gained while afraid, not the
+        // old sprint speed: the runner must outpace a moving pursuer.
+        t.run(4)
+        XCTAssertLessThan(t.r.place(a)!.x, 17)
+        XCTAssertGreaterThan(simd_distance(t.r.place(a)!, t.r.place(b)!), 3)
         let u = Trial(), c = human(u, 20, 20), d = human(u, 22, 20); u.r.afflict(c, "mad", for: 20); u.run(8); XCTAssertLessThan(health(u, d), 1, "the raving strike the nearest") }
     func testSomeoneOnFireRunsToWater() { let t = Trial(), a = human(t, 20, 20); for i in t.r.land.under([25, 20], Brush(radius: 1)) { t.r.land.edit(i) { $0.soil = .shallows; $0.rise = -1; $0.water = 85 } }; t.r.afflict(a, "burning", for: 30); t.run(6); XCTAssertFalse(t.r.has(status: "burning", a)); XCTAssertTrue(t.r.has(status: "wet", a)); XCTAssertTrue(t.r.isAlive(a)) }
 

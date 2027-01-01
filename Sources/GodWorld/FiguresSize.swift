@@ -5,7 +5,7 @@ extension Figures {
     /// Stats remain unconstrained for inheritance and combat. Only the body on the map
     /// gets a cut. Changing species always starts from that form's own model.
     public static func stature(_ size: Float, species: String) -> Float {
-        guard let k = Lore.species[species]?.kind else { return 1 }
+        guard !GiantPose.usesRig(species), let k = Lore.species[species]?.kind else { return 1 }
         switch k {
         case .bat, .frog, .hen, .crow, .butterfly, .bee, .fly, .mosquito, .hazmat, .rifle, .heavy, .medic, .firefighter, .worker, .dog, .alien: return 1
         default: return FigureSize.nearest(size)

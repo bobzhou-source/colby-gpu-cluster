@@ -45,7 +45,7 @@ public final class Usher: Companion, @unchecked Sendable { // everything that ch
         var (touches, looks, loops, first) = box.withLockUnchecked { b in
             defer { (b.touches, b.looks, b.loops) = ([], [], []) }
             if var (s, seat) = b.hover {
-                s.hit = meet(people, s.at, seat, 0).map(Subject.being)
+                if s.hit == nil { s.hit = meet(people, s.at, seat, 0).map(Subject.being) }
                 desk.hover(s); b.hover = nil
             }
             return (b.touches, b.looks, b.loops, b.first)
@@ -72,8 +72,10 @@ public final class Usher: Companion, @unchecked Sendable { // everything that ch
         return news }
     private func meet(_ people: any Populace, _ p: SIMD2<Float>, _ seat: Seat?, _ reach: Float) -> BodyID? {
         if let seat {
-            guard seat.row >= 0, seat.row < people.rows, let b = people.being(seat.row), UInt8(truncatingIfNeeded: b.id.generation) == seat.generation else { return nil }
-            return b.id
+            guard seat.row >= 0, seat.row < people.rows,
+                  let id = people.being(seat.row)?.id ?? (people as? CrowdWorld)?.loosePart(seat.row)?.id,
+                  UInt8(truncatingIfNeeded: id.generation) == seat.generation else { return nil }
+            return id
         }
         var best: (d: Float, id: BodyID)?
         if reach > 0 { people.near(p, reach) { b in let d = simd_distance(SIMD2(b.place.x, b.place.y), p); if best == nil || d < best!.d { best = (d, b.id) }; return true } }

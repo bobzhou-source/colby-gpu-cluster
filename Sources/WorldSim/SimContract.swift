@@ -32,6 +32,7 @@ public enum BodyKind: UInt8, Sendable, CaseIterable {
     // what walks at night:
     case wendigo, ghoul, shapeshifter, hoppingVampire, foxSpirit, headlessRider, fleshGolem, lich, scarecrow, hag, yeti, kraken, gorgon, mothman, krampus, chupacabra, wraith, plagueDoctor, leech, mosquito
     case fishingBoat, tradeBoat, ferryBoat
+    case deepOne, yellowKing
     /// Only in the God Box.
     public var isOfTheRealm: Bool { rawValue >= 32 }
 }

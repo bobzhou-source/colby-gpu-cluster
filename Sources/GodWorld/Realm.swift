@@ -27,8 +27,11 @@ public final class Realm {
     public var isFullMoon: Bool { isNight && (age == .twinMoons || nights % 4 == 3) }
     public internal(set) var nights = 0, isBloodMoon = false
     public var plan: WorldPlan, dice: Dice, land: Land
+    var placeArt: (any PlaceArt)?
     public internal(set) var age = Age.morning; public var ages = AgeClock()
-    public var souls: [BodyID: Soul] = [:], groups: [Ref: Group] = [:], items: [Ref: Item] = [:], structures: [Ref: Structure] = [:], clouds: [Ref: Cloud] = [:]
+    public var souls: [BodyID: Soul] = [:], groups: [Ref: Group] = [:], structures: [Ref: Structure] = [:], clouds: [Ref: Cloud] = [:]
+    public var items: [Ref: Item] = [:] { didSet { itemsChanged = true } }
+    var itemsChanged = false
     /// Who belongs to a group, in the order they came. Changed by `join` and by death.
     public internal(set) var members: [Ref: [BodyID]] = [:]
     public internal(set) var laws: [String: Bool] { didSet { refreshUrges() } }
@@ -46,6 +49,7 @@ public final class Realm {
     }
     /// Only valid during `begin`, `step`, `wield` and `describe`.
     public internal(set) unowned var people: any Populace
+    var landings: [Impact] = [], hulls: [InstanceID: Ref] = [:]
     public internal(set) var truth = Truth(), events: [SimEvent] = []
     /// What was told in the step before, and what is told now.
     public internal(set) var tidings: [Tiding] = []; var told: [Tiding] = []
@@ -56,6 +60,8 @@ public final class Realm {
     /// Those who hang from the god's hand or sit in his basket: they neither think nor hunger. And what his window shows, and his loop.
     public var held: Set<BodyID> = []; public internal(set) var watched: Subject?, loop: [BodyID] = []
     public var news = CompanionNews()
+    var giantArt: (any GiantArt)?, large: Set<BodyID> = []
+    let changes = Changes()
     /// Outfits whose figures were made already, see `Figures.dress`.
     var worn: Set<UInt32> = []
     /// How often each entry's rules came true: links that exist only on paper stay at nothing.
@@ -83,7 +89,7 @@ public final class Realm {
 
     public init(land: Land, people: any Populace, plan: WorldPlan) {
         (self.land, self.people, self.plan) = (land, people, plan); dice = Dice(seed: plan.seed); laws = Dictionary(uniqueKeysWithValues: Self.lawBook.map { ($0.id, $0.isOnAtFirst) })
-        parts = Self.kinds.map { $0.init() }; byName = Dictionary(uniqueKeysWithValues: parts.map { (type(of: $0).name, $0) }); refreshUrges() }
+        parts = Self.kinds.map { $0.init() }; byName = Dictionary(uniqueKeysWithValues: parts.map { (type(of: $0).name, $0) }); refreshUrges(); (people as? CrowdWorld)?.seeShots(self) }
     /// Another part, when an event will not do: `r.part(LandDomain.self)`.
     public func part<D: Domain>(_ d: D.Type) -> D { byName[d.name] as! D }
 
@@ -91,7 +97,7 @@ public final class Realm {
     public func isLaw(_ id: String) -> Bool { laws[id] ?? false }
     public func setLaw(_ id: String, _ on: Bool) { guard laws[id] != nil, laws[id] != on else { return }; heed(.world); laws[id] = on; tell(Tiding(.ruled, word: id)) }
     public func setAge(_ a: Age) { guard a != age else { return }; heed(.world); age = a; ages.left = part(SkyDomain.self).duration(a); builds.removeAll(keepingCapacity: true); tell(Tiding(.aged, word: a.rawValue)); record("\(a.title) begins.", 0xF3CF55, in: .disasters) }
-    public func tell(_ t: Tiding) { told.append(t) }
+    public func tell(_ t: Tiding) { told.append(t); if changes.enabled { changes.hear(t, self) } }
     public func record(_ text: String, _ colour: UInt32 = 0xF4F1E6, at p: SIMD2<Float>? = nil, in section: Happening.Section = .places, of subject: Subject? = nil) { let h = Happening(year: years, text: text, colour: colour, place: p, section: section, subject: subject); if before != nil {
             let position = historyBase + history.count
             onUndo { r in let i = position - r.historyBase; if r.history.indices.contains(i) { r.history.remove(at: i) } }
@@ -128,11 +134,13 @@ public final class Realm {
         soul.sex = arrival?.sex ?? (s.birth == .live || s.birth == .eggs ? (dice.roll() < 0.5 ? .female : .male) : .none)
         shape?(&soul); enrol(id, soul); tell(Tiding(.born, id, at: p)); return id }
     func enrol(_ id: BodyID, _ soul: Soul) { before?.born.append(id); souls[id] = soul; part(LifeDomain.self).census[soul.species, default: 0] += 1
+        if GiantPose.usesRig(soul.species) { large.insert(id) }
         // A founder’s constitution belongs to it, not the row assigned on reload or undo.
         if soul.immunityGene == nil { let gene = immunityGene(id); souls[id]!.immunityGene = gene }
         rota[Int(id.index) % 30].append(id); builds[id] = nil; for k in GroupKind.allCases where soul[k] != 0 { members[soul[k], default: []].append(id) } }
     /// Its body is gone: so is the soul. Groups remain, even without anybody.
     func forget(_ id: BodyID) { guard let s = souls.removeValue(forKey: id) else { return }; lostBodies = true
+        large.remove(id)
         if !dead.contains(id) { part(LifeDomain.self).census[s.species, default: 0] -= 1 }
         for k in GroupKind.allCases where s[k] != 0 { members[s[k]]?.removeAll { $0 == id } }
         for i in s.items.values { guard case .being(id)? = items[i]?.holder else { continue }; if items[i]?.isLasting == true, let t = s.lastTile { if items[i] != nil { items[i]!.holder = .ground(t) } } else { items[i] = nil } }
@@ -181,7 +189,9 @@ public final class Realm {
         // What was carried through life has its say at the end.
         for t in s.traits.sorted() { if let e = Lore.find(.trait, t), !e.ending.isEmpty { note(e.key); for x in e.ending { act(x, Moment(me: id, other: blow?.by, at: p, key: e.key)) } } } }
 
-    public func gain(_ id: BodyID, _ trait: TraitID) { guard souls[id] != nil, !souls[id]!.traits.contains(trait) else { return }; heed(.being(id)); for o in Lore.find(.trait, trait)?.against ?? [] { souls[id]!.traits.remove(o) }; souls[id]!.traits.insert(trait); renew(id) }
+    public func gain(_ id: BodyID, _ trait: TraitID) { guard souls[id] != nil, !souls[id]!.traits.contains(trait) else { return }; heed(.being(id)); for o in Lore.find(.trait, trait)?.against ?? [] { souls[id]!.traits.remove(o) }; souls[id]!.traits.insert(trait); renew(id)
+        if trait == "loyal" { changes.show(.oath, id, self) }
+        if trait == "vampirism", souls[id]?.species != "vampire" { changes.show(.vampire, id, self) } }
     public func lose(_ id: BodyID, _ trait: TraitID) { heed(.being(id)); if souls[id]?.traits.remove(trait) != nil { renew(id) } }
     /// Again: as long as the longer of the two. `for` 0 or less: until it is cured.
     public func afflict(_ id: BodyID, _ status: StatusID, for seconds: Double) { guard isAlive(id) else { return }; var duration = seconds
@@ -200,14 +210,21 @@ public final class Realm {
         }
         let against = Lore.byKind[.status]?[status]?.against ?? []
         let change = apply(&souls[id]!, against: against)
+        if change.new { changes.onset(status, id, self) }
         if change.cancelled { renew(id) } else if change.new { changeStatus(id, status, adding: true) }
     }
     /// Ends it early, without its ending.
     public func cure(_ id: BodyID, _ status: StatusID) { guard souls[id]?.statuses[status] != nil else { return }; heed(.being(id)); souls[id]?.statuses[status] = nil; changeStatus(id, status, adding: false) }
     /// Becomes another kind and stays itself: name, traits, family and all.
     public func turn(_ id: BodyID, into species: String, forSeconds s: Double = 0, by other: BodyID? = nil) { guard let k = Lore.species[species], let was = souls[id]?.species, was != species, let b = people.being(id) else { return }; heed(.being(id))
+        if GiantPose.usesRig(species) { large.insert(id) } else { large.remove(id) }
         if !dead.contains(id) { let life = part(LifeDomain.self); life.census[was, default: 0] -= 1; life.census[species, default: 0] += 1 }
-        people.turn(id, into: k.kind, look: b.look); souls[id]!.was = souls[id]!.was ?? was; souls[id]!.turnsBack = s > 0 ? time + s : nil; if souls[id]!.was == species { souls[id]!.was = nil }
+        changes.turn(b, into: k.kind, species, self)
+        if souls[id]!.was == nil { souls[id]!.was = was; souls[id]!.wasLook = b.look }
+        let back = souls[id]!.was == species
+        people.turn(id, into: k.kind, look: back ? souls[id]!.wasLook ?? b.look : b.look)
+        souls[id]!.turnsBack = s > 0 ? time + s : nil
+        if back { souls[id]!.was = nil; souls[id]!.wasLook = nil }
         for t in Lore.species[was]?.traits ?? [] where !k.traits.contains(t) { souls[id]!.traits.remove(t) }; souls[id]!.traits.formUnion(k.traits); souls[id]!.species = species; renew(id); _ = build(id); tell(Tiding(.turned, id, by: other, at: place(id), word: was)) }
     public func remember(_ id: BodyID, _ m: Memory) { guard souls[id] != nil else { return }; heed(.being(id)); souls[id]!.memories.append(m); if souls[id]!.memories.count > 12, let i = souls[id]!.memories.indices.min(by: { souls[id]!.memories[$0].weight < souls[id]!.memories[$1].weight }) { souls[id]!.memories.remove(at: i) } }
     public func cheer(_ id: BodyID, _ change: Float, _ thought: String) {
@@ -260,16 +277,17 @@ public final class Realm {
         subframe += 1
         if subframe == Self.framesPerTick { subframe = 0; step(dt); return }
         simulating = true; defer { simulating = false }
-        hear()
+        resolveShots(); hear()
         if laws["hand.run.land"] != false { part(LandDomain.self).physics(self) }
         if laws["hand.run.gifts"] != false { part(GiftsDomain.self).physics(self) }
-        if laws["hand.run.life"] != false { part(LifeDomain.self).command(self) }
+        if laws["hand.run.life"] != false { let life = part(LifeDomain.self); life.command(self); life.advanceGiants(self) }
         if laws["hand.run.ruin"] != false { part(RuinDomain.self).physics(self) }
         if laws["hand.run.hand"] != false { part(HandDomain.self).physics(self) }
         clearVacancies()
     }
     func step(_ dt: Double) { simulating = true; defer { simulating = false }; time += dt; steps += 1; tidings = told; told = []
         var start: UInt64 = 0
+        resolveShots()
         live(dt)
         
         for p in parts where laws["hand.run." + type(of: p).name] ?? true {
@@ -287,21 +305,41 @@ public final class Realm {
             s.hit = .structure(house.id)
         }
         if s.isLast, !s.isFirst, Self.paint.contains(s.power) { return nil }
+        // Only the lift and its eventual landing change the world. Intermediate samples
+        // must not attach the current selection to an unrelated edit made in flight.
+        if !s.isFirst, s.power == "hand.lift" || s.power == "hand.magnet" { return part(HandDomain.self).magnet(s, self) }
         let k = String(s.power.prefix { $0 != "." }); guard let d = byName[k] else { return nil }; beforehand(s); defer { afterwards(s) }; return d.wield(s, self) }
     func page(_ s: Subject) -> Page { let all = parts.flatMap { $0.describe(s, self) }; var p = Page(s, "", "", all)
-        switch s { case let .being(id): if let x = souls[id] { p.title = x.name; p.subtitle = Lore.find(.species, x.species)?.name ?? x.species; p.portrait = Lore.species[x.species]?.kind; p.isFavourite = x.isFavourite; p.isTouched = x.isTouched; if let y = people.being(id) { p.place = SIMD2(y.place.x, y.place.y); p.portrait = y.kind; p.look = y.look } }
+        switch s { case let .being(id): if let x = souls[id] { p.title = x.displayName; p.subtitle = x.displayKind; p.portrait = Lore.species[x.species]?.kind; p.isFavourite = x.isFavourite; p.isTouched = x.isTouched; if let y = people.being(id) { p.place = SIMD2(y.place.x, y.place.y); p.portrait = y.kind; p.look = y.look } }
             case let .group(g): if let x = groups[g] { p.place = x.middle == .zero ? x.leader.flatMap { people.being($0) }.map { SIMD2($0.place.x, $0.place.y) } : x.middle; p.title = x.name; p.subtitle = x.motto; p.banner = x.banner; p.isFavourite = x.isFavourite; p.isTouched = x.isTouched }
-            case let .item(i): if let x = items[i] { p.title = x.name; p.subtitle = x.material; p.isFavourite = x.isFavourite; p.isTouched = x.isTouched
+            case let .item(i): if let x = items[i] { p.title = x.name; p.subtitle = Words.name(.material, x.material); p.isFavourite = x.isFavourite; p.isTouched = x.isTouched
                 switch x.holder { case let .being(b): p.place = place(b); case let .ground(t): p.place = land.middle(t); case let .group(g): p.place = groups[g]?.middle } }
-            case let .structure(b): if let x = structures[b] { p.place = x.middle; let e = Lore.find(.building, x.kind) ?? Lore.find(.landmark, x.kind); p.title = x.name.isEmpty ? e?.name ?? x.kind : x.name; p.subtitle = e?.line ?? ""; p.isFavourite = x.isFavourite }
+            case let .structure(b): if let x = structures[b] { p.place = x.middle; let e = Lore.find(.building, x.kind) ?? Lore.find(.landmark, x.kind); p.title = x.name.isEmpty ? e?.name ?? Words.title(x.kind) : x.name; p.subtitle = e?.line ?? ""; p.isFavourite = x.isFavourite }
             case let .cloud(c): p.place = clouds[c].map { SIMD2($0.at.x, $0.at.y) }; p.title = clouds[c].flatMap { Lore.find(.weather, $0.kind)?.name } ?? ""
-            case let .tile(i): if land.tiles.indices.contains(i) { p.place = land.middle(i); p.isTouched = land[i].isTouched; p.title = Lore.find(.biome, "\(land[i].biome)")?.name ?? "\(land[i].soil)"; p.subtitle = Lore.find(.cover, "\(land[i].cover)")?.name ?? "" }
+            case let .tile(i): if land.tiles.indices.contains(i) { p.place = land.middle(i); p.isTouched = land[i].isTouched; p.title = Lore.find(.biome, "\(land[i].biome)")?.name ?? Words.title("\(land[i].soil)"); p.subtitle = Lore.find(.cover, "\(land[i].cover)")?.name ?? "" }
             case .world: p.title = plan.name; p.subtitle = "Year \(Int(years))" }
         return p }
 
     // MARK: Undo
     /// What a stroke changed, as it was. Time that has passed since is not taken back.
     struct Before { var pendingStep: UInt64 = 0, pendingStart = 0, pendingEnd = 0
+        final class Lift {
+            var parts: [BodyID] = [], gear: [Ref] = [], bones: [Int] = []
+            var landed = false
+            func reversible(_ r: Realm, _ change: Before) -> Bool {
+                for id in parts where (r.people as? CrowdWorld)?.loosePart(Int(id.index))?.id != id { return false }
+                for (id, old) in change.souls where !old.fell {
+                    guard let soul = r.souls[id], soul.species == old.soul.species,
+                          r.people.being(id) != nil, r.isAlive(id) == (old.health > 0) else { return false }
+                }
+                if landed {
+                    for id in gear where r.items[id] == nil { return false }
+                    for i in bones where r.land[i].growth != .bones { return false }
+                }
+                return true
+            }
+        }
+        var lift: Lift?
         struct Body { var soul: Soul, place: SIMD3<Float>, kind: BodyKind, look: UInt16, health: Float, after: Float = 0, fell = false }
         var tiles: [Int: Tile] = [:], owners: [Int: Ref] = [:], souls: [BodyID: Body] = [:], groups: [Ref: Group] = [:], items: [Ref: Item] = [:], structures: [Ref: Structure] = [:], clouds: [Ref: Cloud] = [:], born: [BodyID] = [], made: [Ref] = [], wars: Set<SIMD2<Ref>>?, owner: [Ref] = [], skipped = 0.0, also: [(Realm) -> Void] = []
         var world: (plan: WorldPlan, laws: [String: Bool], age: Age, ages: AgeClock)?
@@ -324,13 +362,23 @@ public final class Realm {
     /// The calendar goes on, or back, and nobody's clock notices.
     func skip(_ s: Double) { time += s; before?.skipped += s; for id in souls.keys { souls[id]!.statuses = souls[id]!.statuses.mapValues { $0 > 1e9 ? $0 : $0 + s }; souls[id]!.rests = souls[id]!.rests.mapValues { $0 + s }; if let t = souls[id]!.turnsBack { souls[id]!.turnsBack = t + s } } }
     func beforehand(_ s: Stroke) { before = Before(pendingStep: steps, pendingStart: told.count, owner: land.owner); land.before = [:]; for id in s.beings { heed(.being(id)) }; for x in [s.hit, s.from] { if let x { heed(x) } } }
-    func afterwards(_ s: Stroke) { if lostBodies { clearVacancies() }; guard var b = before else { return }; let owner = b.owner; b.owner = []; before = nil; b.pendingEnd = told.count; b.tidy(); b.tiles = land.before ?? [:]; land.before = nil
+    func afterwards(_ s: Stroke, landing: Before.Lift? = nil) { if lostBodies { clearVacancies() }; guard var b = before else { return }; let owner = b.owner; b.owner = []; before = nil; b.pendingEnd = told.count; b.tidy(); b.tiles = land.before ?? [:]; land.before = nil
         if land.owner != owner { for i in owner.indices where land.owner[i] != owner[i] { b.owners[i] = owner[i] } }
         for id in b.souls.keys { let y = people.being(id); b.souls[id]!.after = y?.health ?? 0; b.souls[id]!.fell = souls[id] == nil || (b.souls[id]!.health > 0 && dead.contains(id)) }
+        if let landing {
+            landing.landed = true
+            if let k = undone.lastIndex(where: { $0.lift === landing }) { undone[k].add(b) }
+            return
+        }
         // A drag is one deed, even if its first touch changed nothing.
         if s.isFirst { isDragged = false }; guard !b.isEmpty else { return }; defer { isDragged = true }
         if !s.isFirst, isDragged, !undone.isEmpty { undone[undone.count - 1].add(b) } else { undone.append(b); if undone.count > 30 { undone.removeFirst() } } }
     func undo() -> String { renamed = [:]; guard let b = undone.popLast() else { return "There is nothing to take back." }
+        if let lift = b.lift, !lift.reversible(self, b) {
+            isDragged = false
+            return "What you moved has changed. The lift can no longer be undone."
+        }
+        changes.cancel()
         isDragged = false; if b.pendingStep == steps, b.pendingStart < b.pendingEnd, b.pendingEnd <= told.count { told.removeSubrange(b.pendingStart..<b.pendingEnd) }; for f in b.also.reversed() { f(self) }; if b.skipped != 0 { skip(-b.skipped) }
         for (i, t) in b.tiles.sorted(by: { $0.key < $1.key }) { land.edit(i) { $0 = t } }; for (i, o) in b.owners { land.owner[i] = o }
         let new = Set(b.born); for id in b.born { erase(id) }
@@ -347,6 +395,7 @@ public final class Realm {
             if people.being(id)!.kind != x.kind || people.being(id)!.look != x.look { people.turn(id, into: x.kind, look: x.look) }
             for p in Part.allCases { if people.lost(id) & p.mark != 0, s.lost & p.mark == 0 { people.restore(id, p) } else if people.lost(id) & p.mark == 0, s.lost & p.mark != 0 { people.sever(id, p, velocity: .zero) } }
             if !x.fell { if x.after < x.health { people.heal(id, x.health - x.after) } else if x.after > x.health { people.hurt(id, x.after - x.health, push: .zero, cause: .hand); if x.health <= 0 { dead.insert(id) } } }
+            if GiantPose.usesRig(s.species) { large.insert(id) }
             var t = s; if !renamed.isEmpty { t = swap(t, renamed) }; souls[id] = t; people.place(id, at: x.place); renew(id) }
         if !b.souls.isEmpty { part(LifeDomain.self).count(self) }
         // Leaving and joining moved crowns about.
@@ -365,13 +414,19 @@ public final class Realm {
     private func swap(_ i: Item, _ m: [BodyID: BodyID]) -> Item { guard case let .being(x) = i.holder, let y = m[x] else { return i }; var i = i; i.holder = .being(y); return i }
 
     // MARK: Keeping
-    struct Saved: Codable { var format: Int, plan: WorldPlan, time: Double, nights: Int, dice: Dice, age: Age, ages: AgeClock, laws: [String: Bool], tiles, owner: Data, origin: SIMD2<Float>, width, depth: Int, history: [Happening], nextRef: Ref, beings: [Kept], groups: [Ref: Group], items: [Ref: Item], structures: [Ref: Structure], clouds: [Ref: Cloud], wars: [SIMD2<Ref>], counts: [String: Int], parts: [String: Data], clock: Clock?, pending: [Tiding]?, statistics: [String: [Int]]?, membership: [Ref: [BodyID]]? }
+    struct Saved: Codable { var format: Int, plan: WorldPlan, time: Double, nights: Int, dice: Dice, age: Age, ages: AgeClock, laws: [String: Bool], tiles, owner: Data, origin: SIMD2<Float>, width, depth: Int, history: [Happening], nextRef: Ref, beings: [Kept], groups: [Ref: Group], items: [Ref: Item], structures: [Ref: Structure], clouds: [Ref: Cloud], wars: [SIMD2<Ref>], counts: [String: Int], parts: [String: Data], clock: Clock?, pending: [Tiding]?, statistics: [String: [Int]]?, membership: [Ref: [BodyID]]?, shots: [SavedShot<BodyID, Impact>]?, landings: [Impact]? }
     struct Clock: Codable { var steps: UInt64, night, full, blood: Bool, subframe: UInt64?, sunrise: Double? }
-    struct Kept: Codable { var id: BodyID, kind: UInt8, look: UInt16, at: SIMD3<Float>, health: Float, soul: Soul }
+    struct Kept: Codable { var id: BodyID, kind: UInt8, look: UInt16, at: SIMD3<Float>, health: Float, soul: Soul, flight: UInt8?, velocity: SIMD3<Float>? }
     /// Numbers of bodies change when a world is opened again: parts translate theirs by this in `load`.
     public internal(set) var reborn: [BodyID: BodyID] = [:]
-    func saved(statistics: [String: [Int]]? = nil) throws -> Data { let beings = souls.keys.sorted().compactMap { id in people.being(id).map { Kept(id: id, kind: $0.kind.rawValue, look: $0.look, at: $0.place, health: $0.health, soul: souls[id]!) } }
-        return try PropertyListEncoder.binary.encode(Saved(format: Self.format, plan: plan, time: time, nights: nights, dice: dice, age: age, ages: ages, laws: laws, tiles: land.tiles.withUnsafeBytes { Data($0) }, owner: land.owner.withUnsafeBytes { Data($0) }, origin: land.origin, width: land.width, depth: land.depth, history: history, nextRef: nextRef, beings: beings, groups: groups, items: items, structures: structures, clouds: clouds, wars: wars.sorted { ($0.x, $0.y) < ($1.x, $1.y) }, counts: counts, parts: Dictionary(uniqueKeysWithValues: try parts.map { (type(of: $0).name, try $0.save(self)) }), clock: Clock(steps: steps, night: wasNight, full: wasFull, blood: isBloodMoon, subframe: subframe, sunrise: sunrise), pending: told, statistics: statistics, membership: members)) }
+    func saved(statistics: [String: [Int]]? = nil) throws -> Data {
+        let crowd = people as? CrowdWorld
+        let shots: [SavedShot<BodyID, Impact>]? = crowd?.saveShots(identity: { $0 }, effect: { ($0 as! Delivery).impact })
+        let beings = souls.keys.sorted().compactMap { id in people.being(id).map { b in
+            let flight = crowd?.airborne(id)
+            return Kept(id: id, kind: b.kind.rawValue, look: b.look, at: b.place, health: b.health, soul: souls[id]!, flight: flight, velocity: flight == nil ? nil : b.velocity)
+        } }
+        return try PropertyListEncoder.binary.encode(Saved(format: Self.format, plan: plan, time: time, nights: nights, dice: dice, age: age, ages: ages, laws: laws, tiles: land.tiles.withUnsafeBytes { Data($0) }, owner: land.owner.withUnsafeBytes { Data($0) }, origin: land.origin, width: land.width, depth: land.depth, history: history, nextRef: nextRef, beings: beings, groups: groups, items: items, structures: structures, clouds: clouds, wars: wars.sorted { ($0.x, $0.y) < ($1.x, $1.y) }, counts: counts, parts: Dictionary(uniqueKeysWithValues: try parts.map { (type(of: $0).name, try $0.save(self)) }), clock: Clock(steps: steps, night: wasNight, full: wasFull, blood: isBloodMoon, subframe: subframe, sunrise: sunrise), pending: told, statistics: statistics, membership: members, shots: shots, landings: landings)) }
     static func read(_ d: Data) throws -> (Saved, Land) { let s = try PropertyListDecoder().decode(Saved.self, from: d); guard s.depth > 0, s.width > 0, s.width <= s.tiles.count / MemoryLayout<Tile>.stride / s.depth else { throw CocoaError(.fileReadCorruptFile) }; let n = s.width * s.depth
         guard s.format == format, s.tiles.count == n * MemoryLayout<Tile>.stride, s.owner.count == n * 4 else { throw CocoaError(.fileReadCorruptFile) }
         let tiles = [Tile](unsafeUninitializedCapacity: n) { b, c in s.tiles.copyBytes(to: UnsafeMutableRawBufferPointer(b)); c = n }
@@ -384,7 +439,12 @@ public final class Realm {
         sunrise = s.clock?.sunrise ?? (8 - time / Self.day * 12).truncatingRemainder(dividingBy: 24) + 24
         steps = s.clock?.steps ?? 0; wasNight = s.clock?.night ?? isNight; wasFull = s.clock?.full ?? isFullMoon; isBloodMoon = s.clock?.blood ?? false
         land = l; for i in l.tiles.indices where l[i] != Tile() { land.redraw(i) }
-        for b in s.beings { guard reborn[b.id] == nil, let kind = BodyKind(rawValue: b.kind), let id = people.reopen(kind, at: b.at, look: b.look, health: b.health) else { throw CocoaError(.fileReadCorruptFile) }; reborn[b.id] = id }
+        for b in s.beings {
+            // Older worlds put the Deep One and the King in their followers' bodies.
+            let kind = GiantPose.usesRig(b.soul.species) ? Lore.species[b.soul.species]?.kind : BodyKind(rawValue: b.kind)
+            guard reborn[b.id] == nil, let kind, let id = people.reopen(kind, at: b.at, look: b.look, health: b.health) else { throw CocoaError(.fileReadCorruptFile) }
+            reborn[b.id] = id
+        }
         func now(_ x: BodyID?) -> BodyID? { x.flatMap { reborn[$0] } }
         // Rebuild marks without replaying amputations or emitting fresh debris.
         people.setGore(0)
@@ -398,6 +458,11 @@ public final class Realm {
         for (id, x) in souls where x[.kingdom] != 0 { people.enlist(id, camp: UInt16(truncatingIfNeeded: x[.kingdom])) }
         for p in parts { if let d = s.parts[type(of: p).name] { try p.load(d, self) } }
         for i in history.indices { if case let .being(id)? = history[i].subject { history[i].subject = now(id).map(Subject.being) } }
+        landings = (s.landings ?? []).map { $0.remap(reborn) }
+        if let crowd = people as? CrowdWorld {
+            for b in s.beings { if let id = reborn[b.id], let velocity = b.velocity, let pose = b.flight { crowd.resumeThrow(id, velocity: velocity, posture: pose) } }
+            crowd.resumeShots(s.shots ?? [], identity: { self.reborn[$0] }, effect: { Delivery(realm: self, impact: $0.remap(self.reborn)) })
+        }
         told = (s.pending ?? []).map { var t = $0; t.who = now(t.who); t.other = now(t.other); if case let .being(id)? = t.subject { t.subject = now(id).map(Subject.being) }; return t } }
 }
 extension PropertyListEncoder { static var binary: PropertyListEncoder { let e = PropertyListEncoder(); e.outputFormat = .binary; return e } }

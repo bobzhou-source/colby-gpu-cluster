@@ -87,7 +87,7 @@ extension LandDomain {
     /// A small picture of the world a plan would make, 0xRRGGBB, the lowest row first.
     public static func sketch(_ plan: WorldPlan, side: Int) -> [UInt32] { var l = Land(origin: .zero, width: side, depth: side); make(plan, &l); return l.tiles.map(colour) }
     /// One colour for a tile, for maps.
-    public static func colour(_ t: Tile) -> UInt32 { if t.isBuilt { return 0x8A8F98 }; if t.cover.isWall { return 0x4F5561 }; if t.frost > 128 { return 0xE8F2F7 }; switch t.soil { case .deep: return 0x1F4E7A; case .ocean: return 0x2F6FA0; case .shallows: return 0x58A5C4; case .sand: return 0xE6D3A0; case .mountain: return 0x7D7A78; case .summit: return 0xF2F2F2
+    public static func colour(_ t: Tile) -> UInt32 { if t.isBuilt { return 0x8A8F98 }; if t.cover.isWall { return 0x4F5561 }; if let c = t.surfaceColour { return c }; switch t.soil { case .deep, .ocean, .shallows, .sand: return 0xE6D3A0; case .mountain: return 0x7D7A78; case .summit: return 0xF2F2F2
         case .hills, .soil: let b = t.biome.info; return t.growth == .tree ? b.second : t.soil == .hills && t.biome == .none ? 0x8C7F6A : b.colour } }
 }
 private extension Int { /// Rounded down, also below nothing.

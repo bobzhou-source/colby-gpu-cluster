@@ -314,6 +314,7 @@ public final class EngineRenderer: VoxelRenderer {
         var F = FrameConstants(); F.cam = SIMD4(View.base.x, View.base.y, v.sample, v.lattice); F.bins = SIMD4(bins.low.x, bins.low.y, 1 / bins.size, bakeLightning ? 0 : world.drawn.flash); F.sunRay = SIMD4(-cells.lean.x, -cells.lean.y, 1, casts ? 1 : 0); F.sunCells = SIMD4(cells.origin.x, cells.origin.y, cells.cell, Float(DirectionCells.side))
         F.origin = SIMD4(Int32(v.origin.x), Int32(v.origin.y), Int32(v.side), Int32(torus.x / 16)); F.size = SIMD4(UInt32(torus.x), UInt32(torus.y), UInt32(bins.columns), UInt32(bins.rows)); let stamp = stampTexels(v)
         F.look = SIMD4(world.drawn.shadowsOnBuildings ? 1 : 0, min(1, stamp / v.texelsPerSample), v.lattice > 0 ? 1 : v.texelsPerSample / stamp, Float(time)); F.ink = SIMD4(16, 17, 38, world.drawn.shadowOpacity)
+        if world.drawn.contactShadows { F.sunRay.w = 2 } // 0 off, 1 cast only, 2 cast and contact
         world.terrain.tell(); let mine = land.take(world.terrain, whole: ch.ground, rows: ch.rows); land.hold(mine, until: commands)
         if lampRuns == nil || lampRuns!.bins != ObjectIdentifier(bins) || ch.lamps { lampRuns = sortLamps(bins) }
         let (scene, resources) = sceneTable(block, bins, cells)

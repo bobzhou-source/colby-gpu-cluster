@@ -122,13 +122,6 @@ extension FiguresMonsters {
             let w = act == .walk ? wave(beat) * 2 : 0; for q in [Float(-1), 1] { let y: Float = q < 0 ? -8 : 4, l = w * q; if flies { s.path([[-6, y + 1, z + 5], [-11, y + 1, z + 2]], [3, 3, 3], stone, .stone) } else { let start = s.boxes.count; s.put(-7 + l, y, 0, 8, 4, 8, stone, .stone); s.put(-4 + l, y, 0, 8, 4, 2, dark, .stone); s.legs.append(start..<s.boxes.count) }; let a: Float = act == .strike ? [13, 9, 2][beat] : flies ? 6 : 0; s.path([[2 + f * 0.6, y + (q < 0 ? -1 : 2), z + 15], [5 + f, y + (q < 0 ? -1 : 2), z + 8 + a * 0.6], [4 + f * 1.4 - l, y + (q < 0 ? 1 : 0), z + a]], [3, 3, 3], stone, .stone); s.put(6 + f * 1.4 - l, y + (q < 0 ? 1 : 0), z + a, 3, 3, 1, bone) }
             s.path([[-5, -5, z + 6], [0 + f * 0.5, -5, z + 13]], [8, 10, 7], stone, .stone); s.mid(4 + f * 0.5, z + 9, 1, 6, 7, dark, .stone); let x = 3 + f, h = z + 18 + (act == .stand ? Float(-beat) : 0); s.mid(x, h, 7, 8, 7, stone, .stone); s.mid(x + 7, h, 3, 6, 4, stone, .stone); s.pair(x + 9, 2, h - 1, 1, 1, 2, bone); s.pair(x + 7, 1, h + 4, 1, 3, 1, awake ? lit : ink, glow: awake ? 255 : 0); s.mid(x + 6, h + 5, 2, 8, 1, dark, .stone); for q in [Float(-1), 1] { s.path([[x + 2, q < 0 ? -4 : 2, h + 7], [x, q < 0 ? -6 : 4, h + 11], [x + 2, q < 0 ? -7 : 5, h + 14]], [2, 2, 2], dark, .stone, to: [1, 1, 1]); s.put(x + 1, q < 0 ? -7 : 4, h + 4, 2, 3, 2, stone, .stone) }; if act == .strike || flies { s.mid(x + 7, h - 1, 3, 4, 1, 0x5A2A2A) }
             if flies { s.wings(-1, 4, z + 14, span: 18, chord: 13, up: act == .run ? [0.6, 0.1, -0.4, 0.1][beat] : 0.5 + Float(beat) * 0.1, dark, spar: stone) } else { let lift: Float = act == .strike ? 3 : 0; for q in [Float(-1), 1] { for k in 0..<4 { let u = Float(k), y = 5 + u; s.put(-5 - u * 3, q < 0 ? -y - 2 : y, z + 6 + u * 1.5 + lift, 4, 2, 19 - u * 4.5, k % 2 == 0 ? dark : stone, .stone) }; s.put(-4, q < 0 ? -7 : 5, z + 24 + lift, 3, 2, 3, stone, .stone); s.put(-2, q < 0 ? -7 : 6, z + 27 + lift, 1, 1, 2, bone) } }; s.path([[-6, -1, z + 3], [-12, -1, z + 1], [-15, 2, z + 3]], [2, 2, 2], stone, .stone); s.put(-17, 1, z + 4, 3, 4, 2, dark, .stone) },
-        Monster(kind: .wyrm, cloth: [[0xC83A3E, 0xF2C46A], [0x3E9A62, 0xE8E08A], [0x3E72C8, 0xBCE0F2], [0x5A4A7E, 0xE890B8]], falls: .own, neck: 255) { s, act, beat, _ in let flies = act == .run || act == .special, z: Float = flies ? 14 : 0, w = act == .walk || act == .run ? wave(beat) : Float(beat) * 0.5, dead = act == .dead, spine: UInt32 = 0xF7E6BE, f: Float = act == .strike ? [-4, 4, 5][beat] : 0
-            if !dead { for q in [Float(-1), 1] { for x in [Float(-9), 6] { let start = s.boxes.count; defer { s.legs.append(start..<s.boxes.count) }; let l = w * 3 * q * (x > 0 ? 1 : -1); if flies { s.path([[x, q * 6 - 2, z + 5], [x - 4, q * 7 - 2, z + 1]], [4, 4, 3], coat); s.put(x - 3, q * 7 - 2, z, 4, 4, 1, spine) } else { s.path([[x, q * 6 - 2, 9], [x + 1 + l * 0.5, q * 8 - 2, 5], [x + l, q * 8 - 2, 1]], [5, 4, 4], coat); s.put(x + l, q * 8 - 2, 0, 7, 4, 2, coat); s.put(x + l + 7, q * 8 - 2, 0, 1, 1, 1, spine); s.put(x + l + 7, q * 8 + 1, 0, 1, 1, 1, spine) } } } }
-            let base: Float = dead ? 5 : z + 11; s.ball([0, 0, base], [12, 7, dead ? 5 : 6], coat); s.ball([1, 0, base - 1], [10, 5, dead ? 4 : 6], second); s.path([[-9, -2, base - 1], [-17, -3 + w * 2, base - 4], [-24, -1 - w * 2, max(0, base - 9)], [-31, 0 + w * 2, max(1, base - 8)]], [6, 5, 6], coat, to: [2, 2, 2]); s.put(-34, -3 + w * 2, max(1, base - 8), 4, 7, 2, spine); for k in 0..<7 { let x = Float(k) * 3.4 - 12; s.mid(x, base + 5 - (k == 0 || k == 6 ? 1 : 0), 2, 1, 3 + Float(k % 2), spine) }
-            let head: P = dead ? [22, -4, 0] : act == .feed ? [21, 0, 1 + Float(beat) * 2] : act == .strike ? [20 + f, 0, [27, 20, 16][beat]] : flies ? [23, 0, z + 14] : act == .stalk ? [23, 0, 7] : [17, 0, 25 - Float(beat & 1)]; s.path([[8, -3, base], [dead ? 15 : 14 + f * 0.6, -3, base + (head.z - base) * 0.45], [head.x - 1, head.y - 2, head.z + 1]], [7, 6, 6], coat, to: [5, 5, 5]); s.path([[12, -2, base - 1], [dead ? 17 : 17 + f * 0.6, -2, base + (head.z - base) * 0.4]], [4, 4, 4], second)
-            let h = head, open: Float = act == .strike && beat > 0 || act == .special || act == .feed ? 3 : 0; s.put(h.x, h.y - 4, h.z + 2, 7, 8, 6, coat); s.put(h.x + 7, h.y - 3, h.z + 3, 6, 6, 3, coat); s.put(h.x + 11, h.y - 2, h.z + 6, 1, 1, 1, ink); s.put(h.x + 11, h.y + 1, h.z + 6, 1, 1, 1, ink); s.put(h.x + 3, h.y - 3, h.z + 1 - open, 9, 6, 2, second); if open > 0 { s.put(h.x + 4, h.y - 2, h.z + 2 - open + 1, 7, 4, 3, 0x8E1A24) }; for y in [Float(-3), 2] { s.put(h.x + 12, h.y + y, h.z + 2, 1, 1, 1, 0xFFFFFF); s.put(h.x + 9, h.y + y, h.z + 2, 1, 1, 1, 0xFFFFFF) }
-            for q in [Float(-1), 1] { let y = h.y + (q < 0 ? -5 : 4); s.put(h.x + 5, y, h.z + 5, 2, 1, 2, dead ? ink : 0xFFE24A, glow: dead ? 0 : 255); s.path([[h.x + 1, y + (q < 0 ? 1 : -1), h.z + 7], [h.x - 4, y, h.z + 11], [h.x - 7, y, h.z + 11]], [2, 2, 2], spine, to: [1, 1, 1]) }; if dead { s.wings(4, 5, 5, span: 16, chord: 13, up: -0.3, second, spar: coat) } else if flies { s.wings(6, 5, base + 4, span: 24, chord: 18, up: act == .run ? [0.6, 0.1, -0.35, 0.1][beat] : 0.4 + Float(beat) * 0.2, second, spar: coat) } else { for q in [Float(-1), 1] { let lift: Float = act == .strike ? 5 : 0; for k in 0..<6 { let u = Float(k), y = 7 + u * 0.7; s.put(3 - u * 3.4, q < 0 ? -y - 2 : y, base - 1 + u * 1.2 + lift, 4, 2, 13 - u * 1.9, k % 3 == 1 ? coat : second); s.put(3 - u * 3.4, q < 0 ? -y - 2 : y, base + 12 - u * 0.7 + lift, 4, 2, 2, coat) }; s.put(6, q < 0 ? -9 : 7, base + lift, 2, 2, 15, coat); s.put(7, q < 0 ? -9 : 7, base + 15 + lift, 2, 2, 3, spine) } }
-            if act == .strike && beat > 0 || act == .special { for k in 0..<3 { let u = Float(k); s.fire(h.x + 16 + u * 4 * (act == .special ? 0.8 : 1), h.y, h.z + 1 - u * 1.5, wide: 2 + u, tall: 6 + u * 2, beat + k) } }; if act == .feed { morsel(&s, [h.x + 11, h.y - 1, h.z], 1) } },
     ]
 
     // MARK: Diggers
@@ -202,41 +195,6 @@ extension FiguresMonsters {
 
     // MARK: The great ones
     static let giants: [Monster] = [
-        // In the city these are buildings or vehicles. Here they need crowd poses.
-        // The two walkers use four world texels per model texel (see Folk.present).
-        Monster(kind: .golem, cloth: [[0x697D72, 0x78AC45]], lacks: [.run, .stalk, .feed, .special], blood: sap) { s, act, beat, _ in
-            let stride: Float = act == .walk ? 4 * wave(beat) : 0, reach: Float = act == .strike ? Float(beat) * 5 : 0
-            for sign: Float in [-1, 1] {
-                let y: Float = sign < 0 ? -9 : 2, x = stride * sign, start = s.boxes.count
-                s.put(x - 5, y, 0, 12, 7, 6, 0x425752); s.put(x - 5, y, 6, 9, 7, 11, coat); s.legs.append(start..<s.boxes.count)
-                s.put(-6, sign < 0 ? -17 : 10, 16 + reach, 12 + reach, 7, 15, coat)
-                s.put(-7, sign < 0 ? -18 : 10, 30, 14, 8, 4, second)
-            }
-            s.mid(-8, 14, 16, 22, 20, coat); s.mid(-7, 33, 15, 15, 10, 0x485E54)
-            s.mid(-8, 42, 18, 18, 3, second); s.eyes(8, 37, 2, 0x72FFAC, size: [3, 2], glow: 180)
-            s.mid(8, 19, 1, 4, 10, 0x72FFAC, glow: beat == 0 ? 80 : 210)
-        },
-        Monster(kind: .kaiju, cloth: [[0x364454, 0x46D3D6]], lacks: [.run, .stalk, .feed, .special]) { s, act, beat, _ in
-            let stride: Float = act == .walk ? 5 * wave(beat) : 0, gape: Float = act == .strike ? Float(beat) * 2 : 0
-            for sign: Float in [-1, 1] {
-                let y: Float = sign < 0 ? -10 : 2, x = stride * sign, start = s.boxes.count
-                s.put(x - 6, y, 0, 15, 8, 5, coat); s.put(x - 7, y, 5, 11, 8, 17, coat)
-                s.put(x + 8, y, 0, 3, 7, 3, bone); s.legs.append(start..<s.boxes.count)
-            }
-            s.path([[-9, -5, 15], [-21, -4, 6], [-34, -1, 2]], [10, 10, 10], coat, to: [3, 3, 3])
-            s.mid(-10, 16, 20, 19, 23, coat); s.mid(-5, 38, 15, 14, 17, coat)
-            s.mid(9, 20, 2, 13, 18, 0x82928B); s.pair(0, 8, 32, 17, 5, 6, coat)
-            for k in 0..<6 { let x: Float = k < 4 ? -15 : -10; s.mid(x, 16 + Float(k * 6), 7, 4, 4, second, glow: act == .strike ? 220 : 45) }
-            s.mid(-4, 51, 21, 15, 12, coat); s.mid(12, 51, 10, 13, 6, coat)
-            s.mid(9, 47 - gape, 13, 13, 4, coat); s.eyes(17, 58, 3, 0xFFE26B, size: [3, 2], glow: 190)
-            if gape > 0 { s.mid(10, 51 - gape, 11, 11, gape, second, glow: 245) }
-        },
-        Monster(kind: .saucer, cloth: [[0x79889F, 0x6CF4D1]], lacks: [.run, .stalk, .feed, .special], falls: .own, blood: oil) { s, act, beat, _ in
-            if act == .dead { s.mid(-34, 0, 68, 42, 7, coat); s.heap(1, 16, wide: 23, tall: 8, [steel, ink, coat], size: 6); return }
-            s.ball([0, 0, 15], [42, 42, 10], coat); s.ball([0, 0, 23], [22, 22, 13], second, .glass, glow: 65)
-            s.mid(-10, 0, 20, 20, 7, second, glow: act == .strike ? 250 : 90)
-            for k in 0..<12 { let a = Float(k) * .pi / 6; s.put(41 * cos(a) - 2, 41 * sin(a) - 2, 13, 5, 5, 4, (k + beat) % 3 == 0 ? 0xFFFFCA : second, glow: 175) }
-        },
         // Down through the clouds, cuff first forgotten.
         Monster(kind: .handOfGod, cloth: [[0xF2C49A, 0xF7F2E8], [0xA8704A, 0xF7F2E8], [0xE8EEF7, 0xF0B93A]], lacks: [.run, .stalk], falls: .own, neck: 255) { s, act, beat, _ in let nail: UInt32 = 0xFBE6DA, shade = dim(0xF2C49A, 0.88), w = act == .walk ? wave(beat) : 0, halo: UInt32 = 0xFFE9A0; if act == .dead { s.mid(-12, 0, 18, 18, 7, coat); for k in 0..<4 { s.path([[5, Float(k) * 5 - 10, 2], [13, Float(k) * 5.6 - 11, 4], [19 - abs(Float(k) - 1.5) * 2, Float(k) * 6 - 11, 0]], [4, 4, 4], coat) }; s.path([[-6, 9, 1], [2, 14, 0], [7, 13, 0]], [5, 4, 4], coat); s.mid(-20, 0, 8, 16, 9, second); return }
             let press: Float = act == .strike ? [16, 5, 0][beat] : act == .special ? 9 : act == .walk ? Float(beat & 1) * 3 : 3 + Float(beat), z = press
@@ -244,9 +202,43 @@ extension FiguresMonsters {
             s.path([[7, 2 + w, z], [6, 3, z + 11], [2, 3, z + 24]], [6, 6, 6], coat, to: [7, 7, 7]); s.put(12, 3 + w, z, 2, 4, 5, nail); s.put(6, 2, z + 9, 7, 8, 1, 0xD8A27A); let tip = z; do { let z = tip + 8; for k in 0..<3 where k != 0 { let y = Float(k) * 6 - 1 + Float(k) * 2; s.path([[2, y, z + 19], [8, y, z + 15], [3, y, z + 11]], [6, 5, 5], coat); s.put(12, y + 1, z + 15, 1, 3, 3, 0xD8A27A) }; s.path([[-4, -9, z + 22], [0, -13, z + 17], [6, -11, z + 14]], [6, 5, 5], coat); s.put(10, -10, z + 14, 1, 3, 3, nail)
             s.put(-5, -8, z + 18, 12, 28, 12, coat); s.put(-4, -9, z + 20, 10, 30, 8, coat); s.put(-4, -4, z + 30, 9, 19, 7, coat); s.put(-6, -6, z + 36, 13, 23, 7, second); s.put(-7, -7, z + 36, 15, 25, 2, gold); s.put(-6, 5, z + 43, 5, 5, 1, shade); if act == .special || act == .strike { for k in 0..<8 { let a = Float(k) * 0.785 + Float(beat) * 0.4; s.put(4 + cos(a) * 11, sin(a) * 11, act == .strike ? Float(beat) : z + 2, 3, 2, 2, halo, glow: 255) } }; s.ball([-6, 14, z + 43], [6, 5, 3], 0xFBFDFF); s.ball([-5, -4, z + 44], [5, 5, 3], 0xFBFDFF); s.ball([4, 6, z + 45], [5, 7, 2], 0xF0F5FC) } },
         // Steered, sideways, and proud of its aerials.
-        Monster(kind: .giantCrab, cloth: [[0xD8502E, 0xF7C88A], [0x3E72B8, 0xF0D8A8]], falls: .own, blood: Burst.black.0, neck: 255) { s, act, beat, _ in let dead = act == .dead, w = act == .walk || act == .run ? wave(beat) : 0, z: Float = dead ? 1 : 10 + Float(act == .stand ? beat : 0), dark: UInt32 = 0x7E2A1E, beam: UInt32 = 0xFF4A8A; s.ball([0, 0, z + 6], [12, 16, 8], coat); s.ball([1, 0, z + 2], [11, 14, 4], second); for (x, y, h) in [(-4, -7, 5), (-6, 5, 7), (2, 1, 4), (0, 9, 3)] as [(Float, Float, Float)] { s.put(x, y, z + 12, 3, 3, h * 0.6, dark); s.put(x + 1, y + 1, z + 12, 1, 1, h + 3, 0x5A5E6A, .metal) }; s.put(-3, 6, z + 20, 4, 3, 1, steel, .metal); s.put(-1, -6, z + 19, 1, 1, 1, 0xFF4A3A, glow: 255)
-            for q in [Float(-1), 1] { s.rope([9, q * 4 - 1, z + 9], [11, q * 5 - 1, z + 15], [2, 2, 2], coat); s.put(10, q * 5 - 2, z + 16, 4, 4, 4, 0xFFFFFF); s.put(14, q * 5 - 1, z + 17, 1, 2, 2, ink); for k in 0..<3 { let start = s.boxes.count; defer { s.legs.append(start..<s.boxes.count) }; let x = 4 - Float(k) * 6, l = (k % 2 == 0) == (q > 0) ? w : -w; if dead { s.path([[x, q * 13 - 1, 4], [x, q * 20 - 1, 8], [x + 2, q * 17 - 1, 12]], [3, 3, 3], coat, to: [1, 1, 2]) } else { s.path([[x, q * 13 - 1, z + 4], [x + Float(1 - k) * 2, q * 20 - 1 + l, z + 8], [x + Float(1 - k) * 4 + l * 2, q * 24 - 1, l * q > 0 ? 3 : 0]], [4, 4, 4], coat, to: [2, 2, 3]); s.put(x + Float(1 - k) * 4 + l * 2, q * 24 - 1, l * q > 0 ? 3 : 0, 2, 2, 2, 0xFF8A3A, glow: 200) } }
-                let up: Float = act == .strike ? [10, 5, 1][beat] : act == .special ? 14 : act == .feed ? -4 + Float(beat) * 5 : 2, fx: Float = act == .strike ? [14, 20, 20][beat] : 15, c = P(fx, q * 13 - 3, dead ? 1 : z + up), gap = act == .strike || act == .special || act == .feed ? 3 + Float(beat & 1) * 2 : Float(1); s.path([[7, q * 12 - 2, z + 4], [12, q * 17 - 2, z + 4 + up * 0.5], [c.x - 1, c.y + 1, c.z + 2]], [4, 4, 4], coat); s.put(c.x, c.y - 1, c.z, 6, 9, 9, coat); s.put(c.x + 6, c.y - 1, c.z + 5 + gap * 0.5, 7, 7, 3, coat); s.put(c.x + 11, c.y, c.z + 3 + gap * 0.5, 2, 5, 3, second); s.put(c.x + 6, c.y, c.z + 2 - gap * 0.5, 6, 5, 2, second); if act == .strike && beat > 0 || act == .special { s.put(c.x + 6, c.y + 1, c.z + 3, 3, 3, 3, beam, glow: 255); if act == .strike { s.rope([c.x + 9, c.y + 1, c.z + 3], [c.x + 13, c.y + 2, c.z + 2], [3, 2, 2], beam, glow: 255) } } }; s.mid(11, z + 2, 2, 6, 3, dark); s.pair(12, 2, z + 1, 2, 2, 3, second) },
+        // Every walking leg has its own socket, joint and grounded point.
+        Monster(kind: .giantCrab, cloth: [[0xD8502E, 0xF7C88A], [0x3E72B8, 0xF0D8A8]], falls: .own, blood: Burst.black.0, neck: 255) { s, act, beat, _ in
+            let dead = act == .dead, w = act == .walk || act == .run ? wave(beat) : 0
+            let z: Float = dead ? 0 : 15 + Float(act == .stand ? beat : 0), dark: UInt32 = 0x742F25
+            s.ball([0, 0, z + 12], [20, 27, 12], coat)
+            s.ball([0, 0, z + 7], [20, 28, 5], second)
+            for i in -2...2 { let y = Float(i * 7)
+                s.mid(-6 + Float(i * 3), z, 2, 26, 3, dark)
+                s.ball([-4, y, z + 22 - abs(y) * 0.18], [12 - abs(y) * 0.22, 4, 3], coat)
+                s.put(-9, y - 2, z + 24 - abs(y) * 0.18, 4, 4, 2, second)
+            }
+            for q in [Float(-1), 1] {
+                let eye: Float = dead ? 9 : act == .feed ? 20 : 32
+                s.rope([13, q * 9 - 2, z + 13], [17, q * 10 - 2, z + eye], [4, 4, 4], dark)
+                s.ball([19, q * 10, z + eye + 4], [5, 5, 6], coat)
+                s.put(21, q * 10 - 4, z + eye + 1, 4, 8, 7, ink)
+                if !dead { s.put(25, q * 10 - 3, z + eye + 3, 1, 6, 3, 0xFFD662, glow: 180); s.put(26, q * 10 + 1, z + eye + 5, 1, 1, 1, 0xFFFFFF) }
+                for i in 0..<4 {
+                    let start = s.boxes.count; defer { s.legs.append(start..<s.boxes.count) }
+                    let x = Float(10 - i * 7), l = (i % 2 == 0) == (q > 0) ? w : -w
+                    let knee = P(1.6 * x + l * 2, q * 30 - 3, dead ? 6 : z + 16)
+                    let tip = P(2 * x + l * 5, q * (dead ? 24 : 39), dead ? 13 : l * q > 0 ? 5 : 0)
+                    s.rope([x, q * 17 - 3, z + 6], knee, [6, 6, 6], dark)
+                    s.ball(knee + 3, [5, 5, 5], second)
+                    s.rope(knee, tip, [6, 6, 6], coat, to: [2, 2, 2]); s.put(tip.x, tip.y, tip.z, 3, 3, 4, ink)
+                }
+                let up: Float = act == .strike ? [17, 9, 2][beat] : act == .special ? 22 : act == .feed ? -4 + Float(beat) * 6 : 4
+                let x: Float = act == .strike ? [21, 32, 37][beat] : 22, y = q * 23, h = dead ? 7 : z + up
+                s.path([[10, q * 16 - 3, z + 6], [17, q * 29 - 3, z + up * 0.5], [x, y - 3, h]], [7, 7, 7], dark)
+                s.ball([x + 5, y, h + 3], [11, 9, 10], coat)
+                let gap = act == .strike || act == .special || act == .feed ? 5 + Float(beat & 1) * 3 : Float(1)
+                s.path([[x + 7, y - 4, h + 6], [x + 17, y - 3, h + 6 + gap], [x + 22, y - 2, h + 2 + gap]], [9, 8, 7], coat, to: [3, 4, 4])
+                s.rope([x + 7, y - 3, h - 1], [x + 21, y - 2, h - 2], [7, 7, 6], second, to: [4, 4, 4])
+                for j in 0..<3 { s.put(x + 12 + Float(j * 3), y - 1, h + 2, 2, 3, 3, second) }
+                if act == .strike && beat > 0 || act == .special { s.put(x + 14, y - 2, h + 5, 6, 4, 4, 0xFF4A8A, glow: 240) }
+            }
+        },
         // Went looking for a better view.
         Monster(kind: .walkingTree, cloth: [[0x5E9A46, 0x7A5638], [0xE8925A, 0x6A4A34], [0xF0B0C8, 0x6E5448], [0x8AB84A, 0x8A7A64]], falls: .side, blood: sap, neck: 255) { s, act, beat, _ in let bark = second, w = act == .walk || act == .run ? wave(beat) : 0, sway = act == .stand ? Float(beat) : w * 2, dead = act == .dead; for (i, r) in [(6, -6), (5, 6), (-7, -5), (-6, 6), (0, 9)].enumerated() { let start = s.boxes.count; defer { s.legs.append(start..<s.boxes.count) }; let l = i % 2 == 0 ? w : -w, r = P(Float(r.0), Float(r.1), 0); s.path([[r.x * 0.4 - 2, r.y * 0.4 - 2, 7], [r.x * 0.9 - 2 + l * 2, r.y * 0.9 - 2, 6 + max(0, l) * 2], [r.x * 1.5 - 2 + l * 4, r.y * 1.4 - 2, max(0, l) * 2]], [5, 5, 4], bark, .wood, to: [3, 3, 3]) }
             s.path([[-4, -5, 5], [-4, -5, 14], [-4 + sway * 0.5, -4, 25]], [9, 10, 9], bark, .wood, to: [7, 8, 8]); s.pair(4, 1, 17, 2, 3, 3, dead ? ink : 0xFFD84A, glow: dead ? 0 : 220); s.mid(4, 14, 2, 2, 2, dim(0x7A5638, 1.3), .wood); let open = act == .strike || act == .special || act == .feed; s.mid(4, open ? 8 : 11, 2, 7, open ? 4 : 2, 0x3A2420); s.pair(4, 1, 20, 2, 4, 1, 0x5A3E2A, .wood)
@@ -259,16 +251,4 @@ extension FiguresMonsters {
             s.pair(10 + f, 4, z + 9, 1, 5, 5, lit, .glass, glow: 230); s.pair(11 + f, 5, z + 9, 1, 2, 3, 0x5A3A2A); s.pair(10 + f, 3, z + 14, 2, 7, 1, 0x8A6A4A); s.mid(10 + f, z + (open ? 0 : 2), 1, 7, open ? 8 : 6, open ? 0x4A1A24 : 0x7A4A34); if open { s.pair(11 + f, 1, z + 6, 1, 2, 2, 0xFFFFFF); s.mid(11 + f, z - 1, 8 + Float(beat & 1), 5, 1, 0xD8404A) } else { s.put(11 + f, 2, z + 4, 1, 1, 1, gold) }; s.put(-4 + f, -12, z + 5, 6, 1, 6, lit, .glass, glow: 230); s.put(-4 + f, 11, z + 5, 6, 1, 6, lit, .glass, glow: 230); s.mid(10 + f, z + 20, 1, 5, 4, lit, .glass, glow: 200) },
     ]
 
-    // MARK: Boats
-    /// A hull, bow at +x, afloat at `z`: waterline, strakes and rail.
-    static func hull(_ s: inout Clay, _ long: Float, _ wide: Float, _ tall: Float, _ c: UInt32, _ trim: UInt32, _ z: Float) { let n = 5; for k in 0..<n { let u = Float(k) / Float(n - 1), l = long * (0.8 + 0.2 * u), d = wide * (0.62 + 0.38 * u), q = z + tall * Float(k) / Float(n); s.mid(-l / 2, q, l * 0.8, d, tall / Float(n) + 0.5, k == n - 1 ? trim : c, .wood); s.mid(l * 0.3, q, l * 0.12, d * 0.7, tall / Float(n) + 0.5, k == n - 1 ? trim : c, .wood); s.mid(l * 0.42, q, l * 0.08, d * 0.36, tall / Float(n) + 1, k == n - 1 ? trim : c, .wood) }; s.mid(-long / 2 + 2, z + tall, long * 0.76, wide - 4, 1, 0xC89A64, .wood) }
-    static func sinking(_ s: inout Clay, _ long: Float, _ c: UInt32, _ trim: UInt32) { for k in 0..<7 { let u = Float(k); s.mid(-long * 0.3 + u * long * 0.09, max(0, u * 2.5 - 3), long * 0.12, 10 - abs(u - 3), 5, k == 6 ? trim : c, .wood) }; s.heap(4, 12, wide: long * 0.5, tall: 0, [c, 0xC89A64, trim], size: 5); s.ripples(-long * 0.4, long * 0.45, long * 0.7, 0); s.ripples(-long * 0.3, long * 0.3, long * 0.5, 1) }
-    static func sail(_ s: inout Clay, _ x: Float, _ z: Float, wide: Float, tall: Float, belly: Float, _ c: UInt32, stripe: UInt32) { let n = Int(tall / 3); for k in 0..<n { let u = Float(k) / Float(max(1, n - 1)), out = belly * sin(u * 3.14); s.mid(x + out, z + Float(k) * 3, 2, wide * (1 - 0.18 * u), 3, k % 3 == 1 ? stripe : c) } }
-    static let boats: [Monster] = [
-        Monster(kind: .fishingBoat, cloth: [[0xD8604A, 0xF7F0DC], [0x3E7AA8, 0xF7E6B0], [0x5A9A5E, 0xF7F0DC], [0xE0A83A, 0xE8EEF7]], lacks: [.run, .stalk, .strike], falls: .own, blood: 0xC89A64) { s, act, beat, _ in if act == .dead { return sinking(&s, 30, coat, second) }; let z = Float(beat & 1); hull(&s, 30, 13, 7, coat, second, z); s.mid(-10, z + 8, 8, 8, 8, second); s.mid(-11, z + 16, 10, 10, 1, coat); s.mid(-2, z + 11, 1, 6, 3, 0x9AE4F7, .glass); s.mid(3, z + 8, 1, 1, 17, 0x8A6A44, .wood); let net = act == .special || act == .feed; s.path([[3, 0, z + 23], [6, 7, z + 19], [7, 12, z + (net ? 8 : 15)]], [1, 1, 1], 0x8A6A44, .wood); if net { s.ball([8, 13, z + 3 + Float(beat) * 3], [5, 4, 4], 0xC8B88A); for k in 0..<4 { s.put(6 + Float(k), 11 + Float(k % 2) * 3, z + 4 + Float(beat) * 3 + Float(k % 3), 3, 1, 2, [0x9AD0E8, 0xF08A6A][k % 2]) } } else { s.ball([7, 13, z + 13], [2, 2, 3], 0xC8B88A) }; s.put(-1, -4, z + 8, 4, 4, 3, 0x9AD0E8); s.put(-1, -5, z + 8, 5, 5, 2, 0x8A6A44, .wood); s.mid(12, z + 9, 2, 2, 3, 0xFFE27A, glow: 220); s.ripples(-15, 15, 18, beat) },
-        Monster(kind: .tradeBoat, cloth: [[0x8A5A38, 0xD8483A], [0x7A5E48, 0x3E72B8], [0x9A6A3E, 0x3E9A6A], [0x6E5442, 0xE0A83A]], lacks: [.run, .stalk, .strike], falls: .own, blood: 0xC89A64) { s, act, beat, _ in if act == .dead { return sinking(&s, 42, coat, second) }; let z = Float(beat & 1), full: Float = act == .walk || act == .special ? 4 : 1; hull(&s, 42, 16, 10, coat, second, z); s.mid(-19, z + 10, 10, 13, 7, coat, .wood); s.mid(-20, z + 17, 12, 15, 1, second); s.pair(-19, 3, z + 12, 1, 3, 3, 0xFFD86A, glow: 220); s.mid(1, z + 10, 2, 2, 34, 0x8A6A44, .wood); s.mid(0, z + 17, 2, 22, 1, 0x8A6A44, .wood); s.mid(0, z + 40, 2, 18, 1, 0x8A6A44, .wood); sail(&s, 2, z + 18, wide: 20, tall: 22, belly: full, cream, stripe: second); s.mid(-5, z + 43, 6, 1, 3, second)
-            for (x, y, c) in [(-7, -5, 0xE0B060), (-6, 1, 0x6AA0B8), (9, -4, 0xC8743A), (10, 1, 0xE0B060)] as [(Float, Float, UInt32)] { s.put(x, y, z + 11, 5, 5, 5, c); s.put(x + 2, y, z + 11, 1, 5, 6, cream) }; s.path([[17, 0, z + 12], [24, 0, z + 17]], [2, 1, 1], 0x8A6A44, .wood); s.mid(23, z + 13, 2, 2, 3, 0xFFE27A, glow: 220); s.ripples(-21, 21, 22, beat) },
-        Monster(kind: .ferryBoat, cloth: [[0xF2EDE0, 0x3E8A9A], [0xF2E0C8, 0xD8604A], [0xE0E8F0, 0x5A5AA8]], lacks: [.run, .stalk, .strike], falls: .own, blood: 0xC89A64) { s, act, beat, _ in if act == .dead { return sinking(&s, 40, coat, second) }; let z = Float(beat & 1); hull(&s, 40, 18, 8, second, coat, z); s.mid(-15, z + 8, 25, 13, 8, coat); for k in 0..<5 { s.pair(-13 + Float(k) * 5, 6, z + 10, 3, 1, 4, 0xFFD86A, .glass, glow: 220) }; s.mid(-16, z + 16, 27, 16, 1, second); s.pair(-15, 7, z + 17, 25, 1, 3, coat); s.mid(3, z + 17, 6, 9, 6, coat); s.mid(9, z + 19, 1, 7, 3, 0x9AE4F7, .glass); s.mid(2, z + 23, 8, 11, 1, second); s.mid(-9, z + 17, 5, 5, 12, second); s.mid(-9, z + 26, 5, 5, 2, 0xF0C84A); for k in 0..<3 { s.mid(-9 - Float(k) * 3 - Float(beat & 1), z + 30 + Float(k) * 4, 3 + Float(k) * 2, 3 + Float(k) * 2, 3, 0xF2F4F7) }
-            for k in 0..<4 { s.put(-3 + Float(k % 2) * 3, -5 + Float(k) * 2.4, z + 17, 2, 2, 4, [0xD8604A, 0x5AA86A, 0xE0A83A, 0x6A6AC8][k]); s.put(-3 + Float(k % 2) * 3, -5 + Float(k) * 2.4, z + 21, 2, 2, 2, 0xF2C49A) }; s.pair(-13, 9, z + 1, 9, 2, 9, 0xC8483A); for k in 0..<3 { s.pair(-13 + Float((k * 4 + beat * 2) % 9), 11, z + 1, 1, 1, 9, 0xF2EDE0) }; if act == .special { s.put(17, -4, z + 6, 8, 8, 1, 0xC89A64, .wood) }; s.ripples(-20, 20, 26, beat) },
-    ]
 }

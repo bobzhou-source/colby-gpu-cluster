@@ -60,6 +60,8 @@ public struct Sky: Sendable, Equatable {
     public var sun = SIMD3<Float>(0, 0, 1)
     /// How far a shadow reaches across the ground per unit of height. Drawn shadows are longer than `sun` alone would give.
     public var shadow = SIMD2<Float>.zero, shadowOpacity: Float = 0.3
+    /// Keep contact at the feet of models and cast the crowd from its posed voxels.
+    public var contactShadows = false
     /// Strengths from the app's CityLighting.Sample; `local` scales every lamp.
     public var ambient: Float = 0.54, direct: Float = 1, local: Float = 0.12
     /// The horizon's colour, 0...255, how strongly it tints the scene, and the colour of haze and empty reflections.
@@ -67,6 +69,8 @@ public struct Sky: Sendable, Equatable {
     public var night: Float = 0, overcast: Float = 0, wet: Float = 0, snow: Float = 0, chill: Float = 0, dread: Float = 0
     /// Lightning, 0...1.
     public var flash: Float = 0
+    /// World-space lightning endpoints and individual flash levels. Empty uses the city's sky clock.
+    public var bolts: [SIMD4<Float>] = []
     /// Autumn, dormant and blossom shares of the vegetation.
     public var season = SIMD3<Float>.zero
     /// Strength of the lamps' pools on flat ground.

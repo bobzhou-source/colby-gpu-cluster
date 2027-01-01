@@ -6,6 +6,7 @@ import WorldSim
 /// Everything one can have, catch, learn or be given: statuses, things, moves, spells and illnesses. The tables are in the files beside this one.
 public final class GiftsDomain: Domain {
     public static let name = "gifts"
+    let loose = LooseGear()
     public static let entries: [Entry] = Statuses.all + Illnesses.signs + Illnesses.immunities + Illnesses.all.map(\.entry) + Things.entries + Moves.all + Spells.entries + wants
     public static let laws: [Law] = [Law("gifts.illness", "Nature", "Illness", "Things go around.", true), Law("gifts.outbreaks", "Disasters", "Fevers begin by themselves", "Dirt and crowds are an invitation.", true), Law("gifts.morning", "Nature", "The missing return at Morning", "Everybody the coin sent elsewhere comes back with the next Morning.", true)]
 
@@ -49,8 +50,14 @@ public final class GiftsDomain: Domain {
     public func dress(_ id: BodyID, _ t: inout Tuning, _ r: Realm) { guard let s = r.souls[id] else { return }; let n = r.stats(id)
         // The crowd strikes with even blows; what luck and a sure hand add is worked into them.
         t.strength *= max(0.2, min(1, n[.accuracy])) * (1 + max(0, n[.critical]) * max(0, n[.criticalHit] - 1))
-        if let i = s.items[.weapon].flatMap({ r.items[$0] }), i.wear > 0, let h = Things.handling[i.kind], let shot = h.shot { t.shot = shot; t.reach = max(t.reach, h.range); t.strength *= Float(h.pellets).squareRoot() }
+        if let i = s.items[.weapon].flatMap({ r.items[$0] }), i.wear > 0, let h = Things.handling[i.kind], let shot = h.shot { t.shot = shot; t.distance = h.range; t.strength *= Float(h.pellets).squareRoot() }
         for (k, colour, much, light) in [("frozen", 0x9FE4F2 as UInt32, 0.7 as Float, 0.1 as Float), ("burning", 0xE88A3A, 0.4, 0.8), ("poisoned", 0x9BD45A, 0.45, 0), ("cursed", 0x5D3387, 0.45, 0), ("sick", 0xB7C97A, 0.4, 0), ("infected", 0x6FA08A, 0.35, 0), ("raging", 0xD1493F, 0.5, 0.2), ("blessed", 0xF3CF55, 0.25, 0.5), ("charged", 0x5FC9D6, 0.3, 0.7), ("enchanted", 0xA35BC9, 0.25, 0.4), ("rusting", 0x9A6A43, 0.6, 0), ("invisible", 0xF4F1E6, 0.9, 0)] where s.statuses[k] != nil { t.tint = colour; t.tinted = much; t.glow = max(t.glow, light); break }
+        if t.tinted == 0 {
+            if s.statuses["coughing"] != nil { t.tint = 0x9AAB84; t.tinted = 0.32 }
+            else if s.statuses["feverish"] != nil { t.tint = 0xDE783E; t.tinted = 0.42 }
+            else if s.statuses["spored"] != nil { t.tint = 0xB2CD41; t.tinted = 0.4 }
+            else if s.statuses["echoing"] != nil { t.tint = 0x63C1C4; t.tinted = 0.4 }
+        }
         if s.statuses["shielded"] != nil { t.glow = max(t.glow, 0.5) }
         if let best = s.items.values.compactMap({ r.items[$0] }).max(by: { ($0.rarity.rawValue, $0.id) < ($1.rarity.rawValue, $1.id) }), best.rarity == .legendary { t.glow = max(t.glow, 0.25) } }
 
@@ -67,7 +74,7 @@ public final class GiftsDomain: Domain {
         case let .tile(t): return lying[t]?.isEmpty == false ? [Page.Section("Lying here", lying[t]!.compactMap { r.items[$0] }.map { Page.Line($0.name, bar: $0.wear, colour: Item.colour($0.rarity), link: .item($0.id)) })] : []
         case .world: var lines = Illnesses.all.compactMap { i in outbreaks[i.entry.id].map { o in Page.Line(i.entry.name, "\(ill[i.status] ?? 0) ill, \(o.caught) caught it, \(o.died) dead") } }; if !away.isEmpty { lines.append(Page.Line("Sent elsewhere", "\(away.count)", power: "gifts.callback", control: .button)) }; return lines.isEmpty ? [] : [Page.Section("Going around", tab: "Numbers", lines)]
         default: return [] } }
-    public func list(_ l: Layer, _ r: Realm) -> [Page.Line] { switch l { case .items: return itemList(r); case .sickness: return r.souls.keys.sorted().compactMap { id in guard r.isAlive(id), let s = r.souls[id], let i = Illnesses.all.first(where: { s.statuses[$0.status] != nil }) else { return nil }; return Page.Line(s.name.isEmpty ? s.species : s.name, i.entry.name, link: .being(id)) }.prefix(200).map { $0 }
+    public func list(_ l: Layer, _ r: Realm) -> [Page.Line] { switch l { case .items: return itemList(r); case .sickness: return r.souls.keys.sorted().compactMap { id in guard r.isAlive(id), let s = r.souls[id], let i = Illnesses.all.first(where: { s.statuses[$0.status] != nil }) else { return nil }; return Page.Line(s.displayName, i.entry.name, link: .being(id)) }.prefix(200).map { $0 }
         case .favourites: return r.items.values.filter(\.isFavourite).sorted { $0.id < $1.id }.map { Page.Line($0.name, "thing", colour: Item.colour($0.rarity), link: .item($0.id)) }; default: return [] } }
     /// Foul ground in green, whoever carries something in red.
     public func zones(_ l: Layer, _ r: Realm) -> [UInt32]? { guard l == .sickness else { return nil }; var out = [UInt32](repeating: 0, count: r.land.tiles.count); for i in out.indices { let t = r.land.tiles[i].taint; if t > 20 { out[i] = t > 130 ? 0x4E9A45 : 0x9BD45A } }
@@ -209,8 +216,8 @@ public final class GiftsDomain: Domain {
         case "gifts.stagger": guard s.statuses["confused"] != nil else { return .done }; if isNew || r.time > job!.until { let a = r.dice.roll() * 6.28; jobs[id] = Job(goal: p, until: r.time + 0.8); go(id, p + SIMD2(cos(a), sin(a)) * 1.5, r) }; return .going
         case "gifts.fight": guard ["fighting", "angry", "mad", "raging", "tantrum"].contains(where: { s.statuses[$0] != nil }) else { return .done }; if let f = job?.who, r.isAlive(f), let q = r.place(f), simd_distance(p, q) < 14 { r.people.order(id, .attack(f)); if simd_distance(p, q) < 2, fights[id] == nil, !r.has(status: "fighting", id) { engage(id, f, r) }; return .going }
             guard let f = enemy(id, r) else { return end(id, .failed) }; jobs[id] = Job(goal: p, until: r.time + 20, who: f); r.people.order(id, .attack(f)); return .going
-        case "gifts.cast": if isNew { guard let e = errand(for: id, r) else { return .failed }; let d = simd_distance(p, e.at), range = Spells.all[e.spell]!.range; if d <= range { cast(e.spell, by: id, on: e.on, at: e.at, r); return .done }; return set(id, e.at, 10, who: e.on, spell: e.spell, r) }
-            let at = job!.who.flatMap(r.place) ?? job!.goal; if simd_distance(p, at) <= Spells.all[job!.spell]!.range { cast(job!.spell, by: id, on: job!.who, at: at, r); return end(id, .done) }; if r.time > job!.until { return end(id, .failed) }; go(id, at, r); return .going
+        case "gifts.cast": if isNew { guard let e = errand(for: id, r) else { return .failed }; let d = simd_distance(p, e.at), range = Spells.all[e.spell]!.range; if d <= range, cast(e.spell, by: id, on: e.on, at: e.at, r) { return .done }; return set(id, e.at, 10, who: e.on, spell: e.spell, r) }
+            let at = job!.who.flatMap(r.place) ?? job!.goal; if simd_distance(p, at) <= Spells.all[job!.spell]!.range, cast(job!.spell, by: id, on: job!.who, at: at, r) { return end(id, .done) }; if r.time > job!.until { return end(id, .failed) }; go(id, at, r); return .going
         case "gifts.nurse": let v = s[.village]; if isNew { guard hasHerbs(v, r) != nil else { return .failed }; var who: BodyID?; r.people.near(p, 9) { b in if b.id != id, !b.isDead, r.isAlive(b.id), r.has(b.id, tag: .infected), r.regard(id, b.id) > -0.1 { who = b.id }; return who == nil }; guard let who else { return .failed }; return set(id, r.place(who) ?? p, 15, who: who, r) }
             guard let w = job!.who, r.isAlive(w), let q = r.place(w), r.time < job!.until else { return end(id, .failed) }; if simd_distance(p, q) > 1.1 { go(id, q, r); return .going }
             guard let g = hasHerbs(v, r) else { return end(id, .failed) }; r.groups[v]!.goods[g]! -= 1; if r.dice.roll() < 0.5 { cleanse(w, [Ailment.illness], r); r.mend(w, 15, by: id); r.cheer(id, 0.1, "They will be all right."); r.souls[id]!.renown += 1 }; r.feel(w, for: id, 0.3); return end(id, .done)

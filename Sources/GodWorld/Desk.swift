@@ -12,8 +12,10 @@ public struct Drive: Sendable { public enum Deed: String, Sendable, CaseIterable
 public final class Desk: Companion, @unchecked Sendable { // `realm` belongs to the simulation's queue, the rest is behind the lock
     /// What the windows show. Renewed four times a second.
     public struct View: Sendable { public var year = 0.0, hour = 8.0, isFullMoon = false, isBloodMoon = false, age = Age.morning, ages = AgeClock(), plan = WorldPlan(), laws: [String: Bool] = [:], history: [Happening] = [], said: String?, foretold: String?, page: Page?, list: [Page.Line] = [], marks: [Mark] = []
+        public var hoverFact: HoverFact?
         public var chosen: [BodyID] = [], driven: [BodyID] = [], canUndo = false
         public var switches: Set<String> = [], chosenPlaces: [SIMD3<Float>] = []
+        public var wind = SIMD2<Float>.zero
         public var reply = 0, error = 0
         public var setups: [String] = []
         /// Colour per tile of the chosen layer, with the map's place, or empty. `statistics`: a sample every ten seconds.
@@ -21,17 +23,20 @@ public final class Desk: Companion, @unchecked Sendable { // `realm` belongs to 
         public var ground: [UInt32] = []
         public var zones: [UInt32] = [], origin = SIMD2<Float>.zero, width = 0
         public var counts: [String: Int] = [:], statistics: [String: [Int]] = [:], failure: String?; public init() {} }
-    struct Mail { var restored: [(BodyID, BodyID)] = []; var redraw = false, queuedDeeds: [Drive.Deed] = []; var strokes: [Stroke] = [], laws: [(String, Bool)] = [], age: Age?, ages: AgeClock?, wantsSave = false, saveID: UInt64 = 0, saved: Data?, haste = 1.0, look: Subject?, hover: Stroke?, layer = Layer.none, list: Layer?, chosen: [BodyID] = [], drive: Drive?, undos = 0, view = View() }
+    struct Mail { var lightning: [LightningStrike]?; var restored: [(BodyID, BodyID)] = []; var redraw = false, queuedDeeds: [Drive.Deed] = []; var strokes: [Stroke] = [], laws: [(String, Bool)] = [], age: Age?, ages: AgeClock?, wantsSave = false, saveID: UInt64 = 0, saved: Data?, haste = 1.0, look: Subject?, hover: Stroke?, layer = Layer.none, list: Layer?, chosen: [BodyID] = [], drive: Drive?, undos = 0, view = View() }
     let mail = OSAllocatedUnfairLock(uncheckedState: Mail()); private(set) var realm: Realm?
     private var start: Realm.Saved?, beats = 0; private let map: Land, plan: WorldPlan
     public init(map: Land, plan: WorldPlan) { (self.map, self.plan) = (map, plan) }
     /// A world that was kept, on its own land. The app shows `land` before the first step.
     public init(opening d: Data) throws { let (s, l) = try Realm.read(d); (map, plan, start) = (l, s.plan, s) }
     public var land: Land { map }
+    /// Installed before the desk joins the simulation lane.
+    public var giantArt: (any GiantArt)?
+    public var placeArt: (any PlaceArt)?
     public var haste: Double { mail.withLockUnchecked { $0.haste } }
     public func setHaste(_ x: Double) { mail.withLockUnchecked { $0.haste = min(10, max(0, x)) } }
     public func wield(_ s: Stroke, singular: Bool = false) { mail.withLockUnchecked { m in
-        var s = s; if s.chosen.isEmpty { s.chosen = m.chosen }
+        var s = s; if s.chosen.isEmpty, s.power != "hand.lift" { s.chosen = m.chosen }
         // A pointed gift uses the same path as a loop of one. Never let a missed or stale row become a tile search.
         if singular, s.chosen.isEmpty {
             if case let .being(id)? = s.hit { s.chosen = [id] }
@@ -48,7 +53,12 @@ public final class Desk: Companion, @unchecked Sendable { // `realm` belongs to 
     public func setAges(_ c: AgeClock) { mail.withLockUnchecked { $0.ages = c } }
     public func look(at s: Subject?) { mail.withLockUnchecked { $0.look = s; if s == nil { $0.view.page = nil } } }
     /// What a click here would do; read `View.foretold`.
-    public func hover(_ s: Stroke?) { mail.withLockUnchecked { $0.hover = s; if s == nil { $0.view.foretold = nil } } }
+    public func hover(_ s: Stroke?) { mail.withLockUnchecked { m in
+        if s?.hit != m.hover?.hit || s?.power != m.hover?.power || s?.at != m.hover?.at || s?.value?.isOn != m.hover?.value?.isOn {
+            m.view.foretold = nil; m.view.hoverFact = nil
+        }
+        m.hover = s
+    } }
     /// The god's loop: later strokes work on all of them. Empty lets go.
     public func choose(_ ids: [BodyID]) { mail.withLockUnchecked { $0.chosen = ids; $0.view.chosen = ids } }
     /// Walk and aim replace the previous reading. Button presses must survive a
@@ -61,6 +71,7 @@ public final class Desk: Companion, @unchecked Sendable { // `realm` belongs to 
     public func list(_ l: Layer?) { mail.withLockUnchecked { $0.list = l } }
     public func takeRestorations() -> [(BodyID, BodyID)] { mail.withLockUnchecked { b in defer { b.restored = [] }; return b.restored } }
     public var view: View { mail.withLockUnchecked { $0.view } }
+    public var lightning: [LightningStrike]? { mail.withLockUnchecked { $0.lightning } }
     /// Ask, then poll `takeSaved` until it is there.
     public func requestSave() { mail.withLockUnchecked { $0.saveID &+= 1; $0.saved = nil; $0.wantsSave = true } }
     public func takeSaved() -> Data? { mail.withLockUnchecked { m in defer { m.saved = nil }; return m.saved } }
@@ -68,7 +79,10 @@ public final class Desk: Companion, @unchecked Sendable { // `realm` belongs to 
     public func step(_ people: any Populace, truth: Truth, events: [SimEvent], dt: Double) -> CompanionNews {
         let m = mail.withLockUnchecked { m in defer { m.redraw = false; m.queuedDeeds = []; (m.strokes, m.laws, m.age, m.ages, m.wantsSave, m.undos, m.drive) = ([], [], nil, nil, false, 0, nil) }; return m }
         let isNew = realm == nil, r = realm ?? Realm(land: map, people: people, plan: plan); realm = r; r.people = people; r.truth = truth; r.events = events; r.news = CompanionNews(); r.watched = m.look; r.loop = m.chosen
+        r.changes.enabled = m.haste < 5 && !truth.reduceMotion
+        if isNew { r.placeArt = placeArt }
         var said: String?, failure: String?, saved: Data?
+        if isNew { r.giantArt = giantArt }
         if isNew { if let s = start { start = nil; do { try r.open(s, map); if let statistics = s.statistics { mail.withLockUnchecked { $0.view.statistics = statistics } } } catch { failure = "This world could not be opened: \(error.localizedDescription)" } } else { r.begin() } }
         if !m.laws.isEmpty || m.ages != nil || m.age != nil {
             let edit = Stroke("world", hit: .world); r.beforehand(edit)
@@ -88,9 +102,25 @@ public final class Desk: Companion, @unchecked Sendable { // `realm` belongs to 
         }
         if var d = m.drive { if !m.queuedDeeds.isEmpty { d.deeds = m.queuedDeeds + d.deeds }; r.drive = d }
         if dt > 0 { r.advance(dt) }
-        else if !r.drive.deeds.isEmpty { r.part(HandDomain.self).steer(r) }
+        else if !r.drive.deeds.isEmpty {
+            if r.laws["hand.run.life"] != false { r.part(LifeDomain.self).command(r) }
+            r.part(HandDomain.self).steer(r)
+        }
         r.drive.deeds = []
+        if let art = placeArt {
+            let strikes = r.part(SkyDomain.self).flashes
+            if !strikes.isEmpty || m.lightning != nil {
+                let active = strikes.map { hit in
+                    var value = hit
+                    value.age = r.seconds - hit.since
+                    value.pulse = art.lightning(age: value.age)
+                    return value
+                }
+                mail.withLockUnchecked { $0.lightning = active.isEmpty ? nil : active }
+            }
+        }
         let whole = m.redraw && !isNew
+        if isNew || whole, let art = placeArt { r.news.scene += Figures.boats(art) }
         if whole {
             r.worn.removeAll(keepingCapacity: true)
             let ids = r.souls.keys.sorted()
@@ -114,13 +144,20 @@ public final class Desk: Companion, @unchecked Sendable { // `realm` belongs to 
             let relations = m.layer == .wars ? tales.relations(m.hover, r) : nil
             let zones = relations?.zones ?? r.parts.lazy.compactMap { $0.zones(m.layer, r) }.first ?? []
             let foretold = relations?.hint ?? m.hover.flatMap { h in r.parts.lazy.compactMap { $0.foretell(h, r) }.first }
+            let fact = relations == nil ? m.hover.flatMap { tales.hoverFact($0, r, foretold) } : nil
             let marks = r.parts.flatMap { $0.marks(r) }, switches = tales.on
             let places = r.loop.compactMap { people.being($0)?.place }
             let setups = r.part(HandDomain.self).kept.map(\.name)
+            let angle = r.part(SkyDomain.self).kept.wind
             var counts = r.counts; counts["souls"] = r.souls.count - r.dead.count; for (id, s) in r.souls where !r.dead.contains(id) { counts[s.species, default: 0] += 1 }
             mail.withLockUnchecked { b in b.view.year = r.years; b.view.hour = r.hour; b.view.isFullMoon = r.isFullMoon; b.view.isBloodMoon = r.isBloodMoon; b.view.age = r.age; b.view.ages = r.ages; b.view.plan = r.plan; b.view.laws = r.laws; b.view.history = r.history; b.view.driven = r.driven; b.view.canUndo = !r.undone.isEmpty
-                if b.look == r.watched { b.view.page = page }; if b.hover?.power == m.hover?.power, b.hover?.at == m.hover?.at, b.hover?.hit == m.hover?.hit { b.view.foretold = foretold }; b.chosen.removeAll { r.souls[$0] == nil }; b.view.chosen = b.chosen; b.view.list = list; b.view.zones = zones; b.view.marks = marks
+                if b.look == r.watched { b.view.page = page }
+                if let h = b.hover, h.at == m.hover?.at, h.hit == m.hover?.hit, h.power == m.hover?.power, h.value?.isOn == m.hover?.value?.isOn {
+                    b.view.foretold = foretold; b.view.hoverFact = fact
+                }
+                b.chosen.removeAll { r.souls[$0] == nil }; b.view.chosen = b.chosen; b.view.list = list; b.view.zones = zones; b.view.marks = marks
                 b.view.switches = switches; b.view.chosenPlaces = places; b.view.setups = setups
+                b.view.wind = SIMD2(cos(angle), sin(angle) * 0.6)
                 b.view.origin = r.land.origin; b.view.width = r.land.width; b.view.counts = counts
                 if dt > 0, r.frames % 296 == 0 { for (k, n) in counts { b.view.statistics[k, default: []].append(n); if b.view.statistics[k]!.count > 2400 { b.view.statistics[k]!.removeFirst(300) } } } } }
         if isNew || beats % 60 == 0 || m.wantsSave || (dt == 0 && edited) { let ground = r.land.picture(); mail.withLockUnchecked { $0.view.ground = ground } }; beats += 1
@@ -128,6 +165,7 @@ public final class Desk: Companion, @unchecked Sendable { // `realm` belongs to 
             if let said { b.view.said = said; b.view.reply += 1 }
             if let failure, !m.wantsSave || b.saveID == m.saveID { b.view.failure = failure; b.view.error += 1 }
             if let saved, b.saveID == m.saveID { b.saved = saved } } }
+        r.part(LifeDomain.self).drawGiants(r, whole: whole)
         return r.news }
 }
 
@@ -136,16 +174,23 @@ extension Land {
     public func picture() -> [UInt32] { tiles.map(\.colour) }
 }
 extension Tile {
-    /// What of it one would see from far above: what burns or creeps before what covers it, then water, then the ground.
+    /// The same pool, ice or snow as on the ground, over the underlying tile.
+    var surfaceColour: UInt32? {
+        if hasPool { return isIce ? 0xCFE6EE : soil == .deep ? 0x24466F : soil == .ocean ? 0x2F5E8E : 0x4C8DB4 }
+        if snowDepth > 0 { return GroundLook.mix(dryColour, 0xE4EDF0, Float(snowDepth) / 15) }
+        return nil
+    }
     var colour: UInt32 {
         if fire > 40 { return 0xF08A2E }
+        return surfaceColour ?? dryColour
+    }
+    private var dryColour: UInt32 {
         switch cover { case .solder: return 0xF0A040; case .slag: return 0x4A4346; case .etchant: return 0x9BE05A; case .etched: return 0x7F8A5C; case .bitrot: return 0xC04FB8; case .saltsand: return 0xE6DCC0; case .road: return 0x6E6A66; case .field: return 0xB99B4B
             case .tangle: return 0xB4553C; case .slumber: return 0x5C7F8C; case .vines: return 0xD98A36; case .tracks: return 0x7C8796
             case .none, .parcel, .clock, .squeaker, .bath, .wick, .rockets: break; case .gliderUp: return 0x79D9A0; case .gliderDown: return 0xE58FC0
             case .wallStone, .wallGrumbling: return 0x8D8A86; case .wallPlank: return 0x8A6440; case .wallHedge: return 0x3F7A42; case .wallBrass: return 0xC79A46; case .wallIce: return 0xBFE4F0; case .wallGlass: return 0xA9CFD6; case .wallLight: return 0xF6EFC0 }
-        if soil.isSea || water > 120 { return frost > 120 ? 0xCFE6EE : soil == .deep ? 0x24466F : soil == .ocean ? 0x2F5E8E : 0x4C8DB4 }
         if isBuilt { return 0x9C9488 }
-        if frost > 150 { return 0xE4EDF0 }
+        if soil.isSea { return 0xD9CB9A }
         if char > 120 { return 0x3B3634 }
         if growth == .tree { return 0x3F7444 }
         switch soil { case .summit: return 0xDAD8D4; case .mountain: return 0x8A857F; case .sand: return 0xDCC58C; case .hills: return Tile.mix(ground, 0x8A7A5C); default: return ground } }

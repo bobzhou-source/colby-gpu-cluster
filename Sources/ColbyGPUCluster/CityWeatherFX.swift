@@ -1,6 +1,7 @@
 import AVFoundation
 import CoreGraphics
 import CryptoKit
+import struct GodWorld.LightningStrike
 import SwiftUI
 import Synchronization
 
@@ -202,10 +203,12 @@ enum CityWeatherFX {
         func pulse(_ s: Int) -> Double {
             guard strikeNoise(s, 91) < rate * 0.5 else { return 0 }
             let d = time - 0.5 * (Double(s) + strikeNoise(s, 17))
-            guard d >= 0, d < 0.4 else { return 0 }
-            let intensity = exp(-d / 0.07) + (d >= 0.16 ? 0.45 * exp(-(d - 0.16) / 0.09) : 0)
-            return intensity * Curve.ss(0.4, 0.3, d) }
+            return lightningPulse(d) }
         return max(pulse(slot), pulse(slot - 1)) }
+    static func lightningPulse(_ d: Double) -> Double {
+        guard d >= 0, d < 0.4 else { return 0 }
+        let intensity = exp(-d / 0.07) + (d >= 0.16 ? 0.45 * exp(-(d - 0.16) / 0.09) : 0)
+        return intensity * Curve.ss(0.4, 0.3, d) }
     enum ExhaustHeat: Equatable { case cool, warm, ember
         init(thermal: Float) { self = thermal >= 0.75 ? .ember : thermal >= 0.45 ? .warm : .cool } }
     struct Exhaust {
@@ -392,9 +395,10 @@ enum CitySoundscape {
 
         /// The supplied tracker belongs to one stream; keep it across camera and simulation updates.
         @MainActor static func make(frame: CityFrameState, scape: CityScape, camera: CityCamera, viewport: CGSize,
-                                   night: Double, prefs: Preferences, tracker: inout Tracker) -> Slot {
-            var build = Builder(frame: frame, scape: scape, camera: camera, viewport: viewport, night: night, prefs: prefs)
-            tracker.update(&build, frame: frame)
+                                   night: Double, prefs: Preferences, tracker: inout Tracker, giants: [(EventKind, CGPoint)] = [], wild: Bool = false) -> Slot {
+            var build = Builder(frame: frame, scape: scape, camera: camera, viewport: viewport, night: night, prefs: prefs, wild: wild)
+            tracker.update(&build, frame: frame, wild: wild)
+            for (kind, at) in giants { tracker.record(build.event(kind, at: at, level: 1)) }
             return tracker.finish(&build.slot)
         }
     }
@@ -552,7 +556,7 @@ enum CitySoundscape {
             return IsoProjection.project(p.x, p.y)
         }
         @MainActor init(frame: CityFrameState, scape: CityScape, camera: CityCamera, viewport: CGSize,
-                        night: Double, prefs: Preferences) {
+                        night: Double, prefs: Preferences, wild: Bool) {
             center = camera.invert(.init(x: viewport.width / 2, y: viewport.height / 2))
             halfW = max(1, Float(viewport.width / (2 * camera.scale)))
             let halfH = max(1, Float(viewport.height / (2 * camera.scale)))
@@ -569,6 +573,8 @@ enum CitySoundscape {
             slot.scene.wind = Float(hypot(a.wind.x, a.wind.y))
             slot.scene.storm = Float(max(a.storm, frame.directives.skyOmens.storm))
             slot.scene.night = Float(night)
+            // The wilderness uses a small, invisible city as its host. Only its sky is heard.
+            guard !wild else { return }
             slot.scene.dread = Float(frame.fantasy.dread)
             if let monster = frame.fantasy.cthulhu {
                 let pos = slot.scene.locate(Self.point(IsoProjection.project(monster.site.x, monster.site.y)))
@@ -698,6 +704,7 @@ enum CitySoundscape {
         private var history: Slot.Events = Slot().events
         private var head = 0, count = 0, next: UInt32 = 0
         private var lastBeat: Double?, lastFlash = false, lastRoar = false
+        private var lastStrike: UInt64 = 0
         private var kaijuPhase: CGFloat?, golemStep: Int?, horn: Date?
         private var lastRifleTime = -Double.infinity, lastHonk = -Double.infinity
         private var activeShuttleSlots = Set<Int>()
@@ -719,14 +726,29 @@ enum CitySoundscape {
             head = (head + 1) & 15
             count = min(16, count + 1)
         }
-        fileprivate mutating func update(_ build: inout Builder, frame: CityFrameState) {
+        /// Each real strike sounds once, including simultaneous hits and the second light pulse.
+        mutating func thunder(_ strikes: [LightningStrike]?, in scene: Scene) {
+            guard let strikes else { lastStrike = 0; return }
+            for hit in strikes where hit.id > lastStrike {
+                let p = IsoProjection.project(CGFloat(hit.at.x), CGFloat(hit.at.y), CGFloat(hit.at.z))
+                record(Event(kind: .thunder, level: max(0.4, scene.storm), simTime: scene.simTime - hit.age,
+                             source: SIMD2(Float(p.x), Float(p.y))))
+                lastStrike = hit.id
+            }
+        }
+        private var wasWild = false
+        fileprivate mutating func update(_ build: inout Builder, frame: CityFrameState, wild: Bool) {
             let time = frame.beat
-            guard time != lastBeat else { return }
-            if let lastBeat, time < lastBeat {
+            thunder(frame.strikes, in: build.slot.scene)
+            guard time != lastBeat || wasWild != wild else { return }
+            if wasWild != wild || lastBeat.map({ time < $0 }) == true {
+                wasWild = wild
                 count = 0; kaijuPhase = nil; golemStep = nil; lastFlash = false; lastRoar = false; horn = nil
                 lastRifleTime = -.infinity; lastHonk = -.infinity; brakeIDs.removeAll(keepingCapacity: true)
                 activeShuttleSlots.removeAll(keepingCapacity: true)
+                lastStrike = 0
             }
+            if wild { lastBeat = time; return }
             let near = IsoProjection.project(frame.kaiju.x, frame.kaiju.y)
             let moving = frame.kaiju.state == .heatPatrol
             if moving, let old = kaijuPhase, frame.kaiju.step < old - 0.25 { record(build.event(.kaijuStep, at: near, level: 1)) }
@@ -739,7 +761,7 @@ enum CitySoundscape {
                 record(build.event(.golem, at: IsoProjection.project(p.x, p.y), level: 1))
             }
             golemStep = golem.location == nil ? nil : golem.strideStep
-            let flash = frame.lightningFlash(reduceMotion: false) > 0.05
+            let flash = frame.strikes == nil && frame.lightningFlash(reduceMotion: false) > 0.05
             if flash && !lastFlash { record(build.event(.thunder, at: near, level: max(0.4, build.slot.scene.storm))) }
             lastFlash = flash
             if let change = frame.ferryHorn, change != horn {
@@ -1967,10 +1989,10 @@ extension CitySoundscape {
             if !live { owner = nil }
         }
         func publish(owner: UUID, frame: CityFrameState, scape: CityScape, camera: CityCamera,
-                     viewport: CGSize, night: Double) {
+                     viewport: CGSize, night: Double, giants: [(EventKind, CGPoint)] = [], wild: Bool = false) {
             guard self.owner == owner, requested else { return }
             lastSlot = Scene.make(frame: frame, scape: scape, camera: camera, viewport: viewport,
-                                  night: night, prefs: settings, tracker: &tracker)
+                                  night: night, prefs: settings, tracker: &tracker, giants: giants, wild: wild)
             bridge.publish(lastSlot)
         }
         private func applyFadeToken() {

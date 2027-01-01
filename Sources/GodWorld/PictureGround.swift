@@ -76,9 +76,9 @@ struct GroundLook {
         default: nil } }
 
     /// The ground of one tile, whatever lies loose on it left aside.
-    static func ground(_ t: Tile, fresh: Bool) -> GroundLook { if t.isIce, t.water >= 8 { return GroundLook(.ice, 0xBFE3F4, 0xFFFFFF, 0x78B4DC, 0.5, side: 0x8CB8D4) }; if let c = cover(t) { return c }
+    static func ground(_ t: Tile, fresh: Bool) -> GroundLook { if t.isIce { return GroundLook(.ice, 0xBFE3F4, 0xFFFFFF, 0x78B4DC, 0.5, side: 0x8CB8D4) }; if let c = cover(t) { return c }
         switch t.soil {
-        case .deep, .ocean, .shallows: var g = t.biome == .abyssShore ? biome(.abyssShore) : GroundLook(.dune, 0xD9CB9A, 0xE9DFB6, 0xB59E76, 0.3, side: 0xB99E72); let w = water(t.biome); if t.water >= 8 { g.accent = w.0; g.second = w.1 }; return g
+        case .deep, .ocean, .shallows: var g = t.biome == .abyssShore ? biome(.abyssShore) : GroundLook(.dune, 0xD9CB9A, 0xE9DFB6, 0xB59E76, 0.3, side: 0xB99E72); let w = water(t.biome); if t.hasPool { g.accent = w.0; g.second = w.1 }; return g
         case .sand: return t.biome == .none || t.biome == .meadow ? GroundLook(.dune, 0xF1DDA4, 0xFFF0C6, 0xD6B47A, 0.4, side: 0xCDAE78) : tinted(GroundLook(.dune, 0xEAD6A2, 0xF7E8C0, 0xC9A875, 0.4, side: 0xC4A574), by: biome(t.biome).base)
         case .mountain, .summit: var g = rock(t.biome); if t.soil == .summit { g.base = lighter(g.base, 0.22); g.accent = 0xF6FAFF; g.lush = 1 }; return g
         case .hills: var g = biome(t.biome); if g.pattern == .turf || g.pattern == .clover { g.base = darker(g.base, 0.05) }; g.lush *= 0.8; return g
@@ -100,12 +100,12 @@ extension GroundCells {
     /// `rise` of the eight neighbours, or nil where water stands or the map ends: a slope climbs over the half tiles along its foot, so whoever walks there takes two small steps and not one big one.
     init(_ t: Tile, fresh: Bool, verge: Float? = nil, rises: (Int, Int) -> Int?) { let own = Float(t.rise) * 0.25, solder: Float = t.cover == .solder || t.cover == .etchant ? min(0.5, Float(max(1, t.depth & 0x7F)) * 0.1) : 0
         var look = GroundLook.ground(t, fresh: fresh)
-        if let verge, t.soil == .soil, t.cover == .none, t.water < 8 {
+        if let verge, t.soil == .soil, t.cover == .none, !t.hasPool {
             let base = GroundLook.mix(look.base, 0x6E994D, verge)
             if verge > 0.5 { look = GroundLook(.turf, base, 0x84AE58, 0xEEDDAA, (1 - verge) * 0.35) }
             else { look.base = base }
         }
-        let wet = t.water >= 8, ice = wet && t.frost > 128, surface = own + Float(t.water) / 255 * 0.75
+        let wet = t.hasPool, ice = t.isIce, surface = own + Float(t.water) / 255 * 0.75
         heights = SIMD4(repeating: ice ? surface : own + solder); if wet, !ice { water = surface }
         if !wet, t.soil != .summit { for k in 0..<4 { let dx = k & 1 == 0 ? -1 : 1, dy = k < 2 ? -1 : 1; func at(_ x: Int, _ y: Int) -> Float { guard let r = rises(x, y) else { return own }; let z = Float(r) * 0.25; return abs(z - own) > 1.6 ? own : z }
             heights[k] += (own * 9 + at(dx, 0) * 3 + at(0, dy) * 3 + at(dx, dy)) / 16 - own } }
@@ -115,5 +115,5 @@ extension GroundCells {
     init(loose t: Tile) { heights = SIMD4(repeating: .nan); lay(t) }
     private mutating func lay(_ t: Tile) { func force(_ v: UInt8) -> Int { v < 8 ? 0 : max(1, Int(v) >> 4) }
         skin[.blood] = force(t.blood); skin[.char] = force(t.char); skin[.taint] = force(t.taint); skin[.magic] = force(t.magic); skin[.fire] = force(t.fire)
-        let isWater = t.water >= 8; skin[.frost] = isWater ? 0 : max(force(t.frost), t.heat < -60 ? 3 : 0); skin[.wet] = isWater ? 0 : t.water > 1 ? 4 + Int(t.water) : 0 }
+        skin[.frost] = t.snowDepth; skin[.wet] = !t.hasPool && t.water > 1 ? 4 + Int(t.water) : 0 }
 }
