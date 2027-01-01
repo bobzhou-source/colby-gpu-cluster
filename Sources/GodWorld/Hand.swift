@@ -122,7 +122,7 @@ public final class HandDomain: Domain {
     // MARK: Land under glass
     func copy(_ s: Stroke, _ r: Realm) -> String? { guard let c = r.land.index(s.at) else { return nil }; let w = r.land.width; var t: [SIMD2<Int32>: Tile] = [:]; for i in r.land.under(s.at, s.brush) { t[SIMD2(Int32(i % w - c % w), Int32(i / w - c / w))] = r.land[i] }; cut = Cut(tiles: t); return "\(t.count) tiles copied." }
     func stamp(_ s: Stroke, _ r: Realm) -> String? { guard let cut else { return "Copy some land first." }; guard let c = r.land.index(s.at) else { return nil }; let w = r.land.width, d = r.land.depth, x = c % w, y = c / w; var n = 0
-        for (o, t) in cut.tiles.sorted(by: { ($0.key.y, $0.key.x) < ($1.key.y, $1.key.x) }) { let q = SIMD2(x + Int(o.x), y + Int(o.y)); guard q.x >= 0, q.y >= 0, q.x < w, q.y < d, !r.land[q.y * w + q.x].isBuilt else { continue }; n += 1; r.land.edit(q.y * w + q.x) { $0 = t; $0.isBuilt = false; $0.isTouched = true } }; return n == 0 ? "The city stands here." : "\(n) tiles laid." }
+        for (o, t) in cut.tiles.sorted(by: { ($0.key.y, $0.key.x) < ($1.key.y, $1.key.x) }) { let q = SIMD2(x + Int(o.x), y + Int(o.y)); guard q.x >= 0, q.y >= 0, q.x < w, q.y < d, !r.land[q.y * w + q.x].isBuilt else { continue }; n += 1; r.land.edit(q.y * w + q.x) { $0 = t.stamped } }; return n == 0 ? "The city stands here." : "\(n) tiles laid." }
 
     struct Saved: Codable { var tasks: [BodyID: Task], basket: [BodyID], kept: [Kept], keptIndex: Int }
     public func save(_ r: Realm) throws -> Data { try PropertyListEncoder.binary.encode(Saved(tasks: tasks, basket: basket, kept: kept, keptIndex: keptIndex)) }

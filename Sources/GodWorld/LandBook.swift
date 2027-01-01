@@ -26,6 +26,11 @@ public extension Growth {
     var burns: Float { switch self { case .wheat: 0.8; case .tree: 0.55; case .grass: 0.5; case .bush, .fruit: 0.45; case .flower: 0.35; case .mushroom: 0.15; default: 0 } } }
 
 public extension Tile {
+    internal mutating func plant(_ g: Growth, stage: UInt8, strain: Biome = .none) {
+        guard !isBuilt else { return }
+        growth = g; self.stage = g.isOre ? Tile.fullOre : stage
+        self.strain = strain == biome ? .none : strain; isTouched = true
+    }
     /// A plant is a seedling at 0 and full grown at 200; beyond that it grows old. An ore starts with 240.
     static let ripe: UInt8 = 200, fullOre: UInt8 = 240
     /// Levels of the ground in measures of water: 85 to a step of height, so that 255 fills the deep to the brim of the shore.
@@ -61,7 +66,7 @@ public extension Land {
         let s: Soil = if r <= -3 { .deep } else if r == -2 { .ocean } else if r == -1 { .shallows } else if r >= 8 { .summit } else if r >= 5 { .mountain } else if r >= 2 { .hills } else if (t.soil.isSea || t.soil == .sand) && (!raised || r == 0) { .sand } else { .soil }
         guard s != t.soil else { return }; t.soil = s; if !s.isFertile { t.biome = .none; if t.growth != .none { t.growth = .none; t.stage = 0 } } }
     /// Sows a plant or lays an ore; `strain` tells a stranger's kind.
-    mutating func plant(_ i: Int, _ g: Growth, stage: UInt8 = 0, strain: Biome = .none) { edit(i) { t in guard !t.isBuilt else { return }; t.growth = g; t.stage = g.isOre ? Tile.fullOre : stage; t.strain = strain == t.biome ? .none : strain; t.isTouched = true } }
+    mutating func plant(_ i: Int, _ g: Growth, stage: UInt8 = 0, strain: Biome = .none) { edit(i) { $0.plant(g, stage: stage, strain: strain) } }
     mutating func wall(_ i: Int, _ c: Cover) { edit(i) { t in guard !t.isBuilt else { return }; t.cover = c; t.depth = c.strength; if t.growth.isPlant { t.growth = .none }; t.isTouched = true } }
     /// Takes a cover away; the ground below is as it was.
     mutating func bare(_ i: Int) { edit(i) { $0.cover = .none; $0.depth = 0; $0.isTouched = true } } }
