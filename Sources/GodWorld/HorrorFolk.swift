@@ -123,9 +123,20 @@ extension HorrorDomain {
         scene[town.id] = at
         if aim[id] != m { aim[id] = m; frighten(town.id, 0.3, at: at, r); r.cheer(id, -0.1, "There was something by the well. I blew the whistle twice.")
             let out = plain(town.id, r).filter { r.has(status: "onthehunt", $0) && r.far(id, $0) < 40 }; for h in out { aim[h] = m; tries[h] = 0 }
+            // Alone against something that will win: the whistle was the job. The rest can wait for daylight and company.
+            if out.isEmpty, !isMatch(id, for: m, r) {
+                r.record("\(r.say(id)) was on watch in \(town.name), saw \(r.souls[m]!.displayName), blew the whistle and did the rest of the watch from under the bed.", 0xF3CF55, at: at, in: .horrors, of: .being(id))
+                r.cure(id, "sentry"); r.afflict(id, "shuttered", for: untilMorning(r)); aim[id] = nil; return stop(id, .done) }
             if out.isEmpty, r.isLaw("horror.hunters") { r.record("\(r.say(id)) was on watch in \(town.name), saw \(r.souls[m]!.displayName) and blew the whistle.", 0xF3CF55, at: at, in: .horrors, of: .being(id)); send(id, town.id, r); aim[id] = m; return stop(id, .done) } }
         // Keeps the light on it and the distance.
         if r.far(id, m) < 5 { _ = walk(id, town.middle, run: true, r) } else { r.people.order(id, .stay) }; return .going
+    }
+
+    /// Whether one person with a stake has a fair chance. The brave do not do the sum.
+    private func isMatch(_ id: BodyID, for m: BodyID, _ r: Realm) -> Bool {
+        if r.has(id, "brave") { return true }
+        func might(_ x: BodyID) -> Float { let s = r.stats(x); return s[.health] * (r.people.being(x)?.health ?? 0) * s[.damage] }
+        return might(id) * 1.5 >= might(m)
     }
 
     // MARK: A village that has had enough
