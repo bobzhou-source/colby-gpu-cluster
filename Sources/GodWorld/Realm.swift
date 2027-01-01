@@ -7,12 +7,21 @@ import WorldSim
 /// The whole of the god's world, on the simulation's queue only. Change traits, statuses, items and groups of a being through the functions here:
 /// they renew its numbers and tell the others.
 public final class Realm {
-    /// A year of the realm in seconds, twelve months. A day is two years long: a sky that raced along with the months would only flicker.
-    public static let year = 60.0, month = 5.0, day = 120.0, format = 1
+    /// Keep the calendar of saved worlds: 30 ticks per unit, five units per month.
+    /// Births, work, weather, needs and status deadlines all use this clock.
+    public static let year = 60.0, month = year / 12, day = year, format = 1
+    static let framesPerTick: UInt64 = 2
+    public static let secondsPerYear = seconds(year)
+    static func seconds(_ units: Double) -> Double { units * Double(framesPerTick) }
+    static func duration(_ seconds: Double) -> Double { seconds / Double(framesPerTick) }
+    private var subframe: UInt64 = 0
+    var frames: UInt64 { steps * Self.framesPerTick + subframe }
+    var seconds: Double { Self.seconds(time) + Double(subframe) / 30 }
+    private var sunrise = 8.0
     public internal(set) var time = 0.0, steps: UInt64 = 0
     public var years: Double { time / Self.year }
     /// 0...24; it begins in the morning.
-    public var hour: Double { (time / Self.day * 24 + 8).truncatingRemainder(dividingBy: 24) }
+    public var hour: Double { (time / Self.day * 24 + sunrise).truncatingRemainder(dividingBy: 24) }
     public var isNight: Bool { age == .blackout || age != .longNoon && (hour < 6 || hour >= 20) }
     /// Every fourth night, and every night under twin moons.
     public var isFullMoon: Bool { isNight && (age == .twinMoons || nights % 4 == 3) }
@@ -100,9 +109,24 @@ public final class Realm {
     func hasRoom(for species: Species) -> Bool { !simulating || part(LifeDomain.self).census[species.id, default: 0] < species.limit }
     /// Brings a new being to life with its soul; the usual way to make anybody. Nil where nobody can stand or the world is full.
     @discardableResult public func create(_ species: String, at p: SIMD2<Float>, shape: ((inout Soul) -> Void)? = nil) -> BodyID? {
-        // Whoever swims or flies may begin far from any shore.
-        guard let s = Lore.species[species], hasRoom(for: s), let at = people.footing(near: p) ?? (s.habitat == .land ? nil : land.index(p).map { SIMD3(p, Float(land[$0].rise) * 0.25) }), let id = people.spawn(s.kind, at: at, look: Figures.look(UInt16(truncatingIfNeeded: dice.next()), s.kind)) else { return nil }
-        var soul = Soul(species: species); soul.born = years; soul.traits = Set(s.traits); soul.sex = s.birth == .live || s.birth == .eggs ? (dice.roll() < 0.5 ? .female : .male) : .none; shape?(&soul); enrol(id, soul); tell(Tiding(.born, id, at: p)); return id }
+        create(species, at: p, arrival: nil, shape: shape)
+    }
+    func create(_ species: String, at p: SIMD2<Float>, arrival: SpawnPlan?, shape: ((inout Soul) -> Void)?) -> BodyID? {
+        guard let s = Lore.species[species], hasRoom(for: s) else { return nil }
+        let id: BodyID
+        if let a = arrival, let world = people as? CrowdWorld {
+            guard a.failure == nil, let born = world.arrive(s.kind, at: a.place, look: a.look, yaw: a.yaw) else { return nil }
+            id = born
+        } else {
+            // The real crowd chooses a footing for this kind, not always a dry bank.
+            let ground = land.index(p).map { SIMD3(p, Float(land[$0].rise) * 0.25) }
+            let start = people is CrowdWorld ? ground : people.footing(near: p) ?? (s.habitat == .land ? nil : ground)
+            guard let at = start, let born = people.spawn(s.kind, at: at, look: arrival?.look ?? Figures.look(UInt16(truncatingIfNeeded: dice.next()), s.kind)) else { return nil }
+            id = born
+        }
+        var soul = Soul(species: species); soul.born = years; soul.traits = Set(s.traits)
+        soul.sex = arrival?.sex ?? (s.birth == .live || s.birth == .eggs ? (dice.roll() < 0.5 ? .female : .male) : .none)
+        shape?(&soul); enrol(id, soul); tell(Tiding(.born, id, at: p)); return id }
     func enrol(_ id: BodyID, _ soul: Soul) { before?.born.append(id); souls[id] = soul; part(LifeDomain.self).census[soul.species, default: 0] += 1
         // A founder’s constitution belongs to it, not the row assigned on reload or undo.
         if soul.immunityGene == nil { let gene = immunityGene(id); souls[id]!.immunityGene = gene }
@@ -230,6 +254,20 @@ public final class Realm {
     /// Optional per-step measurements in nanoseconds, on the simulation queue.
     var profileMind: ((String, UInt64) -> Void)?
     var measure: ((String, UInt64) -> Void)?
+    /// The crowd runs at 30 Hz. Between calendar ticks, process input and impacts
+    /// immediately; their tidings join the next tick's batch, including across saves.
+    func advance(_ dt: Double) {
+        subframe += 1
+        if subframe == Self.framesPerTick { subframe = 0; step(dt); return }
+        simulating = true; defer { simulating = false }
+        hear()
+        if laws["hand.run.land"] != false { part(LandDomain.self).physics(self) }
+        if laws["hand.run.gifts"] != false { part(GiftsDomain.self).physics(self) }
+        if laws["hand.run.life"] != false { part(LifeDomain.self).command(self) }
+        if laws["hand.run.ruin"] != false { part(RuinDomain.self).physics(self) }
+        if laws["hand.run.hand"] != false { part(HandDomain.self).physics(self) }
+        clearVacancies()
+    }
     func step(_ dt: Double) { simulating = true; defer { simulating = false }; time += dt; steps += 1; tidings = told; told = []
         var start: UInt64 = 0
         live(dt)
@@ -328,12 +366,12 @@ public final class Realm {
 
     // MARK: Keeping
     struct Saved: Codable { var format: Int, plan: WorldPlan, time: Double, nights: Int, dice: Dice, age: Age, ages: AgeClock, laws: [String: Bool], tiles, owner: Data, origin: SIMD2<Float>, width, depth: Int, history: [Happening], nextRef: Ref, beings: [Kept], groups: [Ref: Group], items: [Ref: Item], structures: [Ref: Structure], clouds: [Ref: Cloud], wars: [SIMD2<Ref>], counts: [String: Int], parts: [String: Data], clock: Clock?, pending: [Tiding]?, statistics: [String: [Int]]?, membership: [Ref: [BodyID]]? }
-    struct Clock: Codable { var steps: UInt64, night, full, blood: Bool }
+    struct Clock: Codable { var steps: UInt64, night, full, blood: Bool, subframe: UInt64?, sunrise: Double? }
     struct Kept: Codable { var id: BodyID, kind: UInt8, look: UInt16, at: SIMD3<Float>, health: Float, soul: Soul }
     /// Numbers of bodies change when a world is opened again: parts translate theirs by this in `load`.
     public internal(set) var reborn: [BodyID: BodyID] = [:]
     func saved(statistics: [String: [Int]]? = nil) throws -> Data { let beings = souls.keys.sorted().compactMap { id in people.being(id).map { Kept(id: id, kind: $0.kind.rawValue, look: $0.look, at: $0.place, health: $0.health, soul: souls[id]!) } }
-        return try PropertyListEncoder.binary.encode(Saved(format: Self.format, plan: plan, time: time, nights: nights, dice: dice, age: age, ages: ages, laws: laws, tiles: land.tiles.withUnsafeBytes { Data($0) }, owner: land.owner.withUnsafeBytes { Data($0) }, origin: land.origin, width: land.width, depth: land.depth, history: history, nextRef: nextRef, beings: beings, groups: groups, items: items, structures: structures, clouds: clouds, wars: wars.sorted { ($0.x, $0.y) < ($1.x, $1.y) }, counts: counts, parts: Dictionary(uniqueKeysWithValues: try parts.map { (type(of: $0).name, try $0.save(self)) }), clock: Clock(steps: steps, night: wasNight, full: wasFull, blood: isBloodMoon), pending: told, statistics: statistics, membership: members)) }
+        return try PropertyListEncoder.binary.encode(Saved(format: Self.format, plan: plan, time: time, nights: nights, dice: dice, age: age, ages: ages, laws: laws, tiles: land.tiles.withUnsafeBytes { Data($0) }, owner: land.owner.withUnsafeBytes { Data($0) }, origin: land.origin, width: land.width, depth: land.depth, history: history, nextRef: nextRef, beings: beings, groups: groups, items: items, structures: structures, clouds: clouds, wars: wars.sorted { ($0.x, $0.y) < ($1.x, $1.y) }, counts: counts, parts: Dictionary(uniqueKeysWithValues: try parts.map { (type(of: $0).name, try $0.save(self)) }), clock: Clock(steps: steps, night: wasNight, full: wasFull, blood: isBloodMoon, subframe: subframe, sunrise: sunrise), pending: told, statistics: statistics, membership: members)) }
     static func read(_ d: Data) throws -> (Saved, Land) { let s = try PropertyListDecoder().decode(Saved.self, from: d); guard s.depth > 0, s.width > 0, s.width <= s.tiles.count / MemoryLayout<Tile>.stride / s.depth else { throw CocoaError(.fileReadCorruptFile) }; let n = s.width * s.depth
         guard s.format == format, s.tiles.count == n * MemoryLayout<Tile>.stride, s.owner.count == n * 4 else { throw CocoaError(.fileReadCorruptFile) }
         let tiles = [Tile](unsafeUninitializedCapacity: n) { b, c in s.tiles.copyBytes(to: UnsafeMutableRawBufferPointer(b)); c = n }
@@ -341,6 +379,9 @@ public final class Realm {
     /// Into a realm just made with the same land, see `Desk.open`.
     func open(_ s: Saved, _ l: Land) throws { for row in 0..<people.rows { if let b = people.being(row) { people.remove(b.id) } }; for id in Array(souls.keys) { forget(id) }
         (plan, time, nights, dice, age, ages, history, nextRef, counts) = (s.plan, s.time, s.nights, s.dice, s.age, s.ages, s.history, s.nextRef, s.counts); historyBase = 0; renamed = [:]; laws.merge(s.laws) { $1 }; (members, told, tidings, undone, reborn) = ([:], [], [], [], [:])
+        subframe = s.clock?.subframe ?? 0
+        // The old sun took two years. Keep its hour, not its speed.
+        sunrise = s.clock?.sunrise ?? (8 - time / Self.day * 12).truncatingRemainder(dividingBy: 24) + 24
         steps = s.clock?.steps ?? 0; wasNight = s.clock?.night ?? isNight; wasFull = s.clock?.full ?? isFullMoon; isBloodMoon = s.clock?.blood ?? false
         land = l; for i in l.tiles.indices where l[i] != Tile() { land.redraw(i) }
         for b in s.beings { guard reborn[b.id] == nil, let kind = BodyKind(rawValue: b.kind), let id = people.reopen(kind, at: b.at, look: b.look, health: b.health) else { throw CocoaError(.fileReadCorruptFile) }; reborn[b.id] = id }

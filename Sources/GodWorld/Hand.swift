@@ -59,7 +59,8 @@ public final class HandDomain: Domain {
         }
     }
 
-    public func step(_ r: Realm) { steer(r); if !hung.isEmpty { dangle(r) }
+    func physics(_ r: Realm) { steer(r); if !hung.isEmpty { dangle(r) } }
+    public func step(_ r: Realm) { physics(r)
         if r.steps % 300 == 0 { tasks = tasks.filter { r.souls[$0.key] != nil }; blows = blows.filter { r.time - $0.value < 60 }; basket.removeAll { r.souls[$0] == nil } } }
 
     public func wield(_ s: Stroke, _ r: Realm) -> String? { let p = s.power.split(separator: ".", omittingEmptySubsequences: false).map(String.init); guard p.count > 1 else { return nil }; let rest = p.dropFirst(2).joined(separator: ".")

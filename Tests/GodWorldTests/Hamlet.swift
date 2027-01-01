@@ -1,6 +1,6 @@
 import simd
 import VoxelEngine
-import WorldSim
+@testable import WorldSim
 @testable import GodWorld
 
 /// A flat pretend village for tests: bodies that go where they are sent, and nothing else. TEST DATA.
@@ -72,11 +72,13 @@ final class Hamlet: Populace {
     func setWar(_ a: UInt16, _ b: UInt16, _ on: Bool) { let k = SIMD2(min(a, b), max(a, b)); if on { wars.insert(k) } else { wars.remove(k) } }
     func isFree(_ low: SIMD2<Float>, _ high: SIMD2<Float>) -> Bool { true }
     /// Everybody walks where they were sent; whoever attacks hits when near.
-    func walk(_ dt: Float) { for i in bodies.indices where bodies[i].isThere && !bodies[i].b.isDead { var goal: SIMD3<Float>?, pace: Float = 0.8
-        switch bodies[i].errand { case let .go(p, run)?: goal = p; if run { pace = 2.2 }; case let .follow(o)?: goal = being(o)?.place; case let .attack(o)?: goal = being(o)?.place; pace = 2; if let g = goal, simd_distance(g, bodies[i].b.place) < 0.6 { hurt(o, 0.3 * dt * bodies[i].tuning.strength, push: .zero, cause: .claw) }
+    func walk(_ dt: Float) { let seconds = Float(Realm.seconds(Double(dt))); for i in bodies.indices where bodies[i].isThere && !bodies[i].b.isDead { var goal: SIMD3<Float>?, fast = false
+        switch bodies[i].errand { case let .go(p, run)?: goal = p; fast = run; case let .follow(o)?: goal = being(o)?.place; case let .attack(o)?: goal = being(o)?.place; fast = true; if let g = goal, simd_distance(g, bodies[i].b.place) < 0.6 { hurt(o, 0.3 * seconds * bodies[i].tuning.strength, push: .zero, cause: .claw) }
             case let .strike(p)?: goal = p; case let .feed(o)?, let .drink(o)?: goal = being(o)?.place
-            case let .flee(p)?: goal = bodies[i].b.place * 2 - p; pace = 2.2; default: break }
-        if let g = goal { let d = g - bodies[i].b.place, l = simd_length(d); if l > 0.05 { let step = d / l * min(l, pace * bodies[i].tuning.pace * dt); move(i, to: simd_clamp(bodies[i].b.place + step, SIMD3(low, -9), SIMD3(high - 0.01, 9))) } } } }
+            case let .flee(p)?: goal = bodies[i].b.place * 2 - p; fast = true; default: break }
+        if let g = goal { let d = g - bodies[i].b.place, l = simd_length(d); if l > 0.05 { let k = bodies[i].b.kind
+            let pace = Nature.of(k).speed(k, bodies[i].tuning, run: fast)
+            let step = d / l * min(l, pace * seconds); move(i, to: simd_clamp(bodies[i].b.place + step, SIMD3(low, -9), SIMD3(high - 0.01, 9))) } } } }
 }
 /// A realm on a green field, stepped by hand.
 final class Trial { let hamlet: Hamlet, r: Realm

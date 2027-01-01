@@ -37,7 +37,7 @@ public final class HorrorDomain: Domain {
     public func dread(of v: Ref) -> Float { dread[v] ?? 0 }
     /// Does daylight reach the ground at all?
     func isOvercast(_ r: Realm) -> Bool { [.blackout, .smog, .greatRain].contains(r.age) }
-    func untilDawn(_ r: Realm) -> Double { let h = Double(r.hour); return max(2, (h >= 20 ? 30 - h : h < 6 ? 6 - h : 0) / 24 * 120) }
+    func untilDawn(_ r: Realm) -> Double { let h = Double(r.hour); return max(2, (h >= 20 ? 30 - h : h < 6 ? 6 - h : 0) / 24 * Realm.day) }
     func isNightKin(_ id: BodyID, _ r: Realm) -> Bool { guard let s = r.souls[id] else { return false }; return s.traits.contains("vampirism") || s.traits.contains("lycanthropy") || r.has(id, tag: .monster) }
 
     // MARK: Vampires
