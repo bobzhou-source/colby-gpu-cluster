@@ -10,7 +10,10 @@ extension LifeDomain {
         if buried.contains(id), !s.urge.isEmpty, !Self.dens.contains(s.urge), !r.has(status: "asleep", id) { surface(id, r) }
         var danger: SIMD2<Float>?
         let isBad = c.s.habitat != .water && Self.ill(t, feet(s, c, r)) >= Self.unbearable
-        if isBad { danger = p } else if c.isTimid { let sight = min(9, r.stats(id)[.sight]); r.people.near(p, sight) { b in guard b.id != id, !b.isDead, let o = r.souls[b.id], let k = Creature.of[o.species], k.s.rank > c.s.rank, !c.friends.contains(o.species), !k.friends.contains(s.species) else { return true }
+        if isBad { danger = p } else if c.isTimid { let sight = min(9, r.stats(id)[.sight]); r.people.near(p, sight) { b in guard b.id != id, !b.isDead, let o = r.souls[b.id], !c.friends.contains(o.species) else { return true }
+            // What goes about at night is no animal. It need not be after anything: near is enough.
+            guard let k = Creature.of[o.species] else { let q = SIMD2(b.place.x, b.place.y); guard simd_distance(q, p) < 5, !HorrorDomain.gentle.contains(o.species), !HorrorDomain.vermin.contains(o.species), r.has(b.id, tag: .monster) else { return true }; danger = q; return false }
+            guard k.s.rank > c.s.rank, !k.friends.contains(s.species) else { return true }
             // Only one that is after something, or far too close.
             let q = SIMD2(b.place.x, b.place.y); if o.urge == "horror.dead" && (o.statuses["mindless"] != nil || o[.food] < 0.65) && k.e.tags.contains(.infected) || o.urge == "life.hunt" || o.urge == "life.raid" || (k.s.rank > c.s.rank + 1 && k.s.diet.contains(.meat) && !k.s.isSapient && simd_distance(q, p) < 2) { danger = q; return false }; return true } }
         if let danger { frights[id] = danger; r.souls[id]?[.safety] = isBad ? 0.2 : 0.3 } else if s[.safety] < 1 { r.souls[id]?[.safety] += 0.25 }
