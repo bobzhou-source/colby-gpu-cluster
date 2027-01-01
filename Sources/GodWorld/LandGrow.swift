@@ -141,18 +141,27 @@ extension LandDomain {
     }
     private func grow(_ i: Int, _ t: Tile, _ w: Float, _ x: Rules, _ r: Realm) { let g = t.growth, c = x.climate
         if g == .none { guard t.biome != .none, t.cover == .none, t.char < 90, t.fire == 0 else { return }; let roll = r.dice.roll()
-            if x.seeds, roll < 0.05 * c.growth / Self.year { sprout(i, r, x) } else if x.ores, roll > 1 - 0.0036 / Self.year, ores(near: i, r) < 2 { if let o = pick(t.biome.info.ores, r) { r.land.plant(i, o) } }; return }
+            if x.seeds, roll < 0.05 * c.growth / Self.year { sprout(i, r, x) } else if x.ores, roll > 1 - 0.0036 / Self.year, ores(near: i, r) < 2 { if let o = pick(t.biome.info.ores, r), rootsFit(o, i, r) { r.land.plant(i, o) } }; return }
         if g == .bones { if r.dice.roll() < 0.12 / Self.year { r.land.edit(i) { $0.growth = .none; $0.stage = 0 } }; return }
         guard g.isPlant, t.fire == 0 else { return }; let home = t.strain == .none ? t.biome : t.strain, pace = (g == .wheat && (t.cover != .field || r.land.owner[i] == 0) ? x.pace(.grass) : x.pace(g)) * c.growth
         // A stranger in the wrong country, a field gone wild, frost and drought.
         if g != .wheat, r.dice.roll() < (g == .tree ? 0.2 : 0.6) / Self.year { let isStrange = t.strain != .none && t.strain != t.biome && !x.roots && !(t.biome.info.guests.contains(t.strain)) && !t.strain.info.guests.contains(t.biome)
             let freezes = t.frost > 100 && home.warmth > -10 && r.dice.roll() < 0.35, dries = w > 24 && home.warmth < 10 && x.age == .longNoon && t.water == 0 && r.dice.roll() < 0.12
             if isStrange || freezes || dries { r.land.edit(i) { $0.growth = .none; $0.stage = 0; $0.strain = .none }; return } }
-        if t.stage < Tile.ripe { if pace > 0, t.frost < 100, r.dice.roll() < (g == .tree ? 2 : 10) * pace / Self.year { r.land.edit(i) { $0.stage = UInt8(min(200, Int($0.stage) + 20)) }; if t.stage >= 180 { tell(.sprouted, i, r, every: 20) } }; return }
+        if t.stage < Tile.ripe {
+            if pace > 0, t.frost < 100, r.dice.roll() < (g == .tree ? 2 : 10) * pace / Self.year {
+                let next = UInt8(min(200, Int(t.stage) + 20))
+                if t.stage < 70 && next >= 70 || t.stage < 150 && next >= 150 {
+                    guard rootsFit(g, i, r, stage: next) else { return }
+                }
+                r.land.edit(i) { $0.stage = next }; if t.stage >= 180 { tell(.sprouted, i, r, every: 20) }
+            }
+            return
+        }
         // Full grown: fruit, seeds, and in the end room for others.
         if g == .bush, t.biome.fruits, pace > 0, r.dice.roll() < 0.01 * pace { r.land.edit(i) { $0.growth = .fruit; $0.stage = 200 }; return }
         if g != .wheat, pace > 0, r.dice.roll() < (g == .tree ? 0.1 : 0.5) * pace / Self.year { let far = g == .tree ? 1 : 3, a = i % r.land.width + r.dice.below(far * 2 + 1) - far, b = i / r.land.width + r.dice.below(far * 2 + 1) - far; if a >= 0, b >= 0, a < r.land.width, b < r.land.depth { let j = b * r.land.width + a, u = r.land[j]
-            if u.isOpen, u.soil.isFertile, u.growth == .none, u.cover == .none, u.char < 90, u.biome != .none, u.biome == home || x.roots || u.biome.info.guests.contains(home), hasRoom(j, x, r) { r.land.plant(j, g == .fruit ? .bush : g, strain: home) } } }
+            if u.isOpen, u.soil.isFertile, u.growth == .none, u.cover == .none, u.char < 90, u.biome != .none, u.biome == home || x.roots || u.biome.info.guests.contains(home), hasRoom(j, x, r), rootsFit(g, j, r, strain: home) { r.land.plant(j, g == .fruit ? .bush : g, strain: home) } } }
         if g != .wheat, r.dice.roll() < (g == .tree ? 0.4 : 5.4) / Self.year { if t.stage < 250 { r.land.edit(i) { $0.stage += 5 } } else { r.land.edit(i) { $0.growth = .none; $0.stage = 0; $0.strain = .none } } } }
 
     func pick(_ all: [(Growth, Float)], _ r: Realm) -> Growth? { var x = r.dice.roll() * all.reduce(0) { $0 + $1.1 }; return all.first { x -= $0.1; return x < 0 }?.0 ?? all.last?.0 }
@@ -171,7 +180,7 @@ extension LandDomain {
     func sprout(_ i: Int, _ r: Realm, _ rules: Rules? = nil) { let x = rules ?? Rules(r), t = r.land[i]; guard t.biome != .none, t.isOpen, let g = pick(t.biome.info.plants, r), hasRoom(i, x, r) else { return }
         // Tree seeds usually fall close to their parent. Only a few distant ones take root.
         if rules != nil, g == .tree, !x.treesFast, r.dice.roll() > 0.25 { return }
-        guard g.isOre ? x.ores : g == .wheat || x.pace(g) > 0 else { return }; r.land.plant(i, g == .fruit ? .bush : g == .wheat ? .grass : g) }
+        guard g.isOre ? x.ores : g == .wheat || x.pace(g) > 0, rootsFit(g, i, r) else { return }; r.land.plant(i, g == .fruit ? .bush : g == .wheat ? .grass : g) }
 }
 extension Biome { @inline(__always) var thick: Float { Self.thicks[Int(rawValue)] }; private static let thicks = allCases.map(\.info.cover)
     var fruits: Bool { Self.fruity[Int(rawValue)] }; private static let fruity = allCases.map { b in b.info.plants.contains { $0.0 == .fruit } } }

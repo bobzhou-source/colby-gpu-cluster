@@ -75,7 +75,7 @@ final class FireWeatherTests: XCTestCase {
             var counts: [Int] = []
             for weather in 0...2 {
                 var burnt = 0
-                for seed in 1...8 {
+                for seed in 1...32 {
                     let t = wood(UInt64(seed)), r = t.r
                     for i in r.land.tiles.indices {
                         if weather == 1 { r.part(LandDomain.self).rain(i, r) }
