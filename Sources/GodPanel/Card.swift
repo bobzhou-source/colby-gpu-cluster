@@ -2,11 +2,27 @@ import GodWorld
 import SwiftUI
 import WorldSim
 
+extension GodSession {
+    var cardPoint: CGPoint? {
+        guard let subject, let position = place(of: subject) else { return nil }
+        return host.project(desk.aim.point(position))
+    }
+    /// In a narrow window a centred figure would be behind either side of the card.
+    public func cardPan(in size: CGSize) -> CGFloat {
+        guard size.width < 700, let point = cardPoint else { return 0 }
+        let x = SubjectCard.origin(for: point, in: size, height: 0).x
+        guard point.x > x - 20 && point.x < x + 320 else { return 0 }
+        let free = x == 8 ? (size.width + 308) / 2 : x / 2
+        return free - point.x
+    }
+}
+
 /// Keep the card still while the subject moves. Reposition only if it would walk underneath.
 struct SubjectCard: View {
     let session: GodSession, size: CGSize
     @State private var home: CGPoint?
     @State private var measured: CGFloat = 0
+    @State private var lastPan: CGPoint?
     @Environment(\.god) private var god
     private var small: Bool { size.width < 700 }
     private var limit: CGFloat { small ? min(256, size.height - 134) : size.height - 146 }
@@ -20,18 +36,19 @@ struct SubjectCard: View {
     }
     private func place(_ point: CGPoint) {
         let height = measured > 0 ? measured : min(326, limit)
+        if lastPan != point { lastPan = nil }
         if let home, home.x + 300 <= size.width - 8, home.y + height <= size.height - 80,
            !CGRect(origin: home, size: CGSize(width: 300, height: height)).insetBy(dx: -20, dy: -24).contains(point) { return }
         let next = Self.origin(for: point, in: size, height: height)
         if next != home { home = next }
-        if small && point.x > next.x - 20 && point.x < next.x + 320 {
-            let free = next.x == 8 ? (size.width + 308) / 2 : next.x / 2
-            session.host.pan(CGSize(width: free - point.x, height: 0))
+        if small, lastPan != point {
+            let by = session.cardPan(in: size)
+            if by != 0 { lastPan = point; session.host.pan(CGSize(width: by, height: 0)) }
         }
     }
     var body: some View {
         if let subject = session.subject {
-            let point = session.place(of: subject).flatMap { session.host.project(session.desk.aim.point($0)) } ?? CGPoint(x: size.width / 2, y: size.height / 2)
+            let placed = session.cardPoint, point = placed ?? CGPoint(x: size.width / 2, y: size.height / 2)
             let origin = home ?? Self.origin(for: point, in: size, height: min(326, limit))
             Group {
                 if let page = session.page {
@@ -42,8 +59,8 @@ struct SubjectCard: View {
             }.frame(width: 300).plate(god).reservesMapSpace().deskID("Subject card")
                 .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { h in measured = h; place(point) }
                 .frame(maxHeight: max(120, limit), alignment: .top)
-                .onChange(of: point, initial: true) { _, p in place(p) }
-                .onChange(of: size) { _, _ in home = nil; place(point) }
+                .onChange(of: placed, initial: true) { _, p in place(p ?? point) }
+                .onChange(of: size) { _, _ in home = nil; lastPan = nil; place(point) }
                 .offset(x: origin.x, y: origin.y)
         }
     }
