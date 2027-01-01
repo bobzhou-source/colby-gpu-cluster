@@ -41,8 +41,19 @@ extension LifeDomain {
     private func onward(_ v: Life, _ d: Diet, _ f: Feet, _ r: Realm) -> Aim? { let g = v.s[.family], l = r.isLaw("life.herds") && herds.contains(g) ? r.groups[g]?.leader : nil
         if let l, l != v.id, r.isAlive(l), let a = aims[l], a.urge == v.urge, a.phase == 9, a.until > r.time { return Aim(urge: v.urge, until: a.until, at: about(a.at, 2, r), phase: 9) }
         guard v.s[.food] < (l == nil || l == v.id ? 0.6 : 0.3), let i = tile(near: v.p, 45, r, tries: 40, beyond: 9, feet: f, worth: { fits(v.c.s.habitat, $0) ? Self.worth($0, d) : 0 }) else { return nil }; let q = r.land.middle(i)
-        if l == v.id, r.years - (r.groups[g]!.numbers["moved"] ?? -9) > 4, r.members[g]?.count ?? 0 >= 6 { r.groups[g]!.numbers["moved"] = r.years; r.record("\(r.groups[g]!.name) ate the place bare and moved on. No forwarding address.", 0x8FB36A, at: v.p, in: .places, of: .group(g)) }
+        if l == v.id { leftBare(v, d, g, r) }
         return Aim(urge: v.urge, until: r.time + 10 + Double(simd_distance(v.p, q)), at: q, phase: 9) }
+
+    /// Herds come and go all year and nobody writes that down. It is news when what they leave behind is somebody's village.
+    private func leftBare(_ v: Life, _ d: Diet, _ herd: Ref, _ r: Realm) {
+        let owner = r.owner(at: v.p)
+        guard owner != 0, owner != v.s[.village], let village = r.groups[owner], village.ended == nil, r.years - (r.groups[herd]?.numbers["moved"] ?? -9) > 4, r.members[herd]?.count ?? 0 >= 6 else { return }
+        var eaten = 0, all = 0
+        for i in r.land.under(v.p, Brush(radius: 4)) { let t = r.land[i]; if t.growth.isPlant, Self.taste(t.growth, d) > 0 { all += 1; if t.stage <= 10 { eaten += 1 } } }
+        guard eaten * 2 > all else { return }
+        r.groups[herd]!.numbers["moved"] = r.years; let who = TalesDomain.article("\(v.c.e.name.lowercased()) herd")
+        r.record("\(who.prefix(1).uppercased())\(who.dropFirst()) ate \(village.name) bare and moved on. No forwarding address.", 0x8FB36A, at: v.p, in: .places, of: .group(owner))
+    }
 
     /// Smaller, edible, and not a friend.
     func isPrey(_ x: BodyID, _ o: Soul, _ v: Life, _ d: Diet, _ r: Realm) -> Bool { guard !r.held.contains(x), !buried.contains(x), let k = Creature.of[o.species] else { return false }; let isOwn = o.species == v.s.species, hunger = v.s[.food]

@@ -166,6 +166,8 @@ public struct Soul: Sendable, Codable {
     var wasLook: UInt16?
     /// In years of the realm, see `Realm.year`.
     public var born = 0.0, generation = 0, isEgg = false, isGrown = true
+    /// It was there when the world was made; nil for everybody who came later.
+    var isFounder: Bool?
     /// By `Need`.
     public var needs = SIMD8<Float>(repeating: 1)
     /// Inherited resistance and recent nourishment, each 0...1 once known.

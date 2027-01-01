@@ -108,6 +108,11 @@ final class LifeTests: XCTestCase {
     func testADragonGetsHungry() { let t = field(), dragon = t.r.create("wyrm", at: [32, 32])!; XCTAssertGreaterThan(t.r.stats(dragon)[.hunger], 0) }
     func testTheLastOfAKindIsMissed() { let t = field(), r = t.r, life = r.part(LifeDomain.self), wolf = r.create("wolf", at: [32, 32])!, man = r.create("human", at: [33, 32])!; r.souls[man]!.name = "Ada"; life.count(r); life.thrived = ["wolf"]
         r.harm(wolf, 1e6, .claw, by: man); t.run(0.5); XCTAssertNotNil(life.lost["wolf"]); XCTAssertTrue(r.souls[man]!.memories.contains { $0.what?.contains("last wolf") ?? false }) }
+    func testAKindIsMissedOnlyWhenItStaysAway() { let t = field(), r = t.r, life = r.part(LifeDomain.self); func said() -> [String] { r.history.map(\.text).filter { $0.contains("wolf") } }
+        func lose() { let wolf = r.create("wolf", at: [32, 32])!, bear = r.create("bear", at: [33, 32])!; life.count(r); life.thrived = ["wolf"]; r.harm(wolf, 1e6, .claw, by: bear); t.run(0.5) }
+        lose(); XCTAssertNotNil(life.lost["wolf"]); XCTAssertTrue(said().isEmpty)
+        _ = r.create("wolf", at: [20, 20]); life.count(r); life.missed(r); XCTAssertNil(life.lost["wolf"]); XCTAssertTrue(said().isEmpty)
+        for id in Array(r.souls.keys) { r.erase(id) }; life.count(r); lose(); life.lost["wolf"] = r.years - 1.1; life.missed(r); life.missed(r); XCTAssertEqual(said().count, 1) }
     func testWhoeverWakesCanReason() { let t = field(), deer = t.r.create("deer", at: [32, 32])!; t.run(1); XCTAssertFalse(t.r.can(deer, .reason)); t.r.part(LifeDomain.self).ascend(deer, t.r); XCTAssertTrue(t.r.can(deer, .reason)) }
     func testColdAnimalsDigIn() { let t = field { _, tile in tile.frost = 220 }, r = t.r, life = r.part(LifeDomain.self), sheep = r.create("sheep", at: [32, 32])!; r.souls[sheep]![.warmth] = 0.24
         XCTAssertTrue(wait(t, 40) { life.buried.contains(sheep) }); XCTAssertTrue(r.people.being(sheep)?.isIndoors ?? false) }
