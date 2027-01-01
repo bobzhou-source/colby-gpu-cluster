@@ -35,12 +35,15 @@ struct RoomScroll<Content: View>: View {
 struct FilterRow: View {
     let names: [String]
     @Binding var selection: String?
-    var counts: [String: Int] = [:]
+    var all = "All"
     @Environment(\.god) private var god
 
     var body: some View {
         ViewThatFits(in: .horizontal) {
             HStack(spacing: 4) { chips(names[...]) }.fixedSize()
+            compact(6)
+            compact(5)
+            compact(4)
             compact(3)
             compact(2)
             compact(1)
@@ -61,22 +64,18 @@ struct FilterRow: View {
                 HStack(spacing: 4) {
                     Text(active ?? "More")
                     Image(systemName: "chevron.down").font(.small)
-                }.font(.plain).padding(.horizontal, 8).frame(minHeight: 28)
-                    .foregroundStyle(active == nil ? god.ink : god.brass)
-                    .background(active == nil ? god.raised : god.brass.opacity(0.16), in: .rect(cornerRadius: 6))
+                }.font(.small).padding(.horizontal, 8).frame(minHeight: 24)
+                    .foregroundStyle(active == nil ? god.ink : god.onInk)
+                    .background(active == nil ? god.raised : god.brass)
             }.menuStyle(.button).buttonStyle(.plain).menuIndicator(.hidden)
         }.fixedSize()
     }
     private func chips(_ first: ArraySlice<String>) -> some View {
-        ForEach(["All"] + Array(first), id: \.self) { name in
-            let active = name == (selection ?? "All")
-            Button { selection = active || name == "All" ? nil : name } label: {
-                HStack(spacing: 5) {
-                    Text(name)
-                    if let n = counts[name] { Text("\(n)").font(.small).monospacedDigit() }
-                }
-            }
-            .buttonStyle(.desk(isOn: active)).fixedSize()
+        ForEach([all] + Array(first), id: \.self) { name in
+            let active = name == (selection ?? all)
+            let label = name == "You" ? "Yours" : name
+            Chip(label, isOn: active) { selection = active || name == all ? nil : name }
+            .fixedSize()
             .deskID("filter.\(name)").accessibilityAddTraits(active ? .isSelected : [])
         }
     }
@@ -86,11 +85,9 @@ struct NoMatches: View {
     let kind: String, filter: String?, query: String, reset: () -> Void
     @Environment(\.god) private var god
     var body: some View {
-        VStack(spacing: 8) {
-            Text("No \(kind)" + (filter.map { " in \($0)" } ?? "") + (query.isEmpty ? "" : " for “\(query)”"))
-                .multilineTextAlignment(.center).foregroundStyle(god.soft).fixedSize(horizontal: false, vertical: true)
-            Button("Show all", action: reset).buttonStyle(.desk(isOn: true))
-        }.padding(12).frame(maxWidth: .infinity)
+        Empty(title: "No \(kind)" + (filter.map { " in \($0)" } ?? ""),
+              line: query.isEmpty ? "Choose another group to see more." : "Nothing matches “\(query)”.",
+              button: "Show all", deed: reset)
     }
 }
 
