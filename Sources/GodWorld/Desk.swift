@@ -185,6 +185,10 @@ public final class Desk: Companion, @unchecked Sendable { // `realm` belongs to 
                 r.begin()
                 if firstVillage { populate(r) }
             }
+            let tales = r.part(TalesDomain.self)
+            for (species, count) in r.part(LifeDomain.self).census where count > 0 {
+                tales.recordSpecies(species, r)
+            }
         }
         func apply(_ strokes: [Stroke], _ laws: [(String, Bool)], _ age: Age?, _ ages: AgeClock?) {
             if !laws.isEmpty || ages != nil || age != nil {

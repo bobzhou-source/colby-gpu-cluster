@@ -66,7 +66,21 @@ public final class TalesDomain: Domain {
         announce(h)
     }
     public func begin(_ r: Realm) { sample(r) }
-    public func step(_ r: Realm) { for t in r.tidings { pending[t.event, default: 0] += 1; if !t.word.isEmpty { witness(t, r) }; announce(t, r) }
+    /// Restoring a save is not a new discovery event. Record the living species quietly;
+    /// traits, spells and other details still require inspecting a creature.
+    func recordSpecies(_ species: String, _ r: Realm) {
+        let key = "species." + species
+        if found.insert(key).inserted { r.counts["found", default: 0] += 1 }
+    }
+    public func step(_ r: Realm) {
+        for t in r.tidings {
+            pending[t.event, default: 0] += 1
+            if t.event == .born || t.event == .turned, let id = t.who, let soul = r.souls[id], r.isAlive(id) {
+                recordSpecies(soul.species, r)
+            }
+            if !t.word.isEmpty { witness(t, r) }
+            announce(t, r)
+        }
         if r.steps % 30 == 0 { for (e, n) in pending { r.counts["event.\(e.rawValue)", default: 0] += n }; pending = [:] }
         if let s = r.watched, s != looked || r.steps % 60 == 0 { looked = s; discover(s, r) } else if r.watched == nil { looked = nil }
         if r.steps % 150 == 75 { award(r) }; if r.tidings.contains(where: { $0.event == .month }) { sample(r) }; if r.tidings.contains(where: { $0.event == .year }) { yearly(r) } }
@@ -76,8 +90,8 @@ public final class TalesDomain: Domain {
     func count(_ r: Realm, withLand: Bool = false) { alive = [:]; for g in r.groups.values where g.ended == nil { alive[g.kind, default: []].append(g.id) }; for k in alive.keys { alive[k]!.sort { let a = r.members[$0]?.count ?? 0, b = r.members[$1]?.count ?? 0; return a != b ? a > b : $0 < $1 } }
         guard withLand else { return }; land = [:]; for o in r.land.owner where o != 0 { land[o, default: 0] += 1 }; for (v, n) in land { if let k = r.groups[v]?.parent, k != 0 { land[k, default: 0] += n } } }
     static let series: [(title: String, lines: [(id: String, name: String, colour: UInt32)])] = [
-        ("The living", [("people", "Peoples", 0x3E7BD1), ("beasts", "Animals", 0x4E9A45), ("monsters", "Monsters", 0xA35BC9)]), ("Comings and goings", [("born", "Born", 0x9BD45A), ("died", "Died", 0xD1493F)]), ("Places", [("villages", "Villages", 0xE88A3A), ("kingdoms", "Kingdoms", 0xF3CF55), ("houses", "Houses", 0x9A6A43)]),
-        ("Beliefs and ways", [("religions", "Religions", 0xF4F1E6), ("cultures", "Cultures", 0x5FC9D6), ("languages", "Languages", 0xE889B5)]), ("The land", [("plants", "Plants", 0x2C6140), ("burning", "Burning tiles", 0xE88A3A), ("sick", "Sick ground", 0x9BD45A), ("owned", "Land with an owner", 0x3E7BD1)]), ("How they feel", [("mood", "Mood, in hundredths", 0xF3CF55)]), ("Money", [("money", "Coins in all pockets", 0xF3CF55)])]
+        ("The living", [("people", "People", 0x3E7BD1), ("beasts", "Animals", 0x4E9A45), ("monsters", "Monsters", 0xA35BC9)]), ("Comings and goings", [("born", "Births last month", 0x9BD45A), ("died", "Deaths last month", 0xD1493F)]), ("Places", [("villages", "Villages", 0xE88A3A), ("kingdoms", "Kingdoms", 0xF3CF55), ("houses", "Houses", 0x9A6A43)]),
+        ("Beliefs and ways", [("religions", "Religions", 0xF4F1E6), ("cultures", "Cultures", 0x5FC9D6), ("languages", "Languages", 0xE889B5)]), ("The land", [("plants", "Plants", 0x2C6140), ("burning", "Burning tiles", 0xE88A3A), ("sick", "Sick ground", 0x9BD45A), ("owned", "Claimed tiles", 0x3E7BD1)]), ("How they feel", [("mood", "Average mood", 0xF3CF55)]), ("Money", [("money", "Coins", 0xF3CF55)])]
     private func sample(_ r: Realm) { count(r); var x: [String: Float] = [:], mood: Float = 0; func add(_ k: String, _ n: Float = 1) { x[k, default: 0] += n }
         for (id, s) in r.souls where r.isAlive(id) { let k = Lore.species[s.species], e = Lore.find(.species, s.species); add(k?.isSapient == true ? "people" : e?.tags.contains(.monster) == true || e?.tags.contains(.undead) == true ? "monsters" : "beasts"); mood += s.mood; add("money", Float(s.money)) }
         for t in r.land.tiles { if t.growth != .none { add("plants") }; if t.fire > 0 { add("burning") }; if t.taint > 0 { add("sick") } }; add("owned", Float(r.land.owner.reduce(0) { $0 + ($1 == 0 ? 0 : 1) }))

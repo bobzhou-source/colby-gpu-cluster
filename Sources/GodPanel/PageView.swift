@@ -1,3 +1,4 @@
+import AppKit
 import GodWorld
 import SwiftUI
 
@@ -68,8 +69,13 @@ struct GraphView: View {
         let top = max(1, data.compactMap { series[$0].points.max() }.max() ?? 1)
         let low = min(0, data.compactMap { series[$0].points.min() }.min() ?? 0)
         let h = max(height, CGFloat(data.count) * 28)
+        let font = NSFont.monospacedDigitSystemFont(ofSize: 12, weight: .regular)
+        let nameWidth = data.reduce(CGFloat.zero) { width, i in
+            max(width, (series[i].name as NSString).size(withAttributes: [.font: font]).width)
+        }
         GeometryReader { proxy in
-            let labels = min(210, max(104, proxy.size.width * 0.37))
+            // Reserve only the longest name and a signed, four-digit value.
+            let labels = min(186, proxy.size.width * 0.42, ceil(nameWidth) + 44)
             let wide = max(1, proxy.size.width - labels - 46)
             let ends = data.map { y(series[$0].points.last!, h, low, top) }
             let lanes = Self.labels(ends, height: h)
@@ -108,9 +114,8 @@ struct GraphView: View {
                     let label = HStack(spacing: 4) {
                         Text(line.name).font(.small).strikethrough(!shown).multilineTextAlignment(.leading)
                             .lineLimit(2).minimumScaleFactor(0.92)
-                        Spacer(minLength: 0)
                         Text(value).font(.small).monospacedDigit().fixedSize().foregroundStyle(god.soft)
-                    }.foregroundStyle(shown ? god.ink : god.soft).frame(width: labels, height: 28).contentShape(.rect)
+                    }.foregroundStyle(shown ? god.ink : god.soft).frame(width: labels, height: 28, alignment: .leading).contentShape(.rect)
                     Group {
                         if visit == nil {
                             Button {

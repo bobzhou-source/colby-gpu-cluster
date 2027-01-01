@@ -323,6 +323,7 @@ struct RoomField: View {
 struct ListRoom: View { let session: GodSession; @State private var query = ""; @State private var order = Order.given; @Environment(\.god) private var god
     enum Order: String, CaseIterable { case given = "Default order", name = "By name", value = "By number" }
     @State private var peopleOnly = false
+    @State private var choosing = false
     static let layers = [Layer.beings, .favourites, .villages] + Layer.allCases.filter { ![.beings, .favourites, .villages, .none].contains($0) }
     static let choices = [("People", "People")] + layers.map { ($0.rawValue, $0.rawValue) }
     static func sorted(_ l: [Page.Line], _ query: String, _ order: Order) -> [Page.Line] { let l = query.isEmpty ? l : l.filter { $0.label.localizedStandardContains(query) || $0.value.localizedStandardContains(query) }
@@ -348,11 +349,15 @@ struct ListRoom: View { let session: GodSession; @State private var query = ""; 
             VStack(alignment: .leading, spacing: 0) {
                 HStack(spacing: 6) {
                     ChoiceMenu(name: "What to list", all: Self.choices, now: onlyPeople ? "People" : session.listed.rawValue) {
-                        query = ""; peopleOnly = $0 == "People"
+                        query = ""; choosing = false; peopleOnly = $0 == "People"
                         session.list(peopleOnly ? .beings : Layer(rawValue: $0)!)
                     }.fixedSize()
                     SearchField(hint: "Find", text: $query)
                     ChoiceMenu(name: "Order", all: Order.allCases.map { ($0.rawValue, orderTitle($0)) }, now: order.rawValue) { order = Order(rawValue: $0)! }.fixedSize()
+                    Button(choosing ? "Cancel" : "Compare") {
+                        choosing.toggle()
+                        if !choosing { clearComparison() }
+                    }.buttonStyle(.desk).fixedSize().disabled(!choosing && list.isEmpty).deskID("chooseComparison")
                 }.padding(12)
                 if all.isEmpty && !query.isEmpty {
                     NoMatches(kind: "matches", filter: session.listed.rawValue, query: query) { query = "" }
@@ -376,12 +381,16 @@ struct ListRoom: View { let session: GodSession; @State private var query = ""; 
                         }.padding(.horizontal, 12).padding(.bottom, 8)
                     }.id(session.listed)
                 }
-                if !session.comparing.isEmpty {
+                if choosing {
                     HStack(spacing: 8) {
-                        Text(session.comparing.count == 1 ? "Choose one more" : "\(session.comparing.count) of 6 selected").foregroundStyle(god.soft)
-                        Spacer()
-                        Button("Clear") { for s in session.comparing { session.compare(s) } }.buttonStyle(.desk)
-                        Button("Compare") { session.bookDetail = "Compare" }.buttonStyle(.desk(isOn: true)).disabled(session.comparing.count < 2)
+                        let count = session.comparing.count
+                        Text(count == 0 ? "Choose two to six" : count == 1 ? "Choose one more" : "\(count) of 6 selected")
+                            .foregroundStyle(god.soft)
+                        Spacer(minLength: 0)
+                        if count > 0 { Button("Clear", action: clearComparison).buttonStyle(.desk) }
+                        Button("Show comparison") {
+                            choosing = false; session.bookDetail = "Compare"
+                        }.buttonStyle(.desk(isOn: count >= 2)).disabled(count < 2).deskID("showComparison")
                     }.padding(10).background(god.raised.opacity(0.5))
                 }
             }
@@ -398,10 +407,17 @@ struct ListRoom: View { let session: GodSession; @State private var query = ""; 
         case nil: Monogram(name: line.label, size: 32)
         }
     }
+    private func clearComparison() {
+        for subject in session.comparing { session.compare(subject) }
+        session.desk.look(at: nil)
+    }
     private func row(_ line: Page.Line) -> some View {
-        HStack(spacing: 10) {
-            if let subject = line.link, case nil = line.control {
-                Button { session.link(subject) } label: {
+        Group {
+            if let subject = line.link, choosing || line.control == nil {
+                let included = choosing && session.comparing.contains(subject)
+                Button {
+                    if choosing { session.compare(subject) } else { session.link(subject) }
+                } label: {
                     HStack(spacing: 8) {
                         picture(line).frame(width: 32, height: 32)
                         VStack(alignment: .leading, spacing: 2) {
@@ -409,17 +425,16 @@ struct ListRoom: View { let session: GodSession; @State private var query = ""; 
                             if !line.value.isEmpty { Text(value(line)).font(.small).monospacedDigit().foregroundStyle(god.soft) }
                         }.multilineTextAlignment(.leading).fixedSize(horizontal: false, vertical: true)
                         Spacer(minLength: 4)
-                        if let bar = line.bar { Meter(bar, colour: line.colour.map(Color.init(rgb:)) ?? god.good).frame(width: 82) }
+                        if choosing {
+                            Image(systemName: included ? "checkmark.square.fill" : "square")
+                                .font(.head).foregroundStyle(included ? god.brass : god.soft).accessibilityHidden(true)
+                        }
                     }.frame(minHeight: 34).contentShape(.rect)
-                }.buttonStyle(.plain).godDrag(subject, in: session).deskID("line." + line.label)
-            } else { LineView(line: line, open: { session.link($0) }, use: { session.use($0, $1) }) }
-            if let s = line.link {
-                let included = session.comparing.contains(s)
-                Toggle("Compare", isOn: Binding(get: { included }, set: { _ in session.compare(s) }))
-                    .toggleStyle(.checkbox).controlSize(.large).font(.small).fixedSize().disabled(!included && session.comparing.count == 6)
-                    .accessibilityLabel((included ? "Remove " : "Compare ") + line.label)
-                    .deskID("compare." + line.label)
-            }
+                }.buttonStyle(.plain).godDrag(choosing ? nil : subject, in: session)
+                    .disabled(choosing && !included && session.comparing.count == 6)
+                    .accessibilityAddTraits(included ? .isSelected : [])
+                    .deskID((choosing ? "compare." : "line.") + line.label)
+            } else { LineView(line: line, open: session.link, use: session.use) }
         }.padding(.vertical, 5).overlay(alignment: .bottom) { god.line.frame(height: 2) }
     }
     private func value(_ line: Page.Line) -> String {
@@ -635,29 +650,41 @@ struct ChronicleRoom: View {
 struct GraphsRoom: View {
     let session: GodSession
     @State private var isRecent = false
-    @State private var picked = ["souls"]
+    @State private var picked = ["monthly.People", "monthly.Animals", "died"]
     @Environment(\.wideDesk) private var wide
     @State private var query = ""
     @Environment(\.god) private var god
-    private struct Metric: Identifiable {
+    struct Metric: Identifiable {
         let id, name: String, value: Int, history: [Float]
     }
-    private var metrics: [Metric] {
-        let v = session.view
-        var list = Set(v.counts.keys).union(v.statistics.keys).map { key in
-            Metric(id: key, name: Desk.View.countTitle(key), value: v.counts[key] ?? 0, history: [])
+    private static let first = Dictionary(uniqueKeysWithValues: ["monthly.People", "monthly.Villages", "monthly.Animals", "event.born", "died", "event.warBegan",
+                                "monthly.Kingdoms", "monthly.Monsters", "souls", "monthly.Houses", "monthly.Births last month",
+                                "monthly.Deaths last month", "monthly.Average mood", "monthly.Coins", "monthly.Plants"].enumerated().map { ($0.element, $0.offset) })
+    /// The same event can be tallied by the world immediately and again when its story is told.
+    static func metrics(_ v: Desk.View) -> [Metric] {
+        var keys = Set(v.counts.keys).union(v.statistics.keys)
+        keys.formUnion(["event.born", "died", "event.warBegan"])
+        for (counter, source) in [("event.died", "died"), ("event.stole", "thefts"), ("event.spell", "spells")] where keys.contains(source) {
+            keys.remove(counter)
+        }
+        var list = keys.compactMap { key -> Metric? in
+            guard !key.hasPrefix("told.") else { return nil }
+            return Metric(id: key, name: Desk.View.countTitle(key), value: v.counts[key] ?? 0, history: [])
         }
         if let p = v.page, p.subject == .world {
             for section in p.sections where section.tab == "Numbers" {
                 for case let .graph(series) in section.blocks {
                     for line in series {
-                        let name = ["Born", "Died"].contains(line.name) ? line.name + " this month" : line.name
-                        list.append(Metric(id: "monthly." + line.name, name: name, value: Int(line.points.last ?? 0), history: line.points))
+                        if line.name == "Burning tiles", keys.contains("land.fires") { continue }
+                        list.append(Metric(id: "monthly." + line.name, name: line.name, value: Int(line.points.last ?? 0), history: line.points))
                     }
                 }
             }
         }
-        return list.sorted { ($0.value, $1.name) > ($1.value, $0.name) }
+        return list.sorted {
+            let a = first[$0.id] ?? first.count, b = first[$1.id] ?? first.count
+            return a != b ? a < b : ($0.name, $0.id) < ($1.name, $1.id)
+        }
     }
     private func chart(_ selected: [Metric]) -> (series: [GraphView.Series], years: [Double]) {
         let v = session.view
@@ -668,6 +695,10 @@ struct GraphsRoom: View {
                 return (m.history, years)
             }
             var points = (v.statistics[m.id] ?? []).map(Float.init)
+            if points.isEmpty {
+                if m.value == 0 && !v.sampleYears.isEmpty { return (Array(repeating: 0, count: v.sampleYears.count), v.sampleYears) }
+                return ([Float(m.value)], [v.year])
+            }
             var years = v.sampleYears.count < points.count ? Desk.View.years(endingAt: v.year, count: points.count) : Array(v.sampleYears.suffix(points.count))
             if let last = years.last, let current = v.counts[m.id] {
                 if last < v.year { years.append(v.year); points.append(Float(current)) }
@@ -691,7 +722,7 @@ struct GraphsRoom: View {
         return (lines, timeline)
     }
     var body: some View {
-        let all = metrics, selected = picked.compactMap { id in all.first { $0.id == id } }
+        let all = Self.metrics(session.view), selected = picked.compactMap { id in all.first { $0.id == id } }
         let graph = chart(selected), visible = all.filter { query.isEmpty || $0.name.localizedStandardContains(query) }
         RoomScroll {
             VStack(alignment: .leading, spacing: 8) {
@@ -699,7 +730,7 @@ struct GraphsRoom: View {
                     Button("All years") { isRecent = false }.buttonStyle(.desk(isOn: !isRecent))
                     Button("Last six years") { isRecent = true }.buttonStyle(.desk(isOn: isRecent))
                     Spacer()
-                    Text("\(picked.count) of 6 lines").font(.small).foregroundStyle(god.soft)
+                    Text("\(selected.count) of 6 lines").font(.small).foregroundStyle(god.soft)
                 }
                 if !graph.years.isEmpty {
                     GraphView(graph.series, height: wide ? 148 : 88, years: graph.years, events: session.view.history.filter { $0.section == .wars || $0.section == .disasters }) {
@@ -714,8 +745,10 @@ struct GraphsRoom: View {
                 LazyVGrid(columns: [GridItem(.adaptive(minimum: 176), spacing: 8)], alignment: .leading, spacing: 4) {
                     ForEach(visible) { metric in choice(metric) }
                 }
-                if session.view.page?.sections.contains(where: { $0.tab == "Numbers" }) == true {
-                    DisclosureGroup("Births and deaths") { WorldLines(session: session, tab: "Numbers") }
+                if session.view.counts.keys.contains(where: { $0.hasPrefix("died.") }) {
+                    DisclosureGroup("Causes of death") {
+                        WorldLines(session: session, tab: "Numbers") { $0.label.hasPrefix("Died of ") }
+                    }
                 }
                 DisclosureGroup("Your play time and powers") {
                     fact("Worlds made", session.life.worlds.formatted())
@@ -931,7 +964,7 @@ struct AgesRoom: View {
                 VStack(spacing: 2) {
                     Text(i == c.now ? "Now" : "\(i + 1)").font(.small)
                     if let power = session.power(named: "sky.age." + age.rawValue) { PowerPicture(power, size: selected ? 36 : 48) }
-                    Text(age.title).font(.small).fontWidth(.condensed).opacity(selected ? 0 : 1)
+                    Text(age.title).font(.small).minimumScaleFactor(0.9).opacity(selected ? 0 : 1)
                 }.frame(maxWidth: .infinity)
             }.buttonStyle(PixelButton(isOn: i == c.now, height: 96, inset: 0))
                 .focused($focused, equals: i)
@@ -955,7 +988,7 @@ struct AgesRoom: View {
                         }
                     } label: {
                         HStack(spacing: 2) {
-                            Text(age.title).font(.small).fontWidth(.condensed)
+                            Text(age.title).font(.small).minimumScaleFactor(0.9)
                             Image(systemName: "chevron.down").font(.small)
                         }.frame(maxWidth: .infinity).frame(height: 24).background(god.raised)
                     }.menuStyle(.button).buttonStyle(.plain).menuIndicator(.hidden).accessibilityLabel("Change \(age.title)")
@@ -1010,13 +1043,19 @@ struct ShelfRoom: View {
     @State private var name = ""
     @Environment(\.god) private var god
     @Environment(\.godViewMenu) private var viewMenu
+    @State private var currentPreview: CGImage?
     var body: some View {
         RoomScroll {
             VStack(alignment: .leading, spacing: 8) {
-                if !session.view.failedToOpen {
-                    HStack(spacing: 4) {
-                        Text(session.view.plan.name).font(.head).fixedSize(horizontal: false, vertical: true)
-                        Spacer(minLength: 4)
+                HStack(spacing: 4) {
+                    Button { session.visit(.maker) } label: {
+                        HStack(spacing: 4) {
+                            PixelIcon(rows: Art.room(.maker), size: 16)
+                            Text("New world")
+                        }
+                    }.buttonStyle(.desk).deskID("New world")
+                    Spacer(minLength: 4)
+                    if !session.view.failedToOpen {
                         Button("Save") { session.saveNow() }.buttonStyle(.desk).fixedSize().disabled(session.isSaving)
                         Button("Save a copy") { session.saveNow(copy: true) }.buttonStyle(.desk).fixedSize().disabled(session.isSaving)
                     }
@@ -1034,18 +1073,18 @@ struct ShelfRoom: View {
                         }
                     }
                 }
-                if session.worlds.isEmpty {
-                    Empty(title: "No saved worlds yet", line: session.view.failedToOpen ? "Make a new world without changing the old one." : "Save this world to come back to it, or make a new one.", button: "New world") { session.visit(.maker) }
-                } else {
-                    LazyVGrid(columns: [GridItem(.adaptive(minimum: 184, maximum: 184), spacing: 6)], alignment: .leading, spacing: 8) {
-                        Button { session.visit(.maker) } label: {
-                            VStack(spacing: 8) {
-                                PixelIcon(rows: Art.room(.maker), size: 48)
-                                Text("New world").font(.head)
-                            }.frame(width: 184, height: 152).background(god.raised).contentShape(.rect)
-                        }.buttonStyle(.plain).deskID("New world")
-                        ForEach(session.worlds) { w in card(w) }
+                let playing = session.activeSave
+                LazyVGrid(columns: [GridItem(.adaptive(minimum: 184, maximum: 184), spacing: 6, alignment: .top)], alignment: .leading, spacing: 8) {
+                    if !session.view.failedToOpen {
+                        card(session.worlds.first { $0.id == playing }, current: true)
                     }
+                    ForEach(session.worlds) { w in
+                        if w.id != playing { card(w, current: false) }
+                    }
+                }.onChange(of: session.view.ground.isEmpty, initial: true) { _, empty in
+                    guard !empty, !session.view.failedToOpen else { return }
+                    let (map, width) = Shrink.map(session.view.ground, session.view.width, to: 64)
+                    currentPreview = Self.preview(map, width)
                 }
                 if !session.view.failedToOpen, let page = session.view.page, page.subject == .world {
                     DisclosureGroup("Edit this world") {
@@ -1055,8 +1094,11 @@ struct ShelfRoom: View {
                 }
                 god.line.frame(height: 1)
                 Flow(gap: 4) {
-                    Text("This app").font(.small).foregroundStyle(god.soft)
-                    if let viewMenu { viewMenu }
+                    Text("This app").font(.small).foregroundStyle(god.soft).frame(height: 28)
+                    if let viewMenu {
+                        viewMenu.padding(.horizontal, 4).frame(height: 28)
+                            .background(god.raised).overlay(Rectangle().strokeBorder(god.edge, lineWidth: 2).allowsHitTesting(false))
+                    }
                     else if let enlarge = session.host.enlarge { Button("Own window", action: enlarge).buttonStyle(.desk) }
                     Button("Keys") { session.visit(.keys) }.buttonStyle(.desk)
                     Button("Copy picture") { session.picture(copy: true) }.buttonStyle(.desk)
@@ -1073,18 +1115,30 @@ struct ShelfRoom: View {
             Button("Cancel", role: .cancel) {}
         } message: { Text("You will lose everything since the last successful save.") }
     }
-    private func card(_ w: KeptWorld) -> some View {
-        VStack(alignment: .leading, spacing: 4) {
-            Button { session.reopen(w) } label: {
+    private static func preview(_ map: [UInt32], _ width: Int) -> CGImage? {
+        Pictures.image(map.map { $0 | 0xFF00_0000 }, width)
+    }
+    private func card(_ saved: KeptWorld?, current: Bool) -> some View {
+        let snapshot = current ? nil : saved
+        let title = snapshot?.name ?? session.view.plan.name
+        let year = snapshot?.year ?? session.view.year
+        let alive = snapshot?.souls ?? session.view.counts["souls"] ?? 0
+        let image = current ? currentPreview : snapshot.flatMap { Self.preview($0.map, $0.mapWidth) }
+        return VStack(alignment: .leading, spacing: 4) {
+            Button {
+                if current { session.close() } else if let saved { session.reopen(saved) }
+            } label: {
                 ZStack(alignment: .bottomLeading) {
-                    if let image = Pictures.image(w.map.map { $0 | 0xFF00_0000 }, w.mapWidth) {
+                    if let image {
                         Image(decorative: image, scale: 1).interpolation(.none).resizable().aspectRatio(contentMode: .fill)
                             .frame(width: 176, height: 96).clipped()
                     } else { PixelIcon(rows: Art.room(.shelf), size: 48).frame(width: 176, height: 96) }
-                    Text("Open").font(.plain.weight(.semibold)).padding(.horizontal, 8).frame(height: 28).background(god.surface)
+                    Text(current ? "Playing now" : "Open").font(.plain.weight(.semibold)).padding(.horizontal, 8)
+                        .frame(height: 28).background(god.surface)
                 }.contentShape(.rect)
-            }.buttonStyle(.plain).accessibilityLabel("Open \(w.name)").disabled(session.isSaving)
-            if renaming == w.id {
+            }.buttonStyle(.plain).accessibilityLabel((current ? "Resume " : "Open ") + title)
+                .deskID(current ? "playingWorld" : "world." + title).disabled(!current && session.isSaving)
+            if let w = saved, renaming == w.id {
                 HStack(spacing: 4) {
                     RoomField(label: "Name", text: $name)
                     Button("Done") { session.rename(w, name); renaming = nil }.buttonStyle(.desk)
@@ -1093,24 +1147,27 @@ struct ShelfRoom: View {
                 Button("Cancel") { renaming = nil }.buttonStyle(.desk)
             } else {
                 HStack(alignment: .firstTextBaseline, spacing: 4) {
-                    Text(w.name).font(.plain.weight(.semibold)).fixedSize(horizontal: false, vertical: true)
+                    Text(title).font(.plain.weight(.semibold)).fixedSize(horizontal: false, vertical: true)
                     Spacer(minLength: 0)
-                    Menu("More") {
-                        Button("Rename") { name = w.name; renaming = w.id }
-                        Button("Duplicate") { session.duplicate(w) }
-                        Button("Delete", role: .destructive) { gone = w }
-                    }.fixedSize().disabled(session.isSaving).accessibilityLabel("More for \(w.name)")
+                    if let w = saved {
+                        Menu("More") {
+                            if current { Button("Open saved version") { session.reopen(w) } }
+                            Button("Rename") { name = w.name; renaming = w.id }
+                            Button("Duplicate") { session.duplicate(w) }
+                            Button("Delete", role: .destructive) { gone = w }
+                        }.fixedSize().disabled(session.isSaving).accessibilityLabel("More for \(w.name)")
+                    }
                 }
             }
-            Text("Year \(Int(w.year)) · \(w.souls.formatted()) alive" + (w.autosaveOf == nil ? "" : " · Auto"))
+            Text("Year \(Int(year)) · \(alive.formatted()) alive" + (!current && saved?.autosaveOf != nil ? " · Auto" : ""))
                 .font(.small).monospacedDigit().foregroundStyle(god.soft).fixedSize(horizontal: false, vertical: true)
         }.padding(4).frame(width: 184, alignment: .leading).background(god.raised)
             .overlay {
-                if session.activeSave == w.id {
-                    Rectangle().strokeBorder(god.brass, lineWidth: 2).allowsHitTesting(false).accessibilityLabel("Playing now")
+                if current {
+                    Rectangle().strokeBorder(god.brass, lineWidth: 2).allowsHitTesting(false)
                 }
             }
-            .deskTip(w.name, w.summary + " · " + w.date.formatted(date: .abbreviated, time: .shortened))
+            .deskTip(title, saved.map { $0.summary + " · " + $0.date.formatted(date: .abbreviated, time: .shortened) } ?? "Not yet saved")
     }
 }
 
