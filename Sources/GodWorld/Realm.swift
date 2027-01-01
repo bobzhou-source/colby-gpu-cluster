@@ -22,7 +22,9 @@ public final class Realm {
     public var years: Double { time / Self.year }
     /// 0...24; it begins in the morning.
     public var hour: Double { (time / Self.day * 24 + sunrise).truncatingRemainder(dividingBy: 24) }
-    public var isNight: Bool { age == .blackout || age != .longNoon && (hour < 6 || hour >= 20) }
+    /// Where the sun is, independent of the calendar clock during a held sky.
+    public var skyHour: Double { switch age { case .blackout: 0; case .longNoon: 12; default: hour } }
+    public var isNight: Bool { !(6..<20).contains(skyHour) }
     /// Every fourth night, and every night under twin moons.
     public var isFullMoon: Bool { isNight && (age == .twinMoons || nights % 4 == 3) }
     public internal(set) var nights = 0, isBloodMoon = false

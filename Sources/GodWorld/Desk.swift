@@ -12,6 +12,7 @@ public struct Drive: Sendable { public enum Deed: String, Sendable, CaseIterable
 public final class Desk: Companion, @unchecked Sendable { // `realm` belongs to the simulation's queue, the rest is behind the lock
     /// What the windows show. Renewed four times a second.
     public struct View: Sendable { public var year = 0.0, hour = 8.0, isFullMoon = false, isBloodMoon = false, age = Age.morning, ages = AgeClock(), plan = WorldPlan(), laws: [String: Bool] = [:], history: [Happening] = [], said: String?, foretold: String?, page: Page?, list: [Page.Line] = [], marks: [Mark] = []
+        public var skyHour = 8.0, isNight = false
         public var chosen: [BodyID] = [], driven: [BodyID] = [], canUndo = false
         public var switches: Set<String> = [], chosenPlaces: [SIMD3<Float>] = []
         public var reply = 0, error = 0
@@ -119,6 +120,7 @@ public final class Desk: Companion, @unchecked Sendable { // `realm` belongs to 
             let setups = r.part(HandDomain.self).kept.map(\.name)
             var counts = r.counts; counts["souls"] = r.souls.count - r.dead.count; for (id, s) in r.souls where !r.dead.contains(id) { counts[s.species, default: 0] += 1 }
             mail.withLockUnchecked { b in b.view.year = r.years; b.view.hour = r.hour; b.view.isFullMoon = r.isFullMoon; b.view.isBloodMoon = r.isBloodMoon; b.view.age = r.age; b.view.ages = r.ages; b.view.plan = r.plan; b.view.laws = r.laws; b.view.history = r.history; b.view.driven = r.driven; b.view.canUndo = !r.undone.isEmpty
+                b.view.skyHour = r.skyHour; b.view.isNight = r.isNight
                 if b.look == r.watched { b.view.page = page }; if b.hover?.power == m.hover?.power, b.hover?.at == m.hover?.at, b.hover?.hit == m.hover?.hit { b.view.foretold = foretold }; b.chosen.removeAll { r.souls[$0] == nil }; b.view.chosen = b.chosen; b.view.list = list; b.view.zones = zones; b.view.marks = marks
                 b.view.switches = switches; b.view.chosenPlaces = places; b.view.setups = setups
                 b.view.origin = r.land.origin; b.view.width = r.land.width; b.view.counts = counts
