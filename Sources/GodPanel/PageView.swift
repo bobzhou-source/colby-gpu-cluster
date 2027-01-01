@@ -12,7 +12,7 @@ extension ButtonStyle where Self == DeskButton { static var desk: DeskButton { .
 /// A small picture that is a button.
 struct SignButton: View { let sign, name: String, isOn: Bool, deed: () -> Void; @Environment(\.god) private var god; @State private var isOver = false
     init(_ sign: String, _ name: String, isOn: Bool = false, _ deed: @escaping () -> Void) { (self.sign, self.name, self.isOn, self.deed) = (sign, name, isOn, deed) }
-    var body: some View { Button(action: deed) { Image(systemName: sign).font(.system(size: 13, weight: .medium)).foregroundStyle(isOn ? god.brass : god.ink).frame(width: 28, height: 28).background(isOn ? god.brass.opacity(0.16) : isOver ? god.raised : .clear, in: .rect(cornerRadius: 6)).contentShape(.rect) }.buttonStyle(.plain).onHover { isOver = $0 }.help(name).accessibilityLabel(name).accessibilityAddTraits(isOn ? .isSelected : []) } }
+    var body: some View { Button(action: deed) { Image(systemName: sign).font(.system(size: 13, weight: .medium)).foregroundStyle(isOn ? god.brass : god.ink).frame(width: 28, height: 28).background(isOn ? god.brass.opacity(0.16) : isOver ? god.raised : .clear, in: .rect(cornerRadius: 6)).contentShape(.rect) }.buttonStyle(.plain).onHover { isOver = $0 }.help(name).accessibilityLabel(name).deskID(name).accessibilityAddTraits(isOn ? .isSelected : []) } }
 /// Rows that break where they must.
 struct Flow: SwiftUI.Layout { var gap: CGFloat = 6
     func sizeThatFits(proposal p: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize { let w = p.width ?? .infinity, r = places(w, subviews); return CGSize(width: w.isFinite ? w : r.map(\.maxX).max() ?? 0, height: r.map(\.maxY).max() ?? 0) }
@@ -26,7 +26,11 @@ struct EntryField: View { let label: String, now: String, limit: Int, done: (Str
             .onSubmit(finish).onChange(of: isIn) { _, x in if !x { finish() } }.onChange(of: text) { _, t in if t.count > limit { text = String(t.prefix(limit)) } }.onChange(of: now) { _, n in if !isIn { text = n } }.onExitCommand { text = now; isIn = false } }
     private func finish() { if text != now { done(text) } } }
 struct SearchField: View { let hint: String; @Binding var text: String; var takesKeys = false; @FocusState private var isIn: Bool; @Environment(\.god) private var god
-    var body: some View { HStack(spacing: 6) { Image(systemName: "magnifyingglass").font(.small).foregroundStyle(god.soft); TextField(hint, text: $text).textFieldStyle(.plain).font(.plain).foregroundStyle(god.ink).focused($isIn); if !text.isEmpty { Button { text = "" } label: { Image(systemName: "xmark.circle.fill").foregroundStyle(god.soft).frame(width: 22, height: 22).contentShape(.rect) }.buttonStyle(.plain).accessibilityLabel("Clear") } }
+    var body: some View { HStack(spacing: 6) {
+        Image(systemName: "magnifyingglass").font(.small).foregroundStyle(god.soft).accessibilityHidden(true)
+        TextField(hint, text: $text).textFieldStyle(.plain).font(.plain).foregroundStyle(god.ink).focused($isIn).accessibilityLabel(hint)
+        if !text.isEmpty { SignButton("xmark.circle.fill", "Clear") { text = ""; isIn = true } }
+    }
         .padding(.leading, 8).padding(.trailing, 4).frame(height: 28).background(god.ground, in: .rect(cornerRadius: 6)).overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(isIn ? god.brass : god.line, lineWidth: isIn ? 1.5 : 1)).onAppear { if takesKeys { isIn = true } } } }
 struct SlideRow: View { let label: String, range: ClosedRange<Double>, now: Double, shows: (Double) -> String, done: (Double) -> Void; @State private var draft: Double?; @Environment(\.god) private var god
     init(_ label: String, _ now: Double, _ range: ClosedRange<Double>, shows: ((Double) -> String)? = nil, _ done: @escaping (Double) -> Void) { (self.label, self.now, self.range, self.done) = (label, now, range, done); self.shows = shows ?? { range.upperBound - range.lowerBound > 5 ? "\(Int($0.rounded()))" : $0.formatted(.number.precision(.fractionLength(2))) } }
@@ -41,7 +45,7 @@ struct SlideRow: View { let label: String, range: ClosedRange<Double>, now: Doub
             }
             Slider(value: position, in: 0...(wide ? log1p(span) : span)) { isGoing in
                 if !isGoing, let d = draft { done(d); draft = nil }
-            }.controlSize(.small).tint(god.brass).accessibilityLabel(label).accessibilityValue(shows(draft ?? now))
+            }.controlSize(.small).frame(minHeight: 28).tint(god.brass).accessibilityLabel(label).accessibilityValue(shows(draft ?? now))
         }
     }
 }
@@ -57,7 +61,7 @@ struct GraphView: View { let series: [(name: String, colour: UInt32, points: [Fl
                 for r in shown { c.stroke(Path { p in p.addLines(r.points.enumerated().map { CGPoint(x: wide * CGFloat($0.offset) / CGFloat(r.points.count - 1), y: y($0.element)) }) }, with: .color(Color(rgb: r.colour)), style: .init(lineWidth: 2, lineJoin: .round)) }
                 if let at, at < wide { c.stroke(Path { $0.move(to: CGPoint(x: at, y: 0)); $0.addLine(to: CGPoint(x: at, y: s.height)) }, with: .color(god.soft), lineWidth: 1) }
             }.frame(height: height).contentShape(.rect).onContinuousHover { if case let .active(p) = $0 { at = p.x } else { at = nil } }.background(GeometryReader { g in Color.clear.onAppear { width = g.size.width }.onChange(of: g.size.width) { _, w in width = w } }).accessibilityLabel("Graph of " + series.map(\.name).joined(separator: ", "))
-            Flow(gap: 4) { ForEach(series, id: \.name) { r in let isOn = !hidden.contains(r.name); Button { if isOn { hidden.insert(r.name) } else { hidden.remove(r.name) } } label: { HStack(spacing: 5) { RoundedRectangle(cornerRadius: 1.5).fill(Color(rgb: r.colour)).frame(width: 10, height: 3).opacity(isOn ? 1 : 0.3); Text(r.name).foregroundStyle(isOn ? god.ink : god.soft).strikethrough(!isOn); Text(value(r.points)).monospacedDigit().foregroundStyle(god.soft) }.font(.small).padding(.horizontal, 6).frame(minHeight: 24).contentShape(.rect) }.buttonStyle(.plain) } } } }
+            Flow(gap: 4) { ForEach(series, id: \.name) { r in let isOn = !hidden.contains(r.name); Button { if isOn { hidden.insert(r.name) } else { hidden.remove(r.name) } } label: { HStack(spacing: 5) { RoundedRectangle(cornerRadius: 1.5).fill(Color(rgb: r.colour)).frame(width: 10, height: 3).opacity(isOn ? 1 : 0.3); Text(r.name).foregroundStyle(isOn ? god.ink : god.soft).strikethrough(!isOn); Text(value(r.points)).monospacedDigit().foregroundStyle(god.soft) }.font(.small).padding(.horizontal, 6).frame(minHeight: 28).contentShape(.rect) }.buttonStyle(.plain).accessibilityAddTraits(isOn ? .isSelected : []) } } } }
     @State private var width: CGFloat = 1
     private func value(_ p: [Float]) -> String { guard !p.isEmpty else { return "" }; let i = at.map { Int(($0 / max(1, width - 38) * CGFloat(p.count - 1)).rounded()) } ?? p.count - 1; return Self.short(p[min(p.count - 1, max(0, i))]) }
     static func short(_ v: Float) -> String { abs(v) >= 10_000 ? "\(Int(v / 1000))k" : abs(v) >= 10 || v == v.rounded() ? "\(Int(v.rounded()))" : v.formatted(.number.precision(.fractionLength(1))) }
@@ -69,7 +73,20 @@ struct PageBody: View { let page: Page, tab: String, pick: (String) -> Void, ope
     static func shown(_ p: Page, _ tab: String) -> [Page.Section] { let t = p.tabs, now = t.contains(tab) ? tab : t.first ?? ""; return p.sections.filter { $0.tab == now } }
     var body: some View { let tabs = page.tabs
         VStack(alignment: .leading, spacing: 0) {
-            if tabs.count > 1 { Flow(gap: 4) { ForEach(tabs, id: \.self) { t in Button(t.isEmpty ? "Overview" : t) { pick(t) }.buttonStyle(.desk(isOn: t == (tabs.contains(tab) ? tab : tabs[0]))) } }.padding(.horizontal, 12).padding(.vertical, 8); Divider().overlay(god.line) }
+            if tabs.count > 1 {
+                ScrollViewReader { proxy in
+                    ScrollView(.horizontal, showsIndicators: false) {
+                        HStack(spacing: 4) {
+                            ForEach(tabs, id: \.self) { t in
+                                let selected = t == (tabs.contains(tab) ? tab : tabs[0])
+                                Button(t.isEmpty ? "Overview" : t) { pick(t) }.buttonStyle(.desk(isOn: selected))
+                                    .accessibilityAddTraits(selected ? .isSelected : []).id(t)
+                            }
+                        }.padding(.horizontal, 12)
+                    }.frame(height: 28).onChange(of: tab, initial: true) { _, t in proxy.scrollTo(t, anchor: .center) }
+                }.padding(.vertical, 8)
+                Divider().overlay(god.line)
+            }
             ScrollView { LazyVStack(alignment: .leading, spacing: 14) { ForEach(Array(Self.shown(page, tab).enumerated()), id: \.offset) { _, s in section(s) } }.padding(12).frame(maxWidth: .infinity, alignment: .leading) }.id(tab)
             // Where a board has no room for words, they stand here.
             if let c = reading { HStack(alignment: .firstTextBaseline, spacing: 6) { Text(c.name).fontWeight(.semibold).foregroundStyle(god.ink); Text(c.line).foregroundStyle(god.soft).lineLimit(2); Spacer(minLength: 0) }.font(.plain).padding(.horizontal, 12).padding(.vertical, 7).background(god.raised) } } }
@@ -81,7 +98,7 @@ struct PageBody: View { let page: Page, tab: String, pick: (String) -> Void, ope
 }
 struct BoardView: View { let cells: [Page.Cell], across: Int; @Binding var reading: Page.Cell?; let pick: (Int, Page.Cell) -> Void; @Environment(\.god) private var god
     var body: some View { let isRoomy = across <= 5
-        LazyVGrid(columns: .init(repeating: GridItem(.flexible(minimum: 24, maximum: isRoomy ? 120 : 56), spacing: 4), count: max(1, across)), alignment: .leading, spacing: 4) { ForEach(Array(cells.enumerated()), id: \.offset) { i, c in Button { pick(i, c) } label: { tile(c, isRoomy) }.buttonStyle(.plain).onHover { reading = $0 ? c : reading?.id == c.id ? nil : reading }.accessibilityLabel(c.name).accessibilityHint(c.line) } }.frame(maxWidth: CGFloat(across) * (isRoomy ? 124 : 60), alignment: .leading) }
+        LazyVGrid(columns: .init(repeating: GridItem(.flexible(minimum: 28, maximum: isRoomy ? 120 : 64), spacing: 4), count: max(1, across)), alignment: .leading, spacing: 4) { ForEach(Array(cells.enumerated()), id: \.offset) { i, c in Button { pick(i, c) } label: { tile(c, isRoomy) }.buttonStyle(.plain).onHover { reading = $0 ? c : reading?.id == c.id ? nil : reading }.help("\(c.name): \(c.line)").accessibilityLabel(c.name).accessibilityHint(c.line) } }.frame(maxWidth: CGFloat(across) * (isRoomy ? 124 : 68), alignment: .leading) }
     private func tile(_ c: Page.Cell, _ isRoomy: Bool) -> some View { VStack(spacing: 3) { if c.icon.isEmpty { if !isRoomy { Monogram(name: c.name, size: 26) } } else { PixelIcon(rows: c.icon, size: 26) }; if isRoomy { Text(c.name).font(.small).foregroundStyle(god.ink).multilineTextAlignment(.center).lineLimit(2).minimumScaleFactor(0.9) } }
             .padding(4).frame(maxWidth: .infinity, minHeight: isRoomy ? 52 : 40).background(Color(rgb: c.colour).opacity(c.glow < 0 ? 0.08 : 0.26), in: .rect(cornerRadius: 5))
             .overlay { if c.edges.isEmpty { RoundedRectangle(cornerRadius: 5).strokeBorder(c.glow > 0 ? god.brass : Color(rgb: c.colour).opacity(0.7), lineWidth: c.glow > 0 ? 2 : 1) } else { edges(c) } }
@@ -92,7 +109,7 @@ struct BoardView: View { let cells: [Page.Cell], across: Int; @Binding var readi
 /// Twenty-four cloths, and the one it has now.
 struct SwatchRow: View { let now: UInt32, pick: (UInt32) -> Void; @Environment(\.god) private var god
     static let all: [UInt32] = [0xD1493F, 0xE88A3A, 0xF3CF55, 0x9BD45A, 0x4E9A45, 0x2C6140, 0x5FC9D6, 0x3E7BD1, 0x263F80, 0xA35BC9, 0x5D3387, 0xE889B5, 0x8A2A2C, 0x9A6A43, 0x5F4030, 0xE8C79A, 0xF4F1E6, 0x8A8F98, 0x4F5561, 0x1B1F2A]
-    var body: some View { Flow(gap: 4) { ForEach(Self.all.contains(now) ? Self.all : [now] + Self.all, id: \.self) { c in Button { pick(c) } label: { RoundedRectangle(cornerRadius: 4).fill(Color(rgb: c)).frame(width: 22, height: 22).overlay { RoundedRectangle(cornerRadius: 4).strokeBorder(god.line) }.overlay { if c == now { Image(systemName: "checkmark").font(.system(size: 11, weight: .bold)).foregroundStyle((c >> 16 & 255) * 3 + (c >> 8 & 255) * 6 + (c & 255) > 1500 ? .black : .white) } }.padding(1).contentShape(.rect) }.buttonStyle(.plain).accessibilityLabel("Colour \(String(c, radix: 16))").accessibilityAddTraits(c == now ? .isSelected : []) } } } }
+    var body: some View { Flow(gap: 4) { ForEach(Self.all.contains(now) ? Self.all : [now] + Self.all, id: \.self) { c in Button { pick(c) } label: { RoundedRectangle(cornerRadius: 4).fill(Color(rgb: c)).frame(width: 24, height: 24).overlay { RoundedRectangle(cornerRadius: 4).strokeBorder(god.line) }.overlay { if c == now { Image(systemName: "checkmark").font(.system(size: 11, weight: .bold)).foregroundStyle((c >> 16 & 255) * 3 + (c >> 8 & 255) * 6 + (c & 255) > 1500 ? .black : .white) } }.padding(2).contentShape(.rect) }.buttonStyle(.plain).help("Colour \(String(c, radix: 16))").accessibilityLabel("Colour \(String(c, radix: 16))").accessibilityAddTraits(c == now ? .isSelected : []) } } } }
 struct LineView: View { let line: Page.Line, open: (Subject) -> Void, use: (String, Value?) -> Void; @Environment(\.god) private var god
     private func send(_ v: Value?) { if let p = line.power { use(p, v) } }
     var body: some View { VStack(alignment: .leading, spacing: 3) {
@@ -107,7 +124,7 @@ struct LineView: View { let line: Page.Line, open: (Subject) -> Void, use: (Stri
     @ViewBuilder private var control: some View { switch line.control {
         case nil: if let s = line.link { Button { open(s) } label: { words(isLink: true) }.buttonStyle(.plain) } else { words(isLink: false) }
         case .button: HStack(spacing: 8) { if let s = line.link { Button { open(s) } label: { words(isLink: true) }.buttonStyle(.plain); Button("Do it") { send(nil) }.buttonStyle(.desk) } else { Button(line.label) { send(nil) }.buttonStyle(.desk); if !line.value.isEmpty { Text(line.value).font(.small).foregroundStyle(god.soft).fixedSize(horizontal: false, vertical: true) } } }
-        case let .toggle(isOn): Toggle(isOn: Binding { isOn } set: { send(.switched($0)) }) { HStack(spacing: 6) { swatch; Text(line.label).foregroundStyle(god.ink); Spacer(minLength: 8); Text(line.value).foregroundStyle(god.soft) }.font(.plain) }.toggleStyle(.switch).controlSize(.mini).tint(god.brass).frame(minHeight: 24)
+        case let .toggle(isOn): Toggle(isOn: Binding { isOn } set: { send(.switched($0)) }) { HStack(spacing: 6) { swatch; Text(line.label).foregroundStyle(god.ink); Spacer(minLength: 8); Text(line.value).foregroundStyle(god.soft) }.font(.plain) }.toggleStyle(.switch).controlSize(.small).tint(god.brass).frame(minHeight: 28)
         case let .text(t): VStack(alignment: .leading, spacing: 3) { Text(line.label).font(.small).foregroundStyle(god.soft); EntryField(line.label, t, limit: line.label == "Name" ? 30 : 512) { send(.text($0)) } }
         case let .number(n, r):
             let months = line.power?.hasPrefix("hand.be.statusleft.") == true

@@ -33,6 +33,9 @@ public struct Instance: Sendable, Equatable {
     /// Colour the lit glass of this instance takes; nil keeps each pane's own colour.
     public var glow: UInt32?
     public var castsShadow = true, solid = true
+    /// Optional physical model in the very same local frame, e.g. a trunk without its leaves.
+    /// Drawing, picking and shadows always use `model`.
+    public var collision: ModelID?
     /// Ink the model's silhouette with one dark texel. Off for slabs, decals and pads.
     public var outline = true
     /// A podium or deck: its top takes lamp pools and cast shadows as the ground does, even with `shadowsOnBuildings` off.
@@ -96,8 +99,14 @@ public struct Plume: Sendable, Equatable {
     public var age: Float = -1
     /// The share of a light's `reach` after which something solid stands in its way.
     public var stop: Float = 1
-    public init(id: UInt64, kind: Kind, base: SIMD3<Float>, reach: SIMD3<Float>, radius: SIMD2<Float>, strength: Float, rate: Float, color: UInt32 = 0, age: Float = -1, stop: Float = 1) {
-        (self.id, self.kind, self.base, self.reach, self.radius, self.strength, self.rate, self.color, self.age, self.stop) = (id, kind, base, reach, radius, strength, rate, color, age, stop) }
+    /// The city retains its original puffs. Flowing plumes can also describe a particular fuel, vortex or weather front.
+    public enum Style: UInt8, Sendable {
+        case classic, flow, spark, trail, whirlwind, waterspout, molten
+        case rain, thunder, snow, soot, seed, stray, temper, ember, etch, solder
+    }
+    public var style: Style
+    public init(id: UInt64, kind: Kind, base: SIMD3<Float>, reach: SIMD3<Float>, radius: SIMD2<Float>, strength: Float, rate: Float, color: UInt32 = 0, age: Float = -1, stop: Float = 1, style: Style = .classic) {
+        (self.id, self.kind, self.base, self.reach, self.radius, self.strength, self.rate, self.color, self.age, self.stop, self.style) = (id, kind, base, reach, radius, strength, rate, color, age, stop, style) }
 }
 
 /// One person, animal or zombie of a crowd: 16 bytes, written by the simulation once per step and read by the GPU as is.
