@@ -247,6 +247,12 @@ import XCTest
         try w.press("map.group.Signs"); try w.press("map.Moods")
         XCTAssertTrue(g.marksShown.contains(.mood))
     }
+    func testASignStaysOnUntilTheWorldHasHeardOfIt() {
+        let s = Sitting(), g = s.session; s.beat()
+        g.setMark(.mood, true); g.refresh(); XCTAssertTrue(g.marksShown.contains(.mood), "an older picture undid the click")
+        s.beat(); XCTAssertTrue(g.marksShown.contains(.mood)); XCTAssertTrue(g.view.switches.contains("moods"))
+        s.desk.wield(Stroke("tales.moods", value: .switched(false))); s.beat(); XCTAssertFalse(g.marksShown.contains(.mood), "switched off elsewhere")
+    }
     func testWorldLabelsClearTheRealHUD() {
         let map = CGRect(x: 16, y: 78, width: 390, height: 74)
         var labels = MapLabels(bounds: CGRect(x: 0, y: 0, width: 460, height: 390), tile: 12, avoiding: [map])

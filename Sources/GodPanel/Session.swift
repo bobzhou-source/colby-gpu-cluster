@@ -1247,11 +1247,11 @@ public enum BookTab: String, CaseIterable, Sendable {
             pressed.removeAll(); following = !v.driven.isEmpty
             if following { drop(); tab = nil; close(); lastAim = pointer ?? host.middle() ?? middle }
         }
+        if !askedMarks.isEmpty { askedMarks = askedMarks.filter { v.switches.contains($0.key) != $0.value } }
         if view.switches != v.switches {
             for (kind, key) in Self.markPowers where v.switches.contains(key) != view.switches.contains(key) {
                 // A picture of the world from before the click does not undo the click.
-                if let wanted = askedMarks[key], v.switches.contains(key) != wanted { continue }
-                askedMarks[key] = nil
+                if askedMarks[key] != nil { continue }
                 if v.switches.contains(key) { marksShown.insert(kind) } else { marksShown.remove(kind) }
             }
         }
