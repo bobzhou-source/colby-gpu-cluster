@@ -239,6 +239,31 @@ extension GiftsDomain {
             case "material": guard let t = s.value?.text ?? s.value?.list?.first, Things.rank[t] != nil else { return nil }; i.material = t; if i.rarity == .common { i.name = Things.name(i, maker: "", &r.dice) }
             case "quality": guard case let .cell(_, q)? = s.value, Lore.find(.quality, q) != nil, Things.fits(q, i.slot) else { return nil }; let now = i.qualities[q] ?? 0; if now >= (Things.graded.contains(q) ? 5 : 1) { i.qualities[q] = nil } else { i.qualities[q] = now + 1 }; i.isEverlasting = i.qualities["everlasting"] != nil; i.isClingy = i.qualities["clingy"] != nil
             case "break": guard i.kind == "soulcase" else { return nil }; if case let .being(id) = i.holder { r.souls[id]?.items[i.slot] = nil; r.renew(id) }; r.items[k] = nil; return "The ticking stops."
+            case "give", "remove":
+                if case .being = i.holder, i.isClingy { return "It cannot be put down." }
+                if what == "give", case let .being(id)? = s.from {
+                    guard r.isAlive(id), canHold(id, i, r) else { return "They cannot wear that." }
+                    if i.holder == .being(id) { return "They have it already." }
+                    swap(id, k, r)
+                } else {
+                    if what == "give", case let .tile(t)? = s.from, r.land.tiles.indices.contains(t) {
+                        lay(k, .ground(t), r)
+                    } else if what == "remove" {
+                        if case let .being(id) = i.holder, r.souls[id]?.items[i.slot] == k {
+                            r.souls[id]?.items[i.slot] = nil; r.renew(id)
+                        }
+                        r.items[k] = nil
+                    } else { return "Choose somebody or a place." }
+                    switch i.holder {
+                    case let .ground(t): lying[t]?.removeAll { $0 == k }
+                        if r.items[k]?.holder == .ground(t) { shelve(k, r) }
+                    case let .group(g): shelves[g]?.removeAll { $0 == k }
+                    case .being: break
+                    }
+                }
+                r.items[k]?.isTouched = true
+                r.tell(Tiding(.touched, word: "item", subject: .item(k)))
+                return nil
             case "mend": i.wear = 1; case "small": again(2); i.name = Things.name(i, maker: i.maker, &r.dice); case "large": again(12); i.name = Things.name(i, maker: i.maker, &r.dice)
             case "similar": let all = Lore.all(.item).filter { $0.group == i.slot.rawValue && $0.id != i.kind && Things.isMade($0, of: i.material) }; if let e = r.dice.pick(all) { i.kind = e.id } else { let m = Things.materials.filter { Things.isMade(Lore.find(.item, i.kind)!, of: $0.id) && $0.id != i.material }; i.material = r.dice.pick(m)?.id ?? i.material }; i.name = Things.name(i, maker: i.maker, &r.dice)
             case "everlasting": i.isEverlasting = s.value?.isOn ?? !i.isEverlasting; i.qualities["everlasting"] = i.isEverlasting ? 1 : nil; case "clingy": i.isClingy = s.value?.isOn ?? !i.isClingy; i.qualities["clingy"] = i.isClingy ? 1 : nil
