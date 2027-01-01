@@ -186,11 +186,19 @@ final class BodyLivesTests: XCTestCase {
     }
     func testWhoeverIsTooTiredToGetUpIsFed() throws {
         let t = Trial(), r = t.r, body = r.part(BodyDomain.self), all = try people(t, [22, 24], [24, 24]), a = all[0], b = all[1], village = try XCTUnwrap(r.part(TownsDomain.self).settle(nil, at: [22, 22], r))
-        for id in all { r.join(id, .village, village); for n in Need.allCases { r.souls[id]![n] = 1 } }; r.groups[village]!.goods[.grain] = 20; r.driven = []
-        r.souls[a]![.food] = 0.1; r.souls[a]![.sleep] = 0.01; r.afflict(a, "asleep", for: 200); t.run(1.5)
-        XCTAssertEqual(body.more[a]?.waitingFor, b); XCTAssertTrue(r.has(status: "asleep", a)); var best: Float = 0
-        for _ in 0..<40 { t.run(1); best = max(best, r.souls[a]![.food]) }
-        XCTAssertGreaterThan(best, 0.3)
+        // Their first second deals them a temper and a make by lot. The greedy rightly feed only their own, and not every make eats grain: neither is asked here.
+        for id in all { r.join(id, .village, village) }; t.run(1.5)
+        for id in all { r.souls[id]!.traits = []; r.renew(id); for n in Need.allCases { r.souls[id]![n] = 1 } }; for g in [Good.grain, .meat, .fruit] { r.groups[village]!.goods[g] = 20 }; r.driven = []
+        r.souls[a]![.food] = 0.1; r.souls[a]![.sleep] = 0.01; r.afflict(a, "asleep", for: 200)
+        // The fire is two steps away, so the meal can be there within the second: every step is looked at, and until it comes nobody may have got up for it.
+        var helper: BodyID?, wasCalled = false, steps = 0
+        while helper == nil, steps < 40 * 30 {
+            t.hamlet.walk(1 / 30); r.step(1.0 / 30); steps += 1
+            if body.more[a]?.waitingFor == b { wasCalled = true }
+            helper = r.tidings.first { $0.event == .gave && $0.who == a }?.other
+            XCTAssertTrue(r.has(status: "asleep", a), "got up by itself after \(steps) steps"); if !r.has(status: "asleep", a) { break }
+        }
+        XCTAssertTrue(wasCalled, "nobody was called"); XCTAssertEqual(helper, b, "nobody came in \(steps) steps"); XCTAssertGreaterThan(r.souls[a]![.food], 0.3)
     }
     func testAQuarrelEndsWhenOneHasHadEnough() throws {
         let t = Trial(), r = t.r, gifts = r.part(GiftsDomain.self), all = try people(t, [20, 20], [21, 20]), a = all[0], b = all[1]
