@@ -27,7 +27,7 @@ public enum FigureSize {
         var boxes = source
         for i in boxes.indices {
             let b = source[i]
-            var lo = place(b.low).rounded(), hi = place(b.high).rounded()
+            var lo = place(b.low).rounded(.toNearestOrAwayFromZero), hi = place(b.high).rounded(.toNearestOrAwayFromZero)
             // Thin edges, toes and pupils must survive. Keep the outside edge on both sides.
             for d in 0..<3 where hi[d] <= lo[d] {
                 if d != 2 && b.high[d] <= 0 { lo[d] = hi[d] - 1 } else { hi[d] = lo[d] + 1 }
