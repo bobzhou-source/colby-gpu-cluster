@@ -169,7 +169,7 @@ extension Realm {
         func print() -> Print { Print(tiles: land.tiles, owners: land.owner, souls: souls.count, groups: Set(groups.keys), things: Set(structures.keys), items: Set(items.keys), clouds: Set(clouds.keys)) }
         let was = print(), who = ([s.hit, s.from].compactMap { if case let .being(id)? = $0 { id } else { nil } }), before = who.map { (souls[$0].flatMap { try? JSONEncoder.sorted.encode($0) }, people.being($0)?.health, place($0)) }
         let told = history.count, sums = counts.filter { $0.key != "hand.deeds" }, law = laws, years = self.years
-        var parts: [Data?] { [try? JSONEncoder.sorted.encode(groups), try? JSONEncoder.sorted.encode(structures), try? JSONEncoder.sorted.encode(items)] }
+        var parts: [Data?] { [try? JSONEncoder.sorted.encode(groups), try? JSONEncoder.sorted.encode(structures), try? JSONEncoder.sorted.encode(items), try? JSONEncoder.sorted.encode(clouds)] }
         let inside = parts, hasUndo = undone.last?.deed, said = wield(s)
         let after = who.map { (souls[$0].flatMap { try? JSONEncoder.sorted.encode($0) }, people.being($0)?.health, place($0)) }
         let changed = was != print() || told != history.count || sums != counts.filter { $0.key != "hand.deeds" } || law != laws || years != self.years || parts != inside || !zip(before, after).allSatisfy { $0.0.0 == $0.1.0 && $0.0.1 == $0.1.1 && $0.0.2 == $0.1.2 }
