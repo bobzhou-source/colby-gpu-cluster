@@ -151,9 +151,9 @@ extension GiftsDomain {
             if i.atDeath > 0, r.isLaw("gifts.illness"), let p = t.at { var close: [BodyID] = []; r.people.near(p, 3) { if $0.id != id, !$0.isDead { close.append($0.id) }; return close.count < i.atDeath }; for o in close { expose(o, to: i, chance: 1, r) } } } } }
     /// Who is ill now, counted once a second; an outbreak is news when it is five strong and again when it is over.
     func tellOutbreaks(_ r: Realm) { for i in Illnesses.all { guard var o = outbreaks[i.entry.id] else { continue }; let now = ill[i.status] ?? 0
-        // A village that has shut its gate has told it already.
-        if !o.isKnown, now >= 5, !gates.values.contains(where: { $0.illness == i.entry.id }) { o.isKnown = true; outbreaks[i.entry.id] = o; if let town = r.groups[o.village] { r.record("\(i.entry.name) spreads in \(town.name).", 0x9BD45A, at: town.middle, in: .disasters, of: .group(town.id), as: .own) } }
-        if now == 0, r.time - (o.lastCase ?? -2) > 1 { if o.isKnown, o.died > 0 || r.groups[o.village] != nil { r.record("\(i.entry.name) is over: \(o.caught) had it, \(o.died == 0 ? "nobody" : "\(o.died)") died of it.", 0xF4F1E6, in: .disasters, of: r.groups[o.village].map { .group($0.id) }, as: o.died == 0 ? .own : .world) }; outbreaks[i.entry.id] = nil } } }
+        // A village that has shut its gate has told it already. Among people of no village there is no page to keep it on, so everybody hears.
+        if !o.isKnown, now >= 5, !gates.values.contains(where: { $0.illness == i.entry.id }) { o.isKnown = true; outbreaks[i.entry.id] = o; let town = r.groups[o.village]; r.record("\(i.entry.name) spreads\(town.map { " in " + $0.name } ?? "").", 0x9BD45A, at: town?.middle, in: .disasters, of: town.map { .group($0.id) }, as: town == nil ? .world : .own) }
+        if now == 0, r.time - (o.lastCase ?? -2) > 1 { if o.isKnown { let town = r.groups[o.village]; r.record("\(i.entry.name) is over: \(o.caught) had it, \(o.died == 0 ? "nobody" : "\(o.died)") died of it.", 0xF4F1E6, in: .disasters, of: town.map { .group($0.id) }, as: town == nil || o.died > 0 ? .world : .own) }; outbreaks[i.entry.id] = nil } } }
 
     /// Ends every ailment of these groups.
     @discardableResult func cleanse(_ id: BodyID, _ groups: Set<String>, _ r: Realm) -> Int { var n = 0; for k in (r.souls[id]?.statuses.keys.sorted() ?? []) { guard let e = Lore.find(.status, k), groups.contains(e.group) else { continue }; r.cure(id, k); n += 1 }; return n }

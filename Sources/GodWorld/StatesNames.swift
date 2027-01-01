@@ -50,7 +50,7 @@ public enum Naming {
     }
     static func make(_ recipe: [String], _ sounds: Sounds, sex: Sex = .none, _ dice: inout Dice) -> String {
         let trains = recipe.split(separator: "*or", omittingEmptySubsequences: true).map(Array.init); guard let train = dice.pick(trains) else { return spell(sounds.word(&dice, 2)) }
-        let boxes = train.filter { !$0.hasPrefix("*") }; var out = "", last = "", next = "", isLoud = false
+        let boxes = train.filter { !$0.hasPrefix("*") }; var out = "", last = "", next = "", isLoud = false, isMeant = false
         func piece(_ w: String, _ d: inout Dice) -> String { switch w { case "<head>": d.pick(sounds.heads) ?? ""; case "<heart>": d.pick(sounds.hearts) ?? ""; case "<tail>": d.pick(sounds.tails) ?? ""; case "<word>": sounds.word(&d, 1 + d.below(2)); default: d.pick(w.split(separator: "/", omittingEmptySubsequences: false).map(String.init)) ?? "" } }
         func isOpen(_ c: Character) -> Bool { c.lowercased().first.map { open.contains($0) } ?? false }; func isHard(_ c: Character) -> Bool { c.isLetter && !isOpen(c) }
         func word() -> String { String(out.reversed().prefix { !" -|".contains($0) }.reversed()) }
@@ -65,9 +65,9 @@ public enum Naming {
         func swap(_ test: (Character) -> Bool, _ p: String) { guard let i = out.indices.dropFirst().last(where: { test(out[$0]) }) else { return }; out.replaceSubrange(i...i, with: p.lowercased()) }
         func stretch(_ test: (Character) -> Bool) { guard let i = out.indices.dropFirst().first(where: { test(out[$0]) }) else { return }; out.insert(out[i], at: i) }
         for w in train { switch w {
-            case "*again": let x = word(); if !x.isEmpty { out += " " + x }
-            case "*double": put(last, whole: last == word() && last.count > 2)
-            case "*mirror": put(String(word().reversed()).lowercased(), whole: true)
+            case "*again": isMeant = true; let x = word(); if !x.isEmpty { out += " " + x }
+            case "*double": isMeant = true; put(last, whole: last == word() && last.count > 2)
+            case "*mirror": isMeant = true; put(String(word().reversed()).lowercased(), whole: true)
             case "*any": let b = dice.pick(boxes) ?? "<word>"; add(piece(b, &dice), from: b)
             case "*all": for b in boxes.prefix(6) { add(piece(b, &dice), from: b) }
             case "*space": out += " "; case "*dash": out += "-"; case "*seam": out += "|"; case "*shout": isLoud = true; case "*clip": if out.count > 2 { out.removeLast() }; case "*number": out += String(1 + dice.below(9))
@@ -79,7 +79,10 @@ public enum Naming {
                 switch next { case "*maybe": if dice.below(2) == 0 { append() }; case "*soften": between(isHard, p); case "*bridge": between(isOpen, p); case "*newheart": swap(isOpen, p); case "*newbone": swap(isHard, p)
                     case "*afteropen": if let end, isOpen(end) { append() }; case "*afterhard": if let end, isHard(end) { append() }; case "*him": if sex == .male { append() }; case "*her": if sex == .female { append() }; default: append() } }
             next = "" }
-        out.removeAll { $0 == "|" }; let s = out.split(separator: " ").enumerated().map { $0 > 0 && ($1 == "of" || $1 == "the") ? String($1) : String($1).capitalizedFirst }.joined(separator: " "); return spell(s.isEmpty ? sounds.word(&dice, 2) : isLoud ? s.uppercased() : s) }
+        out.removeAll { $0 == "|" }; let s = spell(out.split(separator: " ").enumerated().map { $0 > 0 && ($1 == "of" || $1 == "the") ? String($1) : String($1).capitalizedFirst }.joined(separator: " "))
+        // Two boxes may hold the same word. Nobody calls a place Rock Rock unless the recipe asks for it.
+        var said: [Substring] = []; for w in s.split(separator: " ") where isMeant || w.lowercased() != said.last?.lowercased() { said.append(w) }
+        let name = said.joined(separator: " "); return name.isEmpty ? spell(sounds.word(&dice, 2)) : isLoud ? name.uppercased() : name }
 
     /// People, their sounds, and what their places are called after.
     static let peoples: [String: (sounds: Int, places: String, ends: String)] = { let rows = """

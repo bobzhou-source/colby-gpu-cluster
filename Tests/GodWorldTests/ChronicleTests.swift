@@ -73,14 +73,18 @@ final class ChronicleTests: XCTestCase {
         var d = Dice(seed: 9)
         for species in Naming.peoples.keys.sorted() { for _ in 0..<12 {
             let recipes = Naming.recipes(for: species, &d), sounds = Sounds.sets[Naming.people(species).sounds]
-            for kind in [GroupKind.family, .clan, .religion] {
-                let name = Naming.make(recipes[kind.rawValue]!, sounds, &d), words = name.split(separator: " ")
-                XCTAssertFalse(zip(words, words.dropFirst()).contains { $0 == $1 }, name)
+            for kind in GroupKind.allCases {
+                guard let recipe = recipes[kind.rawValue] else { continue }
+                let name = Naming.make(recipe, sounds, &d), words = name.split(separator: " ")
+                XCTAssertFalse(zip(words, words.dropFirst()).contains { $0 == $1 }, "\(kind): \(name)")
+                guard [.family, .clan, .religion].contains(kind) else { continue }
                 XCTAssertFalse(name.contains(" Of ") || name.contains(" The "), name)
                 if kind == .clan { XCTAssertFalse(name.hasPrefix("House") || name.hasPrefix("Of "), name) }
                 if kind == .religion, recipes[kind.rawValue]!.last!.contains("Prompt") { XCTAssertTrue(recipes[kind.rawValue]!.last!.split(separator: "/").contains { name.hasSuffix($0) }, name) }
             }
         } }
+        XCTAssertEqual(Naming.make(["Rock", "*space", "rock"], Sounds.sets[0], &d), "Rock")
+        XCTAssertEqual(Naming.make(["Rock", "*again"], Sounds.sets[0], &d), "Rock Rock", "a recipe that asks for it gets it")
         let t = Trial(), r = t.r, states = r.part(StatesDomain.self)
         XCTAssertEqual(states.house(r.found(.clan, "Harp"), r), "House Harp")
         XCTAssertEqual(states.house(r.found(.clan, "House Harp"), r), "House Harp")
@@ -89,8 +93,12 @@ final class ChronicleTests: XCTestCase {
 
     func testKrampusHasMoreThanOneNameOnHisList() {
         let t = Trial(), r = t.r, gore = r.part(GoreDomain.self), horror = r.part(HorrorDomain.self)
-        let bad = (0..<5).map { n in person(t, "N\(n)", 20 + Float(n) * 3, 30) { $0.traits = ["greedy"] } }; for n in 0..<8 { _ = person(t, "G\(n)", 20 + Float(n) * 3, 40) }
-        r.setLaw("horror.visitors", true)
+        r.setLaw("horror.visitors", true); r.setLaw("body.oddmakes", false)
+        let bad = (0..<5).map { n in person(t, "N\(n)", 20 + Float(n) * 3, 30) }, good = (0..<8).map { n in person(t, "G\(n)", 20 + Float(n) * 3, 40) }
+        // Newcomers draw a character of their own in their first second. Only then is it known who is on the list.
+        t.run(2)
+        for id in bad + good { r.souls[id]!.traits = bad.contains(id) ? ["greedy"] : []; r.souls[id]!.statuses = [:]; r.renew(id) }
+        XCTAssertTrue(bad.allSatisfy { horror.naughty($0, r) }); XCTAssertFalse(good.contains { horror.naughty($0, r) })
         for _ in 0..<16 {
             t.run(0.04); gore.count(r); horror.visit(r)
             for id in r.souls.keys.sorted() where r.souls[id]?.species == "krampus" { r.erase(id) }
