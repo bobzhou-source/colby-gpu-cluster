@@ -261,8 +261,8 @@ public final class GoreDomain: Domain {
         for x in lying { if let b = x.body { r.heed(.being(b)) } }
         r.onUndo { [unowned self] _ in for (i, a, b) in tiles { (scent[i], juice[i]) = (a, b) }; for x in lying { remains.removeAll { $0.id == x.id }; remains.append(x) } } }
     public func wield(_ s: Stroke, _ r: Realm) -> String? { note(s, r); switch s.power {
-        case "gore.blood": for i in r.land.under(s.at, s.brush, salt: r.steps) { pour(r, i, 0.6, .red) }; if s.isFirst { call(r, to: s.at) }; return nil
-        case "gore.wash": for i in r.land.under(s.at, s.brush, salt: r.steps) { scent[i] = 0; r.land.edit(i) { $0.blood = 0; $0.taint = 0 } }; for (id, _) in r.around(s.at, Float(s.brush.radius) + 0.5) { r.cure(id, "bloodied") }; return nil
+        case "gore.blood": for i in r.land.under(s.at, s.brush, salt: s.salt) { pour(r, i, 0.6, .red) }; if s.isFirst { call(r, to: s.at) }; return nil
+        case "gore.wash": for i in r.land.under(s.at, s.brush, salt: s.salt) { scent[i] = 0; r.land.edit(i) { $0.blood = 0; $0.taint = 0 } }; for (id, _) in r.around(s.at, Float(s.brush.radius) + 0.5) { r.cure(id, "bloodied") }; return nil
         case "gore.limb": var n = 0; for id in s.beings { if let part = r.dice.pick(Self.limbs.filter { (r.souls[id]?.lost ?? 0) & $0.mark == 0 }) { cut(id, part, r); n += 1 } }; return s.beings.isEmpty ? nil : n == 0 ? "There is nothing left to loosen." : nil
         case "gore.brass": for id in s.beings { for p in Self.limbs where (r.souls[id]?.lost ?? 0) & p.mark != 0 { restore(id, p, brass: true, r) }; touch(id, r) }; return nil
         case "gore.mend": for id in s.beings { for p in Self.limbs { restore(id, p, brass: false, r) }; for x in ["bleeding", "pale", "bloodied"] { r.cure(id, x) }; r.mend(id, r.stats(id)[.health]); touch(id, r) }; return nil

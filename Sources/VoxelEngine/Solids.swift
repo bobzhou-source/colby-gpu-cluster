@@ -259,12 +259,12 @@ public final class SolidWorld: WorldQuery, @unchecked Sendable {
         let margin = (changes.isEmpty ? 3 : Self.around) * texels
         func about(_ low: SIMD3<Float>, _ high: SIMD3<Float>) { let a = SIMD2(Self.slot(low.x - margin), Self.slot(low.y - margin)), b = SIMD2(Self.slot(high.x + margin), Self.slot(high.y + margin))
             for y in a.y...b.y { for x in a.x...b.x { for r in cells[Int(y * Self.side + x)] { add(owners[Int(r)]?.shape) } } } }
-        func place(_ i: Instance) { guard i.solid, let s = shape(i.model) else { return }; add(s); let e = World.place(i, SIMD3<Float>(s.frame.low), SIMD3<Float>(s.frame.high)); about(e.low, e.high) }
+        func place(_ i: Instance) { guard i.solid, let s = shape(i.collision ?? i.model) else { return }; add(s); let e = World.place(i, SIMD3<Float>(s.frame.low), SIMD3<Float>(s.frame.high)); about(e.low, e.high) }
         for b in boxes { about(SIMD3(b.low * texels, 0), SIMD3(b.high * texels, 0)) }
         // A model that comes with these changes has to be known, or neither it nor what stands around it would be found.
         for case let .define(id, boxes) in changes where models[id] == nil && !boxes.isEmpty { models[id] = model(boxes, id) }
         for c in changes { switch c {
-            case let .put(id, i): if let r = rows[id] { let o = owners[r]!.latest; if o.model == i.model, o.position == i.position, o.yaw == i.yaw, o.scale == i.scale, o.tilt == i.tilt { continue }; about(solids[r].low, solids[r].high) }; place(i)
+            case let .put(id, i): if let r = rows[id] { let o = owners[r]!.latest; if o.model == (i.collision ?? i.model), o.position == i.position, o.yaw == i.yaw, o.scale == i.scale, o.tilt == i.tilt { continue }; about(solids[r].low, solids[r].high) }; place(i)
             case let .move(id, to, yaw, _): if let r = rows[id] { about(solids[r].low, solids[r].high); var i = owners[r]!.latest; i.position = to; i.yaw = yaw; place(i) }
             case let .remove(id), let .edit(id, _): if let r = rows[id] { about(solids[r].low, solids[r].high) }
             default: break } }
@@ -300,7 +300,9 @@ public final class SolidWorld: WorldQuery, @unchecked Sendable {
         guard !changes.isEmpty else { return }
         for c in changes { switch c {
             case let .define(id, boxes): define(id, boxes)
-            case let .put(id, i): put(id, i)
+            case let .put(id, i):
+                if let model = i.collision { var body = i; body.model = model; put(id, body) }
+                else { put(id, i) }
             case let .move(id, to, yaw, _): if let r = rows[id] { var i = owners[r]!.latest; i.position = to; i.yaw = yaw; change(id, r, i) }
             case let .remove(id): remove(id)
             case let .edit(id, e): edit(id, e)
@@ -343,7 +345,7 @@ public final class SolidWorld: WorldQuery, @unchecked Sendable {
         let same = next === o.base && (o.cuts.isEmpty || i.model == o.latest.model) && i.position == o.taken.position && i.yaw & 15 == o.taken.yaw & 15 && i.scale == o.taken.scale && i.tilt == o.taken.tilt
         if same { owners[r]!.waiting = false; waiting.remove(id); owners[r]!.taken = i; return }
         let calm = clock - o.changed >= o.patience; owners[r]!.changed = clock
-        if calm { take(id, r) } else { owners[r]!.waiting = true; waiting.insert(id) } }
+        if calm || i.collision != nil { take(id, r) } else { owners[r]!.waiting = true; waiting.insert(id) } }
     /// Make the newest place and model count.
     private func take(_ id: InstanceID, _ r: Int) { waiting.remove(id); lift(r); var o = owners[r]!
         if o.cuts.isEmpty { guard let s = shape(o.latest.model) else { owners[r] = o; rows[id] = nil; owners[r] = nil; free.append(r); return }; (o.base, o.shape) = (s, s) }
@@ -404,6 +406,8 @@ public final class SolidWorld: WorldQuery, @unchecked Sendable {
     public func isSolid(_ p: SIMD3<Float>) -> Bool { let q = p * texels; if let g = terrain.height(q.xy), q.z < g.x { return true }
         var hit = false; near(q.xy) { s in if q.z >= s.pointee.low.z, q.z <= s.pointee.high.z, s.pointee.has(Self.down(s.pointee.local(q))) { hit = true }; return hit }; return hit }
 
+    /// Height beneath a free-standing object, without climbing it.
+    public func groundHeight(at p: SIMD2<Float>) -> Float? { terrain.height(p * texels).map { $0.x / texels } }
     /// Inside a solid the answer is `p.z` itself.
     public func support(_ p: SIMD3<Float>) -> (z: Float, instance: InstanceID?) { let q = p * texels
         var best = terrain.height(q.xy).map { min($0.x, q.z) } ?? -.infinity, who: InstanceID?

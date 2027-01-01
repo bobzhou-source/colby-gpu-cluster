@@ -13,7 +13,7 @@ enum Words {
     static func signed(_ x: Float) -> String { (x < 0 ? "\u{2212}" : "+") + number(abs(x)) }
     static func list(_ a: [String], _ last: String = "and") -> String { a.count < 2 ? a.first ?? "" : a.dropLast().joined(separator: ", ") + " \(last) " + a.last! }
     static func years(_ y: Double) -> String { y < 1 ? "\(max(0, Int(y * 12))) months" : Int(y) == 1 ? "1 year" : "\(Int(y)) years" }
-    static func span(_ s: Double) -> String { s > 1e9 ? "until cured" : s >= Realm.year ? years(s / Realm.year) : s >= Realm.month ? "\(Int((s / Realm.month).rounded())) months" : "\(max(1, Int(s))) seconds" }
+    static func span(_ s: Double) -> String { s > 1e9 ? "until cured" : s >= Realm.year ? years(s / Realm.year) : s >= Realm.month ? "\(Int((s / Realm.month).rounded())) months" : "\(max(1, Int(Realm.seconds(s).rounded(.up)))) seconds" }
     static func hour(_ h: Double) -> String { String(format: "%d:%02d", Int(h), Int(h.truncatingRemainder(dividingBy: 1) * 60)) }
     static func date(_ y: Double) -> String { "\(["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"][Int(floor((y - floor(y)) * 12)) % 12]), year \(Int(floor(y)))" }
 

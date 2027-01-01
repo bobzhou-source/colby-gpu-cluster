@@ -178,7 +178,11 @@ public final class BodyDomain: Domain {
     // MARK: Looks
     public func dress(_ id: BodyID, _ t: inout Tuning, _ r: Realm) { guard let s = r.souls[id] else { return }; let make = r.groups[s[.make]]?.traits ?? []
         if s.isEgg { let e = make.sorted().lazy.compactMap { BodyMakes.egg[$0] }.first; t.size = e?.size ?? 0.4; t.tint = e?.colour ?? 0xF4F1E6; t.tinted = 1; t.glow = e?.tag == .bright ? 0.6 : 0; return }
-        for x in make.sorted() { if let c = BodyMakes.coat[x] { t.tint = c.colour; t.tinted = max(t.tinted, 0.45) } else if let b = BodyMakes.body[x] { t.tint = b.colour; t.tinted = b.tinted; t.glow = max(t.glow, b.glow); t.hover = max(t.hover, b.hover); t.size *= b.size } }
+        let traits = make.sorted()
+        if let coat = traits.lazy.compactMap({ BodyMakes.coat[$0] }).first { t.tint = coat.colour; t.tinted = 0.45 }
+        if let body = traits.lazy.compactMap({ BodyMakes.body[$0] }).first {
+            t.tint = body.colour; t.tinted = body.tinted; t.glow = max(t.glow, body.glow); t.hover = max(t.hover, body.hover); t.size *= body.size
+        }
         if make.contains("aglow") || s.traits.contains("lamplit") || s.traits.contains("cometchild") { t.glow = max(t.glow, 0.5) }; if make.contains("hovering") { t.hover = max(t.hover, 0.35) }
         if s.traits.contains("photocopy") { t.tint = 0xC9CDD2; t.tinted = max(t.tinted, 0.35) } }
 }
