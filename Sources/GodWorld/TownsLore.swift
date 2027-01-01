@@ -56,7 +56,7 @@ extension TownsDomain {
         Urge("towns.board", "Going aboard", "One foot on the plank already.", .pressing, common: false), Urge("towns.settle", "Moving out", "Everything they own is on one cart.", .pressing, common: false),
         Urge("towns.quench", "Fighting the fire", "Buckets, quickly.", .pressing, weight: 9, rest: 1, common: false),
         Urge("towns.shelter", "Coming in from the storm", "The washing can look after itself.", .pressing, weight: 6, rest: 10, common: false, if: [.belongs(.village), .not(.indoors)]),
-        // Work is part of the day. Only an empty store or a missing roof puts a trade before everything else people like to do.
+        // Work is part of the day. Only a store that will not last the year or a missing roof puts a trade before everything else people like to do.
         Urge("towns.needed", "Needed at work", "Somebody has to, and today it cannot wait.", .wish, weight: 3, rest: 3, common: false, if: [.belongs(.village), .not(.night)]),
         Urge("towns.feast", "Feasting at the fire", "Long tables, short speeches.", .wish, common: false),
         Urge("towns.sleep", "Sleeping at home", "Lights out, mostly.", .wish, weight: 5, rest: 15, if: [.belongs(.village), .night, .need(.sleep, below: 0.75), .not(.trait("nightowl"))]),

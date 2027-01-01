@@ -163,6 +163,43 @@ final class TownsTests: XCTestCase {
         let jobs = d.people(v, r).map { r.souls[$0]!.job }; XCTAssertFalse(jobs.contains("farmer"), "\(jobs)")
         XCTAssertGreaterThanOrEqual(jobs.filter { ["gatherer", "fisher", "hunter"].contains($0) }.count, 3, "\(jobs)"); XCTAssertFalse(town.needed.isEmpty)
     }
+    /// The store of a village filled until it lasts at least so many years.
+    private func fill(_ v: Ref, for years: Float, _ t: Trial) { let d = towns(t), r = t.r; r.groups[v]!.goods = [:]; while d.lasts(v, d.eaters(d.people(v, r), r), r) < years { r.groups[v]!.goods[.grain, default: 0] += 1 } }
+    func testSeedIsSownBeforeTheLastSackIsEaten() throws {
+        let (t, v, _) = shores(), r = t.r, d = towns(t), town = try XCTUnwrap(d.towns[v]); d.survey(town, r)
+        fill(v, for: 0.6, t); d.hire(town, r); XCTAssertTrue(town.needed.contains("farmer"), "\(town.needed)")
+        fill(v, for: 4, t); d.hire(town, r); XCTAssertFalse(town.needed.contains("farmer"), "\(town.needed)")
+    }
+    func testAShelfFullOfMeatFeedsNoElf() throws {
+        let t = country(), r = t.r, d = towns(t), elves = (0..<6).compactMap { r.create("elf", at: [30 + Float($0), 30]) }, v = try XCTUnwrap(d.settle(elves[0], at: [32.5, 32.5], r)); for id in elves.dropFirst() { r.join(id, .village, v) }
+        let town = try XCTUnwrap(d.towns[v]); d.survey(town, r); r.groups[v]!.goods = [.meat: 60]; d.hire(town, r)
+        XCTAssertEqual(d.lasts(v, d.eaters(elves, r), r), 0); XCTAssertFalse(town.needed.isEmpty); XCTAssertFalse(elves.contains { r.souls[$0]?.job == "hunter" })
+    }
+    func testTheDeadDoNotComeToSupper() throws {
+        let (t, v, _) = shores(), r = t.r, d = towns(t); r.groups[v]!.goods = [.bread: 20]; let before = d.lasts(v, d.eaters(d.people(v, r), r), r)
+        for k in 0..<5 { r.join(try XCTUnwrap(r.create("skeleton", at: [12 + Float(k), 34])), .village, v) }
+        XCTAssertEqual(d.lasts(v, d.eaters(d.people(v, r), r), r), before)
+    }
+    func testOlderChildrenHelpWhenTheStoreIsShort() throws {
+        let (t, v, _) = shores(), r = t.r, d = towns(t), town = try XCTUnwrap(d.towns[v]), folk = d.people(v, r); d.survey(town, r)
+        for (k, id) in folk.enumerated() { r.souls[id]!.isGrown = false; r.souls[id]!.born = r.years - (k < 4 ? 9 : 2); r.renew(id) }
+        r.groups[v]!.goods = [:]; d.hire(town, r); let jobs = folk.map { r.souls[$0]!.job }
+        XCTAssertTrue(jobs.prefix(4).contains { !$0.isEmpty }, "\(jobs)"); XCTAssertTrue(jobs.allSatisfy { ["", "gatherer", "farmer", "cook"].contains($0) }, "\(jobs)"); XCTAssertTrue(jobs.dropFirst(4).allSatisfy(\.isEmpty), "\(jobs)")
+        r.groups[v]!.goods = [.bread: 400]; d.hire(town, r); XCTAssertTrue(folk.allSatisfy { r.souls[$0]!.job.isEmpty })
+    }
+    func testMuckGoesStraightToTheGrowingField() throws {
+        let (t, v, _) = shores(), r = t.r, d = towns(t), town = try XCTUnwrap(d.towns[v]), id = try XCTUnwrap(d.people(v, r).first); d.survey(town, r)
+        for i in town.tillable.prefix(4) { r.land.edit(i) { $0.cover = .field; $0.growth = .wheat; $0.stage = 0 } }; d.survey(town, r); XCTAssertEqual(town.fields.count, 4)
+        r.groups[v]!.numbers["muck"] = 4; r.souls[id]!.job = "mucker"
+        for _ in 0..<80 where town.rich.isEmpty { _ = d.pursue("towns.mucker", id, r); t.run(0.5) }
+        XCTAssertFalse(town.rich.isEmpty, "the fields saw nothing of it")
+    }
+    func testAHunterLeavesARhinoAlone() throws {
+        let (t, v, _) = shores(), r = t.r, d = towns(t), town = try XCTUnwrap(d.towns[v]), id = try XCTUnwrap(d.people(v, r).first), p = try XCTUnwrap(r.place(id))
+        r.souls[id]!.traits = []; r.souls[id]!.job = "hunter"; r.renew(id); town.needed = ["hunter"]
+        _ = try XCTUnwrap(r.create("rhino", at: p + SIMD2(0, 3))); XCTAssertEqual(d.pursue("towns.hunter", id, r), .failed)
+        _ = try XCTUnwrap(r.create("goat", at: p + SIMD2(0, 5))); XCTAssertEqual(d.pursue("towns.hunter", id, r), .going)
+    }
     func testAHungryVillageSparesFewerPeople() {
         let (t, v, _) = shores(), r = t.r, d = towns(t); r.groups[v]!.goods = [.bread: 400]; let full = d.canSpare(v, r)
         r.groups[v]!.goods = [:]; let empty = d.canSpare(v, r); XCTAssertLessThan(empty, full)
