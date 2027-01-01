@@ -77,7 +77,16 @@ extension Folk {
         }
         guard t.care > 0 else { return nil }
         let far = simd_length(d), dd = max(1e-6, far * far), lift = 0.5 * gravity * time * time
-        let roll = i >= 0 ? f.keyed.unit(i, c.generation[i], f.step, .turn) : 0
+        // One decision for one aimed shot. Asked anew at every step, the least
+        // careless of archers would have said yes within the second.
+        let roll = i >= 0 ? f.keyed.unit(i, c.generation[i], f.step / 90 &* 65536 &+ UInt64(target + 1), .turn) : 0
+        // What misses flies on: look as far as it comes down, and a step behind.
+        var end: Float = 1
+        if blast == 0, target >= 0, far > 0.01 {
+            let fall = b.z - a.z + lift, drop = max(0, a.z - c.height[target])
+            let down = lift > 1e-4 ? (fall + (fall * fall + 4 * lift * drop).squareRoot()) / (2 * lift) : fall < 0 ? drop / -fall : .infinity
+            end = min(1 + 3 / far, max(1, down + 0.5 / far))
+        }
         var risk: Int?
         func see(_ j: Int) -> Bool {
             guard j != i, j != target, c.flags[j].contains(.alive), isThere(j, c) else { return true }
@@ -87,21 +96,21 @@ extension Folk {
             let close = t.friend == f.id(j) || (t.kin != 0 && t.kin == u.kin)
             let value = u.importance * (close ? 3 : camp != 0 && camp == other ? 1.6 : 1)
             if t.care * value < roll { return true }
-            let fraction = min(1, max(0, simd_dot(c.place[j] - start, d) / dd))
+            let fraction = min(end, max(0, simd_dot(c.place[j] - start, d) / dd))
             let future = c.velocity[j] * (time * fraction), predicted = c.place[j] + future
             let margin = spread * fraction + 0.025
             let body = shape(j, c).radius
             if blast > 0, min(simd_distance(aim, predicted), simd_distance(aim, c.place[j])) < blast + body + margin { risk = j; return false }
-            let s = min(1, max(0, simd_dot(predicted - start, d) / dd)), r = body + margin + 0.02
+            let s = min(end, max(0, simd_dot(predicted - start, d) / dd)), r = body + margin + 0.02
             if min(simd_distance(predicted, start + d * s), simd_distance(c.place[j], start + d * fraction)) > r { return true }
             // Over the body's width the chord is just below the parabola.
-            let low = max(0, min(s, fraction) - r / max(0.01, far)), high = min(1, max(s, fraction) + r / max(0.01, far))
+            let low = max(0, min(s, fraction) - r / max(0.01, far)), high = min(end, max(s, fraction) + r / max(0.01, far))
             func point(_ x: Float) -> SIMD3<Float> { a + (b - a) * x + SIMD3(0, 0, lift * x * (1 - x)) }
             let p = point(low), q = point(high), drift = SIMD3(future, 0)
             if entry(p, q, j, c, margin) != nil || entry(p - drift, q - drift, j, c, margin) != nil { risk = j; return false }
             return true
         }
-        f.grid.near((start + aim) / 2, far / 2 + blast + spread + 1.5, see)
+        f.grid.near(start + d * (end / 2), far * end / 2 + blast + spread * end + 1.5, see)
         if risk == nil { for j in newcomers where !see(Int(j)) { break } }
         if risk == nil { for k in 0..<bigCount where !see(Int(big[k])) { break } }
         return risk

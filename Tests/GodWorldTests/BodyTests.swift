@@ -200,6 +200,28 @@ final class BodyLivesTests: XCTestCase {
         }
         XCTAssertTrue(wasCalled, "nobody was called"); XCTAssertEqual(helper, b, "nobody came in \(steps) steps"); XCTAssertGreaterThan(r.souls[a]![.food], 0.3)
     }
+    func testAnAccidentMakesNoEnemyButTheSecondShotDoes() throws {
+        let t = Trial(), r = t.r, gifts = r.part(GiftsDomain.self), body = r.part(BodyDomain.self), all = try people(t, [20, 20], [24, 20]), a = all[0], b = all[1]
+        func shot() { r.people.heal(b, 1); r.stray(b, by: a, camp: 0, at: SIMD3(24, 20, 0)); r.harm(b, 5, .bullet, by: a); t.run(0.1) }
+        shot(); XCTAssertNil(gifts.fights[a]); XCTAssertNil(gifts.fights[b]); XCTAssertNil(body.more[b]?.foe)
+        XCTAssertLessThan(r.souls[b]!.feelings[a] ?? 0, 0); XCTAssertGreaterThan(r.souls[a]!.feelings[b] ?? 0, 0)
+        // Some shots miss.
+        for _ in 0..<20 where gifts.fights[b] == nil { shot() }
+        XCTAssertEqual(gifts.fights[b]?.foe, a, "twice within a year is no accident")
+    }
+    func testABowStaysOnTheShoulderInAQuarrel() throws {
+        let t = Trial(), r = t.r, gifts = r.part(GiftsDomain.self), all = try people(t, [20, 20], [22, 20]), a = all[0], b = all[1]
+        func carried() -> Shot? { _ = r.stats(a); return t.hamlet.bodies[Int(a.index)].tuning.shot }
+        r.part(HandDomain.self).equip(a, "bow", "", r); r.renew(a); XCTAssertEqual(carried(), .arrow)
+        gifts.engage(a, b, r); XCTAssertEqual(gifts.pursue("gifts.fight", a, r), .going); XCTAssertNil(carried())
+        for _ in 0..<2 { r.feel(a, for: b, -1) }; XCTAssertFalse(gifts.isQuarrel(a, b, r))
+        XCTAssertEqual(gifts.pursue("gifts.fight", a, r), .going); XCTAssertEqual(carried(), .arrow, "an enemy is another matter")
+    }
+    func testAnElfMayHaveMoreThanTwoChildrenButFewerThanAHuman() throws {
+        let t = Trial(), r = t.r, human = try people(t, [20, 20])[0], elf = try XCTUnwrap(r.create("elf", at: [24, 20]) { $0.traits = [] })
+        r.join(elf, .make, 0); r.souls[elf]!.traits = []; r.renew(elf)
+        XCTAssertGreaterThan(BodyDomain.most(elf, r), 2); XCTAssertLessThan(BodyDomain.most(elf, r), BodyDomain.most(human, r))
+    }
     func testAQuarrelEndsWhenOneHasHadEnough() throws {
         let t = Trial(), r = t.r, gifts = r.part(GiftsDomain.self), all = try people(t, [20, 20], [21, 20]), a = all[0], b = all[1]
         gifts.engage(a, b, r); XCTAssertEqual(gifts.pursue("gifts.fight", a, r), .going)

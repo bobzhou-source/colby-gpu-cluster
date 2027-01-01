@@ -175,6 +175,25 @@ final class TownsTests: XCTestCase {
         let town = try XCTUnwrap(d.towns[v]); d.survey(town, r); r.groups[v]!.goods = [.meat: 60]; d.hire(town, r)
         XCTAssertEqual(d.lasts(v, d.eaters(elves, r), r), 0); XCTAssertFalse(town.needed.isEmpty); XCTAssertFalse(elves.contains { r.souls[$0]?.job == "hunter" })
     }
+    func testElvesPayInMeatAndKeepTheirFruit() throws {
+        let t = country(), r = t.r, d = towns(t), states = r.part(StatesDomain.self)
+        func village(_ kind: String, _ x: Float) throws -> Ref {
+            let all = (0..<6).compactMap { r.create(kind, at: [x + Float($0), 30]) }, v = try XCTUnwrap(d.settle(all[0], at: [x + 2.5, 32.5], r))
+            for id in all.dropFirst() { r.join(id, .village, v) }; return v
+        }
+        let elves = try village("elf", 12), orcs = try village("orc", 46)
+        r.groups[elves]!.goods = [.meat: 56, .fruit: 11]; r.groups[orcs]!.goods = [:]
+        // Nine of the eleven fruits are supper for six.
+        XCTAssertEqual(states.spare(elves, food: true, for: orcs, r), 58)
+        XCTAssertEqual(states.haul(41, from: elves, to: orcs, r, isFair: true) { $0.isFood }, 41)
+        XCTAssertEqual(r.groups[elves]!.goods[.fruit], 11); XCTAssertEqual(r.groups[elves]!.goods[.meat], 15)
+        states.haul(99, from: elves, to: orcs, r, isFair: true) { $0.isFood }
+        XCTAssertEqual(r.groups[elves]!.goods[.fruit], 9); XCTAssertEqual(r.groups[elves]!.goods[.meat], 0)
+        // In a famine the meat can still go, the last fruit cannot. And nobody sends meat to elves.
+        r.groups[elves]!.goods = [.meat: 20, .fruit: 40]; r.groups[elves]!.numbers["famine"] = r.years
+        XCTAssertEqual(states.spare(elves, food: true, for: orcs, r), 20)
+        r.groups[orcs]!.goods = [.meat: 40]; XCTAssertEqual(states.spare(orcs, food: true, for: elves, r), 0)
+    }
     func testTheDeadDoNotComeToSupper() throws {
         let (t, v, _) = shores(), r = t.r, d = towns(t); r.groups[v]!.goods = [.bread: 20]; let before = d.lasts(v, d.eaters(d.people(v, r), r), r)
         for k in 0..<5 { r.join(try XCTUnwrap(r.create("skeleton", at: [12 + Float(k), 34])), .village, v) }

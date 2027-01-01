@@ -51,12 +51,21 @@ extension GiftsDomain {
     /// Every blow struck in the realm passes here first: the victim may be elsewhere by then, and the striker may have hit very well.
     func met(_ id: BodyID, _ amount: Float, _ cause: Wound, by foe: BodyID, _ r: Realm) -> Float { guard amount > 0, id != foe, Moves.hostileBlows.contains(cause), r.isAlive(foe) else { return amount }; judged[id] = r.time
         let a = r.stats(foe); if r.dice.roll() > a[.accuracy] { return 0 }
-        if let m = evades(id, cause, from: foe, r) { did(m, id, foe, at: nil, r); engage(id, foe, r); return 0 }
+        if let m = evades(id, cause, from: foe, r) { did(m, id, foe, at: nil, r); if !wasAccident(id, by: foe, r) { engage(id, foe, r) }; return 0 }
         guard r.dice.roll() < a[.critical] else { return amount }; r.counts["critical", default: 0] += 1; return amount * max(1, a[.criticalHit]) }
     /// Blows the crowd strikes by itself are only heard of afterwards. Then the move undoes the harm.
-    func react(_ t: Tiding, _ r: Realm) { guard let id = t.who, let foe = t.other, r.isAlive(id), r.isAlive(foe), id != foe, let c = t.cause, Moves.hostileBlows.contains(c) else { return }; engage(id, foe, r); engage(foe, id, r)
+    func react(_ t: Tiding, _ r: Realm) { guard let id = t.who, let foe = t.other, r.isAlive(id), r.isAlive(foe), id != foe, let c = t.cause, Moves.hostileBlows.contains(c) else { return }; if !wasAccident(id, by: foe, r) { engage(id, foe, r); engage(foe, id, r) }
         if r.time - (judged[id] ?? -9) < Realm.duration(0.2) { return }; if t.amount > 0, let m = evades(id, c, from: foe, r) { r.people.heal(id, t.amount); did(m, id, foe, at: nil, r) } }
     func engage(_ id: BodyID, _ foe: BodyID, _ r: Realm) { if isTooHot(foe, for: id, r) { return }; if !r.has(status: "fighting", id) { r.afflict(id, "fighting", for: 6) }; fights[id] = (foe, r.time + 5) }
+
+    /// A shot meant for somebody else, a moment ago.
+    func wasAccident(_ id: BodyID, by foe: BodyID, _ r: Realm) -> Bool { slips[id].map { $0.by == foe && r.time - $0.at < 1 } ?? false }
+    func areFighting(_ a: BodyID, _ b: BodyID, _ r: Realm) -> Bool { [(a, b), (b, a)].contains { x, y in fights[x].map { $0.foe == y && $0.until > r.time } ?? false } }
+    /// Goes for him. Between neighbours with the hands: the bow stays on the shoulder, and with it whoever stands behind stays alive. It comes down again when the quarrel is over, or when it is no longer one.
+    func goFor(_ foe: BodyID, _ id: BodyID, _ r: Realm) {
+        let isPetty = isQuarrel(id, foe, r); if isPetty != (fists[id] != nil) { r.renew(id) }
+        fists[id] = isPetty ? r.time + 3 : nil; _ = r.stats(id); r.people.order(id, .attack(foe)) }
+    private func unclench(_ id: BodyID, _ r: Realm) { if fists.removeValue(forKey: id) != nil { r.renew(id) } }
 
     /// Neither is cruel, and the hatred is not complete. The blows of the quarrel itself do not make it so: it takes a wrong, or a war.
     func isMild(_ id: BodyID, _ foe: BodyID, _ r: Realm) -> Bool { guard !r.has(id, tag: .cruel), !r.has(foe, tag: .cruel), let a = r.souls[id], let b = r.souls[foe] else { return false }
@@ -66,14 +75,14 @@ extension GiftsDomain {
         return [id, foe].allSatisfy { r.has($0, tag: .person) && !r.has($0, tag: .monster) && !r.has($0, tag: .undead) && !r.has(status: "mad", $0) && !r.has(status: "raging", $0) } && isMild(id, foe, r) }
     func isBeaten(_ foe: BodyID, by id: BodyID, _ r: Realm) -> Bool { (r.people.being(foe)?.health ?? 0) < 0.45 && isQuarrel(id, foe, r) }
     /// He has made his point, and what the blows alone had stirred up in him is spent.
-    func settle(_ id: BodyID, _ foe: BodyID, _ r: Realm) { fights[id] = nil; if let sore = r.souls[id]?.bruises?[foe] { r.feel(id, for: foe, sore) }; r.cure(id, "fighting"); r.cure(id, "angry"); r.people.order(id, .stay); if fights[foe]?.foe == id { fights[foe] = nil; r.cure(foe, "fighting") } }
+    func settle(_ id: BodyID, _ foe: BodyID, _ r: Realm) { fights[id] = nil; unclench(id, r); if let sore = r.souls[id]?.bruises?[foe] { r.feel(id, for: foe, sore) }; r.cure(id, "fighting"); r.cure(id, "angry"); r.people.order(id, .stay); if fights[foe]?.foe == id { fights[foe] = nil; r.cure(foe, "fighting") } }
 
     /// While two are at each other, each looks for an opening three times a second. The hitting itself is the crowd's.
-    func brawl(_ r: Realm) { guard r.frames % 10 == 0 else { return }; for id in fights.keys.sorted() { guard let (foe, until) = fights[id], until > r.time, r.isAlive(id), r.isAlive(foe), let p = r.place(id), let q = r.place(foe), !isBeaten(foe, by: id, r) else { fights[id] = nil; continue }
+    func brawl(_ r: Realm) { guard r.frames % 10 == 0 else { return }; if !fists.isEmpty { for (id, until) in fists where until < r.time { unclench(id, r) } }; for id in fights.keys.sorted() { guard let (foe, until) = fights[id], until > r.time, r.isAlive(id), r.isAlive(foe), let p = r.place(id), let q = r.place(foe), !isBeaten(foe, by: id, r) else { fights[id] = nil; continue }
         if (r.souls[id]?.statuses["fighting"] ?? 0) < r.time + 1 { r.afflict(id, "fighting", for: 2) }; let d = simd_distance(p, q); guard d < 10, let arts = r.build(id)?.arts, !arts.isEmpty else { continue }
         if r.dice.roll() < 0.12, castInAnger(id, foe, d, arts, r) { continue }
         guard canMove(id, r), r.dice.roll() < skill(id, r) * 1.5 else { continue }; let w = apart(id, foe, r); let onSnow = r.land.index(p).map { r.land[$0].frost > 60 } ?? false
-        let open = arts.filter { switch $0 { case "dash": d > 1.6 && d < 6; case "leap": d > 1.2 && d < 4; case "backstep": d < 1.2 && (r.people.being(id)?.health ?? 1) < 0.6; case "throwbomb": d > 3.5 && d < 8; case "throwtorch": d > 2 && d < 6; case "throwstone": d > 1.5 && d < 7; case "throwsnow": onSnow && d > 1.5 && d < 7; default: false } }
+        let open = arts.filter { switch $0 { case "dash": d > 1.6 && d < 6; case "leap": d > 1.2 && d < 4; case "backstep": d < 1.2 && (r.people.being(id)?.health ?? 1) < 0.6; case "throwbomb": d > 3.5 && d < 8 && !isQuarrel(id, foe, r); case "throwtorch": d > 2 && d < 6; case "throwstone": d > 1.5 && d < 7; case "throwsnow": onSnow && d > 1.5 && d < 7; default: false } }
         guard let m = r.dice.pick(open) else { continue }
         switch m { case "dash": r.people.launch(id, SIMD3(-w * min(5, d * 1.6), 0.8)); case "leap": r.people.launch(id, SIMD3(-w * d * 1.1, 3)); land("leap", id, foe, q, 0.6, r); case "backstep": r.people.launch(id, SIMD3(w * 3, 0.8))
             default: let shot: Shot = switch m { case "throwbomb": .bomb; case "throwtorch": .fireball; case "throwstone": .stone; default: .snowball }
@@ -92,8 +101,8 @@ extension GiftsDomain {
                 case "leap": if let hit { r.harm(hit, strength * 0.8, .crush, by: f.by); r.afflict(hit, "stunned", for: 1) }; case "throwsnow": if let hit { r.harm(hit, 1, .frost, by: f.by); r.afflict(hit, "slowed", for: 3); r.souls[hit]?[.warmth] -= 0.1 }
                 default: strike(f.art, f.by, hit ?? (Spells.all[f.art]?.isHostile == true ? nil : f.target), f.at, r) } }
 
-    /// Somebody to be angry at: whoever hurt him, or the nearest he cannot stand; the raving take anybody.
-    func enemy(_ id: BodyID, _ r: Realm) -> BodyID? { if let f = fights[id]?.foe, r.isAlive(f) { return f }; guard let p = r.place(id) else { return nil }; let isMad = r.has(status: "mad", id) || r.has(status: "raging", id) || r.has(status: "tantrum", id); var best: (BodyID, Float)?
-        r.people.near(p, 3 + r.stats(id)[.sight] * 0.6) { b in guard b.id != id, !b.isDead, !b.isIndoors, r.isAlive(b.id), !r.has(status: "invisible", b.id) else { return true }; let d = simd_distance(SIMD2(b.place.x, b.place.y), p); if d < best?.1 ?? .infinity, isMad || r.regard(id, b.id) < -0.2 && !isTooHot(b.id, for: id, r) && !isBeaten(b.id, by: id, r) { best = (b.id, d) }; return true }
+    /// Somebody to be angry at: whoever hurt him, or the nearest he cannot stand; the raving take anybody. No beast that he and the neighbours together are no match for.
+    func enemy(_ id: BodyID, _ r: Realm) -> BodyID? { let body = r.part(BodyDomain.self); if let f = fights[id]?.foe, r.isAlive(f), body.takesOn(id, f, r) { return f }; guard let p = r.place(id) else { return nil }; let isMad = r.has(status: "mad", id) || r.has(status: "raging", id) || r.has(status: "tantrum", id); var best: (BodyID, Float)?
+        r.people.near(p, 3 + r.stats(id)[.sight] * 0.6) { b in guard b.id != id, !b.isDead, !b.isIndoors, r.isAlive(b.id), !r.has(status: "invisible", b.id) else { return true }; let d = simd_distance(SIMD2(b.place.x, b.place.y), p); if d < best?.1 ?? .infinity, isMad || r.regard(id, b.id) < -0.2 && !isTooHot(b.id, for: id, r) && !isBeaten(b.id, by: id, r) && body.takesOn(id, b.id, r) { best = (b.id, d) }; return true }
         return best?.0 }
 }

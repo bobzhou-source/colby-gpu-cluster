@@ -79,15 +79,19 @@ extension Realm: ShotWatch {
     }
     func aim(_ tuning: inout Tuning, _ s: Soul, _ b: Build) {
         tuning.kin = s[.family]; tuning.friend = s.friend ?? s.lover
-        tuning.importance = b.tags.contains(.child) ? 3 : b.tags.contains(.royal) ? 2.5 : b.tags.contains(.person) ? 1 : 0.8
+        // Somebody's cow is nearly a neighbour. The next deer in the herd is the next deer.
+        let isGame = b.tags.contains(.beast) && !b.tags.contains(.person) && s[.village] == 0 && !s.isFavourite
+        tuning.importance = isGame ? 0.25 : b.tags.contains(.child) ? 3 : b.tags.contains(.royal) ? 2.5 : b.tags.contains(.person) ? 1 : 0.8
         let training = Float(s.level - 1) * 0.035 + b.stats[.warfare] * 0.012
         tuning.accuracy = max(0.2, b.stats[.accuracy] + training)
         let wit = b.stats[.wits] * 0.04
         tuning.care = max(0.25, 0.5 + wit + tuning.accuracy * 0.35 + (b.tags.contains(.kind) ? 0.4 : 0))
+        // Fear and hunger make the hand shake. They do not make the neighbours invisible.
+        let isClouded = s.statuses["confused"] != nil || s.statuses["drunk"] != nil
+        if isClouded || s.statuses["afraid"] != nil || s.statuses["starving"] != nil { tuning.accuracy *= 0.65 }
         if b.tags.contains(.cruel) { tuning.care *= 0.5 }
-        if s.statuses["afraid"] != nil || s.statuses["confused"] != nil || s.statuses["drunk"] != nil || s.statuses["starving"] != nil {
-            tuning.care *= 0.38; tuning.accuracy *= 0.65
-        }
+        else if b.tags.contains(.person), !isClouded { tuning.care = max(1, tuning.care) }
+        if isClouded { tuning.care *= 0.38 }
         if b.tags.contains(.mad) || s.statuses["mad"] != nil || s.statuses["raging"] != nil || (!b.tags.contains(.person) && !b.tags.contains(.mage) && !b.tags.contains(.kind)) { tuning.care = 0 }
     }
 
@@ -111,15 +115,24 @@ extension Realm: ShotWatch {
     }
 
     public func stray(_ victim: BodyID, by id: BodyID?, camp: UInt16, at p: SIMD3<Float>) {
-        guard let hurt = souls[victim], victim != id else { return }
-        let theirs = hurt[.kingdom], ours = id.flatMap { souls[$0]?[.kingdom] } ?? Ref(camp)
-        guard !isAtWar(theirs, ours) else { return }
+        // Nobody apologises to a wild boar, and who is at somebody's throat has no stray shots for him.
+        guard let hurt = souls[victim], victim != id, has(victim, tag: .person) || hurt.isFavourite || hurt[.village] != 0 else { return }
+        let theirs = hurt[.kingdom], ours = id.flatMap { souls[$0]?[.kingdom] } ?? Ref(camp), gifts = part(GiftsDomain.self)
+        guard !isAtWar(theirs, ours), id.map({ gifts.areFighting(victim, $0, self) }) != true else { return }
         let point = SIMD2(p.x, p.y), states = part(StatesDomain.self)
         let name = id == nil ? "a tower" : states.called(id, self), who = hurt.called
         let border = ours != 0 && theirs != 0 && theirs != ours
         if border { states.grudge(theirs, against: ours, "shot one of ours", self) }
         counts["stray shots", default: 0] += 1
-        if let id, souls[id] != nil {
+        // Once is an accident: he is hurt and angry, the archer is ashamed, and nobody takes up arms. Again within the year is another matter.
+        let isAgain = hurt.memories.contains { $0.event == .hurt && $0.other == id && years - $0.year < 1 }
+        if let id, souls[id] != nil, !isAgain, has(id, tag: .person), !has(id, tag: .cruel), !has(id, tag: .mad), !has(status: "mad", id), !has(status: "raging", id) {
+            gifts.slips[victim] = (id, time)
+            feel(victim, for: id, border ? -0.2 : -0.1); cheer(victim, -0.17, "An accident, they say. It is in my leg all the same."); afflict(victim, "swearing", for: 4)
+            remember(victim, Memory(event: .hurt, other: id, name: name, year: years, weight: 0.8))
+            feel(id, for: victim, 0.15); cheer(id, -0.24, "I should have waited for a clear shot.")
+        } else if let id, souls[id] != nil {
+            gifts.slips[victim] = nil
             feel(victim, for: id, border ? -0.4 : -0.18); cheer(victim, -0.17, "I was on their side of the line.")
             remember(victim, Memory(event: .hurt, other: id, name: name, year: years, weight: 0.8))
             tell(Tiding(.betrayed, victim, by: id, at: point, word: "stray shot"))

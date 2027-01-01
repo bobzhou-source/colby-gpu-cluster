@@ -70,6 +70,24 @@ final class ShotTests: XCTestCase {
         }
     }
 
+    func testNobodyShootsWithAFriendRightBehindTheTarget() {
+        for behind in [false, true] {
+            let f = Field(), w = f.w, gun = f.person(0, shot: .bullet), foe = f.person(5, camp: 2)
+            if behind { _ = f.person(5.7) }
+            w.order(gun, .attack(foe)); f.beat(); XCTAssertEqual(w.folk.flying.isEmpty, behind)
+        }
+    }
+
+    func testACarelessManDecidesOncePerShot() throws {
+        let f = Field(), w = f.w, gun = f.person(0, care: 0.3), foe = f.person(5, camp: 2); _ = f.person(1.5); f.beat()
+        var said: [Bool] = []
+        for _ in 0..<80 {
+            f.beat(); let i = try XCTUnwrap(w.folk.row(gun, w.frame)), j = try XCTUnwrap(w.folk.row(foe, w.frame))
+            said.append(w.folk.danger(w.frame, i, j, 1, [0, 0, 0.4], [5, 0, 0.35], 0.2, 0, 0, 0) == nil)
+        }
+        XCTAssertLessThanOrEqual(zip(said, said.dropFirst()).filter { $0 != $1 }.count, 1)
+    }
+
     /// Side elevation of the volley; plan view of the rifle line. Draw the real
     /// boxes without Metal so headless builders can keep the strip too.
     func testStrip() throws {
