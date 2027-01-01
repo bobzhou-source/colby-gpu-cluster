@@ -113,7 +113,7 @@ struct GraphView: View {
                             Spacer(minLength: 0)
                             Text(value).font(.small).monospacedDigit().fixedSize().foregroundStyle(god.soft)
                         }.foregroundStyle(shown ? god.ink : god.soft).frame(width: labels, height: 28).contentShape(.rect)
-                    }.buttonStyle(.plain).disabled(visit != nil).offset(x: wide + 46, y: lanes[j] - 14)
+                    }.buttonStyle(.plain).allowsHitTesting(visit == nil).offset(x: wide + 46, y: lanes[j] - 14)
                         .deskTip(line.name, value, action: visit == nil ? (shown ? "Hide this line." : "Show this line.") : "Choose lines below.")
                 }
                 if let first = years.first, let last = years.last, last > first {
