@@ -10,7 +10,7 @@ struct Trial {
     var dice: Dice, deck: [Power] = [], next = 0
     /// Deeds per year: none at all, a light hand, a busy one, a restless one.
     let rate: Double
-    var due = 0.0, uses: [String: Use] = [:], seen: [String: Int] = [:], faults: [String: Double] = [:]
+    var looks = 0, due = 0.0, uses: [String: Use] = [:], seen: [String: Int] = [:], faults: [String: Double] = [:], times: [String: Double] = [:]
     /// These switch whole parts of the world off, or tell the screen what to show.
     static func isBarred(_ id: String) -> Bool { id.hasPrefix("hand.run") || id == "hand.unhurt" || ["gore.off", "gore.some", "gore.full"].contains(id) || id.hasPrefix("tales.") }
     static let laws = Realm.lawBook.filter { !isBarred($0.id) }, powers = Realm.powers.filter { !isBarred($0.id) }
@@ -40,6 +40,9 @@ extension Desk {
         for _ in 0..<2 + r.trial!.dice.below(4) { r.trialSettle() }
         if r.trial!.rate > 0 { r.trial!.due = r.years + 0.5 }
     }
+    /// Where a trial's seconds go, part by part.
+    public func timeTrial() { realm?.trial?.times = [:]; realm?.measure = { [weak r = realm] in r?.trial?.times[$0, default: 0] += Double($1) / 1e9 } }
+    public var trialTimes: String { (realm?.trial?.times ?? [:]).sorted { $0.value > $1.value }.map { "\($0.key) \(($0.value * 10).rounded() / 10)" }.joined(separator: ", ") }
     public func stepTrial() { realm?.stepTrial() }
     /// What the trial was, what it used and saw, and the whole book, so that whatever never happened can be named.
     public func trialReport() throws -> Data {
@@ -66,21 +69,28 @@ extension Realm {
             else if x < 0.3 { trialPress() } else { trialWield() }
         }
     }
-    /// What is in the world now. Half-yearly samples miss whatever lasts a minute.
+    /// What is in the world now, once a second: half-yearly samples miss whatever lasts a minute. The ground and the links, which cost most, every five.
     private func trialLook() {
-        var now = Set<String>()
+        trial!.looks += 1; guard trial!.looks % 3 == 0 else { return }
+        var plain: [String: Set<String>] = [:], bands: [GroupKind: Set<String>] = [:]
+        func note(_ kind: String, _ x: String) { if !x.isEmpty { plain[kind, default: []].insert(x) } }
+        var species = Set<String>(), traits = Set<String>(), statuses = Set<String>(), jobs = Set<String>(), offices = Set<String>(), spells = Set<String>()
         for (id, s) in souls where !dead.contains(id) {
-            now.insert("species." + s.species); for t in s.traits { now.insert("trait." + t) }; for t in s.statuses.keys { now.insert("status." + t) }
-            if !s.job.isEmpty { now.insert("job." + s.job) }; if !s.office.isEmpty { now.insert("office." + s.office) }; for x in s.spells { now.insert("spell." + x) }; if !s.urge.isEmpty { now.insert("urge." + s.urge) }
+            species.insert(s.species); traits.formUnion(s.traits); for t in s.statuses.keys { statuses.insert(t) }; spells.formUnion(s.spells); jobs.insert(s.job); offices.insert(s.office)
         }
-        for s in structures.values where s.health > 0 { now.insert("building." + s.kind) }
-        for c in clouds.values { now.insert("weather." + c.kind) }
-        for i in items.values { now.insert("item." + i.kind); now.insert("material." + i.material); for q in i.qualities.keys { now.insert("quality." + q) } }
-        for g in groups.values where g.ended == nil { now.insert("group.\(g.kind)"); for t in g.traits { now.insert("\(g.kind)." + t) } }
-        for t in land.tiles { now.insert("biome.\(t.biome)"); now.insert("growth.\(t.growth)"); now.insert("cover.\(t.cover)") }
-        now.insert("age." + age.rawValue)
-        for k in now { trial!.seen[k, default: 0] += 1 }
-        for f in faults() where trial!.faults[f] == nil && trial!.faults.count < 200 { trial!.faults[f] = years }
+        plain = ["species": species, "trait": traits, "status": statuses, "spell": spells, "job": jobs.subtracting([""]), "office": offices.subtracting([""]), "age": [age.rawValue]]
+        for s in structures.values where s.health > 0 { note("building", s.kind) }
+        for c in clouds.values { note("weather", c.kind) }
+        for i in items.values { note("item", i.kind); note("material", i.material); for q in i.qualities.keys { note("quality", q) } }
+        for g in groups.values where g.ended == nil { bands[g.kind, default: []].formUnion(g.traits) }
+        for (k, x) in bands { note("group", "\(k)"); plain["\(k)", default: []].formUnion(x) }
+        if trial!.looks % 15 == 0 {
+            var biomes = Set<Biome>(), growths = Set<Growth>(), covers = Set<Cover>(), last: Tile?
+            for t in land.tiles where t.biome != last?.biome || t.growth != last?.growth || t.cover != last?.cover { last = t; biomes.insert(t.biome); growths.insert(t.growth); covers.insert(t.cover) }
+            plain["biome"] = Set(biomes.map { "\($0)" }); plain["growth"] = Set(growths.map { "\($0)" }); plain["cover"] = Set(covers.map { "\($0)" })
+            for f in faults() where trial!.faults[f] == nil && trial!.faults.count < 200 { trial!.faults[f] = years }
+        }
+        for (kind, all) in plain { for x in all { trial!.seen[kind + "." + x, default: 0] += 1 } }
     }
     private func trialNote(_ key: String, _ changed: Bool, _ said: String?) {
         trial!.uses[key, default: .init()].tries += 1; if changed { trial!.uses[key]!.changed += 1 }; if let said { trial!.uses[key]!.said[said, default: 0] += 1 }
