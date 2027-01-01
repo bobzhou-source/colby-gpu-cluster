@@ -121,6 +121,24 @@ final class LifeTests: XCTestCase {
     func testTogetherTheyAreAMatch() { let t = field(), r = t.r, body = r.part(BodyDomain.self), blade = r.create("prismblade", at: [32, 32])!, folk = (0..<6).map { bystander(t, at: [33, 30 + Float($0)]) }
         let v = r.found(.village, "Tinfield", by: folk[0]) { $0.middle = [33, 32] }; for x in folk { r.join(x, .village, v) }; for x in folk + [blade] { r.souls[x]!.traits = []; r.renew(x) }
         XCTAssertFalse(body.takesOn(folk[0], blade, r)); for x in folk { body.more[x, default: .init()].foe = blade; body.more[x]!.foeUntil = r.time + 12 }; XCTAssertTrue(body.takesOn(folk[0], blade, r)) }
+    /// A bear that is rather more than any one of them can take on, and villagers who do nothing but hit back or run.
+    private func bearAtTheFence(_ count: Int) throws -> (t: Trial, folk: [BodyID], bear: BodyID) { let t = field(), r = t.r, body = r.part(BodyDomain.self); r.setLaw("towns.found", false)
+        let others = Set(Lore.urges.map(\.id)).subtracting(["body.hitback", "body.flee"]), folk = try (0..<count).map { n in try XCTUnwrap(r.create("human", at: [33.2, 32 + Float(n)]) { $0.hushed = others }) }, bear = try XCTUnwrap(r.create("bear", at: [32, 32]))
+        r.driven = folk + [bear]; t.run(0.5)
+        for x in folk + [bear] { r.join(x, .make, 0); r.souls[x]!.traits = []; r.souls[x]!.isGrown = true; r.souls[x]![.food] = 0.9; r.souls[x]![.safety] = 1; r.cure(x, "asleep"); r.renew(x) }
+        let v = r.found(.village, "Tinfield", by: folk[0]) { $0.middle = [33, 32] }; for x in folk { r.join(x, .village, v) }; r.driven = []
+        let most = try XCTUnwrap(folk.map { body.force($0, r) }.max()), b = r.stats(bear), left = most * 1.4 / (0.6 * b[.health] * b[.damage]); XCTAssertGreaterThan(left, 0.35); XCTAssertLessThan(left, 1); t.hamlet.hurt(bear, 1 - left, push: .zero, cause: .crush)
+        for x in folk { XCTAssertFalse(body.takesOn(x, bear, r), "nobody is a match for it alone") }; return (t, folk, bear) }
+    /// Some bites miss.
+    private func bite(_ id: BodyID, by beast: BodyID, _ r: Realm) { for _ in 0..<20 where r.lastBlow[id]?.by != beast { r.harm(id, 10, .bite, by: beast) }; XCTAssertEqual(r.lastBlow[id]?.by, beast) }
+    func testThreeDriveOffWhatNoneCouldBeat() throws { let (t, folk, bear) = try bearAtTheFence(3), r = t.r; bite(folk[0], by: bear, r)
+        XCTAssertTrue(wait(t, 20) { !r.isAlive(bear) || r.place(bear).map { simd_distance($0, [32, 32]) > 7 } ?? true }, "\(folk.map { r.souls[$0]?.urge ?? "gone" }), bear \(r.souls[bear]?.urge ?? "gone") at \(r.place(bear) ?? .zero)")
+        XCTAssertTrue(folk.contains { r.lastBlow[bear]?.by == $0 }); XCTAssertGreaterThan(folk.filter { r.isAlive($0) }.count, 1) }
+    func testOneAloneWalksAwayFromIt() throws { let (t, folk, bear) = try bearAtTheFence(1), r = t.r, man = folk[0]; r.souls[man]!.mood = -0.4; r.souls[man]!.feelings[bear] = -0.9; r.afflict(man, "angry", for: 30)
+        XCTAssertEqual(r.part(BodyDomain.self).pursue("body.fight", man, r), .failed, "however much he hates it"); r.cure(man, "angry")
+        // The bear has made its point. What the man does about it is the question.
+        r.souls[bear]!.hushed = Set(Lore.urges.map(\.id)); bite(man, by: bear, r)
+        XCTAssertTrue(wait(t, 15) { simd_distance(r.place(man) ?? .zero, r.place(bear) ?? .zero) > 5 }, "\(r.souls[man]?.urge ?? "gone")"); XCTAssertTrue(r.isAlive(man)); XCTAssertNotEqual(r.lastBlow[bear]?.by, man) }
     func testASproutIsNoMealAndRootsStay() { var tile = Tile(); tile.growth = .grass; tile.stage = 200; let full = LifeDomain.worth(tile, .grass); tile.stage = 30; XCTAssertEqual(LifeDomain.worth(tile, .grass), full / 2, accuracy: 0.001); tile.stage = 10; XCTAssertEqual(LifeDomain.worth(tile, .grass), 0)
         let t = field { _, tile in tile.growth = .grass; tile.stage = 60 }, cow = t.r.create("cow", at: [32, 32])!; t.r.souls[cow]![.food] = 0.3; XCTAssertTrue(wait(t, 60) { t.r.souls[cow].map { $0[.food] > 0.4 } ?? false })
         // One cow takes more than one tile's worth, and nothing by the root.
