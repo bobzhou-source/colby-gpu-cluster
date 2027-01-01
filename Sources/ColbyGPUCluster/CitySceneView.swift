@@ -1140,7 +1140,7 @@ private struct CitySceneWorld: View { let store: ClusterStore, palette: AppPalet
     private func engineTip(_ world: CityScenePublication, _ scape: CityScape) -> EngineScene.Tip? {
         func words(_ target: CityHitTarget) -> String? { CityWhyText.text(for: target, frame: world.frame, scape: scape, band: band) }
         // In a God Box people have words of their own, and with something in the hand the god looks at the ground.
-        if let box { guard cityHovered, let s = box.session, !s.isHidden, s.power == nil, s.room == nil, box.ground?.isWild == false, let point = hover.point,
+        if let box { guard cityHovered, let s = box.session, !s.isHidden, s.power == nil, s.room == nil, !s.hasWheel, s.view.hoverFact == nil, box.ground?.isWild == false, let point = hover.point,
                            let hit = navigation.surface?.pick(point, in: listener), !hit.id.hasPrefix("resident."), let text = words(hit.target) else { return nil }
             return .init(text: text, at: point, opacity: 1, pointer: false, avoiding: tooltipHUD) }
         let opacity = bubble.map { CityBubbleTiming.opacity(shownAt: $0.shownAt, now: world.date) } ?? 0

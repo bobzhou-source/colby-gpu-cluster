@@ -206,7 +206,7 @@ public enum BookTab: String, CaseIterable, Sendable {
     func showGrid(_ f: PowerFamily) { choosing = choosing?.id == f.id ? nil : f }
     func pointTo(_ p: Power) { gridChoice = p; typed = "" }
     func choose(_ p: Power) {
-        if power?.id == p.id { choosing = nil } else { take(p) }
+        if power?.id == p.id { choosing = nil; tab = nil } else { take(p) }
     }
     private func gridKey(_ k: Key.Code, in f: PowerFamily) -> Bool {
         let order = Self.gridOrder(f), total = order.count, current = gridChoice.flatMap { order.firstIndex(of: $0.id) } ?? 0
@@ -279,7 +279,7 @@ public enum BookTab: String, CaseIterable, Sendable {
     private(set) var pageTab = ""
     private var cardPath: [String] = []
     public var isHidden = false
-    public var showsMap = false
+    public var showsMap = false { didSet { if !showsMap && layer != .none { show(.none) } } }
     var mapGroup: Int? { MapPlate.groups.firstIndex { $0.layers.contains(layer) } }
     private(set) var lastLayers: [Int: Layer] = [:]
     @ObservationIgnored var panelRects: [CGRect] = []
@@ -402,7 +402,7 @@ public enum BookTab: String, CaseIterable, Sendable {
     /// Every button of the strip, in its fixed place.
     @ObservationIgnored private(set) lazy var families = Families.all(powers)
     @ObservationIgnored private lazy var byID = Dictionary(uniqueKeysWithValues: powers.map { ($0.id, $0) })
-    var tabs: [PowerTab] { PowerTab.allCases.filter { t in families.contains { $0.tab == t } } }
+    var tabs: [PowerTab] { [.land, .nature, .life, .peoples, .ruin, .gifts, .chosen, .world].filter { t in t == .chosen || t == .world || families.contains { $0.tab == t } } }
     var isAnybodyChosen: Bool { !view.chosen.isEmpty || chosenBeing != nil }
     /// The being whose strip or page is open.
     var chosenBeing: BodyID? { if case let .being(id)? = subject { id } else { nil } }
@@ -472,19 +472,20 @@ public enum BookTab: String, CaseIterable, Sendable {
             variants[f.id] = p.id; store?.set(variants, forKey: "godBox.variants")
         }
         choosing = nil
-        if p.use != .instant && p.use != .toggle {
+        if p.needsHold || (p.use != .instant && p.use != .toggle) {
             searchOrigin = isSearching ? (query, searchTab, catalogue) : nil
         }
         remember(p); tool = .hand; drop(keepsPower: true)
         let fromSearch = isSearching
         isSearching = false
-        if room == .basket { room = nil }
+        if room != nil { close() }
+        tab = nil
         switch p.use {
+        case .instant where p.needsHold: power = p
         case .instant: use(p)
         case .toggle: use(p); if lasting.remove(p.id) == nil { lasting.insert(p.id) }
         case .basket: power = p; restoreTool(p); visit(.basket)
         default: power = !fromSearch && power?.id == p.id ? nil : p; if power != nil { restoreTool(p) } }
-        if power != nil, searchOrigin != nil, room == nil { tab = family(of: p)?.tab ?? p.tab }
     }
     /// Is the switch on? A law of the same name knows better than the panel.
     func isOn(_ p: Power) -> Bool {
@@ -581,6 +582,7 @@ public enum BookTab: String, CaseIterable, Sendable {
             gesture = .press(at, spot); return
         }
         guard let spot else { return }
+        if p.needsHold { gesture = .paint; painting = (spot, clock, clock + 0.6); held = 0; return }
         if p.requiresPerson(second: first != nil), spot.seat == nil, view.chosen.isEmpty { return }
         switch p.use {
         case .pair: gesture = .pair(at)
@@ -871,9 +873,7 @@ public enum BookTab: String, CaseIterable, Sendable {
     }
     /// Return to the strip without losing the selected being or the prepared basket.
     func shut() {
-        let basket = room == .basket
-        room = nil
-        if basket, let power { tab = family(of: power)?.tab ?? power.tab }
+        room = nil; tab = nil
     }
     func toggle(_ r: Room) { if room == r { close() } else { visit(r) } }
     public func visit(_ r: Room) {
@@ -1034,7 +1034,16 @@ public enum BookTab: String, CaseIterable, Sendable {
             if case .carry = gesture, motion?.at != spot.ground { carry(spot) }
             hover(spot); painting?.spot = spot
         } else if pointer != nil { pointer = nil; usher.hover(nil) }
-        if let p = power, let paint = painting, let at = pointerAt, pointer != nil { switch p.use {
+        if let p = power, p.needsHold, let paint = painting {
+            if let at = pointerAt, pointer != nil {
+                held = Float((clock - paint.since) / 0.6)
+                if clock >= paint.next {
+                    painting = nil; held = 0
+                    if p.use == .instant { use(p); power = nil }
+                    else { send(p, paint.spot, at: at, last: true) }
+                }
+            } else { painting = nil; held = 0 }
+        } else if let p = power, let paint = painting, let at = pointerAt, pointer != nil { switch p.use {
             case .hold: held = Float(clock - paint.since); if clock >= paint.next { painting?.next = clock + 0.1; var s = stroke(p, paint.spot, first: false); s.held = held; usher.hand(s) }
             // A held click pours; a held brush goes on where it stands.
             case .click where clock >= paint.next, .brush where clock >= paint.next, .basket where clock >= paint.next:
