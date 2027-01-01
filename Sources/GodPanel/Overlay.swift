@@ -144,7 +144,7 @@ extension GodSession {
         if power == nil || (power?.requiresPerson(second: first != nil) == true && pull == nil) {
             if let seat = spot.seat, let b = spot.body, let pose = Silhouette.pose(b) {
                 frame.target = Silhouette.sprite(pose)
-                frame.label = world.name(row: seat.row, generation: seat.generation) ?? BodyKind(rawValue: b.kind).map { String(describing: $0).capitalized }
+                frame.label = world.name(row: seat.row, generation: seat.generation)
             } else if power != nil { frame.label = "Point at somebody" }
         }
         if let power, style != .person {

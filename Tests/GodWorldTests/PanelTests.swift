@@ -231,6 +231,25 @@ import XCTest
             }
         }
     }
+    func testGraphNamesUseTheSameWordsAsTheWorld() {
+        XCTAssertEqual(Desk.View.countTitle("foxSpirit"), "Fox spirit")
+        XCTAssertEqual(Desk.View.countTitle("caught.fanfever"), "Cases of Fan fever")
+        XCTAssertEqual(Desk.View.countTitle("event.warBegan"), "War began")
+    }
+    func testUnnamedBeingUsesItsSpeciesLabelEverywhere() throws {
+        let t = Trial(), r = t.r, tales = r.part(TalesDomain.self)
+        let id = try XCTUnwrap(r.create("foxSpirit", at: [22, 22]))
+        r.afflict(id, "sick", for: 20)
+        let target = Stroke("look", at: [22, 22], hit: .being(id))
+        for (given, name) in [("", "Fox spirit"), ("Fern", "Fern")] {
+            r.souls[id]?.name = given
+            XCTAssertEqual(tales.list(.beings, r).first { $0.link == .being(id) }?.label, name)
+            XCTAssertEqual(r.part(GiftsDomain.self).list(.sickness, r).first { $0.link == .being(id) }?.label, name)
+            XCTAssertEqual(tales.hoverFact(target, r, nil)?.title, name)
+            XCTAssertEqual(r.page(.being(id)).title, name)
+            XCTAssertEqual(AimWorld(r, names: nil).name(row: Int(id.index), generation: UInt8(truncatingIfNeeded: id.generation)), name)
+        }
+    }
     func testHoverExplainsTroubleButNotEmptyGround() throws {
         let t = Trial(side: 64), r = t.r, tales = r.part(TalesDomain.self)
         let who = try XCTUnwrap(r.create("human", at: [22, 22]) { $0.name = "Pip"; $0.task = "running" })

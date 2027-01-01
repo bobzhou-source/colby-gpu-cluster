@@ -57,7 +57,7 @@ public final class TalesDomain: Domain {
     func title(_ s: Subject, _ r: Realm) -> String { switch s { case let .being(id): name(id, r); case let .group(g): r.groups[g]?.name ?? "something gone"; case let .item(i): r.items[i]?.name ?? "something lost"; case let .structure(b): r.structures[b].map(called) ?? "a ruin"; case let .cloud(c): r.clouds[c].map { Words.name(.weather, $0.kind) } ?? "clear sky"; case let .tile(i): r.land.tiles.indices.contains(i) ? Words.name(.biome, "\(r.land[i].biome)") : "the edge"; case .world: r.plan.name } }
     /// One line on whatever is under an empty hand; with shift its village or kingdom.
     public func foretell(_ s: Stroke, _ r: Realm) -> String? { guard s.power == "look" else { return nil }; let wide = s.value?.isOn ?? false; func home(_ g: Ref) -> String? { guard let v = r.groups[g], v.ended == nil else { return nil }; let n = r.members[g]?.count ?? 0; return "\(v.name), \(n) \(n == 1 ? "person" : "people")" + (r.groups[v.parent].map { ", in \($0.name)" } ?? "") + (v.leader.map { ". Led by \(name($0, r))" } ?? "") }
-        switch s.hit { case let .being(id)?: guard let x = r.souls[id] else { return nil }; if wide { return home(x[.village]) ?? "\(name(id, r)) belongs nowhere." }; let k = Words.species(x.species); return (x.name.isEmpty ? k : "\(x.name), \(k.lowercased())") + (r.isAlive(id) ? x.isEgg ? ", an egg" : x.task.isEmpty ? ", \(Words.mood(x.mood))" : ": \(x.task.lowercased())" : ", dead")
+        switch s.hit { case let .being(id)?: guard let x = r.souls[id] else { return nil }; if wide { return home(x[.village]) ?? "\(name(id, r)) belongs nowhere." }; return (x.name.isEmpty ? x.displayName : "\(x.displayName), \(x.displayKind.lowercased())") + (r.isAlive(id) ? x.isEgg ? ", an egg" : x.task.isEmpty ? ", \(Words.mood(x.mood))" : ": \(x.task.lowercased())" : ", dead")
         case let .structure(b)?: guard let x = r.structures[b] else { return nil }; if wide, let h = home(x.group) { return h }; return called(x) + (x.health <= 0 ? ", a ruin" : x.done < 1 ? ", \(Int(x.done * 100))% built" : x.fire > 0 ? ", on fire" : "") + (r.groups[x.group].map { ", \($0.name)" } ?? "")
         case let .group(g)?: return home(g); case let .item(i)?: return r.items[i]?.name; case let .cloud(c)?: return title(.cloud(c), r)
         default: guard let i = r.land.index(s.at) else { return nil }; if wide { return home(r.land.owner[i]) ?? "Nobody's land." }; let t = r.land[i]; return [t.cover == .none ? nil : Words.name(.cover, "\(t.cover)"), t.growth == .none ? nil : Words.name(.growth, "\(t.growth)"), t.soil.isSea || t.biome == .none ? Words.title("\(t.soil)") : Words.name(.biome, "\(t.biome)"), t.fire > 0 ? "burning" : nil].compactMap { $0 }.joined(separator: ", ") } }
@@ -68,7 +68,7 @@ public final class TalesDomain: Domain {
         switch s.hit {
         case let .being(id)?:
             guard let x = r.souls[id], let b = r.people.being(id) else { return nil }
-            let alive = r.isAlive(id), species = Words.species(x.species)
+            let alive = r.isAlive(id)
             let state = alive ? (x.isEgg ? "An egg" : x.task.isEmpty ? Words.title(Words.mood(x.mood)) : x.task) : "Dead"
             var reason = ""
             if !alive {
@@ -84,8 +84,8 @@ public final class TalesDomain: Domain {
                 }
                 reason = facts.joined(separator: " · ")
             }
-            return HoverFact(subject: .being(id), kind: x.name.isEmpty ? "" : species,
-                             title: x.name.isEmpty ? species : x.name, state: state, reason: reason,
+            return HoverFact(subject: .being(id), kind: x.displayKind,
+                             title: x.displayName, state: state, reason: reason,
                              action: "Click for actions. Drag to pick up.", fraction: max(0, b.health))
         case let .item(id)?:
             guard let item = r.items[id] else { return nil }
