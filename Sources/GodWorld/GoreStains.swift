@@ -161,7 +161,8 @@ extension GoreDomain {
             }
         }
         if s[.village] != 0, s.isGrown, s.urge.isEmpty || s.urge == "life.wander", s[.food] > 0.45,
-           s[.sleep] > 0.35, !r.isNight, !r.held.contains(id), !r.driven.contains(id), !r.has(status: "bleeding", id) {
+           s[.sleep] > 0.35, !r.isNight, !r.held.contains(id), !r.driven.contains(id), !r.has(status: "bleeding", id),
+           r.people.being(id)?.isIndoors == false {
             tidy(i, s[.village], r)
         }
     }

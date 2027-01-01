@@ -39,7 +39,14 @@ extension LandDomain {
         frost(i, t, w, x, r)
         if t.char > 0, t.fire == 0, r.dice.roll() < (t.water > 0 ? 24 : 12) / Self.year { r.land.edit(i) { $0.char -= min($0.char, 6) } }
         if t.magic > 0, r.dice.roll() < 0.2, t.biome != .lanternHollow { r.land.edit(i) { $0.magic -= min($0.magic, 5) } }
-        if t.taint > 0, r.dice.roll() < (t.taint > 80 ? 0.2 : 0.05) { r.land.edit(i) { $0.taint -= 1 } }
+        if t.taint > 0 {
+            // A sick patch can still spread disease. Below that threshold the
+            // last purple flecks are just dirt; don't keep them for decades.
+            if t.taint <= 60, t.frost < 8, t.cover != .bitrot, t.cover != .etched {
+                let loss: UInt8 = t.hasPool || t.fire > 0 ? 4 : 1
+                r.land.edit(i) { $0.taint -= min(loss, $0.taint) }
+            } else if r.dice.roll() < (t.taint > 80 ? 0.2 : 0.05) { r.land.edit(i) { $0.taint -= 1 } }
+        }
         if t.cover != .none { age(i, t, w, r) }
         guard !t.isBuilt else { return }
         if t.soil == .sand || t.soil == .soil, x.erosion { erode(i, t, r) }

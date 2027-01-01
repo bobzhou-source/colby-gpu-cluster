@@ -106,6 +106,14 @@ final class BloodTests: XCTestCase {
         XCTAssertEqual(smell, g.smell(69)); r.setLaw("gore.off", false); r.setLaw("gore.some", false)
         XCTAssertEqual(try skin(69, r), full); weather(r, 85); XCTAssertEqual(g.smell(69), 0)
     }
+    func testTheLastSickSpecksClearOnTheirOwn() throws {
+        let t = Trial(side: 16), r = t.r
+        r.land.edit(99) { $0.taint = 24 }
+        XCTAssertGreaterThan(try skin(99, r)[.taint], 0)
+        t.run(30)
+        XCTAssertEqual(r.land[99].taint, 0)
+        XCTAssertEqual(try skin(99, r)[.taint], 0)
+    }
     func testOldHalfAndHiddenWorldsRestoreOneAmountAndDry() throws {
         for law in [GodWorld.Gore.some, .off] {
             let t = Trial(side: 16), r = t.r, g = r.part(GoreDomain.self)
