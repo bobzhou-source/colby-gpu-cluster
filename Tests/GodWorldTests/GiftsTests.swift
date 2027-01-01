@@ -70,6 +70,8 @@ final class GiftsTests: XCTestCase {
         for move in ["dash", "throwstone", "throwtorch"] {
             let t = workshop(), a = human(t, 20, 20) { $0.spells = [move]; $0.level = 30 }, b = human(t, 25.75, 20)
             for _ in 0..<40 {
+                // Fire is for enemies to the death, never for a quarrel.
+                if move == "throwtorch" { t.r.souls[a]!.feelings[b] = -1 }
                 t.r.people.heal(a, 1); t.r.people.heal(b, 1); t.r.harm(b, 1, .claw, by: a)
                 t.r.people.place(a, at: [20, 20, 0]); t.r.people.place(b, at: [25.75, 20, 0]); t.run(0.5)
             }

@@ -227,7 +227,7 @@ extension BodyDomain {
             if simd_distance(p, q) > 11 || now - a.began > (isIn ? 30 : refuge == nil ? 7 : 12) { r.souls[id]![.safety] += 0.4; return .done }
             if isIn { r.people.order(id, .stay); return .going }
             guard let goal = refuge, goal.house != nil || simd_distance(goal.at, p) > 1.5 else { r.people.order(id, .flee(SIMD3(q.x, q.y, 0))); return .going }
-            if let h = goal.house, simd_distance(goal.at, p) < 1.3 { towns.enter(id, h, u, r) } else { head(id, goal.at, run: true, r) }
+            if let h = goal.house, simd_distance(goal.at, p) < 1.6 { towns.enter(id, h, u, r) } else { head(id, goal.at, run: true, r) }
             return .going
         case "body.hitback", "body.fight", "body.tantrum": guard let f = a.who else { if stay(3) { muse(id, "tantrum", r); return .done }; return .going }
             guard r.isAlive(f), let x = r.souls[f], isNear(f, 16) else { if u == "body.fight" { muse(id, "wongrudge", r) }; return .done }
