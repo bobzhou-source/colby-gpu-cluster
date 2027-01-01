@@ -37,6 +37,7 @@ private final class Source: Sendable {
 /// A being worked out from all its sources, until one of them changes.
 final class Build {
     var stature: Float = 1
+    var coat: UInt32 = 0, metal: UInt32 = 0
     var stats = Stats.plain, tags = Tags(), on: [Event: [(String, Rule)]] = [:], urges: [UrgeID: Float] = [:], regard: [(Tag, Float)] = []
     fileprivate var always: [Source] = [], ladder: [Choice]?, revision: UInt64 = 0
     fileprivate var ordinaryCharm: Float = 0, charmScale: Float = 1, otherwiseLoud = false
@@ -172,6 +173,7 @@ extension Realm {
         b.stature = t.size
         // A dye covers the face and eyes too. Leave at least two fifths of the original contrast, even under overlapping effects.
         t.tinted = min(0.6, t.tinted)
+        b.coat = t.coat; b.metal = t.metal
         people.tune(id, t) }
 
     // MARK: A step

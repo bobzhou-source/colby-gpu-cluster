@@ -1,5 +1,6 @@
 import AppKit
 import SwiftUI
+import VoxelEngine
 import WorldSim
 import XCTest
 @testable import GodPanel
@@ -46,6 +47,16 @@ import GodWorld
             let ids = groups[key]!
             if key.hasPrefix("tab ") || ids.count > 1 { print("\(key): \(ids.joined(separator: ", "))") }
         }
+    }
+
+    func testPortraitMetalMatchesSteelOrTheChosenMetal() throws {
+        func pixels(_ colour: UInt32, metal: UInt32 = 0) throws -> Data {
+            let box = Box(low: .zero, high: [1, 1, 1], color: colour, material: .matte)
+            let image = try XCTUnwrap(Pictures.raster([box], .zero, metal: metal))
+            return try XCTUnwrap(image.dataProvider?.data) as Data
+        }
+        XCTAssertEqual(try pixels(CrowdCostume.metal), try pixels(0x9ca8b8))
+        XCTAssertEqual(try pixels(CrowdCostume.metal, metal: 0xd07a45), try pixels(0xd07a45))
     }
 
     func testPowerPictures() throws {

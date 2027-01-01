@@ -208,13 +208,7 @@ import WorldSim
         var pixels = [UInt32](repeating: 0, count: w*h), depth = [Float](repeating: -.infinity, count: w*h)
         for b in pose.boxes {
             let (a,z) = bounds(b)
-            var rgb = b.color
-            switch rgb {
-            case CrowdCostume.coat: rgb = pose.cloth.x
-            case CrowdCostume.trousers: rgb = pose.cloth.y
-            case CrowdCostume.metal, CrowdCostume.plate, CrowdCostume.helm: rgb = CrowdCostume.forged(rgb, pose.metal)
-            default: break
-            }
+            let rgb = Pictures.colour(b.color, cloth: pose.cloth, metal: pose.metal)
             let top = rgb | 0xff000000, light = top - ((rgb >> 3) & 0x1f1f1f), dark = top - ((rgb >> 2) & 0x3f3f3f)
             for y in Int(a.y-lo.y)..<Int(z.y-lo.y) {
                 for x in Int(a.x-lo.x)..<Int(z.x-lo.x) {

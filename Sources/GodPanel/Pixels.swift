@@ -51,22 +51,37 @@ extension Font { static let small = Font.system(size: 11), plain = Font.system(s
     static var models: [ModelID: [Box]] = boxes(Figures.models), costumes: [UInt8: CrowdCostume] = first(Figures.costumes)
     static func boxes(_ c: [SceneChange]) -> [ModelID: [Box]] { var all: [ModelID: [Box]] = [:]; for case let .define(id, b) in c { all[id] = b }; return all }
     static func first(_ c: [CrowdCostume]) -> [UInt8: CrowdCostume] { Dictionary(c.filter { $0.posture == 0 }.map { ($0.kind, $0) }, uniquingKeysWith: { a, _ in a }) }
-    static func figure(_ k: BodyKind, look: UInt16 = 0, frame: Int = 0) -> CGImage? {
-        guard let c = costumes[k.rawValue] else { return nil }
-        return figure(c, look: look, frame: frame)
+    static func colour(_ key: UInt32, cloth: SIMD2<UInt32>, metal: UInt32) -> UInt32 {
+        switch key {
+        case CrowdCostume.coat: cloth.x
+        case CrowdCostume.trousers: cloth.y
+        case CrowdCostume.metal: metal == 0 ? 0x9ca8b8 : metal
+        default: key
+        }
     }
-    private static func figure(_ c: CrowdCostume, look: UInt16, frame: Int) -> CGImage? {
+    static func figure(_ k: BodyKind, look: UInt16 = 0, frame: Int = 0, coat: UInt32 = 0, metal: UInt32 = 0) -> CGImage? {
+        guard let c = costumes[k.rawValue] else { return nil }
+        return figure(c, look: look, frame: frame, coat: coat, metal: metal)
+    }
+    private static func figure(_ c: CrowdCostume, look: UInt16, frame: Int, coat: UInt32 = 0, metal: UInt32 = 0) -> CGImage? {
         guard !c.frames.isEmpty else { return nil }; let build = c.frames[Int(look >> 8) % c.frames.count]; guard !build.isEmpty else { return nil }
-        let id = build[frame % build.count], key = "\(id).\(look & 255)"; if let i = figures[key] { return i }
-        guard let b = models[id] else { return nil }; let cloth = c.cloth.isEmpty ? SIMD2<UInt32>(0x6E7F99, 0x3E4657) : c.cloth[Int(look & 255) % c.cloth.count]
-        let i = raster(b, cloth); figures[key] = i; return i }
+        let id = build[frame % build.count]
+        var cloth = c.cloth.isEmpty ? SIMD2<UInt32>(0x6E7F99, 0x3E4657) : c.cloth[Int(look & 255) % c.cloth.count]
+        if coat != 0 { cloth.x = coat & 0xffffff }
+        let key = "\(id).\(cloth.x).\(cloth.y).\(metal)"
+        if let i = figures[key] { return i }
+        if models[id] == nil, let k = BodyKind(rawValue: c.kind) {
+            models.merge(boxes(Ghost.clothes(k, look: look))) { a, _ in a }
+        }
+        guard let b = models[id] else { return nil }
+        let i = raster(b, cloth, metal: metal); figures[key] = i; return i }
     static func frames(_ k: BodyKind, look: UInt16 = 0) -> Int { costumes[k.rawValue].flatMap { $0.frames.isEmpty ? nil : $0.frames[Int(look >> 8) % $0.frames.count].count } ?? 0 }
     /// Small cubes seen as the city is seen, from the side of large x and y: four dots wide, two for the top and two for each side.
-    static func raster(_ boxes: [Box], _ cloth: SIMD2<UInt32>) -> CGImage? {
+    static func raster(_ boxes: [Box], _ cloth: SIMD2<UInt32>, metal: UInt32 = 0) -> CGImage? {
         guard var low = boxes.first?.low, var high = boxes.first?.high else { return nil }; for b in boxes { low = pointwiseMin(low, b.low); high = pointwiseMax(high, b.high) }
         let size = high - low, step = max(1, (size.max() / 44).rounded(.up)); let n = SIMD3<Int>((size / step).rounded(.up)) &+ 1; var cells = [UInt32](repeating: 0, count: n.x * n.y * n.z)
         func at(_ x: Int, _ y: Int, _ z: Int) -> UInt32 { x < n.x && y < n.y && z < n.z ? cells[(z * n.y + y) * n.x + x] : 0 }
-        for b in boxes { let a = SIMD3<Int>(((b.low - low) / step).rounded(.toNearestOrAwayFromZero)), e = SIMD3<Int>(((b.high - low) / step).rounded(.toNearestOrAwayFromZero)); let c = (b.color == CrowdCostume.coat ? cloth.x : b.color == CrowdCostume.trousers ? cloth.y : b.color) | 0xFF00_0000
+        for b in boxes { let a = SIMD3<Int>(((b.low - low) / step).rounded(.toNearestOrAwayFromZero)), e = SIMD3<Int>(((b.high - low) / step).rounded(.toNearestOrAwayFromZero)); let c = colour(b.color, cloth: cloth, metal: metal) | 0xFF00_0000
             for z in a.z..<max(a.z + 1, e.z) { for y in a.y..<max(a.y + 1, e.y) { for x in a.x..<max(a.x + 1, e.x) where x < n.x && y < n.y && z < n.z { cells[(z * n.y + y) * n.x + x] = c } } } }
         let w = (n.x + n.y) * 2 + 2, h = n.x + n.y + n.z * 2 + 2; var out = [UInt32](repeating: 0, count: w * h)
         func shade(_ c: UInt32, _ k: UInt32) -> UInt32 { let r = min(255, (c >> 16 & 255) * k / 100), g = min(255, (c >> 8 & 255) * k / 100), b = min(255, (c & 255) * k / 100); return 0xFF00_0000 | r << 16 | g << 8 | b }
@@ -111,8 +126,9 @@ struct PixelIcon: View { var rows: [String], size: CGFloat = 24
             .frame(width: side, height: side).frame(width: size, height: size)
     } } }
 struct FigureView: View { var kind: BodyKind, look: UInt16 = 0, size: CGFloat = 32, isWalking = false
+    var coat: UInt32 = 0, metal: UInt32 = 0
     var body: some View { let n = Pictures.frames(kind, look: look); if isWalking, n > 1 { TimelineView(.periodic(from: .now, by: 0.14)) { t in still(Int(t.date.timeIntervalSinceReferenceDate / 0.14) % n) } } else { still(0) } }
-    @ViewBuilder private func still(_ f: Int) -> some View { if let i = Pictures.figure(kind, look: look, frame: f) { Image(decorative: i, scale: 1).interpolation(.high).resizable().aspectRatio(contentMode: .fit).frame(width: size, height: size) } } }
+    @ViewBuilder private func still(_ f: Int) -> some View { if let i = Pictures.figure(kind, look: look, frame: f, coat: coat, metal: metal) { Image(decorative: i, scale: 1).interpolation(.high).resizable().aspectRatio(contentMode: .fit).frame(width: size, height: size) } } }
 extension Power {
     var takesAmount: Bool { id.hasPrefix("hand.spawn.") || ["hand.made", "hand.kept", "hand.unpack"].contains(id) }
 }
