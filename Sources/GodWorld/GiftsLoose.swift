@@ -6,11 +6,11 @@ import WorldSim
 final class LooseGear {
     private typealias Folk = FiguresPeoples
     private struct Look: Hashable { let kind, material: String, light: UInt8 }
-    private struct Drop { let id: Ref, tile: Int, look: Look }
+    private struct Drop: Equatable { let id: Ref, tile: Int, look: Look }
     private struct Model { let name: ModelID, size: SIMD3<Float> }
     private struct Placed { let id: InstanceID, tile: Int; var instance: Instance }
     private var models: [Look: Model] = [:], placed: [Ref: Placed] = [:]
-    private var drops: [Drop] = [], visible: [Ref] = []
+    private var drops: [Drop] = [], previous: [Drop] = [], visible: [Ref] = []
     private(set) var bounds: [Ref: (low: SIMD3<Float>, high: SIMD3<Float>)] = [:]
 
     private static func light(_ item: Item) -> UInt8 {
@@ -77,7 +77,20 @@ final class LooseGear {
 
     func draw(_ r: Realm, whole: Bool, terrainChanged: Bool, height: (Int) -> Float) {
         if whole { models.removeAll(keepingCapacity: true) }
-        if !whole && !r.itemsChanged {
+        // Wear, repairs and changes of owner often leave every ground model untouched.
+        var changed = whole
+        if whole || r.itemsChanged {
+            drops.removeAll(keepingCapacity: true)
+            for (id, item) in r.items {
+                guard case let .ground(t) = item.holder else { continue }
+                drops.append(Drop(id: id, tile: t, look: Look(kind: item.kind, material: item.material, light: Self.light(item))))
+            }
+            r.itemsChanged = false
+            // Compare in table order before sorting. A rehash just costs one extra layout.
+            changed = whole || drops != previous
+            if changed { swap(&drops, &previous) }
+        }
+        if !changed {
             if terrainChanged {
                 for k in visible {
                     var p = placed[k]!, x = p.instance; let z = height(p.tile), dz = z - x.position.z
@@ -88,13 +101,7 @@ final class LooseGear {
             }
             return
         }
-        drops.removeAll(keepingCapacity: true)
-        for (id, item) in r.items {
-            guard case let .ground(t) = item.holder else { continue }
-            drops.append(Drop(id: id, tile: t, look: Look(kind: item.kind, material: item.material, light: Self.light(item))))
-        }
-        r.itemsChanged = false
-        drops.sort { ($0.tile, $1.look.light, $0.id) < ($1.tile, $0.look.light, $1.id) }
+        drops = previous.sorted { ($0.tile, $1.look.light, $0.id) < ($1.tile, $0.look.light, $1.id) }
         bounds.removeAll(keepingCapacity: true); visible.removeAll(keepingCapacity: true)
         var first = 0
         while first < drops.count {
