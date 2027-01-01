@@ -124,7 +124,7 @@ private func pinned<T>(_ dayFraction: Double, dayOfYear: Double = CityPalette.mi
         var plan = WorldPlan(), views = [String](), strokes = [Int: [Stroke]](), layer = Layer.none
         var inspector: String?
         enum DeskState {
-            case plain, map, world(BookTab), tray(PowerTab), search, drawer(String), card(String), wheel
+            case plain, map, world(BookTab), tray(PowerTab), search, drawer(String), card(String), wheel(String)
             var needsResidents: Bool {
                 switch self { case .card(let who): return who.lowercased() == "nearest"; case .wheel: return true; default: return false }
             }
@@ -141,7 +141,7 @@ private func pinned<T>(_ dayFraction: Double, dayOfYear: Double = CityPalette.mi
                         throw ArgumentError("Unknown book tab: \(rest)")
                     }
                     self = .world(tab)
-                case "wheel:nearest": self = .wheel
+                case "wheel:nearest", "wheel:hover", "wheel:disabled", "wheel:bless": self = .wheel(rest.lowercased())
                 case let s where s.hasPrefix("card:") && !rest.isEmpty: self = .card(rest)
                 case "tray:search": self = .search
                 case let s where s.hasPrefix("drawer:") && !rest.isEmpty: self = .drawer(rest)
@@ -403,12 +403,28 @@ private func pinned<T>(_ dayFraction: Double, dayOfYear: Double = CityPalette.mi
             for _ in 0..<8 where desk.view.page?.subject != target { tick(0) }
             session.refresh()
             guard session.view.page?.subject == target else { throw ArgumentError("Card unavailable for \(name)") }
-        case .wheel:
-            let (face, p) = try nearest()
-            let seat = Usher.Seat(row: Int(face.id.index), generation: UInt8(truncatingIfNeeded: face.id.generation))
-            session.host.spot = { _ in Spot(ground: [face.place.x, face.place.y], seat: seat, height: face.place.z) }
-            session.rightDown(p)
+        case let .wheel(mode):
+            if mode == "disabled" {
+                let world = desk.aim, bounds = CGRect(origin: .zero, size: size)
+                var best: (SIMD2<Float>, CGPoint)?, distance = CGFloat.infinity
+                for i in world.land.tiles.indices where world.land[i].isBuilt {
+                    let ground = world.land.middle(i)
+                    guard let p = session.host.project(world.point(ground)), bounds.contains(p) else { continue }
+                    let d = hypot(p.x - bounds.midX, p.y - bounds.midY)
+                    if d < distance, let site = world.site(at: ground), !site.needsRepair { best = (site.middle, p); distance = d }
+                }
+                guard let (place, p) = best else { throw ArgumentError("No undamaged building in this view") }
+                session.host.spot = { _ in Spot(ground: place) }
+                session.rightDown(p)
+            } else {
+                let (face, p) = try nearest()
+                let seat = Usher.Seat(row: Int(face.id.index), generation: UInt8(truncatingIfNeeded: face.id.generation))
+                session.host.spot = { _ in Spot(ground: [face.place.x, face.place.y], seat: seat, height: face.place.z) }
+                session.rightDown(p)
+            }
             guard session.hasWheel else { throw ArgumentError("Could not open the wheel") }
+            if mode == "bless" { _ = session.key(Key(.char("8"))); _ = session.key(Key(.enter)) }
+            if mode != "nearest" { _ = session.key(Key(.char("2"))) }
         }
     }
     private static func withDesk(_ image: CGImage, _ session: GodSession, _ size: CGSize, _ scale: CGFloat, light: Bool) throws -> CGImage? {

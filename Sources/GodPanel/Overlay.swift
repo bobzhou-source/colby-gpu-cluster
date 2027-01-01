@@ -425,6 +425,10 @@ public struct GodOverlay: View { let session: GodSession, theme: GodTheme
             let required = namesFirst && m.kind == .name && m.village != 0
             let labelAt = required ? CGPoint(x: p.x, y: p.y - 18) : p
             guard width > 0, let plate = layout.place(CGSize(width: width + 10, height: max(20, ceil(w.height) + 6)), near: labelAt, required: required) else { continue }
+            if let wheel = session.wheel {
+                let covered = required && abs(plate.midY - p.y) > 24 ? plate.union(CGRect(origin: p, size: CGSize(width: 2, height: 2))) : plate
+                if wheel.obscures(covered, in: size) { continue }
+            }
             if required, abs(plate.midY - p.y) > 24 {
                 let start = plate.midY < p.y ? plate.maxY : plate.minY
                 let stem = CGRect(x: p.x.rounded(), y: min(start, p.y), width: 2, height: abs(start - p.y))
