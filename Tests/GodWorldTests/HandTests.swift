@@ -363,9 +363,9 @@ final class HandTests: XCTestCase {
         }
         h.step()
         await withCheckedContinuation { continuation in DispatchQueue.main.async { continuation.resume() } }
-        XCTAssertEqual(s.subject, .being(a)); XCTAssertEqual(s.pageTab, "Mind")
+        XCTAssertEqual(s.wheel?.subject, .being(a), "Control-click asks what to do with somebody")
         XCTAssertEqual(s.power?.id, "hand.spawn.sheep"); XCTAssertEqual(h.people.rows, n)
-        s.close(); try h.take("hand.kill")
+        s.wheel = nil; s.close(); try h.take("hand.kill")
         h.send(.mouseMoved, CGPoint(x: 10,y: 20))
         let empty = try XCTUnwrap(s.aimFrame()); XCTAssertNil(empty.target); XCTAssertEqual(empty.label, "Point at somebody")
         h.click(tip); XCTAssertFalse(r.isAlive(a)); XCTAssertTrue(r.isAlive(other))
