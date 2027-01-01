@@ -112,12 +112,12 @@ public enum BookTab: String, CaseIterable, Sendable {
 /// One god at one desk: what is in the hand, what is being looked at, and what the windows show of it. A new world has a new one.
 @MainActor @Observable public final class GodSession {
     public enum Room: Hashable, Sendable {
-        case page, list, chronicle, graphs, laws, ages, album, shelf, maker, hatch, basket, keys, start
+        case page, list, chronicle, graphs, laws, ages, album, shelf, maker, hatch, basket, keys
         var bookTab: BookTab? {
             switch self {
             case .keys: .worlds
             case .hatch: .rules
-            case .page, .basket, .start: nil
+            case .page, .basket: nil
             default: BookTab.allCases.first { $0.room == self }
             }
         }
@@ -183,7 +183,7 @@ public enum BookTab: String, CaseIterable, Sendable {
     private(set) var candidate: Power?
     private(set) var variants: [String: String] = [:]
     private(set) var choosing: PowerFamily? { didSet { typed = ""; gridChoice = choosing.map(variant) } }
-    static let gridColumns = 10
+    static let gridColumns = 8
     /// These are the people of the live city, rather than the other peoples of a realm.
     static let cityCrew = ["hand.spawn.human": "Townsfolk", "hand.spawn.worker": "Tech", "hand.spawn.rifle": "Soldier",
                            "hand.spawn.heavy": "Heavy", "hand.spawn.hazmat": "Hazmat", "hand.spawn.firefighter": "Firefighter", "hand.spawn.medic": "Medic"]
@@ -277,13 +277,16 @@ public enum BookTab: String, CaseIterable, Sendable {
     private(set) var trail: [Subject] = []
     private(set) var pageTab = ""
     public var isHidden = false
-    public var showsMap = false { didSet { if !showsMap { mapGroup = nil } } }
-    var mapGroup: Int?
+    public var showsMap = false
+    var mapGroup: Int? { MapPlate.groups.firstIndex { $0.layers.contains(layer) } }
+    private(set) var lastLayers: [Int: Layer] = [:]
+    @ObservationIgnored var panelRects: [CGRect] = []
+    @ObservationIgnored var labelHits: [(rect: CGRect, group: Ref)] = []
     private(set) var recent: [String] = []
     private(set) var slots: [Int: String] = [:]
     public private(set) var layer = Layer.none
     var listed = Layer.kingdoms
-    var marksShown: Set<Mark.Kind> = [.name, .king, .leader, .battle, .speech, .capture]
+    var marksShown: Set<Mark.Kind> = [.name, .battle, .favourite]
     var chronicleFilter: String?
     var lawFilter: String?
     var advancedFilter: String?
@@ -656,8 +659,10 @@ public enum BookTab: String, CaseIterable, Sendable {
     }
     private func hover(_ spot: Spot) {
         if !view.driven.isEmpty { steer(); return }
-        // With an empty hand this asks who or what is there; with Shift, for the group instead of the being.
-        var s = power.map { stroke($0, spot) } ?? Stroke("look", at: spot.ground, value: .switched(shiftHeld)); if let first { s.from = usher.land.index(first).map(Subject.tile) }
+        var s = power.map { stroke($0, spot) } ?? Stroke("look", at: spot.ground, value: .switched(shiftHeld))
+        if let first { s.from = usher.land.index(first).map(Subject.tile) }
+        else if power == nil, spot.seat == nil, spot.loose == nil, let point = pointerAt,
+                let hit = labelHits.first(where: { $0.rect.contains(point) }) { s.from = .group(hit.group) }
         s.hit = spot.loose; usher.hover(s, seat: spot.seat) }
     func panView(_ by: CGSize) {
         guard case .none = gesture else { return }
@@ -722,6 +727,7 @@ public enum BookTab: String, CaseIterable, Sendable {
         else if choosing != nil { choosing = nil }
         else if isSearching { if query.isEmpty { isSearching = false } else { query = "" } }
         else if room != nil { goBack() }
+        else if showsMap { showsMap = false }
         else if first != nil { first = nil; usher.forget() }
         else if power != nil || tool != .hand { drop(); tool = .hand }
         else if following { following = false }
@@ -806,7 +812,7 @@ public enum BookTab: String, CaseIterable, Sendable {
             lastBook = t
             if t == .album || t == .ages || t == .numbers || t == .worlds { desk.look(at: .world) }
         }
-        if r == .shelf || r == .start { refreshWorlds() }
+        if r == .shelf { refreshWorlds() }
         if r == .list { desk.list(listed) }
     }
     func list(_ l: Layer) { listed = l; visit(.list); desk.look(at: nil); comparing = []; compared = [:] }
@@ -815,7 +821,10 @@ public enum BookTab: String, CaseIterable, Sendable {
         if room != nil || tab != nil || isSearching { close(); tab = nil; isSearching = false; showsMap = true }
         else { showsMap.toggle() }
     }
-    func show(_ l: Layer) { layer = l; desk.show(l); if l != .none { showsMap = true }; say(l == .none ? "Map colours are off." : "The map shows \(l.rawValue.lowercased()).") }
+    func show(_ l: Layer) {
+        layer = l; desk.show(l)
+        if let i = mapGroup { lastLayers[i] = l; showsMap = true }
+    }
     func turnTab(_ by: Int) { guard let page else { return }; let all = page.tabs; guard all.count > 1, let i = all.firstIndex(of: pageTab) ?? all.indices.first else { return }; pageTab = all[(i + by + all.count) % all.count] }
     func pickTab(_ t: String) { pageTab = t }
     /// Things of the same sort, in the order of the list they came from.

@@ -151,14 +151,23 @@ import XCTest
         g.keep(1, soil); g.keep(2, animal); g.keep(2, soil); XCTAssertEqual(g.slots[1], animal.id)
         g.unpin(2); XCTAssertNil(g.slots[2]); XCTAssertEqual(g.power, animal)
     }
+    func testOnlyPinnedToolsGetShortcuts() throws {
+        let s = Sitting(), g = s.session, w = host(g); defer { w.close() }
+        s.take("t.paint"); g.tab = .land; w.settle()
+        XCTAssertTrue(w.ids("quick.").isEmpty)
+        g.keep(4, g.power(named: "t.click")); w.settle()
+        XCTAssertEqual(w.ids("quick."), ["quick.t.click"])
+        try w.press("quick.t.click"); XCTAssertEqual(g.power?.id, "t.click")
+        g.unpin(4); w.settle(); XCTAssertTrue(w.ids("quick.").isEmpty)
+    }
     func testMapChoicesStayInTheMap() throws {
         let s = Sitting(); _ = PanelPictures.fill(s)
         let g = s.session, w = host(g); defer { w.close() }
-        try w.press("Map (M)")
-        XCTAssertEqual(Set(MapPlate.groups.flatMap(\.layers)), Set(GodSession.colours))
-        XCTAssertEqual(Set(MapPlate.groups.flatMap(\.marks)), Set(MapPlate.marks.map(\.0)))
+        try w.press("Map")
+        XCTAssertEqual(Set(MapPlate.groups.flatMap(\.layers) + [.none]), Set(GodSession.colours))
+        XCTAssertEqual(Set(MapPlate.marks.map(\.0)), Set(Mark.Kind.allCases))
         for group in MapPlate.groups {
-            try w.press("map." + group.title)
+            try w.press("map.group." + group.title)
             XCTAssertLessThanOrEqual(group.layers.count, 5)
             let layer = try XCTUnwrap(group.layers.last)
             let key = "map." + layer.rawValue
@@ -166,8 +175,18 @@ import XCTest
             try w.press(key)
             XCTAssertEqual(g.layer, layer)
         }
-        try w.press("Map mode"); try w.press("map.People"); try w.press("map.Moods")
+        try w.press("map.group.Mine"); XCTAssertEqual(g.layer, .none)
+        try w.press("map.group.Mine"); XCTAssertEqual(g.layer, .makes)
+        try w.press("map.group.Signs"); try w.press("map.Moods")
         XCTAssertTrue(g.marksShown.contains(.mood))
+    }
+    func testWorldLabelsClearTheRealHUD() {
+        let map = CGRect(x: 16, y: 78, width: 390, height: 74)
+        var labels = MapLabels(bounds: CGRect(x: 0, y: 0, width: 460, height: 390), tile: 12, avoiding: [map])
+        let size = CGSize(width: 85, height: 22)
+        let moved = labels.place(size, near: CGPoint(x: 265, y: 148))
+        XCTAssertNotNil(moved)
+        XCTAssertFalse(map.intersects(moved ?? .zero))
     }
     func testBroadSearchReachesEveryMatchWithoutTurningPages() throws {
         let s = Sitting(), g = GodSession(desk: s.desk, store: nil)
@@ -330,8 +349,14 @@ import XCTest
         let who = try XCTUnwrap(r.create("human", at: [22, 22]) { $0.name = "Pip"; $0.task = "running" })
         let loved = try XCTUnwrap(r.create("human", at: [22, 23]) { $0.name = "May" })
         r.souls[who]?.lover = loved; r.afflict(who, "burning", for: 20)
-        let target = Stroke("look", at: [22, 22], hit: .being(who))
-        let fact = try XCTUnwrap(tales.hoverFact(target, r, nil))
+        let village = r.found(.village, "Maple Hollow", by: who)
+        r.join(who, .village, village)
+        r.land.owner[try XCTUnwrap(r.land.index([22, 22]))] = village
+        let target = Stroke("look", at: [22, 22], hit: .being(who), value: .switched(true))
+        let fact = try XCTUnwrap(tales.hoverFact(target, r, nil, layer: .wars))
+        XCTAssertEqual(fact.subject, .being(who))
+        XCTAssertEqual(fact.kind, "Townsfolk of Maple Hollow")
+        XCTAssertEqual(tales.hoverFact(Stroke("look", at: [22, 22]), r, nil)?.subject, .group(village))
         XCTAssertTrue(fact.reason.contains("May")); XCTAssertTrue(fact.reason.contains("On fire"))
         let ground = try XCTUnwrap(tales.hoverFact(Stroke("look", at: [15, 15]), r, nil))
         XCTAssertTrue(ground.reason.isEmpty && ground.state.isEmpty && ground.action.isEmpty)
@@ -493,7 +518,8 @@ import XCTest
         try room("setup-hand") { _ in if let p = Self.now.power(named: "hand.made") { Self.now.take(p); Self.now.shut() } }
         try room("drawer-chosen") { s in Self.now.open(s.desk.view.page!.subject!) }
         try room("drawer-Hand") { _ in Self.now.tab = .chosen }
-        try room("map-layers") { _ in Self.now.show(.families); Self.now.mapGroup = 1 }
+        try room("map-layers") { _ in Self.now.show(.families) }
+        for l in GodSession.colours where l != .none { try room("map-" + l.rawValue) { _ in Self.now.show(l) } }
         try room("city-crew") { _ in
             Self.now.tab = .life
             if let q = Self.now.power(named: "hand.spawn.hazmat"), let f = Self.now.family(of: q) {
@@ -511,7 +537,7 @@ import XCTest
             g.keep(1, g.power(named: "land.soil")); g.tab = .gifts
         }
         for (n, t) in [("page", ""), ("page-change", "Change"), ("page-genes", "Genes"), ("page-numbers", "Numbers")] { try room(n) { s in Self.now.open(s.desk.view.page!.subject!); Self.now.inspect(t) } }
-        for (n, r) in [("list", GodSession.Room.list), ("chronicle", .chronicle), ("graphs", .graphs), ("laws", .laws), ("hatch", .hatch), ("ages", .ages), ("start", .start), ("maker", .maker), ("keys", .keys)] { try room(n) { _ in Self.now.visit(r) } }
+        for (n, r) in [("list", GodSession.Room.list), ("chronicle", .chronicle), ("graphs", .graphs), ("laws", .laws), ("hatch", .hatch), ("ages", .ages), ("album", .album), ("maker", .maker), ("keys", .keys)] { try room(n) { _ in Self.now.visit(r) } }
         try room("shelf") { s in for (i, n) in ["Maple Hollow", "The Wet One", "Goats Only"].enumerated() { var w = KeptWorld(name: n, date: .now - Double(i) * 90_000, year: Double(42 - i * 9), souls: 164 + i * 31, age: [.greatRain, .smog, .morning][i], shape: i == 0 ? .city : .islands); (w.map, w.mapWidth) = Shrink.map(Self.now.view.ground, 64, to: 64); if i == 2 { w.autosaveOf = UUID() }; try? s.shelf.save(w, city: nil, world: Data([1])) }; Self.now.visit(.shelf) }
         try room("basket") { _ in if let p = Realm.powers.first(where: { $0.use == .basket && Realm.setUp($0.id, nil) != nil }) { Self.now.take(p) } else { Self.now.take(Sitting.powers[7]) } }
         try room("driving") { s in s.desk.mail.withLockUnchecked { $0.view.driven = [BodyID(index: 1, generation: 1)] }; Self.now.refresh() }
@@ -546,6 +572,7 @@ import XCTest
         let love = try XCTUnwrap(r.create("human", at: [23, 22]) { $0.name = "Pip" })
         r.souls[person]?.lover = love; r.afflict(person, "burning", for: 20)
         let house = r.ref(), village = r.found(.village, "Maple Hollow", by: person)
+        r.join(person, .village, village)
         r.structures[house] = Structure(id: house, kind: "house", low: [18, 24], high: [20, 26])
         r.structures[house]?.group = village; r.structures[house]?.done = 1; r.structures[house]?.fire = 0.4
         let being = try XCTUnwrap(tales.hoverFact(Stroke("look", at: [22, 22], hit: .being(person)), r, nil))
@@ -562,7 +589,8 @@ import XCTest
     }
     func testSmallLight() throws { try all(CGSize(width: 460, height: 390), "small-light", Self.light, dark: false) }
     func testSmallDark() throws { try all(CGSize(width: 460, height: 390), "small-dark", Self.dark, dark: true) }
-    func testMinimumWindow() throws { try all(CGSize(width: 760, height: 560), "minimum", Self.light, dark: false, ["laws", "drawer-Life", "basket", "search", "page", "chronicle"]) }
+    func testMinimumWindow() throws { try all(CGSize(width: 760, height: 560), "minimum", Self.light, dark: false) }
+    func testMinimumDark() throws { try all(CGSize(width: 760, height: 560), "minimum-dark", Self.dark, dark: true) }
     func testLargeLight() throws { try all(CGSize(width: 1200, height: 800), "large-light", Self.light, dark: false) }
     func testLargeDark() throws { try all(CGSize(width: 1200, height: 800), "large-dark", Self.dark, dark: true) }
 }

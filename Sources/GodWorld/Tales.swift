@@ -62,8 +62,8 @@ public final class TalesDomain: Domain {
         case let .group(g)?: return home(g); case let .item(i)?: return r.items[i]?.name; case let .cloud(c)?: return title(.cloud(c), r)
         default: guard let i = r.land.index(s.at) else { return nil }; if wide { return home(r.land.owner[i]) ?? "Nobody's land." }; let t = r.land[i]; return [t.cover == .none ? nil : Words.name(.cover, "\(t.cover)"), t.growth == .none ? nil : Words.name(.growth, "\(t.growth)"), t.soil.isSea || t.biome == .none ? Words.title("\(t.soil)") : Words.name(.biome, "\(t.biome)"), t.fire > 0 ? "burning" : nil].compactMap { $0 }.joined(separator: ", ") } }
 
-    func hoverFact(_ s: Stroke, _ r: Realm, _ preview: String?) -> HoverFact? {
-        guard s.power == "look", s.value?.isOn != true else { return nil }
+    func hoverFact(_ s: Stroke, _ r: Realm, _ preview: String?, layer: Layer = .none) -> HoverFact? {
+        guard s.power == "look" else { return nil }
         let inspect = "Click to inspect."
         switch s.hit {
         case let .being(id)?:
@@ -72,7 +72,9 @@ public final class TalesDomain: Domain {
             let state = alive ? (x.isEgg ? "An egg" : x.task.isEmpty ? Words.title(Words.mood(x.mood)) : x.task) : "Dead"
             var reason = ""
             if !alive {
-                if let wound = r.lastBlow[id] { reason = "Cause of death: " + Words.plain("\(wound.cause)") + "." }
+                if let remains = r.part(GoreDomain.self).remains.first(where: { $0.body == id }) {
+                    reason = GoreDomain.word(remains.cause) + " · " + Words.date(remains.died)
+                } else if let wound = r.lastBlow[id] { reason = "Cause of death: " + Words.plain("\(wound.cause)") + "." }
             } else {
                 var facts = x.statuses.keys.sorted().prefix(3).map { Words.name(.status, $0) }
                 if x.mood < -0.25 || x.statuses["angry"] != nil, let thought = x.thoughts.last(where: { $0.change < 0 }) {
@@ -84,15 +86,26 @@ public final class TalesDomain: Domain {
                 }
                 reason = facts.joined(separator: " · ")
             }
-            return HoverFact(subject: .being(id), kind: x.displayKind,
+            var kind = x.displayKind
+            if let village = r.groups[x[.village]], village.ended == nil {
+                kind = (kind.isEmpty ? "" : kind + " ") + "of " + village.name
+            }
+            return HoverFact(subject: .being(id), kind: kind,
                              title: x.displayName, state: state, reason: reason,
-                             action: "Click for actions. Drag to pick up.", fraction: max(0, b.health))
+                             action: "Click to inspect. Drag to pick up.", fraction: alive && b.health < 1 ? max(0, b.health) : nil)
         case let .item(id)?:
             guard let item = r.items[id] else { return nil }
+            let quality = [Words.name(.material, item.material)] + item.qualities.keys.sorted().prefix(2).map { Words.name(.quality, $0) }
+            var reason = item.isEverlasting ? "Never wears out." : item.wear == 0 ? "Broken. Mend it to use it." : ""
+            if let last = item.past.last { reason += (reason.isEmpty ? "" : " ") + "Last held by \(last)." }
             return HoverFact(subject: .item(id), kind: Words.name(.item, item.kind), title: item.name,
-                             state: Words.name(.material, item.material), reason: item.isEverlasting ? "Never wears out." : item.wear == 0 ? "Broken. Mend it to use it." : "",
-                             action: inspect, fraction: item.wear)
-        case .structure?, .tile?, nil:
+                             state: quality.joined(separator: " · "), reason: reason, action: inspect, fraction: item.wear)
+        case let .tile(i)?:
+            guard r.land.tiles.indices.contains(i) else { return nil }
+            let t = r.land[i]
+            return HoverFact(subject: .tile(i), kind: "", title: t.growth == .bones ? "Bones" : title(.tile(i), r),
+                             state: "", reason: "", action: t.growth == .bones ? "Drag to pick up." : inspect)
+        case .structure?, nil:
             guard let i = r.land.index(s.at) else { return nil }
             let tile = r.land[i]
             var house: Structure?
@@ -109,6 +122,22 @@ public final class TalesDomain: Domain {
                 return HoverFact(subject: .structure(b.id), kind: r.groups[b.group]?.name ?? "", title: called(b),
                                  state: state, reason: e?.line ?? "",
                                  action: s.hit == nil ? "Click the tile, then its building." : inspect, fraction: max(0, b.health))
+            }
+            if tile.growth == .bones {
+                return HoverFact(subject: .tile(i), kind: "", title: "Bones", state: "", reason: "", action: "Drag to pick up.")
+            }
+            let owner = r.land.owner[i]
+            let group: Ref
+            if case let .group(g)? = s.from { group = g }
+            else if layer == .kingdoms || layer == .wars { group = r.groups[owner]?.parent ?? owner }
+            else { group = owner }
+            if let g = r.groups[group], g.ended == nil {
+                let n = r.members[group]?.count ?? 0
+                var facts = [String(n) + (n == 1 ? " person" : " people")]
+                if let leader = g.leader { facts.append("Led by " + name(leader, r)) }
+                if g.numbers["famine"] != nil { facts.append("Hungry") }
+                return HoverFact(subject: .group(group), kind: r.groups[g.parent]?.name ?? "",
+                                 title: g.name, state: facts.joined(separator: " · "), reason: layer == .wars ? preview ?? "" : "", action: inspect)
             }
             let ground = tile.soil.isSea || tile.biome == .none ? Words.title("\(tile.soil)") : Words.name(.biome, "\(tile.biome)")
             let title = tile.cover != .none ? Words.name(.cover, "\(tile.cover)") : tile.growth != .none ? Words.name(.growth, "\(tile.growth)") : ground

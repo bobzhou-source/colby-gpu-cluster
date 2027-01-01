@@ -102,7 +102,7 @@ public final class Desk: Companion, @unchecked Sendable { // `realm` belongs to 
     public func look(at s: Subject?) { mail.withLockUnchecked { $0.look = s; if s == nil { $0.view.page = nil } } }
     /// What a click here would do; read `View.foretold`.
     public func hover(_ s: Stroke?) { mail.withLockUnchecked { m in
-        if s?.hit != m.hover?.hit || s?.power != m.hover?.power || s?.at != m.hover?.at || s?.value?.isOn != m.hover?.value?.isOn {
+        if s?.hit != m.hover?.hit || s?.from != m.hover?.from || s?.power != m.hover?.power || s?.at != m.hover?.at || s?.value?.isOn != m.hover?.value?.isOn {
             m.view.foretold = nil; m.view.hoverFact = nil
         }
         m.hover = s
@@ -216,8 +216,16 @@ public final class Desk: Companion, @unchecked Sendable { // `realm` belongs to 
             let relations = m.layer == .wars ? tales.relations(m.hover, r) : nil
             let zones = relations?.zones ?? r.parts.lazy.compactMap { $0.zones(m.layer, r) }.first ?? []
             let foretold = relations?.hint ?? m.hover.flatMap { h in r.parts.lazy.compactMap { $0.foretell(h, r) }.first }
-            let fact = relations == nil ? m.hover.flatMap { tales.hoverFact($0, r, foretold) } : nil
-            let marks = r.parts.flatMap { $0.marks(r) }, switches = tales.on
+            let fact = m.hover.flatMap { tales.hoverFact($0, r, foretold, layer: m.layer) }
+            var marks = r.parts.flatMap { $0.marks(r) }
+            let switches = tales.on
+            for i in marks.indices where marks[i].kind == .name && marks[i].village != 0 {
+                let village = marks[i].village
+                marks[i].population = r.members[village]?.count ?? 0
+                if let v = r.groups[village], let kingdom = r.groups[v.parent], kingdom.ended == nil {
+                    marks[i].kingdom = kingdom.id; marks[i].realmName = kingdom.name
+                }
+            }
             let places = r.loop.compactMap { people.being($0)?.place }
             let setups = r.part(HandDomain.self).kept.map(\.name)
             let angle = r.part(SkyDomain.self).kept.wind
@@ -225,7 +233,7 @@ public final class Desk: Companion, @unchecked Sendable { // `realm` belongs to 
             mail.withLockUnchecked { b in b.view.year = r.years; b.view.hour = r.hour; b.view.isFullMoon = r.isFullMoon; b.view.isBloodMoon = r.isBloodMoon; b.view.age = r.age; b.view.ages = r.ages; b.view.plan = r.plan; b.view.laws = r.laws; b.view.history = r.history; b.view.driven = r.driven; b.view.canUndo = !r.undone.isEmpty
                 b.view.skyHour = r.skyHour; b.view.isNight = r.isNight
                 if b.look == r.watched { b.view.page = page }
-                if let h = b.hover, h.at == m.hover?.at, h.hit == m.hover?.hit, h.power == m.hover?.power, h.value?.isOn == m.hover?.value?.isOn {
+                if let h = b.hover, h.at == m.hover?.at, h.hit == m.hover?.hit, h.from == m.hover?.from, h.power == m.hover?.power, h.value?.isOn == m.hover?.value?.isOn {
                     b.view.foretold = foretold; b.view.hoverFact = fact
                 }
                 b.chosen.removeAll { r.souls[$0] == nil }; b.view.chosen = b.chosen; b.view.list = list; b.view.zones = zones; b.view.marks = marks

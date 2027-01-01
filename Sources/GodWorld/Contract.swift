@@ -283,6 +283,7 @@ public enum Layer: String, CaseIterable, Sendable, Codable { case none = "None",
 /// Something small above the world: a crown, a battle, a speech bubble, a name.
 public struct Mark: Sendable { public enum Kind: String, Sendable, CaseIterable, Codable { case name, king, leader, army, battle, boat, plot, favourite, mood, task, speech, coin, arrow, species, status, capture, love, family, fight }
     public var kind: Kind, at: SIMD3<Float>, text: String, icon: [String], colour: UInt32, to: SIMD3<Float>?, village: Ref
+    public var kingdom: Ref = 0, realmName = "", population = 0
     public init(_ kind: Kind, at: SIMD3<Float>, text: String = "", icon: [String] = [], colour: UInt32 = 0xFFFFFF, to: SIMD3<Float>? = nil, village: Ref = 0) { self.village = village; (self.kind, self.at, self.text, self.icon, self.colour, self.to) = (kind, at, text, icon, colour, to) } }
 
 // MARK: Laws, ages, history
