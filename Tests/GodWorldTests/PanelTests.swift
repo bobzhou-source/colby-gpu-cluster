@@ -513,7 +513,12 @@ import XCTest
 
     // MARK: Worlds
 
-    func testAWorldIsKeptAndTakenUpAgain() async throws { let s = Sitting(); s.beat(); s.session.saveNow(); for _ in 0..<40 where s.session.isSaving { s.beat(2); s.session.tick(); try await Task.sleep(for: .milliseconds(20)) }
+    func testAWorldIsKeptAndTakenUpAgain() async throws {
+        let s = Sitting(), framing = KeptWorld.Camera(middle: CGPoint(x: -19, y: 204), scale: 3.5)
+        s.session.host.framing = { framing }
+        s.beat(); s.session.saveNow()
+        for _ in 0..<40 where s.session.isSaving { s.beat(2); s.session.tick(); try await Task.sleep(for: .milliseconds(20)) }
+        XCTAssertEqual(s.shelf.lastPlayed?.camera, framing)
         XCTAssertEqual(s.shelf.list().map(\.name), ["New world"]); XCTAssertEqual(s.shelf.list()[0].id, s.session.kept); let (city, world) = try s.shelf.open(s.shelf.list()[0]); XCTAssertNil(city); XCTAssertEqual(try Desk(opening: world).land.width, 64)
         s.session.saveNow(); for _ in 0..<40 where s.session.isSaving { s.beat(2); s.session.tick(); try await Task.sleep(for: .milliseconds(20)) }; XCTAssertEqual(s.shelf.list().count, 1, "saved again it is still one"); try? FileManager.default.removeItem(at: s.shelf.folder) }
     func testLeavingKeepsTheWorldFirst() async throws { let s = Sitting(); s.beat(); s.session.leave(); XCTAssertEqual(s.left, 1, "nothing happened here, so nothing is kept"); XCTAssertTrue(s.shelf.list().isEmpty)

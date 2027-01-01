@@ -73,6 +73,7 @@ public enum GodStart: Sendable { case city(WorldPlan), world(WorldPlan), kept(Ke
     public var fly: (SIMD2<Float>) -> Void = { _ in }
     /// The middle of what is on screen.
     public var middle: () -> SIMD2<Float>? = { nil }
+    public var framing: () -> KeptWorld.Camera? = { nil }
     public var crowd: (((Int, CrowdBody, SIMD3<Float>) -> Void) -> Void)?
     /// Full-sized actors don't have crowd costumes. Test their visible parts on loop release.
     public var rigs: ((_ contains: (SIMD3<Float>) -> Bool) -> [Usher.Seat])?
@@ -976,7 +977,12 @@ public enum BookTab: String, CaseIterable, Sendable {
         if !changes.isEmpty { say("Year \(Int(now.year)). Since last time: " + changes.joined(separator: ", ") + ".") }
     }
     func refreshWorlds() { worlds = shelf.list() }
-    private func line() -> KeptWorld { var w = KeptWorld(name: view.plan.name, date: .now, year: view.year, souls: view.counts["souls"] ?? 0, age: view.age, shape: view.plan.shape); (w.map, w.mapWidth) = Shrink.map(view.ground, view.width, to: 64); return w }
+    private func line() -> KeptWorld {
+        var w = KeptWorld(name: view.plan.name, date: .now, year: view.year, souls: view.counts["souls"] ?? 0, age: view.age, shape: view.plan.shape)
+        (w.map, w.mapWidth) = Shrink.map(view.ground, view.width, to: 64)
+        w.camera = host.framing()
+        return w
+    }
     /// `copy`: into a place of its own, whatever this world was saved as before.
     public func saveNow(copy: Bool = false) {
         guard !isSaving, !desk.view.failedToOpen else { return }

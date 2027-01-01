@@ -353,6 +353,7 @@ enum CitySceneChoice: String, CaseIterable {
             let desk = try Desk(opening: world, named: w.name)
             opened = desk; city = try data.map { try JSONDecoder().decode(ClusterSnapshot.self, from: $0) }
             (plan, kept, isWild) = (desk.initialPlan, w.autosaveOf ?? w.id, data == nil)
+            if let camera = w.camera { place = (camera.middle, camera.scale) }
         }
     }
     static func report(_ error: Error, opening start: GodStart, to session: GodSession?) {
@@ -372,6 +373,10 @@ enum CitySceneChoice: String, CaseIterable {
         var host = GodHost(); if !g.isWild { host.cityPowers = CityPower.kind.map { $0.power("Kindness to the city") } + CityPower.cruel.map { $0.power("Trouble for the city") } }
         let s = GodSession(desk: opened ?? Desk(map: g.land, plan: plan, firstVillage: firstVillage), host: host, shelf: shelf, store: store, kept: kept)
         s.opening(sourceWorld)
+        if firstVillage {
+            let middle = g.land.origin + SIMD2(Float(g.land.width), Float(g.land.depth)) * 0.5
+            place = (IsoProjection.project(CGFloat(middle.x), CGFloat(middle.y)), 2.8)
+        }
         s.desk.placeArt = CityPlaceArt()
         if opened != nil, !isWild, g.isWild { s.say("This version of the app lays your city out differently, so the land stands without it.") }
         (ground, session) = (g, s); feeder.join(s.desk); feeder.life.join(s.usher)
@@ -1227,7 +1232,7 @@ private struct CitySceneWorld: View { let store: ClusterStore, palette: AppPalet
         let fit = CitySceneView.fitCamera(to: fitBounds, in: viewportSize)
         if fittedCamera == nil || fittedCamera == camera { camera = fit; updateBand() }
         fittedCamera = fit }
-    /// A God Box shows its city first, or all of its land; zoomed out there is all the country.
+    /// Restoring the camera does not change Fit: it still shows the whole country.
     private func fitCamera(on ground: GodGround) {
         func fit(_ r: CGRect) -> CityCamera { CityCamera.fitting(worldScreenBounds: r, in: viewportSize, margin: 16, labelInset: 60) }
         let isFirst = fittedCamera == nil, land = fit(ground.bounds.cityBox(0, 1).projectedBounds); fittedCamera = land
@@ -1315,6 +1320,10 @@ private struct CitySceneWorld: View { let store: ClusterStore, palette: AppPalet
         h.fit = { if let fittedCamera { moveCamera(to: fittedCamera, animated: !reduceMotion) } }
         h.fly = { visit(CGPoint(x: CGFloat($0.x), y: CGFloat($0.y)), height: 0) }
         h.middle = { let q = IsoProjection.unproject(listener.invert(CGPoint(x: viewportSize.width / 2, y: viewportSize.height / 2))); return .init(Float(q.x), Float(q.y)) }
+        h.framing = {
+            let middle = listener.invert(CGPoint(x: viewportSize.width / 2, y: viewportSize.height / 2))
+            return KeptWorld.Camera(middle: middle, scale: listener.scale)
+        }
         h.cityDeed = { id, p in if let power = CityPower.named(id) { cast(power, at: p) } }
         h.city = { [weak box] in box?.city.flatMap { try? JSONEncoder().encode($0) } }
         if let door { h.start = door.start; h.leave = door.leave; if let enlarge = door.enlarge { h.enlarge = { enlarge(.window) } } }
@@ -1350,7 +1359,7 @@ private struct CitySceneWorld: View { let store: ClusterStore, palette: AppPalet
                     }
                 } label: { palette.body("God Box").padding(.horizontal, 4).frame(height: 26) }
                   primaryAction: { play(nil, true) }
-                .menuStyle(.button).shellButton(palette).fixedSize().help("Play with a copy of this city. Choose where to open it with the arrow.")
+                .menuStyle(.button).shellButton(palette).fixedSize().help("Open your world. Choose where to play with the arrow.")
             }
             Rectangle().fill(palette.divider).frame(width: 1, height: 14)
             more }
