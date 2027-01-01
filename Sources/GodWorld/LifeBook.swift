@@ -7,6 +7,8 @@ import WorldSim
 struct Creature: Sendable { var s: Species, e: Entry
     /// By name, where no shared word fits: old quarrels and old friendships.
     var foes: Set<String> = [], friends: Set<String> = []
+    /// What it would walk into a village for, dearest first. Food only when hungry.
+    var wants: [Good] = []
     /// Runs rather than fights; fights from afar; what its droppings leave; colour and light laid over it.
     var isTimid = false, shot: Shot?, leaves: Growth?, tint: UInt32 = 0xFFFFFF, tinted: Float = 0, glow: Float = 0
     /// Health, damage and years are whole numbers, not changes.

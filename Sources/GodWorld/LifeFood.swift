@@ -48,7 +48,7 @@ extension LifeDomain {
     func isPrey(_ x: BodyID, _ o: Soul, _ v: Life, _ d: Diet, _ r: Realm) -> Bool { guard !r.held.contains(x), !buried.contains(x), let k = Creature.of[o.species] else { return false }; let isOwn = o.species == v.s.species, hunger = v.s[.food]
         if isOwn { return hunger < 0.12 && d.contains(.ownKind) && !(o[.family] != 0 && o[.family] == v.s[.family]) }
         guard (o.isEgg ? 0 : k.s.rank) < v.c.s.rank, !v.c.friends.contains(o.species) else { return false }; let tags = k.e.tags
-        if k.s.isSapient { guard hunger < 0.25, !r.isLaw("life.peace"), d.contains(.meat), !tags.contains(.outcast) || v.c.s.rank > 5 else { return false }; return true }
+        if k.s.isSapient { guard hunger < 0.25, !r.isLaw("life.peace"), d.contains(.meat), !tags.contains(.outcast) || v.c.s.rank > 5, (r.people.being(v.id)?.health ?? 1) > 0.5 else { return false }; return true } // People hit back: not with a bad leg.
         if tags.contains(.insect) { guard d.contains(.insects) else { return false } } else if tags.contains(.fish) { guard d.contains(.fish) else { return false } } else { guard d.contains(.meat), tags.contains(.living) else { return false } }
         // The last few of a kind know every hiding place.
         if !o.isEgg, census[o.species] ?? 9 < 5 { return Dice.hash(UInt64(x.index), UInt64(r.time / 20)) % 8 == 0 }; return true }

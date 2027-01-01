@@ -11,7 +11,9 @@ public final class RuinDomain: Domain {
     struct Kept: Codable { var falling: [Faller] = [], due: [Due] = [], whirls: [Whirl] = [], troubles: [Trouble] = [], sleighs: [Sleigh] = [], nests: [Ref: Nest] = [:], creep: [Int: Ref] = [:]
         var memories: [Ref: Memories] = [:], flock: [BodyID: Follower] = [:], next = 3.0, drawn: [String: Int] = [:], ratKing = -9.0, seen: [String] = []
         /// Disasters that are not over yet; and charges laid by hand, by tile, with the deed they belong to.
-        var woes: [Woe]?, laid: [Int: Int]? }
+        var woes: [Woe]?, laid: [Int: Int]?
+        /// When fire was last seen, by patch of eight tiles by eight: soot alone does not tell old burnt ground from ground that still smokes.
+        var burnt: [Int: Double]? }
     var kept = Kept()
     /// Only for the eye: bursts that fade, and whether the models are known to the picture.
     struct Flash { var id: UInt64, at: SIMD3<Float>, radius: Float, born, lasts: Double, colour: UInt32, kind: Plume.Kind }
@@ -58,8 +60,11 @@ public final class RuinDomain: Domain {
                 if !kept.creep.isEmpty, kept.creep[i] != nil { kept.creep[i] = nil }
                 if t.cover.isCharge { watch(i, t, r) } else if t.cover == .bitrot { rotSeen = true; rot(i, t, r) }
             }
-            if isBaked, t.char > 150, r.dice.roll() < 0.0004 { ember(i, r) }
+            if t.fire > 0 { if kept.burnt == nil { kept.burnt = [:] }; kept.burnt![patch(i, r)] = r.years }
+            else if isBaked, t.char > 60, r.land.owner[i] == 0, r.dice.roll() < 0.0004 { ember(i, r) }
             i += 30 }
+        // Rain and frost have washed the last of the black off by then.
+        if r.steps % 1800 == 0, kept.burnt?.isEmpty == false { kept.burnt = kept.burnt!.filter { r.years - $0.value < 4 } }
         if r.steps % 30 == 0 {
             for ref in kept.nests.keys { kept.nests[ref]!.held = claimed[ref] ?? 0 }
             claimed.removeAll(keepingCapacity: true)

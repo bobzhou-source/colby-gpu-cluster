@@ -105,9 +105,28 @@ final class GiftsTests: XCTestCase {
     func testAStaffLendsItsSpells() { let t = Trial(), a = human(t, 20, 20); XCTAssertFalse(t.r.has(a, tag: .mage)); let k = gifts(t).forge("bonerattle", of: "bone", for: .being(a), t.r); XCTAssertNotNil(k); XCTAssertTrue(gifts(t).spells(of: a, t.r).contains("skeleton")); XCTAssertTrue(t.r.has(a, tag: .mage)); t.wield("gifts.disarm", 20, 20); XCTAssertFalse(gifts(t).spells(of: a, t.r).contains("skeleton")) }
 
     // MARK: Illness
-    func testAPlagueSpreadsPeaksAndEnds() { let t = Trial(), r = t.r; for law in Realm.lawBook { r.setLaw(law.id, law.id == "gifts.illness" || law.id == "hand.run.gifts") }; let all = (0..<60).map { human(t, 20 + Float($0 % 8), 20 + Float($0 / 8)) { $0.nutrition = 0.45; $0.traits.insert("contagious") } }; for a in all.prefix(2) { XCTAssertTrue(gifts(t).infect(a, Illnesses.byStatus["sick"]!, r)) }
-        var curve: [Int] = []; for _ in 0..<60 { t.run(10); curve.append(all.filter { r.has(status: "sick", $0) }.count) }; let peak = curve.max()!; XCTAssertGreaterThan(peak, 12, "\(curve)"); XCTAssertEqual(curve.last, 0, "\(curve)"); XCTAssertLessThan(curve.firstIndex(of: peak)!, 40)
-        let alive = all.filter(r.isAlive); XCTAssertGreaterThan(alive.count, 5, "it is no end of the world"); XCTAssertGreaterThan(alive.filter { r.has($0, "immune-sick") }.count, alive.count / 2); XCTAssertTrue(r.history.contains { $0.text.contains("is over") }) }
+    /// Nobody here has work, meals or a bed to come back to: once the healthy have stepped back they stay back, and some are never reached.
+    /// So the illness itself is judged in a crowd that cannot step back, and keeping a distance by how many it spares.
+    func testAPlagueSpreadsPeaksAndEnds() {
+        func plague(keepsAway: Bool) -> (peak: Int, had: Int) {
+            let t = Trial(), r = t.r; for law in Realm.lawBook { r.setLaw(law.id, law.id == "gifts.illness" || law.id == "hand.run.gifts") }
+            let all = (0..<60).map { human(t, 20 + Float($0 % 8), 20 + Float($0 / 8)) { $0.nutrition = 0.45; $0.traits.insert("contagious"); if !keepsAway { $0.hushed.insert("gifts.avoid") } } }
+            for a in all.prefix(2) { XCTAssertTrue(gifts(t).infect(a, Illnesses.byStatus["sick"]!, r)) }
+            var curve: [Int] = [], had: Set<BodyID> = [], over: Set<BodyID> = []
+            for _ in 0..<60 {
+                for _ in 0..<10 { t.run(1); for a in all { if r.has(status: "sick", a) { had.insert(a) }; if r.has(a, "immune-sick") { over.insert(a) } } }
+                curve.append(all.filter { r.has(status: "sick", $0) }.count)
+            }
+            let peak = curve.max()!; XCTAssertGreaterThan(peak, 12, "\(curve)"); XCTAssertEqual(curve.last, 0, "\(curve)"); XCTAssertLessThan(curve.firstIndex(of: peak)!, 40)
+            let alive = all.filter(r.isAlive); XCTAssertGreaterThan(alive.count, 5, "it is no end of the world"); XCTAssertTrue(r.history.contains { $0.text.contains("is over") })
+            // Immunity wears off over many years, so it is looked for when somebody gets well and not only at the end.
+            let well = alive.filter(had.contains); XCTAssertGreaterThan(well.filter(over.contains).count, well.count * 9 / 10)
+            if !keepsAway { XCTAssertGreaterThan(alive.filter { r.has($0, "immune-sick") }.count, alive.count / 2) }
+            return (peak, had.count)
+        }
+        let packed = plague(keepsAway: false), wary = plague(keepsAway: true)
+        XCTAssertLessThan(wary.peak, packed.peak, "fewer ill at once"); XCTAssertLessThan(wary.had, packed.had, "and some are spared")
+    }
     func testIllnessesAreCaughtTheirOwnWay() { for i in Illnesses.all where !i.isForMachines { let t = Trial(), a = human(t, 20, 20); XCTAssertTrue(gifts(t).infect(a, i, t.r), i.entry.id); XCTAssertFalse(gifts(t).infect(a, i, t.r), "not twice"); gifts(t).cleanse(a, [Ailment.illness], t.r); XCTAssertFalse(gifts(t).infect(a, i, t.r), "immune to \(i.entry.id) now") }
         let t = Trial(), a = human(t, 20, 20), b = human(t, 20.5, 20); t.r.afflict(a, "infected", for: 200); for _ in 0..<12 { t.r.tell(Tiding(.bitten, b, by: a, at: [20, 20], amount: 0.01, cause: .bite)); t.run(0.1) }; XCTAssertTrue(t.r.has(status: "infected", b), "teeth pass it on")
         let u = Trial(), c = human(u, 20, 20), d = (0..<3).map { human(u, 21, 20 + Float($0) * 0.5) }; u.r.afflict(c, "spored", for: 900); u.run(5); XCTAssertFalse(d.contains { u.r.has(status: "spored", $0) }, "harmless alive"); for id in d { u.r.souls[id]!.nutrition = 0; u.r.souls[id]!.immunityGene = 0; u.r.souls[id]![.sleep] = 0 }
@@ -117,12 +136,29 @@ final class GiftsTests: XCTestCase {
 
     /// Everybody stands still but for these urges.
     private func hushed(but urges: String...) -> Set<UrgeID> { Set(Lore.urges.map(\.id)).subtracting(urges) }
+    func testNobodyWaitsForAThingOfFireOrWrestlesIt() throws {
+        let t = Trial(), r = t.r, fire = try XCTUnwrap(r.create("fireElemental", at: [20, 20]) { $0.hushed = self.hushed() })
+        let a = human(t, 24, 20) { $0.isGrown = true; $0.traits = []; $0.hushed = self.hushed(but: "gifts.douse", "gifts.fight") }
+        r.afflict(a, "asleep", for: 200); gifts(t).engage(a, fire, r); XCTAssertFalse(r.has(status: "fighting", a))
+        t.run(10)
+        XCTAssertFalse(r.has(status: "asleep", a), "woken before the first hit"); XCTAssertEqual(health(t, fire), 1)
+        XCTAssertGreaterThan(simd_distance(try XCTUnwrap(r.place(a)), try XCTUnwrap(r.place(fire))), 8, "out of its reach")
+    }
+    func testWaterPutsAThingOfFireOut() throws {
+        let t = Trial(), r = t.r, fire = try XCTUnwrap(r.create("fireElemental", at: [26, 20]) { $0.hushed = self.hushed() })
+        for i in r.land.under([16, 20], Brush(radius: 1)) { r.land.edit(i) { $0.soil = .shallows; $0.rise = -1; $0.water = 85 } }
+        let a = human(t, 20, 20) { $0.isGrown = true; $0.traits = []; $0.hushed = self.hushed(but: "gifts.douse") }
+        for _ in 0..<40 where health(t, fire) == 1 && r.isAlive(fire) { t.run(0.5) }
+        XCTAssertTrue(r.history.contains { $0.text.contains("bucket of water over the Fire Elemental") })
+        XCTAssertTrue(r.isAlive(a)); XCTAssertLessThan(r.isAlive(fire) ? health(t, fire) : 0, 1)
+        let b = human(t, 50, 50) { $0.hushed = self.hushed() }; r.afflict(b, "wet", for: 5); t.run(3); XCTAssertEqual(health(t, b), 1, "others only get wet")
+    }
     func testPeopleKeepAwayFromTheSickButNotFromTheirOwn() { let t = workshop(), g = gifts(t), a = human(t, 20, 20) { $0.hushed = self.hushed() }, b = human(t, 21.2, 20) { $0.isGrown = true; $0.hushed = self.hushed(but: "gifts.avoid") }, c = human(t, 30, 30) { $0.friend = a }
         XCTAssertFalse(g.shuns(b, a, t.r)); t.r.afflict(a, "sick", for: 60); XCTAssertTrue(g.shuns(b, a, t.r)); XCTAssertFalse(g.shuns(c, a, t.r), "a friend stays"); t.run(5); XCTAssertGreaterThan(simd_distance(t.r.place(a)!, t.r.place(b)!), 2.5) }
     func testTheSickLieInBedAndTheHouseholdCatchesIt() throws { let t = Trial(), r = t.r, g = gifts(t), towns = r.part(TownsDomain.self); for i in r.land.tiles.indices { r.land.edit(i) { $0.biome = .meadow } }
-        let a = human(t, 20, 20) { $0.isGrown = true; $0.traits.insert("contagious"); $0.needs = SIMD8(repeating: 1); $0.hushed = self.hushed(but: "gifts.rest") }, b = human(t, 21, 20) { $0.isGrown = true; $0.nutrition = 0; $0.needs = SIMD8(repeating: 1); $0.hushed = self.hushed() }
+        let a = human(t, 20, 20) { $0.isGrown = true; $0.traits.insert("contagious"); $0.needs = SIMD8(repeating: 1); $0.hushed = self.hushed(but: "gifts.rest") }, b = human(t, 16, 30) { $0.isGrown = true; $0.nutrition = 0; $0.needs = SIMD8(repeating: 1); $0.hushed = self.hushed() } // Too far off to catch it before there is a sickbed.
         let v = try XCTUnwrap(towns.settle(a, at: [20.5, 20.5], r)); r.join(b, .village, v); var house: Ref?; for x in 24...30 where house == nil { house = towns.raise("house", r.land.index([Float(x) + 0.5, 20.5])!, v, done: 1, r) }; let h = try XCTUnwrap(house); for x in [a, b] { r.souls[x]!.home = h }
-        r.afflict(a, "sick", for: 200); for _ in 0..<30 where towns.inside[a] == nil { t.run(1) }; XCTAssertEqual(towns.inside[a]?.thing, h, "in bed"); XCTAssertEqual(g.patients(v, r), [a])
+        r.afflict(a, "sick", for: 200); for _ in 0..<30 where towns.inside[a] == nil { t.run(1) }; XCTAssertEqual(towns.inside[a]?.thing, h, "in bed"); XCTAssertFalse(r.has(status: "sick", b), "not caught yet"); XCTAssertEqual(g.patients(v, r), [a])
         towns.enter(b, h, r.souls[b]!.urge, r); for _ in 0..<80 where !r.has(status: "sick", b) { t.run(1) }; XCTAssertTrue(r.has(status: "sick", b)) }
     func testAVillageShutsItsGateAndOpensItAgain() { let t = workshop(), r = t.r, g = gifts(t), all = (0..<6).map { human(t, 16 + Float($0) * 2, 20) { $0.hushed = self.hushed() } }, v = village(t, all); XCTAssertFalse(g.isShut(v, r)); let usual = g.herbsWanted(v, r)
         for a in all.prefix(3) { r.afflict(a, "sick", for: 60) }; t.run(2.5); XCTAssertTrue(g.isShut(v, r)); XCTAssertGreaterThan(g.herbsWanted(v, r), usual); XCTAssertTrue(r.history.contains { $0.text.contains("The gate is shut") })
