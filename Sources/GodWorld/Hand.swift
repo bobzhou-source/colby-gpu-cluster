@@ -40,7 +40,7 @@ public final class HandDomain: Domain {
         Law("hand.unhurt", hatch, "Nobody dies by hand", "Your flicks and drops never hurt.", false)] + [("land", "The ground lives"), ("sky", "Weather happens"), ("body", "Bodies age and hunger"), ("life", "Animals behave"), ("horror", "The night has teeth"), ("gore", "Blood flows and dries"), ("towns", "Towns work"), ("states", "Politics happen"), ("ruin", "Disasters happen"), ("gifts", "Illness and magic run")].map { Law("hand.run.\($0.0)", hatch, $0.1, "Off: this whole system stands still until you turn it on again.", true) }
 
     // What the hand holds at the moment, and what is kept with the world.
-    var tasks: [BodyID: Task] = [:], blows: [BodyID: Double] = [:], hung: [BodyID: SIMD2<Float>] = [:], crane = SIMD2<Float>.zero, basket: [BodyID] = [], chosenSpell = "", thread: (SIMD3<Float>, SIMD3<Float>)?
+    var tasks: [BodyID: Task] = [:], blows: [BodyID: Double] = [:], hung: [BodyID: SIMD2<Float>] = [:], crane = SIMD2<Float>.zero, basket: [BodyID] = [], chosenSpell = ""
     struct Kept: Codable { var name: String, value: Value }
     var kept: [Kept] = [], keptIndex = 0; var keptNow: Kept? { kept.indices.contains(keptIndex) ? kept[keptIndex] : kept.first }
     struct Cut { var tiles: [SIMD2<Int32>: Tile] }
@@ -59,7 +59,8 @@ public final class HandDomain: Domain {
         }
     }
 
-    public func step(_ r: Realm) { steer(r); if !hung.isEmpty { dangle(r) }
+    func physics(_ r: Realm) { steer(r); if !hung.isEmpty { dangle(r) } }
+    public func step(_ r: Realm) { physics(r)
         if r.steps % 300 == 0 { tasks = tasks.filter { r.souls[$0.key] != nil }; blows = blows.filter { r.time - $0.value < 60 }; basket.removeAll { r.souls[$0] == nil } } }
 
     public func wield(_ s: Stroke, _ r: Realm) -> String? { let p = s.power.split(separator: ".", omittingEmptySubsequences: false).map(String.init); guard p.count > 1 else { return nil }; let rest = p.dropFirst(2).joined(separator: ".")
@@ -122,8 +123,6 @@ public final class HandDomain: Domain {
     func copy(_ s: Stroke, _ r: Realm) -> String? { guard let c = r.land.index(s.at) else { return nil }; let w = r.land.width; var t: [SIMD2<Int32>: Tile] = [:]; for i in r.land.under(s.at, s.brush) { t[SIMD2(Int32(i % w - c % w), Int32(i / w - c / w))] = r.land[i] }; cut = Cut(tiles: t); return "\(t.count) tiles copied." }
     func stamp(_ s: Stroke, _ r: Realm) -> String? { guard let cut else { return "Copy some land first." }; guard let c = r.land.index(s.at) else { return nil }; let w = r.land.width, d = r.land.depth, x = c % w, y = c / w; var n = 0
         for (o, t) in cut.tiles.sorted(by: { ($0.key.y, $0.key.x) < ($1.key.y, $1.key.x) }) { let q = SIMD2(x + Int(o.x), y + Int(o.y)); guard q.x >= 0, q.y >= 0, q.x < w, q.y < d, !r.land[q.y * w + q.x].isBuilt else { continue }; n += 1; r.land.edit(q.y * w + q.x) { $0 = t; $0.isBuilt = false; $0.isTouched = true } }; return n == 0 ? "The city stands here." : "\(n) tiles laid." }
-
-    public func marks(_ r: Realm) -> [Mark] { guard let (a, b) = thread else { return [] }; thread = nil; return [Mark(.arrow, at: b, text: "", colour: 0xF3CF55, to: a)] }
 
     struct Saved: Codable { var tasks: [BodyID: Task], basket: [BodyID], kept: [Kept], keptIndex: Int }
     public func save(_ r: Realm) throws -> Data { try PropertyListEncoder.binary.encode(Saved(tasks: tasks, basket: basket, kept: kept, keptIndex: keptIndex)) }

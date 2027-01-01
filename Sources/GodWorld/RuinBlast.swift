@@ -19,6 +19,19 @@ struct Bomb: Sendable { var id: String, radius, harm: Float, dig: Int, push: Flo
         Bomb(id: "marble", radius: 1.5, harm: 600, dig: 1, push: 3, strength: 3, isBare: true), Bomb(id: "meteor", radius: 5, harm: 260, dig: 3, push: 4, strength: 3, force: [.harm, .ground, .fire]), Bomb(id: "pebble", radius: 3, harm: 130, dig: 2, push: 3, strength: 2, force: [.harm, .ground, .fire])].map { ($0.id, $0) }) }
 /// Something on its way down.
 struct Faller: Codable { var what: String, at, velocity: SIMD3<Float>, by: BodyID?, bounces = 0, generation = 0, picture: InstanceID = 0, stroke = 0 }
+extension Faller {
+    mutating func advance() -> SIMD2<Float> {
+        let dt: Float = 1 / 30
+        velocity.z -= what == "rocket" ? -4 * dt : what == "meteor" || what == "pebble" ? 0 : 9 * dt
+        at += velocity * dt
+        return SIMD2(at.x, at.y)
+    }
+    mutating func bounce() -> Bool {
+        guard what == "marble", bounces < 3 else { return false }
+        bounces += 1; velocity.z = 5 - Float(bounces); velocity *= SIMD3(0.8, 0.8, 1)
+        return true
+    }
+}
 /// A charge that goes off at that second.
 struct Due: Codable { var tile: Int, at: Double }
 
@@ -55,7 +68,7 @@ extension RuinDomain {
         for c in r.clouds.values.sorted(by: { $0.id < $1.id }) { let d = SIMD2(c.at.x, c.at.y) - p, l = simd_length(d); if l > 0.1, l < b.radius * 2 { r.clouds[c.id]!.drift += d / l * b.push * 0.1 } }
         if b.strength >= 3 { kept.whirls.removeAll { simd_distance($0.at, p) < b.radius } }
         // Everything nearby that can go off does, the nearest first.
-        for i in tiles where r.land[i].cover.isCharge { kept.due.append(Due(tile: i, at: r.time + 0.05 + Double(simd_distance(r.land.middle(i), p)) * 0.05)) }
+        for i in tiles where r.land[i].cover.isCharge { kept.due.append(Due(tile: i, at: r.time + Realm.duration(0.05 + Double(simd_distance(r.land.middle(i), p)) * 0.05))) }
         if !bare(r) { ground(b, e, p, tiles, share, r) } else if let e { r.note(e.key) }
         let tint: UInt32 = b.id == "bath" ? 0x5FC9D6 : e0 ? 0xF4F1E6 : 0; flash(SIMD3(p, z + 0.3), b.radius, tint, b.id == "bath" ? .spray : e0 ? .glow : .fire); flash(SIMD3(p, z), b.radius * 1.3, 0, .dust, lasts: 1.8); if b.force.contains(.waste) { flash(SIMD3(p, z + b.radius * 0.6), b.radius, 0xE88A3A, .smoke, lasts: 5) }
         // The city's own houses stand on ground of theirs: they catch fire.
@@ -83,13 +96,13 @@ extension RuinDomain {
 
     // MARK: Falling
     func drop(_ what: String, at p: SIMD3<Float>, velocity v: SIMD3<Float> = .zero, by id: BodyID? = nil, generation: Int = 0, _ r: Realm) { guard kept.falling.count < 200 else { return }; kept.falling.append(Faller(what: what, at: p, velocity: v, by: id, generation: generation, stroke: stroke)) }
-    func fall(_ r: Realm) { guard !kept.falling.isEmpty else { return }; let dt: Float = 1 / 30, all = kept.falling; kept.falling = []; var left: [Faller] = []
-        for var f in all { f.velocity.z -= f.what == "rocket" ? -4 * dt : f.what == "meteor" || f.what == "pebble" ? 0 : 9 * dt; f.at += f.velocity * dt; let q = SIMD2(f.at.x, f.at.y)
+    func fall(_ r: Realm) { guard !kept.falling.isEmpty else { return }; let all = kept.falling; kept.falling = []; var left: [Faller] = []
+        for var f in all { let q = f.advance()
             func end() { if f.picture != 0 { r.news.scene.append(.remove(f.picture)) } }
             guard r.land.index(q) != nil else { end(); continue }
             if f.what == "rocket" { if f.at.z > floor(q, r) + 7 { end(); bloom(f.at, r); continue } }
             else if f.at.z <= floor(q, r), f.velocity.z < 0 { f.at.z = floor(q, r)
-                if f.what == "marble", f.bounces < 3 { detonate("marble", at: q, by: f.by, r); f.bounces += 1; f.velocity.z = 5 - Float(f.bounces); f.velocity *= SIMD3(0.8, 0.8, 1) } else { end(); land(f, q, r); continue } }
+                if f.bounce() { detonate("marble", at: q, by: f.by, r) } else { end(); land(f, q, r); continue } }
             show(&f.picture, "ruin." + f.what, f.at, r); left.append(f) }
         left.append(contentsOf: kept.falling.prefix(max(0, 200 - left.count))); kept.falling = left }
     private func land(_ f: Faller, _ p: SIMD2<Float>, _ r: Realm) { switch f.what {
@@ -106,7 +119,7 @@ extension RuinDomain {
         r.souls[x.id]?.money += 15; r.cheer(x.id, 0.4, "A present. For me. From above."); r.act(.drop(.sweets, 3), Moment(me: x.id, other: nil, at: p, key: "power.sleigh")); r.act(.drop(.cloth, 1), Moment(me: x.id, other: nil, at: p, key: "power.sleigh")); r.tell(Tiding(.gave, x.id, at: p)) }
 
     // MARK: Lying in wait
-    func light(_ i: Int, after s: Double, _ r: Realm) { kept.due.append(Due(tile: i, at: r.time + s)) }
+    func light(_ i: Int, after s: Double, _ r: Realm) { kept.due.append(Due(tile: i, at: r.time + Realm.duration(s))) }
     /// A charge looks about itself once a second.
     func watch(_ i: Int, _ t: Tile, _ r: Realm) { if t.fire > 12 || t.heat >= 60 { light(i, after: 0, r); return }
         switch t.cover { case .bath: if t.water > 20 { light(i, after: 0, r) }

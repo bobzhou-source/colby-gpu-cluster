@@ -117,7 +117,17 @@ static void gLayers(thread GroundFace& o, uint z, uint w, float2 t, float q, flo
   else if (((z >> 0) & 15) > 1 && gUnit(a >> 1, 345) < 0.03) o.rgb = gRGB(gSpilt[(w >> 26) & 7]);
   float cold = over(8, 1.06) * top; if (cold > 0) { float m = gNoise(u / 20, 347) + d; o.rgb = cold < 0.07 ? float3(196, 214, 232) : m > 0.56 ? float3(246, 250, 255) : m > 0.36 ? float3(232, 241, 250) : float3(211, 225, 241); o.material = 0; o.glow *= 0.4; if (gUnit(a, 349) < 0.012) o.rgb = 255; }
   float odd = over(20, 0.8); if (odd > 0) { float3 x = 128 + 110 * cos(6.283 * (float3(0, 0.33, 0.67) + n * 1.4 + (u.x - u.y) / 160)); o.rgb = mix(o.rgb, x, 0.34); o.light = mix(o.light, x, 0.6); o.glow = max(o.glow, 0.16); }
-  float hot = float((z >> 12) & 15) / 15; if (hot > 0) { float k = hot * 1.05 + 0.1 - n; if (k > 0) { float3 x = k > 0.36 ? float3(255, 206, 96) : k > 0.18 ? float3(250, 128, 42) : float3(176, 52, 28); o.rgb = mix(o.rgb * 0.4, x, 0.75); o.light = x; o.glow = max(o.glow, 0.85); } else o.rgb *= 0.62; }
+  // Fire on the ground: bright crawling front, cooler embers and char where it has eaten, never an even carpet.
+  float hot = float((z >> 12) & 15) / 15; if (hot > 0) {
+    float charred = float((z >> 4) & 15) / 15, ash = gNoise(u / 5, 351);
+    float k = hot * 0.56 + 0.14 - (n - d) * 0.68 - ash * 0.32 - charred * 0.29;
+    o.rgb = mix(o.rgb * 0.72, float3(47, 36, 40), saturate(charred + 0.26));
+    if (k > 0) {
+      float3 x = k > 0.3 ? float3(255, 196, 69) : k > 0.12 ? float3(246, 91, 25) : float3(171, 42, 30);
+      o.rgb = x; o.light = x; o.glow = max(o.glow, 0.64);
+    } else if (ash > 0.84 && charred > 0.2) {
+      o.rgb = float3(213, 66, 27); o.light = o.rgb; o.glow = max(o.glow, 0.52); }
+  }
   uint shine = z >> 28; if (shine) { o.light = o.glow > 0 ? o.light : o.rgb; o.glow = max(o.glow, float(shine) / 15 * 0.8); } }
 
 static inline bool gHas(int2 c, device const Scene& S) { return all(c >= 0) && all(c < int2(S.landSize.xy)); }

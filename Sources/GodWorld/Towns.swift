@@ -37,7 +37,14 @@ public final class TownsDomain: Domain {
     public func begin(_ r: Realm) { rezone(r) }
 
     public func step(_ r: Realm) { listen(r); let s = Int(r.steps); if s % 60 == 1 { rezone(r) }; if s % 30 == 11 { tidy(r); travel(r) }
-        for (k, v) in order.enumerated() where (s + k * 7) % 30 == 0 { if let t = towns[v] { tick(t, r) } }
+        // Towers loose an arrow every two seconds; roofs catch and spread
+        // fire every second. Crops, stores and households keep calendar time.
+        let interval = 30 / Int(Realm.framesPerTick)
+        for (k, v) in order.enumerated() where (s + k * 7) % interval == 0 {
+            guard let t = towns[v] else { continue }
+            if (s + k * 7) % 30 == 0 { tick(t, r) }
+            else if r.groups[v]?.ended == nil, r.members[v]?.contains(where: r.isAlive) == true { burn(t, r) }
+        }
         for k in stride(from: s % 90, to: all.count, by: 90) { visit(all[k], r) }
         sail(r); if s % 150 == 77 { for k in shoals.keys.sorted() { let x = shoals[k]! + 0.05; shoals[k] = x >= 1 ? nil : x } }
         // Roads and fields nobody owns any more go back to grass.
