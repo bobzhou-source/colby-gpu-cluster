@@ -687,7 +687,7 @@ import XCTest
 
     private func all(_ size: CGSize, _ tag: String, _ theme: GodTheme, dark: Bool, _ only: [String]? = nil) throws {
         let k: CGFloat = size.width > 700 ? 9 : 4.6, flat = CGAffineTransform(a: k, b: k * 0.62, c: -k, d: k * 0.62, tx: size.width / 2, ty: size.width > 700 ? -20 : 40)
-        func room(_ n: String, hint: Int? = nil, _ set: (Sitting) -> Void) throws {
+        func room(_ n: String, hint: Int? = nil, _ set: (Sitting) throws -> Void) throws {
             guard only?.contains(n) ?? true else { return }
             let s = Sitting(), suite = "god-test-\(UUID())"
             _ = Self.fill(s)
@@ -697,7 +697,7 @@ import XCTest
             let own = GodSession(desk: s.desk, host: s.session.host, powers: Realm.powers, shelf: s.shelf, store: store)
             own.refresh()
             own.host.project = { p in CGPoint(x: CGFloat(p.x), y: CGFloat(p.y)).applying(flat) }; own.host.spot = { p in let q = p.applying(flat.inverted()); return Spot(ground: [Float(q.x), Float(q.y)]) }; own.host.enlarge = {}
-            Self.now = own; set(s); try shoot("\(tag)-\(n)", Whole(session: own, theme: theme), size, dark: dark) }
+            Self.now = own; try set(s); try shoot("\(tag)-\(n)", Whole(session: own, theme: theme), size, dark: dark) }
         try room("idle") { _ in }
         try room("paused") { _ in _ = Self.now.key(Key(.space)) }
         try room("news") { s in
