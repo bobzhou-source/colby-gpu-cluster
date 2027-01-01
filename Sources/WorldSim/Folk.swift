@@ -100,10 +100,12 @@ final class Folk {
     }
 
     @inline(__always) func nature(_ i: Int, _ c: Columns) -> UnsafeMutablePointer<Nature> { Nature.all + Int(c.kind[i].rawValue) }
-    @inline(__always) private func shape(_ i: Int, _ c: Columns) -> BodyRoom { BodyRoom(c.kind[i], size: isKnown(i, c) ? errants[i].tuning.size : 1) }
+    @inline(__always) func shape(_ i: Int, _ c: Columns) -> BodyRoom {
+        BodyRoom(c.kind[i], size: isKnown(i, c) ? errants[i].tuning.size : 1, posture: c.posture[i])
+    }
     @inline(__always) func radius(_ i: Int, _ c: Columns) -> Float { shape(i, c).width }
     @inline(__always) func mass(_ i: Int, _ c: Columns) -> Float { let s = isKnown(i, c) ? errants[i].tuning.size : 1; return nature(i, c).pointee.mass * s * s * s }
-    @inline(__always) func tall(_ i: Int, _ c: Columns) -> Float { let s = isKnown(i, c) ? errants[i].tuning.size : 1; switch c.posture[i] { case .down, .dead, .crawling, .sleeping: return min(0.2, nature(i, c).pointee.tall) * s; default: return nature(i, c).pointee.tall * s } }
+    @inline(__always) func tall(_ i: Int, _ c: Columns) -> Float { shape(i, c).height }
     @inline(__always) func row(_ id: BodyID?, _ f: Frame) -> Int? { guard let id, case let i = Int(id.index), i < f.rows, f.c.generation[i] == id.generation, f.c.flags[i].contains(.alive) else { return nil }; return i }
     /// Can be struck or shot at.
     @inline(__always) func isThere(_ i: Int, _ c: Columns) -> Bool { c.posture[i] != .dead && c.posture[i] != .working && !c.kind[i].isThing }
@@ -367,7 +369,7 @@ final class Folk {
         case .walking, .running, .wading, .crawling:
             if hopping { return }
             let running = c.posture[i] == .running && tuning.manner != .carrying
-            let distance = (running ? tuning.travel.y : tuning.travel.x) * Nature.scale(c.kind[i], tuning.size) / 36
+            let distance = (running ? tuning.travel.y : tuning.travel.x) * tuning.modelSize / 36
             if distance > 0 {
                 let facing = f.facing(i)
                 // Project the completed (wall-clipped) move onto the heading.
@@ -408,8 +410,10 @@ final class Folk {
         if gore == 0 { body.flags = 0 }
         guard isKnown(i, c) else { return }; let t = errants[i].tuning
         if t.tinted > 0 { body.tint = UInt32(min(1, t.tinted) * 255) << 24 | t.tint & 0xFFFFFF }; body.coat = t.coat; body.metal = t.metal
-        let scale = Nature.scale(c.kind[i], t.size)
-        if scale != 1 { body.size = UInt8(scale * 32) }; if t.glow > 0 { body.glow = UInt8(min(1, t.glow) * 255) }
+        let offset = shape(i, c).offset
+        if offset != 0 { body.z &+= Int16(offset * 64) }
+        else { body.size = FigureSize.code(t.modelSize) }
+        if t.glow > 0 { body.glow = UInt8(min(1, t.glow) * 255) }
         guard let m = t.manner else { return }
         switch (c.posture[i], m) { case (.standing, .carrying), (.walking, .carrying), (.running, .carrying), (.standing, .working), (.standing, .seated), (.standing, .sleeping), (.standing, .feeding): body.posture = m.rawValue; default: break } }
 

@@ -38,7 +38,7 @@ final class StepTests: XCTestCase {
                 XCTAssertGreaterThan(length, 0, label); guard length > 0 else { continue }
                 XCTAssertEqual(ids.count, gait.count, label)
                 let frames = (0..<gait.count).map(gait.pose)
-                let size: Float = wear?.dress == .child ? 0.55 : 1, scale = Nature.scale(k, size)
+                let size: Float = wear?.dress == .child ? 0.75 : 1, scale: Float = 1
                 var worst: Float = 0, span: Float = 0
                 for leg in frames[0].legs.indices {
                     let old = gait.keys.map { $0.sole(leg).x }; span = max(span, old.max()! - old.min()!)
@@ -55,7 +55,7 @@ final class StepTests: XCTestCase {
                 }
                 XCTAssertLessThan(worst, 0.15, label)
                 for f in frames { XCTAssertTrue(f.legs.indices.contains { f.sole($0).y == 0 }, "\(label) unsupported") }
-                var t = Tuning(size: size); t.travel = travel
+                var t = Tuning(size: size); t.travel = travel; t.modelSize = scale
                 let nature = Nature.of(k), speed = nature.speed(k, t, run: run)
                 let height = frames[0].boxes.map(\.high.z).max()! * scale / 36
                 XCTAssertTrue((run ? 0.15...9.0 : 0.08...4.0).contains(Double(speed / height)), "\(label): \(speed / height) heights/s")
@@ -65,7 +65,8 @@ final class StepTests: XCTestCase {
             }
         }
         print("STEP walkers \(walkers.count): \(walkers.map { String(describing: $0) }.sorted())")
-        XCTAssertTrue(Set<BodyKind>([.civilian, .sheep, .wolf, .hen, .sandSpider, .golem, .kaiju, .antBlue, .walkingHouse, .giantCrab]).isSubset(of: walkers))
+        // The city's civilian cycles are measured against CityWardrobe in CityStepTests.
+        XCTAssertTrue(Set<BodyKind>([.crystalfolk, .sheep, .wolf, .hen, .sandSpider, .golem, .kaiju, .antBlue, .walkingHouse, .giantCrab]).isSubset(of: walkers))
         if let folder = ProcessInfo.processInfo.environment["CGC_STRIP"] { try rows.write(toFile: folder + "/after.csv", atomically: true, encoding: .utf8) }
     }
 
@@ -142,7 +143,7 @@ final class StepTests: XCTestCase {
 
     func testStrip() throws {
         guard let folder = ProcessInfo.processInfo.environment["CGC_STRIP"] else { return }
-        let kinds: [BodyKind] = [.civilian, .sheep, .wolf, .hen, .sandSpider, .golem], columns = 9, width = 196, height = 166
+        let kinds: [BodyKind] = [.crystalfolk, .sheep, .wolf, .hen, .sandSpider, .golem], columns = 9, width = 196, height = 166
         let context = try XCTUnwrap(CGContext(data: nil, width: columns * width, height: kinds.count * height, bitsPerComponent: 8, bytesPerRow: 0, space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue))
         func rect(_ x: CGFloat, _ y: CGFloat, _ w: CGFloat, _ h: CGFloat, _ rgb: UInt32) {
             context.setFillColor(red: CGFloat(rgb >> 16 & 255) / 255, green: CGFloat(rgb >> 8 & 255) / 255, blue: CGFloat(rgb & 255) / 255, alpha: 1)

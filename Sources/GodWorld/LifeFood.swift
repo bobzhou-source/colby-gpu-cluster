@@ -50,7 +50,7 @@ extension LifeDomain {
         aims[v.id]?.phase = 1; aims[v.id]?.next = r.time + 2.5; aims[v.id]?.until = r.time + 5; return .going }
 
     /// One blow, if it is close enough and has got its breath back; true when it landed. From afar if it can.
-    @discardableResult func strike(_ v: Life, _ prey: BodyID, _ r: Realm, _ times: Float = 1, _ w: Wound? = nil) -> Bool { guard (ready[v.id] ?? 0) <= r.time, let a = r.people.being(v.id), let b = r.people.being(prey) else { return false }; let d = simd_distance(SIMD2(a.place.x, a.place.y), SIMD2(b.place.x, b.place.y)), x = r.stats(v.id), size = max(1, x[.size]); let isNear = d < 1.1 * size
+    @discardableResult func strike(_ v: Life, _ prey: BodyID, _ r: Realm, _ times: Float = 1, _ w: Wound? = nil) -> Bool { guard (ready[v.id] ?? 0) <= r.time, let a = r.people.being(v.id), let b = r.people.being(prey) else { return false }; let d = simd_distance(SIMD2(a.place.x, a.place.y), SIMD2(b.place.x, b.place.y)), x = r.stats(v.id), size = r.build(v.id)?.stature ?? 1; let isNear = d < 1.1 * size
         let start = a.place + [0, 0, 0.6 * size], end = b.place + [0, 0, 0.4]
         guard isNear ? (r.people as? CrowdWorld)?.clearShot(from: start, to: end) != false : (v.c.shot != nil && d < 8 + x[.reach]) else { return false }
         ready[v.id] = r.time + Realm.duration(0.8) / Double(max(0.3, 1 + x[.haste]))

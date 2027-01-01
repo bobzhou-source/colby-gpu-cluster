@@ -13,7 +13,7 @@ import WorldSim
         var key: String, boxes: [Box], way: Int, cloth = SIMD2<UInt32>.zero, metal: UInt32 = 0
     }
     struct Sprite { let image: CGImage, offset: CGPoint }
-    private static let poses = Dictionary(Figures.costumes.map { (UInt16($0.kind) << 8 | UInt16($0.posture), $0) }, uniquingKeysWith: { a,_ in a })
+    static var poses = Dictionary(Figures.costumes.map { (UInt16($0.kind) << 8 | UInt16($0.posture), $0) }, uniquingKeysWith: { a,_ in a })
     private static var cache: [String: Sprite] = [:]
     static func scale(_ b: CrowdBody) -> Float { b.size == 0 ? 1 : Float(b.size) / 32 }
     static func pose(_ b: CrowdBody) -> Pose? {
@@ -24,11 +24,15 @@ import WorldSim
         if Pictures.models[model] == nil, let k = BodyKind(rawValue: b.kind) {
             Pictures.models.merge(Pictures.boxes(Ghost.clothes(k, look: b.look))) { a,_ in a }
         }
-        guard let boxes = Pictures.models[model] else { return nil }
+        let id = b.size == 0 ? model : "cut.\(b.size).\(model)"
+        if b.size != 0, Pictures.models[id] == nil, let base = Pictures.models[model] {
+            Pictures.models[id] = FigureSize.cut(base, size: scale(b), joints: c.joints[model]).boxes
+        }
+        guard let boxes = Pictures.models[id] else { return nil }
         var cloth = c.cloth.isEmpty ? SIMD2<UInt32>(0x6e7f99, 0x3e4657) : c.cloth[Int(b.look & 255) % c.cloth.count]
         if b.coat != 0 { cloth.x = b.coat & 0xffffff }
         let way = ((Int(b.yaw) + 8) >> 4) & 15
-        return Pose(key: "\(model):\(way):\(cloth.x):\(cloth.y):\(b.metal)", boxes: boxes, way: way, cloth: cloth, metal: b.metal)
+        return Pose(key: "\(id):\(way):\(cloth.x):\(cloth.y):\(b.metal)", boxes: boxes, way: way, cloth: cloth, metal: b.metal)
     }
     struct Ray {
         static let slope: Float = 3.4 / 5.5
@@ -58,10 +62,10 @@ import WorldSim
             let size = scale(b), d = SIMD3(spot.ground, spot.height) - feet
             let x = d.x - d.y, y = (d.x + d.y) * Ray.slope - d.z
             guard abs(x) <= size * 5, y > -size * 8, y < size * 4, let pose = pose(b) else { return }
-            let ray = Ray(pose.way), at = ray.origin(x * 36 / size, y * 36 / size)
+            let ray = Ray(pose.way), at = ray.origin(x * 36, y * 36)
             for box in pose.boxes {
                 guard let hit = ray.hit(box, at) else { continue }
-                let z = feet.z + hit.min() * size / 36
+                let z = feet.z + hit.min() / 36
                 if z > best { best = z; picked = Hit(seat: .init(row: row, generation: b.generation), body: b, feet: feet) }
             }
         }
@@ -74,7 +78,7 @@ import WorldSim
         let unit = abs(a.x-b.x) / 36
         var seats: [Usher.Seat] = []
         crowd { row, body, feet in
-            let scale = unit * CGFloat(Self.scale(body))
+            let scale = unit
             guard let p = host.project(feet), bounds.insetBy(dx: -180*scale, dy: -288*scale).contains(p), let model = pose(body) else { return }
             let ray = Ray(model.way)
             for box in model.boxes {
@@ -87,7 +91,11 @@ import WorldSim
     }
     static func sprite(_ g: Ghost) -> Sprite? {
         let way = Int((g.yaw * 8 / .pi).rounded()) & 15
-        if let k = g.kind { return pose(CrowdBody(yaw: UInt8(way * 16), kind: k.rawValue, look: g.look)).flatMap { sprite($0) } }
+        if let k = g.kind {
+            var body = CrowdBody(yaw: UInt8(way * 16), kind: k.rawValue, look: g.look)
+            body.size = FigureSize.code(g.size)
+            return pose(body).flatMap { sprite($0) }
+        }
         let key = g.key + ":\(way)"
         if let image = cache[key] { return image }
         return sprite(Pose(key: key, boxes: g.boxes(), way: way))
@@ -317,8 +325,8 @@ public struct GodOverlay: View { let session: GodSession, theme: GodTheme
                 }
             }
         }
-        for g in plan.ghosts { if let image = Silhouette.sprite(g) { drawSprite(image, at: g.place, scale: g.size, target: false, blocked: g.failure != nil) } }
-        if let image = f.target, let feet = f.spot.feet, let body = f.spot.body { drawSprite(image, at: feet, scale: Silhouette.scale(body), target: true, blocked: false) }
+        for g in plan.ghosts { if let image = Silhouette.sprite(g) { drawSprite(image, at: g.place, scale: g.kind == nil ? g.size : 1, target: false, blocked: g.failure != nil) } }
+        if let image = f.target, let feet = f.spot.feet, f.spot.body != nil { drawSprite(image, at: feet, scale: 1, target: true, blocked: false) }
         if let label = f.label {
             let text = c.resolve(Text(label).font(.system(size: 12, weight: .semibold)).foregroundStyle(plan.why == nil ? mint : coral))
             let w = text.measure(in: CGSize(width: size.width, height: 20)).width + 16

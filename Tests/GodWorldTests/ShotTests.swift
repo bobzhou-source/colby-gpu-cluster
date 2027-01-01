@@ -13,8 +13,8 @@ struct PracticeShot {
         let a = p, d = v * dt - SIMD3<Float>(0, 0, 0.5 * g * dt * dt), b = a + d, owner = by
         var end: Float = b.z <= 0 && d.z < 0 ? -a.z / d.z : 2, hit: BodyID?
         h.near(SIMD2(a.x, a.y), simd_length(d) + 2) { body in
-            if body.id != owner, !body.isDead { let room = BodyRoom(body.kind, size: h.bodies[Int(body.id.index)].tuning.size)
-                if let t = Folk.contact(a, b, at: body.place, radius: room.width, height: room.height), t < end { hit = body.id; end = t } }; return true }
+            if body.id != owner, !body.isDead { let room = BodyRoom(body.kind, size: h.bodies[Int(body.id.index)].tuning.size, posture: body.posture)
+                if let t = Folk.contact(a, b, at: body.place + SIMD3(0, 0, room.offset), radius: room.radius, height: room.height), t < end { hit = body.id; end = t } }; return true }
         if end <= 1 { land(hit, a + d * end, nil); return true }
         p = b; v.z -= g * dt; left -= dt; return left <= 0
     }
@@ -173,9 +173,25 @@ final class ShotTests: XCTestCase {
         let a = f.person(0), bat = try XCTUnwrap(w.spawn(.bat, at: [4, 0, 0], look: 0))
         w.order(bat, .stay); f.beat(5)
         let body = try XCTUnwrap(w.being(bat)); XCTAssertGreaterThan(body.place.z, 0.5)
-        XCTAssertEqual(r.shotHeight(body), BodyRoom(.bat).height)
+        XCTAssertEqual(r.shotRoom(body).height, BodyRoom(.bat).height)
         XCTAssertTrue(r.send(.bullet, by: a, at: bat, effect: .arrow(5)))
         f.beat(8); XCTAssertEqual(r.landings.first?.hit, bat)
+    }
+
+    func testShotPassesUnderFlyingVampire() throws {
+        let f = Field(), w = f.w
+        let bat = try XCTUnwrap(w.reopen(.vampire, at: [0, 0, 0], look: 0, health: 1))
+        w.order(bat, .steer([2, 0])); f.beat(4)
+        let body = try XCTUnwrap(w.being(bat)), room = w.bodyRoom(body)
+        XCTAssertGreaterThan(room.offset, 0)
+        for z in [room.offset * 0.5, room.offset + room.height / 2] {
+            let p = body.place + SIMD3<Float>(0, 0, z)
+            w.shoot(.bullet, from: p - [0.5, 0, 0], to: p + [2, 0, 0], by: nil, harm: 0.2)
+        }
+        f.beat()
+        XCTAssertEqual(w.folk.flying.count, 1)
+        XCTAssertEqual(w.folk.flying.first?.at.z, body.place.z + room.offset * 0.5)
+        XCTAssertLessThan(w.being(bat)!.health, 1)
     }
 
     func testPossessedSnowman() throws {

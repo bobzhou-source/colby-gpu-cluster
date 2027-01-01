@@ -36,6 +36,7 @@ private final class Source: Sendable {
 
 /// A being worked out from all its sources, until one of them changes.
 final class Build {
+    var stature: Float = 1
     var stats = Stats.plain, tags = Tags(), on: [Event: [(String, Rule)]] = [:], urges: [UrgeID: Float] = [:], regard: [(Tag, Float)] = []
     fileprivate var always: [Source] = [], ladder: [Choice]?, revision: UInt64 = 0
     fileprivate var ordinaryCharm: Float = 0, charmScale: Float = 1, otherwiseLoud = false
@@ -165,6 +166,7 @@ extension Realm {
         var t = Tuning(pace: b.stats[.pace], strength: b.stats[.damage] / 10, armour: 1 + b.stats[.armour] / 50, isShielded: has(status: "shielded", id), size: b.stats[.size]); t.reach = b.stats[.reach]; t.life = max(0.01, b.stats[.health] / 100)
         if let s = souls[id] { aim(&t, s, b) }
         for p in parts { p.dress(id, &t, self) }; Figures.dress(id, &t, self)
+        b.stature = t.size
         // A dye covers the face and eyes too. Leave at least two fifths of the original contrast, even under overlapping effects.
         t.tinted = min(0.6, t.tinted)
         people.tune(id, t) }
