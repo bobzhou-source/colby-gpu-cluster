@@ -318,7 +318,7 @@ public final class GoreDomain: Domain {
     public func plumes(_ r: Realm) -> (plumes: [Plume], lights: [Light]) { (remains.filter { $0.rot > 0.4 && $0.meat > 0.2 }.prefix(12).map { x in var p = Plume(id: 0x60_0000 + UInt64(x.id), kind: .dust, base: SIMD3(x.at, 0.2), reach: [0, 0, 0.7], radius: [0.15, 0.3], strength: 0.25, rate: 0.8); p.color = 0x3A3A22; return p }, []) }
 
     // MARK: Keeping
-    public func save(_ r: Realm) throws -> Data { try PropertyListEncoder.binary.encode(Kept(stains: stains, soles: soles, remains: remains, graves: graves, stirs: stirs, next: next, digs: digs, noses: noses, bites: bites, shown: shown.rawValue)) }
+    public func save(_ r: Realm) throws -> Data { try PropertyListEncoder.binary.encode(Kept(stains: stains, soles: soles, scent: nil, juice: nil, remains: remains, graves: graves, stirs: stirs, next: next, digs: digs, noses: noses, bites: bites, shown: shown.rawValue)) }
     public func load(_ d: Data, _ r: Realm) throws { let k = try PropertyListDecoder().decode(Kept.self, from: d); func now(_ x: BodyID?) -> BodyID? { x.flatMap { r.reborn[$0] } }
         world = r
         (graves, next) = (k.graves, k.next); remains = k.remains.map { var x = $0; (x.body, x.killer) = (now(x.body), now(x.killer)); return x }; stirs = k.stirs.compactMap { x in now(x.body).map { Stir(body: $0, into: x.into, at: x.at) } }; digs = [:]; noses = [:]; bites = [:]
