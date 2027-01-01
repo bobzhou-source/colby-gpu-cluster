@@ -50,7 +50,7 @@ public final class Realm {
         indexWishes()
     }
     /// Only valid during `begin`, `step`, `wield` and `describe`.
-    public internal(set) unowned var people: any Populace
+    public internal(set) var people: any Populace
     var landings: [Impact] = [], hulls: [InstanceID: Ref] = [:]
     public internal(set) var truth = Truth(), events: [SimEvent] = []
     /// What was told in the step before, and what is told now.
