@@ -30,6 +30,8 @@ let package = Package(
         .target(name: "GodWorld", dependencies: ["VoxelEngine", "WorldSim"], path: "Sources/GodWorld"),
         // Its windows and power bar, which know nothing of the city.
         .target(name: "GodPanel", dependencies: ["GodWorld", "WorldSim", "VoxelEngine"], path: "Sources/GodPanel"),
+        // Plays shuffled worlds without a picture and reports which mechanics came true.
+        .executableTarget(name: "GodTrials", dependencies: ["GodWorld", "WorldSim"], path: "Sources/GodTrials"),
         .testTarget(name: "GodWorldTests", dependencies: ["GodWorld", "GodPanel"], path: "Tests/GodWorldTests"),
         .executableTarget(
             name: "ColbyGPUCluster",

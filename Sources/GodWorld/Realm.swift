@@ -103,7 +103,7 @@ public final class Realm {
     public func isLaw(_ id: String) -> Bool { laws[id] ?? false }
     public func setLaw(_ id: String, _ on: Bool) { guard laws[id] != nil, laws[id] != on else { return }; heed(.world); laws[id] = on; tell(Tiding(.ruled, word: id)) }
     public func setAge(_ a: Age) { guard a != age else { return }; heed(.world); age = a; ages.left = part(SkyDomain.self).duration(a); builds.removeAll(keepingCapacity: true); tell(Tiding(.aged, word: a.rawValue)); record("A new age began: \(a.title).", 0xF3CF55, in: .disasters) }
-    var audit: Audit?
+    var audit: Audit?, trial: Trial?
     /// The number of the deed of yours that is being done or still at work, nil when the world acts by itself.
     /// A meteor that falls later keeps the number it was called with and lands inside `inYourName`.
     public var deed: Int? { before?.deed ?? continued }

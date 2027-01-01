@@ -42,54 +42,7 @@ final class WholeTests: XCTestCase {
         }
     }
 
-    private func links(_ r: Realm, _ when: String) {
-        func group(_ g: Ref) -> Bool { g == 0 || r.groups[g] != nil }
-        func exists(_ x: Subject) -> Bool {
-            switch x {
-            case .world: true
-            case .being(let id): r.souls[id] != nil
-            case .group(let g): r.groups[g] != nil
-            case .structure(let s): r.structures[s] != nil
-            case .item(let i): r.items[i] != nil
-            case .tile(let i): r.land.tiles.indices.contains(i)
-            case .cloud(let c): r.clouds[c] != nil
-            }
-        }
-        var joined = Set<BodyID>(), actual = 0, expected = 0
-        for (g, members) in r.members {
-            guard let kind = r.groups[g]?.kind else { check(false, "\(when): missing group \(g) in membership list"); continue }
-            joined.removeAll(keepingCapacity: true); actual += members.count
-            for id in members { check(joined.insert(id).inserted && r.souls[id]?[kind] == g, "\(when): invalid member \(id) of \(g)") }
-        }
-        for (g, x) in r.groups {
-            check(x.id == g && group(x.parent) && group(x.make?.line ?? 0), "\(when): group \(g) parent or lineage missing")
-            if x.seat != 0 { check(x.kind == .book ? r.structures[x.seat] != nil : group(x.seat), "\(when): \(x.kind) \(g) seat \(x.seat) missing") }
-            for id in [x.leader, x.heir].compactMap({ $0 }) { check(r.souls[id] != nil, "\(when): \(x.kind) \(g) names missing leader/heir \(id)") }
-            if let target = x.target { check(exists(target), "\(when): \(x.kind) \(g) targets missing \(target)") }
-            check(x.sides.joined().allSatisfy(group) && x.regard.keys.allSatisfy(group), "\(when): group \(g) has missing counterpart")
-        }
-        for (id, s) in r.souls {
-            guard let b = r.people.being(id) else { check(false, "\(when): missing body \(id)"); continue }
-            check(b.velocity.x.isFinite && b.velocity.y.isFinite && b.velocity.z.isFinite, "\(when): nonfinite velocity \(id)")
-            for k in GroupKind.allCases where s[k] != 0 { expected += 1; check(r.groups[s[k]]?.kind == k, "\(when): \(id) missing \(k) \(s[k])") }
-            if let stats = r.builds[id]?.stats.all { check((0..<SIMD32<Float>.scalarCount).allSatisfy { stats[$0].isFinite }, "\(when): nonfinite stats for \(id)") }
-            for n in [s.home, s.maker] where n != 0 { check(r.structures[n] != nil, "\(when): \(id) missing home/maker \(n)") }
-            for (slot, i) in s.items { check(r.items[i]?.slot == slot && r.items[i]?.holder == .being(id), "\(when): \(id) invalid \(slot) \(i)") }
-        }
-        // The reverse edges above are unique and valid, so equality also proves none were omitted.
-        check(expected == actual, "\(when): \(expected) memberships but \(actual) reverse links")
-        for (i, x) in r.items {
-            let valid: Bool = switch x.holder {
-            case .being(let id): r.souls[id]?.items[x.slot] == i
-            case .ground(let t): r.land.tiles.indices.contains(t)
-            case .group(let g): r.groups[g] != nil
-            }
-            check(i == x.id && valid, "\(when): item \(i) invalid holder \(x.holder)")
-        }
-        for (n, x) in r.structures { check(x.id == n && group(x.group) && x.residents.allSatisfy { r.souls[$0] != nil }, "\(when): \(x.kind) \(n) missing group or resident") }
-        for w in r.wars { check(r.groups[w.x]?.kind == .kingdom && r.groups[w.y]?.kind == .kingdom, "\(when): missing side in war \(w)") }
-        for g in Set(r.land.owner) where g != 0 { check(r.groups[g]?.kind == .village, "\(when): missing land owner \(g)") }
-    }
+    private func links(_ r: Realm, _ when: String) { for f in r.faults() { check(false, "\(when): \(f)") } }
 
     private func compare(_ a: Realm, _ b: Realm, reopened: Bool) {
         let why = reopened ? "reopen" : "same seed"

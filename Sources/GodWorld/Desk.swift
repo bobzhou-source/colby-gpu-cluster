@@ -249,7 +249,7 @@ public final class Desk: Companion, @unchecked Sendable { // `realm` belongs to 
             saved = try r.saved(statistics: latest.statistics, sampleYears: latest.sampleYears)
         } } catch { failure = "This world could not be saved: \(error.localizedDescription)" }
         let edited = !m.strokes.isEmpty || !m.history.isEmpty || m.drive?.deeds.isEmpty == false || !m.laws.isEmpty || m.ages != nil || m.age != nil
-        let publishing = isNew || edited || (dt > 0 ? r.frames % 8 == 0 : beats % 8 == 0)
+        let publishing = isNew || edited || (dt > 0 ? r.frames % (r.trial == nil ? 8 : 240) == 0 : beats % 8 == 0) // Nobody looks at a trial.
         // The first mouse move can precede the first hover message. Keep names current even with the hand away.
         // Keep pointer-only snapshots within the display rate. Divisors of eight
         // include every regular publication; edits and paused input remain immediate.
