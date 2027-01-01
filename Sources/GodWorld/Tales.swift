@@ -153,7 +153,14 @@ public final class TalesDomain: Domain {
     private func line(_ id: BodyID, _ r: Realm, _ value: String? = nil, _ bar: Float? = nil) -> Page.Line { let s = r.souls[id]!; return Page.Line(name(id, r), value ?? "\(s.renown)", bar: bar, colour: r.groups[s[.kingdom]]?.banner.colour, link: .being(id)) }
     public func list(_ l: Layer, _ r: Realm) -> [Page.Line] { guard l != .none else { return [] }; count(r, withLand: l == .warmth || l == .crowds)
         if let k = Self.kindOf[l] { let all = k == .war ? r.groups.values.filter { $0.kind == .war }.map(\.id) : alive[k] ?? []; func size(_ g: Ref) -> Double { switch k { case .war: r.groups[g]!.founded; case .plot: (r.groups[g]!.numbers["progress"] ?? 0); case .book: r.groups[g]!.numbers["readers"] ?? 0; default: Double(people(of: g, r).count) } }; let sized = all.map { ($0, size($0)) }.sorted { ($0.1, $1.0) > ($1.1, $0.0) }, most = max(1, sized.first?.1 ?? 1)
-            return sized.map { g, n in Page.Line(r.groups[g]!.name, k == .war ? (r.groups[g]?.ended.map { "ended in \(Int($0))" } ?? "since \(Int(n))") : k == .plot ? "\(Int(min(1, n) * 100))%" : k == .book ? "\(Int(n)) reads" : "\(Int(n))", bar: k == .war ? nil : Float(n / most), colour: r.groups[g]!.banner.colour, link: .group(g)) } }
+            return sized.map { g, n in
+                let group = r.groups[g]!
+                let value = k == .war ? (group.ended.map { "ended in \(Int($0))" } ?? "since \(Int(n))") : k == .plot ? "\(Int(min(1, n) * 100))%" : k == .book ? "\(Int(n)) reads" : "\(Int(n))"
+                var line = Page.Line(group.name, value, bar: k == .war ? nil : Float(n / most), colour: group.banner.colour, link: .group(g))
+                line.banner = group.banner
+                return line
+            }
+        }
         switch l {
         case .beings:
             let ids = r.souls.keys.filter(r.isAlive).sorted {

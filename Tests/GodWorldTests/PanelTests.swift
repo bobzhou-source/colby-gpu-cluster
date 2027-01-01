@@ -290,7 +290,7 @@ import XCTest
         try w.press("filter.Wars")
         XCTAssertEqual(w.ids("event."), ["event.Wars"])
     }
-    func testVariantsAndChosenStrip() throws {
+    func testVariantsAndCardActions() throws {
         let s = Sitting(), id = s.add(10, 10)
         let g = GodSession(desk: s.desk, host: s.session.host, powers: Realm.powers, shelf: s.shelf, store: nil)
         let w = host(g); defer { w.close() }
@@ -302,13 +302,17 @@ import XCTest
         if w.controls["Choices"] != nil { try w.press("Choices"); try w.press("variant.land.sand") }
         XCTAssertEqual(g.power?.id, "land.sand")
         try w.press("Put away (Esc)"); XCTAssertNil(g.power)
-        g.open(.being(id)); w.settle()
+        s.desk.mail.withLockUnchecked { $0.view.page = PanelPictures.page(id) }
+        g.refresh(); g.open(.being(id)); w.settle()
         XCTAssertTrue(w.ids("power.").isEmpty)
+        try w.press("action.More")
         try w.press("action.Heal")
         let stroke = try XCTUnwrap(s.strokes().first)
         XCTAssertEqual(stroke.power, "hand.heal"); XCTAssertEqual(stroke.chosen, [id])
-        try w.press("action.Gear")
-        XCTAssertEqual(g.pageTab, "Gear"); XCTAssertEqual(g.room, .page)
+        try w.press("Back"); try w.press("action.Change"); try w.press("topic.Genes")
+        XCTAssertEqual(g.pageTab, "Genes"); XCTAssertEqual(g.room, .page)
+        try w.press("Back"); XCTAssertEqual(g.pageTab, "Change")
+        try w.press("Back"); XCTAssertEqual(g.pageTab, "")
     }
 
     func testTipsAvoidTargetsAtEdgesAndCentre() {
@@ -390,7 +394,7 @@ import XCTest
         XCTAssertGreaterThan(high.z, 2); XCTAssertEqual(high.x, 14, accuracy: 0.15)
         s.session.up(CGPoint(x: 140, y: 100)); s.beat(33)
         XCTAssertEqual(s.hamlet.being(who)?.place, [14,10,0])
-        s.drag([(140, 100)]); s.settle(); try await Task.sleep(for: .milliseconds(50)); XCTAssertEqual(s.session.subject, .being(who)); XCTAssertEqual(s.session.selected, who); XCTAssertNil(s.session.room); XCTAssertTrue(s.strokes().isEmpty) }
+        s.drag([(140, 100)]); s.settle(); try await Task.sleep(for: .milliseconds(50)); XCTAssertEqual(s.session.subject, .being(who)); XCTAssertEqual(s.session.room, .page); XCTAssertTrue(s.strokes().isEmpty) }
     func testALineChoosesThoseInsideAndOnlySendGivesOrders() async { let s = Sitting(), a = s.add(10, 10), b = s.add(12, 11); _ = s.add(30, 30)
         s.session.pick(.loop); s.drag([(80, 80), (150, 80), (150, 140), (80, 140)]); s.settle(); XCTAssertEqual(s.desk.mail.withLockUnchecked { $0.chosen }, [a, b]); XCTAssertEqual(Usher.holds([[8, 8], [15, 8], [15, 14], [8, 14]], [10, 10]), true); XCTAssertEqual(Usher.holds([[8, 8], [15, 8], [15, 14], [8, 14]], [30, 30]), false)
         s.session.drop(); s.session.pick(.hand); s.desk.choose([a, b]); s.desk.mail.withLockUnchecked { $0.view.chosen = [a, b] }; s.session.refresh(); XCTAssertTrue(s.session.isAnybodyChosen)
@@ -497,7 +501,13 @@ import XCTest
         let plain: [Page.Line] = [.init("Name", power: "x", control: .text("Ada Fennel")), .init("Age", power: "x", control: .number(34, 0...120)), .init("Speed", power: "x", control: .number(1.25, 0...3)), .init("Never hungry", "", power: "x", control: .toggle(true))]
         let more: [Page.Line] = [.init("Coat", power: "x", control: .colour(0x3E7BD1)), .init("Work", power: "x", control: .choice(jobs, now: ["b"], many: false)), .init("Moods", power: "x", control: .choice(moods, now: ["a", "d"], many: true)), .init("Copy", "Sheep and people alike.", power: "x", control: .button), .init("Crown", power: "x", control: .button, why: "Maple Hollow has a queen already.")]
         var p = Page(.being(id), "Ada Fennel", "Townsperson, 34 years old", [body, traits, .init("Change", tab: "Change", plain + more), .init("Genes", tab: "Genes", blocks: [.board(genes, across: 6, power: "x")]), .init("Over the years", tab: "Numbers", blocks: [.graph([(name: "Coins", colour: 0xE88A3A, points: coins), (name: "Friends", colour: 0x3E7BD1, points: friends)])])])
-        p.portrait = .civilian; p.isTouched = true; p.isFavourite = true; p.place = [22, 23]; return p }
+        p.portrait = .civilian; p.isFavourite = true; p.place = [22, 23]
+        p.summary.age = 34; p.summary.kind = "Townsperson"; p.summary.home = Page.Line("Home", "Maple Hollow", link: .group(1))
+        p.summary.now = "Picking the last of the wheat."; p.summary.wants = "Wants to open a small umbrella shop."
+        p.summary.meters = [.init("Health", "82", bar: 0.82), .init("Food", "Peckish", bar: 0.55), .init("Mood", "Glad: found a coin +4", bar: 0.7)]
+        p.summary.links = [("Loves", "Pip"), ("Son", "Otto"), ("Sister", "Wren")].enumerated().map { i, pair in Page.Line(pair.0, pair.1, link: .being(BodyID(index: UInt32(i + 2), generation: 1))) }
+        if case let .board(cells, _, _) = traits.blocks[0] { p.summary.traits = cells }
+        return p }
 
     /// Enough of everything to fill a drawer, from the world's own powers.
     private func sitting() -> (Sitting, CGImage?) { let s = Sitting(); _ = Self.fill(s); s.session.showsMap = false; return (s, Pictures.image(s.session.view.ground.map { $0 | 0xFF00_0000 }, 64)) }
@@ -535,7 +545,21 @@ import XCTest
             for id in ["land.soil", "land.sand", "hand.heal"] { if let p = g.power(named: id) { g.take(p) } }
             g.keep(1, g.power(named: "land.soil")); g.tab = .gifts
         }
-        for (n, t) in [("page", ""), ("page-change", "Change"), ("page-genes", "Genes"), ("page-numbers", "Numbers")] { try room(n) { s in Self.now.open(s.desk.view.page!.subject!); Self.now.inspect(t) } }
+        for (n, t) in [("page", ""), ("page-change", "Change"), ("page-genes", "Genes"), ("page-numbers", "Numbers"), ("page-more", "More")] { try room(n) { s in Self.now.open(s.desk.view.page!.subject!, tab: t) } }
+        try room("animal") { s in
+            let dog = Subject.being(BodyID(index: 0, generation: 1))
+            var p = Page(dog, "Pip", "Dog", [.init("Kind", [.init("Eats", "Meat")])])
+            p.portrait = .dog; p.place = [20, 24]; p.summary.kind = "Dog"; p.summary.age = 3
+            p.summary.now = "Chasing a rabbit."; p.summary.meters = [.init("Health", "91", bar: 0.91), .init("Food", "Full", bar: 0.96)]
+            let done = p; s.desk.mail.withLockUnchecked { $0.view.page = done }; Self.now.refresh(); Self.now.open(dog)
+        }
+        try room("village") { s in
+            var p = Page(.group(1), "Maple Hollow", "Village", [.init("Town", [.init("Name", "Maple Hollow", power: "hand.group.name", control: .text("Maple Hollow"))])])
+            p.banner = Banner(); p.place = [22, 24]; p.summary.kind = "Village"; p.summary.now = "84 people. Food is running out."
+            p.summary.meters = [.init("Food", "21 meals", bar: 0.25), .init("Wood", "47 logs", bar: 0.8)]
+            p.summary.links = [.init("Leader", "Ada Fennel", link: .being(BodyID(index: 1, generation: 1)))]
+            let done = p; s.desk.mail.withLockUnchecked { $0.view.page = done }; Self.now.refresh(); Self.now.open(.group(1))
+        }
         for (n, r) in [("list", GodSession.Room.list), ("chronicle", .chronicle), ("graphs", .graphs), ("laws", .laws), ("hatch", .hatch), ("ages", .ages), ("album", .album), ("maker", .maker), ("keys", .keys)] { try room(n) { _ in Self.now.visit(r) } }
         try room("shelf") { s in for (i, n) in ["Maple Hollow", "The Wet One", "Goats Only"].enumerated() { var w = KeptWorld(name: n, date: .now - Double(i) * 90_000, year: Double(42 - i * 9), souls: 164 + i * 31, age: [.greatRain, .smog, .morning][i], shape: i == 0 ? .city : .islands); (w.map, w.mapWidth) = Shrink.map(Self.now.view.ground, 64, to: 64); if i == 2 { w.autosaveOf = UUID() }; try? s.shelf.save(w, city: nil, world: Data([1])) }; Self.now.visit(.shelf) }
         try room("basket") { _ in if let p = Realm.powers.first(where: { $0.use == .basket && Realm.setUp($0.id, nil) != nil }) { Self.now.take(p) } else { Self.now.take(Sitting.powers[7]) } }
@@ -582,7 +606,7 @@ import XCTest
         let blocked = Page.Line("Crown", power: "hand.be.crown", control: .button, why: "Maple Hollow has a queen already.")
         let who = ids[1]
         s.desk.mail.withLockUnchecked { $0.view.page = Page(.being(who), "Ada Fennel", "Townsperson", [.init("Health", [status, blocked])]) }
-        session.open(.being(who)); session.refresh(); session.inspect()
+        session.open(.being(who), tab: "Health"); session.refresh()
         try picture("status", .line(status), on: "line.On fire")
         try picture("disabled", .line(blocked), on: "line.Crown")
     }
