@@ -40,7 +40,21 @@ public final class GoreDomain: Domain {
     struct Grave: Codable { var name, species: String, born, died: Double, cause: UInt8, family: Ref, village: Ref, sealed: String? }
     struct Stir: Codable { var body: BodyID, into: String, at: Double }
     struct Digging: Codable { var remain: Int, spot: SIMD2<Float>?, isCarried = false, work = 0 }
-    struct Kept: Codable { var stains: [Int: Stain]?, soles: [BodyID: Sole]?, scent, juice: Data?, remains: [Remain], graves: [Ref: Grave], stirs: [Stir], next: Int, digs: [BodyID: Digging]?, noses: [BodyID: SIMD2<Float>]?, bites: [BodyID: Int]?, shown: Int? }
+    struct Kept: Codable {
+        let stains: [Int: Stain]?
+        let soles: [BodyID: Sole]?
+        // Present only in older saves.
+        let scent: Data?
+        let juice: Data?
+        let remains: [Remain]
+        let graves: [Ref: Grave]
+        let stirs: [Stir]
+        let next: Int
+        let digs: [BodyID: Digging]?
+        let noses: [BodyID: SIMD2<Float>]?
+        let bites: [BodyID: Int]?
+        let shown: Int?
+    }
     private(set) var remains: [Remain] = [], graves: [Ref: Grave] = [:], stirs: [Stir] = []
     var stains: [Int: Stain] = [:], weather = [[Int]](repeating: [], count: 30)
     var soles: [BodyID: Sole] = [:]
