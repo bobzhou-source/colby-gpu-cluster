@@ -8,11 +8,17 @@ import WorldSim
 
 @MainActor @Observable final class QuickHands {
     var newsTarget: SIMD2<Float>? { didSet { if oldValue != newsTarget { stop = nil } } }
-    var openNews: (() -> Void)?, stop: Int?
-    var adds = false, toggle: BodyID?, look = 0
-    var erasing = false, restoreOnRelease = false, previous: Power?
+    var openNews: (() -> Void)?
+    var stop: Int?
+    var adds = false
+    var toggle: BodyID?
+    var look = 0
+    var erasing = false
+    var restoreOnRelease = false
+    var previous: Power?
     var takingPicture = false
-    var power: Power?, subject: Subject?
+    var power: Power?
+    var subject: Subject?
     private var released = false
     func begin(_ p: Power?, _ thing: Subject?) -> NSItemProvider {
         power = p; subject = thing; released = false
