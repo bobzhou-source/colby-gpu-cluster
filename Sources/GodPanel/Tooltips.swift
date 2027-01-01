@@ -16,7 +16,7 @@ struct DeskTip: Equatable {
 
     @MainActor static func tool(_ p: Power, family: PowerFamily? = nil, in s: GodSession) -> Self {
         let multi = family?.single == false, name = multi ? family!.name : p.name
-        let picker = multi && (family!.isCreature || family!.members.count > 5 || p.use == .instant || p.use == .toggle)
+        let picker = family.map(s.opensChoices) == true
         let action = picker ? "Click to choose a picture. Type to find it." :
             p.use == .toggle ? (s.isOn(p) ? "Click to turn off." : "Click to turn on.") :
             p.needsHold ? "Hold on the land for 0.6 s. Release early to cancel." :
