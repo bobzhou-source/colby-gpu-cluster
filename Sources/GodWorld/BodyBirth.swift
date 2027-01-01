@@ -28,7 +28,10 @@ extension BodyDomain {
         switch k.birth { case .live: t.formUnion(["pairs", "carries", k.isSapient ? "carry3" : k.rank < 3 ? "carry1" : "carry2"]); case .eggs: t.formUnion(["pairs", "lays", k.habitat == .water ? "eggroe" : BodyMakes.eggs[Int(Dice.hash(r.plan.seed, UInt64(k.kind.rawValue)) % UInt64(BodyMakes.eggs.count))].id]); case .spores: t.insert("spores"); case .budding: t.insert("budding"); case .division: t.insert("division"); case .made, .none, .pattern: break }
         if k.habitat == .water { t.insert("aquatic") }; if let h = BodyMakes.homely.first(where: { $0.biome == ground || k.biomes == [$0.biome] }) { t.insert(h.id) }
         if k.isSapient || r.dice.roll() < 0.35, let c = r.dice.pick(BodyMakes.coats.filter { $0.biome == ground }) { t.insert(c.id) }
-        if r.isLaw("body.oddmakes") { for _ in 0..<2 { if let e = r.dice.pick(Lore.all(.make).filter { e in ["Strange body", "Talents", "Trouble", "Ways", "Ground", "How it is born"].contains(e.group) }) { add(e.id, to: &t) } } }
+        if r.isLaw("body.oddmakes") {
+            let options = Lore.all(.make).filter { ["Strange body", "Talents", "Trouble", "Ways", "Ground", "How it is born"].contains($0.group) }
+            for _ in 0..<2 { if let e = r.dice.pick(options), Float(e.rarity.rawValue) <= r.dice.roll() * 4 { add(e.id, to: &t) } }
+        }
         for c in k.customs[.make] ?? [] { add(c, to: &t) }; return t }
     private static func add(_ id: String, to t: inout Set<String>) { t.subtract(Lore.find(.make, id)?.against ?? []); t.insert(id) }
 
@@ -115,7 +118,7 @@ extension BodyDomain {
         let genes = BodyGenes.reshuffled(m.genes, changes, &r.dice); var traits = was.traits
         let candidates = Lore.all(.make).filter { !["Mind", "How many"].contains($0.group) && $0.id != "tinkeredmake" && $0.id != "uplifted" && !traits.contains($0.id) && Float($0.rarity.rawValue) <= r.dice.roll() * 4 }
         if let e = r.dice.pick(candidates) { Self.add(e.id, to: &traits) }
-        if r.dice.roll() < 0.3, let d = r.dice.pick(traits.sorted().filter { x in ["Ways", "Body", "Trouble", "Talents", "Coat", "What becomes of it"].contains(Lore.find(.make, x)?.group ?? "") && x != "stomach" }) { traits.remove(d) }
+        if r.dice.roll() < 0.3, let d = r.dice.pick(traits.sorted().filter { x in ["Ways", "Body", "Trouble", "Talents", "Coat", "Strange body", "What becomes of it"].contains(Lore.find(.make, x)?.group ?? "") && x != "stomach" }) { traits.remove(d) }
         let n = r.groups.values.reduce(0) { $0 + ($1.make?.species == m.species ? 1 : 0) }, colour = UInt32(r.dice.below(0xFFFFFF)) | 0x404040, title = Lore.find(.species, m.species)?.name ?? m.species, twist = traits.subtracting(was.traits).sorted().first.flatMap { Lore.find(.make, $0)?.name }
         let new = r.found(.make, twist.map { "\(title), “\($0)”" } ?? "\(title), \(n + 1)th pressing", by: mother) { $0.parent = g; $0.traits = traits; $0.banner = was.banner; $0.banner.colour = colour; $0.make = m; $0.make!.line = m.line == 0 ? g : m.line; $0.make!.genes = genes }
         settle(new, r); r.tell(Tiding(.evolved, mother, at: r.place(mother), word: "make", subject: .group(new))); if r.has(mother, tag: .person) || was.isFavourite { r.record("A child of the \(was.name) is something new: \(r.groups[new]!.name).", colour, at: r.place(mother), of: .group(new)) }; return new }

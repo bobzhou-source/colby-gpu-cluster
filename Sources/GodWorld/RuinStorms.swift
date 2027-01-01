@@ -97,7 +97,7 @@ extension RuinDomain {
             }
         }
         guard r.isLaw("ruin.other") else { return }
-        if r.age == .deepFreeze || r.age == .yellowSign { for id in r.rota[Int(r.steps / 30 % 30)] { if r.isAlive(id), let s = r.souls[id], !s.isGrown, r.has(id, tag: .person), let p = r.place(id), let i = r.land.index(p), r.land[i].frost > 120, r.dice.roll() < 0.2, let e = Lore.find(.disaster, "coldchild") { for rule in e.rules where rule.when == .to(.frozen) { r.follow(rule, Moment(me: id, other: nil, at: p, key: e.key)) } } } }
+        if r.age == .deepFreeze || r.age == .yellowSign { for id in r.rota[Int(r.frames / 30 % 30)] { if r.isAlive(id), let s = r.souls[id], !s.isGrown, r.has(id, tag: .person), let p = r.place(id), let i = r.land.index(p), r.land[i].frost > 120, r.dice.roll() < 0.2, let e = Lore.find(.disaster, "coldchild") { for rule in e.rules where rule.when == .to(.frozen) { r.follow(rule, Moment(me: id, other: nil, at: p, key: e.key)) } } } }
         if r.isLaw("ruin.rats"), Int(r.time) % 5 == 0, r.years - kept.ratKing > 6 { let rats = r.rota.joined().filter { r.isAlive($0) && r.souls[$0]?.species == "rat" }; if rats.count >= 14 { for _ in 0..<4 { if let one = r.dice.pick(rats), crown(one, r) { break } } } } }
     @discardableResult func crown(_ one: BodyID, _ r: Realm) -> Bool { guard r.isAlive(one), let p = r.place(one), everybody(p, 5, r).filter({ r.souls[$0.id]?.species == "rat" }).count >= 8, let e = Lore.find(.disaster, "ratking") else { return false }
         kept.ratKing = r.years; r.gain(one, "giantblood"); r.afflict(one, "crowned", for: 0); r.souls[one]?.name = "His Majesty, Several Rats"; for rule in e.rules { for b in everybody(p, 7, r) where b.id != one { r.follow(rule, Moment(me: b.id, other: one, at: p, key: e.key)) } }
@@ -115,9 +115,9 @@ extension RuinDomain {
             case "bolt", "greatbolt": if t.left <= 0 { bolt(t.at, isGreat: t.kind == "greatbolt", r) }
             case "quake": for _ in 0..<Int(t.radius) { let a = r.dice.roll() * 6.28, q = t.at + SIMD2(cos(a), sin(a)) * t.radius * r.dice.roll().squareRoot(); guard let i = r.land.index(q), !bare(r) else { continue }; let up: Int8 = Dice.hash(UInt64(i / 7), UInt64(t.at.x.bitPattern)) % 2 == 0 ? 1 : -1, roll = r.dice.roll()
                     r.land.edit(i) { if roll < 0.2 { $0.growth = .none; $0.stage = 0; $0.isTouched = true }; if $0.cover == .road, roll < 0.1 { $0.cover = .none; $0.depth = 0 }; if !t.isGentle, roll < 0.12, !$0.isBuilt, !$0.cover.isWall { $0.rise = max(-3, min(12, $0.rise + up)); $0.isTouched = true } }; if roll < 0.02, r.land[i].cover.isCharge { light(i, after: 0, r) } }
-                if r.steps % 15 == 0 { for b in everybody(t.at, t.radius, r) { r.afflict(b.id, "confused", for: 5); r.souls[b.id]?[.safety] -= 0.1; if !t.isGentle, r.dice.roll() < 0.15 { r.harm(b.id, 8, .crush, push: SIMD3(0, 0, 2)) } }
+                if r.frames % 15 == 0 { for b in everybody(t.at, t.radius, r) { r.afflict(b.id, "confused", for: 5); r.souls[b.id]?[.safety] -= 0.1; if !t.isGentle, r.dice.roll() < 0.15 { r.harm(b.id, 8, .crush, push: SIMD3(0, 0, 2)) } }
                     for s in r.structures.values.sorted(by: { $0.id < $1.id }) where inside(s, t.at) < t.radius { r.batter(s.id, t.isGentle ? 0.004 : 0.03) } }
-            default: if r.steps % 30 == 0, !bare(r) { let all = r.land.under(t.at, Brush(radius: Int(t.radius))); for i in all { r.land.edit(i) { if $0.heat < 70 { $0.heat = min(70, $0.heat + 9) }; $0.water -= min($0.water, 6) } }
+            default: if r.frames % 30 == 0, !bare(r) { let all = r.land.under(t.at, Brush(radius: Int(t.radius))); for i in all { r.land.edit(i) { if $0.heat < 70 { $0.heat = min(70, $0.heat + 9) }; $0.water -= min($0.water, 6) } }
                     for _ in 0..<2 { if let i = r.dice.pick(all), r.land[i].growth != .none, r.land[i].water < 20, r.land[i].frost < 20 { r.land.edit(i) { $0.fire = max($0.fire, 110) } } } } } }
         kept.troubles.removeAll { $0.left <= 0 } }
 
@@ -127,7 +127,7 @@ extension RuinDomain {
         for k in kept.whirls.indices { var w = kept.whirls[k]; w.left -= dt; w.way += (r.dice.roll() - 0.5) * 0.35; var pace: Float = 1.6
             if let i = r.land.index(w.at) { let t = r.land[i]; if t.magic > 60 { w.size *= 0.992 }; if t.taint > 60 { w.size *= 1.004 }; if t.soil.isSea { w.size *= 1.002 }; if t.soil == .mountain || t.soil == .summit { w.size *= 0.99 }; if t.frost > 80 { pace = 0.8 } }
             w.size = min(6, w.size); let to = w.at + SIMD2(cos(w.way), sin(w.way)) * pace * dt; if r.land.index(to) == nil { w.way += .pi } else { w.at = to }
-            if (r.steps + UInt64(w.id)) % 6 == 0 { suck(&w, r) }; kept.whirls[k] = w }
+            if (r.frames + UInt64(w.id)) % 6 == 0 { suck(&w, r) }; kept.whirls[k] = w }
         for w in kept.whirls where w.left <= 0 || w.size < 0.6 { // What went up comes down.
             let tiles = r.land.under(w.at, Brush(radius: Int(w.size) + 1)).filter { !r.land[$0].isBuilt }; if !tiles.isEmpty, w.water > 0 { let each = min(200, w.water / Float(tiles.count)); for i in tiles { r.land.edit(i) { $0.water = UInt8(min(255, Float($0.water) + each)) } } } }
         kept.whirls.removeAll { $0.left <= 0 || $0.size < 0.6 } }
@@ -147,6 +147,6 @@ extension RuinDomain {
     // MARK: The sleigh
     func fly(_ r: Realm) { guard !kept.sleighs.isEmpty else { return }; for k in kept.sleighs.indices.reversed() { kept.sleighs[k].at.x += kept.sleighs[k].way * 5 / 30; let s = kept.sleighs[k]
         guard r.land.index(s.at) != nil else { if s.picture != 0 { r.news.scene.append(.remove(s.picture)) }; kept.sleighs.remove(at: k); continue }
-        show(&kept.sleighs[k].picture, "ruin.sleigh", SIMD3(s.at, floor(s.at, r) + 9), yaw: s.way > 0 ? 0 : 8, r); if r.time >= s.next { kept.sleighs[k].next = r.time + 0.5 + Double(r.dice.roll()); drop("present", at: SIMD3(s.at, floor(s.at, r) + 8.5), velocity: SIMD3(s.way * 2, 0, 0), r) } } }
+        show(&kept.sleighs[k].picture, "ruin.sleigh", SIMD3(s.at, floor(s.at, r) + 9), yaw: s.way > 0 ? 0 : 8, r); if r.time >= s.next { kept.sleighs[k].next = r.time + Realm.duration(0.5 + Double(r.dice.roll())); drop("present", at: SIMD3(s.at, floor(s.at, r) + 8.5), velocity: SIMD3(s.way * 2, 0, 0), r) } } }
     func crash(_ k: Int, _ r: Realm) { let s = kept.sleighs.remove(at: k); if s.picture != 0 { r.news.scene.append(.remove(s.picture)) }; detonate("parcel", at: s.at, r); r.create("giftbot", at: s.at); r.record("The sleigh came down\(near(r, s.at)). The parcels are fine. The parcels were never the problem.", 0xE88A3A, at: s.at, in: .disasters) }
 }

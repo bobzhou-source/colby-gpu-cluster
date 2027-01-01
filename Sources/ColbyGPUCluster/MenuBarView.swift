@@ -518,7 +518,13 @@ struct PanelData {
 }
 
 // MARK: - Panel
+struct PlayingGod: PreferenceKey {
+    static let defaultValue = false
+    static func reduce(value: inout Bool, nextValue: () -> Bool) { value = value || nextValue() }
+}
 struct MenuBarPanel: View {
+    @State private var playing = false
+    @State private var expanded = false
     let store: ClusterStore
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Bindable private var preferences: AppPreferences
@@ -569,14 +575,23 @@ struct MenuBarPanel: View {
         let lookup = visible && ClusterIdentity.trimmed(user).isEmpty ? host : "", route = request(preferences.routerQuery), ledger = request()
         let identity = ClusterIdentity(clusterUsername: user, sshHost: host, resolvedSSHUser: resolvedSSHUser?.host == host ? resolvedSSHUser?.user : nil)
         let data = PanelData(snapshot: current && store.hasLoaded && store.lastSuccessfulAt != nil ? store.snapshot : nil, identity: identity)
+        let compact = city && playing
         VStack(spacing: 0) {
-            ticking { PanelHeader(data: data, store: store, current: current, updating: cycle.readyRevision == nil, now: $0,
-                                  palette: p, onRefresh: refresh, onFocus: focus) }
+            if compact && !expanded {
+                ticking { now in compactHeader(data, now: now) }
+            } else {
+                ticking { PanelHeader(data: data, store: store, current: current, updating: cycle.readyRevision == nil, now: $0,
+                                      palette: p, onRefresh: refresh, onFocus: focus, collapse: compact ? { expanded = false } : nil) }
+            }
             ZStack(alignment: .bottom) {
                 if city, data.empty { sceneMessage(loading: data.snapshot == nil && store.errorMessage == nil) }
                 CitySceneView(store: store, palette: p, isObscured: !city, selectedPlotID: $plot.selected, focusPlotID: $plot.focus,
                               identity: identity, route: cityRoute, canRoute: socket != nil, routerStore: routerStore, routerSocketPath: socket)
                     .environment(\.cityWindowVisible, visible).environment(\.openCityRouter, openRouter).id(source).allowsHitTesting(city).accessibilityHidden(!city)
+                    .onPreferenceChange(PlayingGod.self) { [game = $playing, header = $expanded] active in
+                        game.wrappedValue = active
+                        if !active { header.wrappedValue = false }
+                    }
                 ZStack {
                     if !city {
                         drawer(data).frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
@@ -584,7 +599,7 @@ struct MenuBarPanel: View {
                     }
                 }.animation(.easeOut(duration: 0.18), value: city).allowsHitTesting(!city).accessibilityHidden(city)
             }.frame(minHeight: 360, maxHeight: .infinity).clipped()
-            if city, let strip = data.strip { JobStripView(strip: strip, help: data.queueHelp, palette: p) { preferences.mode = .queue } }
+            if city, !compact || expanded, let strip = data.strip { JobStripView(strip: strip, help: data.queueHelp, palette: p) { preferences.mode = .queue } }
             p.rule
             ShellTabs(values: PanelViewMode.allCases, palette: p, label: "Panel view", selection: $preferences.mode, height: 36, fills: true, title: \.title)
                 .background(p.surface)
@@ -596,6 +611,22 @@ struct MenuBarPanel: View {
             let user = await ClusterSSHUserCache.shared.username(for: lookup)
             if !Task.isCancelled { resolvedSSHUser = (lookup, user) }
         }.onChange(of: source) { plot = .init() }
+    }
+    private func compactHeader(_ data: PanelData, now: Date) -> some View {
+        let stale = current && store.refreshState(at: now) == .stale
+        let answer = data.answer(stale: stale, failed: current && store.errorMessage != nil)
+        return Button { expanded = true } label: {
+            HStack(spacing: 6) {
+                p.body((answer.count.map { "\($0) " } ?? "") + answer.words, .semibold).fixedSize()
+                if let strip = data.strip {
+                    p.caption("·")
+                    p.caption([strip.lead, strip.tail].filter { !$0.isEmpty }.joined(separator: " ")).lineLimit(1)
+                }
+                Spacer(minLength: 2)
+                if store.errorMessage != nil { p.caption("Offline", p.tint(.fault)).fixedSize() }
+                Image(systemName: "chevron.down").font(p.text(11, .semibold))
+            }.padding(.horizontal, panelInset).frame(height: 28).background(p.surface).contentShape(.rect)
+        }.shellButton(p).help("Show cluster details and your jobs").accessibilityHint("Show cluster details and your jobs")
     }
     private func ticking<Content: View>(@ViewBuilder _ content: @escaping (Date) -> Content) -> some View {
         TimelineView(PanelClock(isRunning: visible)) { content($0.date) }
@@ -639,6 +670,7 @@ struct MenuBarPanel: View {
 private struct PanelHeader: View {
     let data: PanelData, store: ClusterStore, current, updating: Bool, now: Date, palette: AppPalette
     let onRefresh: () -> Void, onFocus: (String?) -> Void
+    var collapse: (() -> Void)?
     @State private var hovered: String?
     @Environment(\.openSettings) private var openSettings
     private var p: AppPalette { palette }
@@ -657,6 +689,10 @@ private struct PanelHeader: View {
                 Spacer(minLength: 8)
                 freshness(stale)
                 menu
+                if let collapse {
+                    Button(action: collapse) { Image(systemName: "chevron.up").font(p.text(11, .semibold)).frame(width: 28, height: 28) }
+                        .shellButton(p).help("Collapse cluster details").accessibilityLabel("Collapse cluster details")
+                }
             }.frame(height: 26, alignment: .bottom).padding(.trailing, -6)
             street.frame(height: 34, alignment: .topLeading).padding(.top, 2)
             p.caption(hovered ?? data.cpuLine).lineLimit(1).frame(height: 13).padding(.top, 2)

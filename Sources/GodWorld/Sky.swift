@@ -17,7 +17,7 @@ public final class SkyDomain: Domain {
     public func step(_ r: Realm) {
         for t in r.tidings where t.event == .fullMoon { moonlight(r) }
         drift(r); if r.isLaw("sky.weather") { brew(r) }
-        if !flashes.isEmpty { flashes.removeAll { r.time - $0.since > 0.5 } } }
+        if !flashes.isEmpty { flashes.removeAll { r.seconds - $0.since > 0.5 } } }
 
     // MARK: Ages
     func advance(_ r: Realm) {
@@ -78,7 +78,7 @@ public final class SkyDomain: Domain {
 
     // MARK: Lightning
     /// `strength` 1: a storm's; 2: the god's; 3: a great one. Wakes and stills vents, lights what is dry, runs along water and brass.
-    public func strike(_ p: SIMD2<Float>, _ strength: Float, _ r: Realm) { guard let i = r.land.index(p) else { return }; let land = r.part(LandDomain.self); flashes.append((p, r.time)); r.note("weather.lightning"); r.tell(Tiding(.struck, at: p, amount: strength))
+    public func strike(_ p: SIMD2<Float>, _ strength: Float, _ r: Realm) { guard let i = r.land.index(p) else { return }; let land = r.part(LandDomain.self); flashes.append((p, r.seconds)); r.note("weather.lightning"); r.tell(Tiding(.struck, at: p, amount: strength))
         for j in r.land.under(p, Brush(radius: Int(strength) - 1)) { r.land.edit(j) { t in t.heat = Int8(min(100, Int(t.heat) + Int(26 * strength))); t.isTouched = true }; land.ignite(j, r) }
         // Where the current goes: tiles of water, brass and copper that touch.
         var hit: Set<Int> = [i], edge = [i]; while let j = edge.popLast(), hit.count < 40 { r.land.around(j) { k in let t = r.land[k]; if !hit.contains(k), t.isSwum || t.cover == .wallBrass || t.cover == .tracks || t.growth == .copper || (t.biome == .copperleaf && t.frost == 0 && r.dice.roll() < 0.3) { hit.insert(k); edge.append(k) } } }

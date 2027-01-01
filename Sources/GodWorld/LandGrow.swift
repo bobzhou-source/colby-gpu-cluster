@@ -120,6 +120,25 @@ extension LandDomain {
         }
         r.land.edit(j) { t2 in t2.biome = t.biome; t2.isTouched = true }; if u.biome != .none, t.biome == .carcosa { tell(.discovered, j, r, every: 120) } }
 
+    /// A new root may wait for a passer-by. Do the same when a sapling
+    /// thickens, but only on the two birthdays on which its figure changes.
+    private func rootsFit(_ g: Growth, _ i: Int, _ r: Realm, stage: UInt8 = 0, strain: Biome? = nil) -> Bool {
+        var t = r.land[i]; guard !t.isBuilt, !t.isBarred else { return false }
+        if let strain { t.strain = strain }
+        guard let d = SpawnGround.root(g, t, i, stage) else { return true }
+        guard Picture.furniture(t.cover, 0) == nil else { return false }
+        let p = r.land.middle(i) + Picture.plantOffset(g, i), half = SIMD2(d.x, d.y)
+        let top = Float(t.rise) * 0.25 + d.z, world = r.people as? CrowdWorld
+        var free = true
+        r.people.near(p, 4) { b in
+            guard !b.isDead, b.place.z < top else { return true }
+            let room = world?.bodyRoom(b) ?? BodyRoom(b.kind)
+            let q = SIMD2(b.place.x, b.place.y)
+            free = !all(simd_abs(q - p) .< half + room.radius)
+            return free
+        }
+        return free
+    }
     private func grow(_ i: Int, _ t: Tile, _ w: Float, _ x: Rules, _ r: Realm) { let g = t.growth, c = x.climate
         if g == .none { guard t.biome != .none, t.cover == .none, t.char < 90, t.fire == 0 else { return }; let roll = r.dice.roll()
             if x.seeds, roll < 0.05 * c.growth / Self.year { sprout(i, r, x) } else if x.ores, roll > 1 - 0.0036 / Self.year, ores(near: i, r) < 2 { if let o = pick(t.biome.info.ores, r) { r.land.plant(i, o) } }; return }

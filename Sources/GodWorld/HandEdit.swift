@@ -167,7 +167,7 @@ extension HandDomain {
         default: return nil } }
     func tiles(_ x: Structure, _ r: Realm) -> [Int] { var a: [Int] = []; var y = x.low.y + 0.5; while y < max(x.high.y, x.low.y + 1) { var q = x.low.x + 0.5; while q < max(x.high.x, x.low.x + 1) { if let i = r.land.index([q, y]) { a.append(i) }; q += 1 }; y += 1 }; return a }
     func changeCloud(_ what: String, _ s: Stroke, _ r: Realm) -> String? { guard case let .cloud(c)? = s.hit, r.clouds[c] != nil else { return "It has blown over." }; let v = s.value; r.heed(.cloud(c)); switch what {
-        case "kind": guard let k = v?.pick else { return nil }; r.clouds[c]!.kind = k; case "size": guard let n = v?.number else { return nil }; r.clouds[c]!.size = Float(max(0.5, n)); case "left": guard let n = v?.number else { return nil }; r.clouds[c]!.left = Float(max(0, n))
+        case "kind": guard let k = v?.pick else { return nil }; r.clouds[c]!.kind = k; case "size": guard let n = v?.number else { return nil }; r.clouds[c]!.size = Float(max(0.5, n)); case "left": guard let n = v?.number else { return nil }; r.clouds[c]!.left = Float(max(0, Realm.duration(n)))
         case "east": guard let n = v?.number else { return nil }; r.clouds[c]!.drift.x = Float(n); case "north": guard let n = v?.number else { return nil }; r.clouds[c]!.drift.y = Float(n); case "erase": r.clouds[c] = nil; return "Blue sky."; default: return nil }; return nil }
 
     // MARK: Ground
