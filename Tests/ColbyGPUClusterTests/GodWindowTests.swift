@@ -36,12 +36,15 @@ import XCTest
         box.prepareCapture(on: CitySceneStaticPaths(scape: CityScape.build(snapshot: copy)), clock: { 0 }) { _ in }
         home.keep(p)
         let session = try XCTUnwrap(box.session)
-        session.isHidden = true
+        XCTAssertNil(session.room, "the world opens without a window in front of it")
+        session.open(.tile(1)); session.isHidden = true
         XCTAssertTrue(home.escape()); XCTAssertFalse(session.isHidden); XCTAssertNotNil(session.room)
         XCTAssertTrue(home.escape()); XCTAssertNil(session.room); XCTAssertFalse(home.escape())
-        session.open(.world); session.open(.tile(1))
-        XCTAssertTrue(home.escape()); XCTAssertEqual(session.subject, .world)
+        session.open(.tile(1)); session.open(.tile(2))
+        XCTAssertTrue(home.escape()); XCTAssertEqual(session.subject, .tile(1)); XCTAssertNotNil(session.room)
         XCTAssertTrue(home.escape()); XCTAssertNil(session.room)
+        session.open(.world); XCTAssertNotNil(session.book)
+        XCTAssertTrue(home.escape()); XCTAssertNil(session.room); XCTAssertFalse(home.escape())
         session.setSpeed(2)
         home.windowWillClose(Notification(name: NSWindow.willCloseNotification))
         let reopened = try XCTUnwrap(home.take())

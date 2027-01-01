@@ -1352,10 +1352,7 @@ private struct CitySceneWorld: View { let store: ClusterStore, palette: AppPalet
             if preview == nil, let play {
                 Menu {
                     ForEach(GodDoor.Place.allCases, id: \.self) { choice in
-                        Button { play(choice, true) } label: {
-                            if choice == GodBoxHome.shared.place { Label(choice.rawValue, systemImage: "checkmark") }
-                            else { Text(choice.rawValue) }
-                        }
+                        Toggle(choice.rawValue, isOn: Binding(get: { choice == GodBoxHome.shared.place }, set: { _ in play(choice, true) }))
                     }
                 } label: { palette.body("God Box").padding(.horizontal, 4).frame(height: 26) }
                   primaryAction: { play(nil, true) }

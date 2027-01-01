@@ -624,7 +624,7 @@ struct MenuBarPanel: View {
                 }
                 Spacer(minLength: 2)
                 if store.errorMessage != nil { p.caption("Offline", p.tint(.fault)).fixedSize() }
-                Image(systemName: "chevron.down").font(p.text(11, .semibold))
+                p.caption("More").fixedSize()
             }.padding(.horizontal, panelInset).frame(height: 28).background(p.surface).contentShape(.rect)
         }.shellButton(p).help("Show cluster details and your jobs").accessibilityHint("Show cluster details and your jobs")
     }
@@ -690,7 +690,7 @@ private struct PanelHeader: View {
                 freshness(stale)
                 menu
                 if let collapse {
-                    Button(action: collapse) { Image(systemName: "chevron.up").font(p.text(11, .semibold)).frame(width: 28, height: 28) }
+                    Button(action: collapse) { p.caption("Less").fixedSize().padding(.horizontal, 6).frame(height: 28) }
                         .shellButton(p).help("Collapse cluster details").accessibilityLabel("Collapse cluster details")
                 }
             }.frame(height: 26, alignment: .bottom).padding(.trailing, -6)
