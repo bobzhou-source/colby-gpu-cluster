@@ -139,6 +139,69 @@ final class Changes {
         if let i = replace { active[i] = beat } else { active.append(beat) }
     }
 
+    /// Use the wearer's own costumes. A passing conversation never interrupts
+    /// fighting, sleeping or being carried. Only paired gestures face a partner.
+    private func gesture(_ body: inout CrowdBody, _ sign: Change, _ stage: Int, _ pulse: Float, _ partner: CrowdBody?) {
+        let atRest = body.posture == Posture.standing.rawValue || body.posture == Posture.walking.rawValue
+        guard atRest || sign.priority >= 2 else { return }
+        func pose(_ posture: Posture, _ phase: UInt8 = 0) {
+            body.posture = posture.rawValue; body.phase = phase; body.stands = 0
+        }
+        func dye(_ colour: UInt32, _ opacity: Float = 112) {
+            body.tint = UInt32(pulse * opacity) << 24 | colour
+        }
+        func turnToPartner() {
+            guard let p = partner, body.x != p.x || body.y != p.y else { return }
+            body.yaw = UInt8(truncatingIfNeeded: Int(atan2(Float(p.y) - Float(body.y), Float(p.x) - Float(body.x)) * 128 / .pi))
+        }
+        switch sign {
+        case .possession:
+            if stage < 2 { pose(.staggered) } else if stage < 5 { pose(.grabbed, 120) } else { pose(.standing) }
+            dye(0x9C2667, 145)
+        case .release:
+            if stage < 2 { pose(.grabbed) } else if stage < 4 { pose(.rising, 32) } else { pose(.standing) }
+            dye(0xB0F2EA)
+        case .spell:
+            if stage < 4 { pose(.staggered, 96) }; dye(0x71CDFF, 140)
+        case .curse:
+            if stage < 2 { pose(.staggered) } else if stage < 5 { pose(.rising, 0) }
+            dye(0x803296, 145)
+        case .blessing:
+            if stage < 2 { pose(.rising) } else if stage < 5 { pose(.standing); body.glow = max(body.glow, 112) }
+            dye(0xFFE184)
+        case .oath, .belief:
+            if stage < 4 { pose(.rising, 0) } else { pose(.standing) }
+            dye(sign == .oath ? 0x5A8AC9 : 0xD5E5FA, 76)
+        case .revolt:
+            if stage < 4 { pose(.striking, 0) }; dye(0xE65333)
+        case .wedding, .friend:
+            turnToPartner()
+            if stage < 2 { pose(.standing) } else if stage < 5 { pose(.carrying, 64) }
+            dye(sign == .wedding ? 0xFFACAB : 0x67CCBC, 94)
+        case .betrayal:
+            if stage < 3 { pose(.staggered) } else { pose(.standing); body.yaw &+= 128 }
+            dye(0xC93745)
+        case .secret:
+            if stage < 4 { pose(.standing); body.yaw &+= stage < 2 ? 24 : 232 }
+            dye(0xFBD799, 76)
+        case .gift, .theft, .chat:
+            turnToPartner()
+            if stage < 4 { pose(sign == .theft ? .aiming : sign == .gift ? .carrying : .standing, 64) }
+        case .rite, .heal:
+            if stage < 3 { pose(.rising) } else { pose(.standing) }
+            dye(sign == .rite ? 0xED6725 : 0x8AF5A0)
+        case .level:
+            if stage < 4 { pose(.standing); body.glow = max(body.glow, 96) }; dye(0xFFD56A)
+        case .claim, .forge:
+            if stage < 5 { pose(.working, UInt8(stage * 49)) }
+        case .meal, .hunger, .brood:
+            if stage < 4 { pose(sign == .meal ? .seated : .rising) }
+            if sign == .hunger { dye(0xC9925A) }
+        case .touch: dye(0xFFE4BB)
+        default: break
+        }
+    }
+
     /// The GPU interpolates these like all the other rows. A moved slot carries a
     /// different generation, so a new effect never streaks from the last one's feet.
     func draw(_ rows: UnsafeMutableBufferPointer<CrowdBody>, _ count: Int, _ r: Realm, city: [CrowdCostume] = []) -> Int {
@@ -253,6 +316,9 @@ final class Changes {
                 if sign == .stone || sign == .crumble { body.tint = UInt32(153 * (sign == .stone ? t : 1 - t)) << 24 | 0x9A9A92 }
                 else if pulse > 0.35 { body.tint = UInt32(200 * (pulse - 0.35)) << 24 | ChangeArt.colour(sign) }
             }
+            else if sign != .drink {
+                gesture(&body, sign, stage, pulse, beat.other.flatMap(row).map { rows[$0] })
+            }
             var p = place(body)
             if sign == .drink {
                 guard let o = beat.other.flatMap(row) else { continue }
@@ -279,7 +345,7 @@ final class Changes {
                 } else if body.kind == BodyKind.vampire.rawValue || body.kind == BodyKind.civilian.rawValue { dress(&body, .wipe); p = place(victim) }
             } else if sign == .gift || sign == .theft, let o = beat.other.flatMap(row) {
                 let q = place(rows[o])
-                if simd_distance_squared(q, p) < 192 * 192 { p = q + (p - q) * t }
+                if simd_distance_squared(q, p) < 192 * 192 { p = t < 0.5 ? q : p }
             }
             rows[i] = body
             // No fake shadow under a spark: the costume's origin is below ground.

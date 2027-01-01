@@ -70,7 +70,8 @@ final class BecomingPictures: XCTestCase {
         let used: [UInt8] = [BodyKind.civilian, .elf, .shapeshifter, .skeleton, .vampire, .werewolf, .mummy].map(\.rawValue) + [ChangeArt.kind]
         let costumes = Figures.costumes.filter { used.contains($0.kind) }, models = Set(costumes.flatMap { $0.frames.flatMap { $0 } })
         engine.apply(Figures.models.filter { if case let .define(key, _) = $0 { return models.contains(key) }; return false })
-        engine.apply(FiguresPeoples.define(.civilian, look: 0)); engine.costumes = costumes
+        let wearer: BodyKind = FiguresPeoples.byKind[.civilian] == nil ? .elf : .civilian
+        engine.apply(FiguresPeoples.define(wearer, look: 0)); engine.costumes = costumes
         func proj(_ x: Float, _ y: Float) -> SIMD2<Float> { let p = SIMD3(x, y, 0) * texels; return Extent(low: p, high: p).projected.low }
         let origin = proj(0, 0), ex = proj(1, 0) - origin, ey = proj(0, 1) - origin, det = ex.x * ey.y - ex.y * ey.x
         var bodies: [CrowdBody] = []
