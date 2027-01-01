@@ -162,6 +162,15 @@ final class LifeTests: XCTestCase {
         lose(); XCTAssertNotNil(life.lost["wolf"]); XCTAssertTrue(said().isEmpty)
         _ = r.create("wolf", at: [20, 20]); life.count(r); life.missed(r); XCTAssertNil(life.lost["wolf"]); XCTAssertTrue(said().isEmpty)
         for id in Array(r.souls.keys) { r.erase(id) }; life.count(r); lose(); life.lost["wolf"] = r.years - 1.1; life.missed(r); life.missed(r); XCTAssertEqual(said().count, 1) }
+    /// What made somebody rich is what goes first. Whoever took it still took it from the rich.
+    func testAFoxKnowsARichPocketAfterEmptyingIt() throws { let t = field(), r = t.r, gifts = r.part(GiftsDomain.self), fox = r.create("foxfolk", at: [32, 32], shape: { $0.hushed = Set(Lore.urges.map(\.id)) })!, rich = bystander(t, at: [33, 32]), poor = bystander(t, at: [31, 32])
+        for x in [rich, poor] { r.souls[x]!.traits = []; r.souls[x]!.money = 0; r.renew(x) }; r.souls[poor]!.money = 20
+        for _ in 0..<40 where r.souls[poor]!.money == 20 { gifts.pinch(fox, poor, r) }; XCTAssertLessThan(r.souls[poor]!.money, 20); t.run(0.3); XCTAssertNil(r.tally["species.foxfolk"])
+        let ring = try XCTUnwrap(gifts.forge("ring", of: "gold", for: .being(rich), r)); XCTAssertTrue(r.has(rich, tag: .wealthy))
+        for _ in 0..<40 where r.souls[fox]!.items[.ring] != ring { gifts.pinch(fox, rich, r) }; XCTAssertEqual(r.souls[fox]!.items[.ring], ring); XCTAssertFalse(r.has(rich, tag: .wealthy)); t.run(0.3); XCTAssertEqual(r.tally["species.foxfolk"], 1) }
+    func testACrocodileEnjoysItsOwnPlot() throws { let t = field(), r = t.r, croc = r.create("crocodilefolk", at: [32, 32], shape: { $0.hushed = Set(Lore.urges.map(\.id)) })!, other = r.create("crocodilefolk", at: [34, 32], shape: { $0.hushed = Set(Lore.urges.map(\.id)) })!
+        t.run(0.3); XCTAssertNil(r.tally["species.crocodilefolk"]); r.part(StatesDomain.self).plot(croc, try XCTUnwrap(Schemes.plan["book"]), nil, isGodmade: true, r); t.run(0.3)
+        XCTAssertEqual(r.tally["species.crocodilefolk"], 1, "the plotter, and not whoever stood by"); XCTAssertTrue(r.isAlive(other)) }
     func testWhoeverWakesCanReason() { let t = field(), deer = t.r.create("deer", at: [32, 32])!; t.run(1); XCTAssertFalse(t.r.can(deer, .reason)); t.r.part(LifeDomain.self).ascend(deer, t.r); XCTAssertTrue(t.r.can(deer, .reason)) }
     func testColdAnimalsDigIn() { let t = field { _, tile in tile.frost = 220 }, r = t.r, life = r.part(LifeDomain.self), sheep = r.create("sheep", at: [32, 32])!; r.souls[sheep]![.warmth] = 0.24
         XCTAssertTrue(wait(t, 40) { life.buried.contains(sheep) }); XCTAssertTrue(r.people.being(sheep)?.isIndoors ?? false) }
