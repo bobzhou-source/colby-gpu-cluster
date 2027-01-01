@@ -165,10 +165,22 @@ struct ActionWheel {
     enum Press { case secondary, pick, reading }
     var subject: Subject, origin: CGPoint, anchor: CGPoint, press: Press
     var branch: String?, slot: Int?, leftCentre = false, dead = false
-    var feet: CGFloat = 18
+    static let feet: CGFloat = 18
     let opened = ProcessInfo.processInfo.systemUptime
 
-    static let margin = CGSize(width: 194, height: 118)
+    static let radius: CGFloat = 96
+    static let margin = CGSize(width: 206, height: 130)
+    static func effectOffset(_ c: CGPoint, in size: CGSize) -> CGFloat {
+        c.y + 186 <= size.height ? 156 : -156
+    }
+    func obscures(_ rect: CGRect, in size: CGSize) -> Bool {
+        let c = Self.centre(anchor, in: size)
+        let x = max(0, max(rect.minX - c.x, c.x - rect.maxX))
+        let y = max(0, max(rect.minY - c.y, c.y - rect.maxY))
+        if hypot(x, y) <= Self.radius + 4 { return true }
+        let caption = CGRect(x: c.x - 172, y: c.y + Self.effectOffset(c, in: size) - 28, width: 344, height: 56)
+        return caption.intersects(rect) || (0..<8).contains { Self.labelArea($0, centre: c).intersects(rect) }
+    }
     static func centre(_ p: CGPoint, in size: CGSize) -> CGPoint {
         let x = min(margin.width, size.width / 2), y = min(margin.height, size.height / 2)
         return CGPoint(x: min(size.width - x, max(x, p.x)).rounded(),
@@ -184,12 +196,12 @@ struct ActionWheel {
     static func location(_ i: Int, label: Bool = false) -> CGPoint {
         let theta = CGFloat(i) * .pi / 4
         if label {
-            let x: CGFloat = i.isMultiple(of: 2) ? 94 : 66
-            let y: CGFloat = i.isMultiple(of: 2) ? 104 : 66
+            let x: CGFloat = i.isMultiple(of: 2) ? 106 : 76
+            let y: CGFloat = i.isMultiple(of: 2) ? 116 : 76
             return CGPoint(x: i == 0 || i == 4 ? 0 : i < 4 ? x : -x,
                            y: i == 2 || i == 6 ? 0 : i > 2 && i < 6 ? y : -y)
         }
-        return CGPoint(x: (sin(theta) * 62).rounded(), y: (-cos(theta) * 62).rounded())
+        return CGPoint(x: (sin(theta) * 68).rounded(), y: (-cos(theta) * 68).rounded())
     }
     func hit(_ p: CGPoint, in size: CGSize) -> Int? {
         if press == .secondary { return Self.direction(p, from: origin) }
@@ -201,7 +213,7 @@ struct ActionWheel {
     }
     func contains(_ p: CGPoint, in size: CGSize) -> Bool {
         let c = Self.centre(anchor, in: size)
-        if hypot(p.x - c.x, p.y - c.y) <= 88 { return true }
+        if hypot(p.x - c.x, p.y - c.y) <= Self.radius + 4 { return true }
         guard let i = hit(p, in: size) else { return false }
         return Self.labelArea(i, centre: c).contains(p)
     }
@@ -263,7 +275,7 @@ extension GodSession {
             if face.dead != w.dead || body?.isDead == true && !w.dead {
                 wheel = nil; open(w.subject); return
             }
-            point = host.project(body?.place ?? face.place).map { CGPoint(x: $0.x, y: $0.y - w.feet) }
+            point = host.project(body?.place ?? face.place).map { CGPoint(x: $0.x, y: $0.y - ActionWheel.feet) }
         case .item, .structure, .group:
             guard let p = place(of: w.subject) else { wheel = nil; say("It is gone."); return }
             point = host.project(aim.point(p))
@@ -365,19 +377,30 @@ extension GodSession {
 
 /// Rasterise once, not once per pointer move. Each run is an integral number of two-point dots.
 private struct Rim {
-    var edge = Path(), seam = Path(), face = Path(), light = Path(), marker = Path()
+    var edge = Path(), face = Path(), light = Path(), marker = Path()
     var gold = Array(repeating: Path(), count: 8), high = Array(repeating: Path(), count: 8), low = Array(repeating: Path(), count: 8)
+    var art = Array(repeating: Path(), count: 8)
     init() {
-        for j in -42..<42 {
-            for i in -42..<42 {
+        let radius = ActionWheel.radius, dots = Int(radius / 2)
+        let centres = (0..<8).map { ActionWheel.location($0) }
+        for j in -dots..<dots {
+            for i in -dots..<dots {
                 let x = CGFloat(i) + 0.5, y = CGFloat(j) + 0.5, d = hypot(x, y)
-                let dot = CGRect(x: 84 + i * 2, y: 84 + j * 2, width: 2, height: 2)
-                if hypot(x, 2 * y) >= 6.8 && hypot(x, 2 * y) < 8.2 { marker.addRect(dot.offsetBy(dx: 0, dy: 18)) }
-                guard d >= 20, d < 42 else { continue }
-                if d < 21 || d >= 41 { edge.addRect(dot); continue }
+                let dot = CGRect(x: radius + CGFloat(i * 2), y: radius + CGFloat(j * 2), width: 2, height: 2)
+                if d < 20 {
+                    let distance = hypot(x, 2 * y)
+                    if distance >= 6.8 && distance < 8.2 { marker.addRect(dot.offsetBy(dx: -radius, dy: -radius)) }
+                    continue
+                }
+                guard d < radius / 2 else { continue }
                 let a = atan2(x, -y) * 4 / .pi + 0.5, slot = Int(floor(a)) & 7
-                if abs(a - a.rounded()) * .pi / 4 * d < 0.55 { seam.addRect(dot); continue }
-                if d >= 40 { light.addRect(dot); high[slot].addRect(dot) }
+                if d < 21 || d >= radius / 2 - 1 || abs(a - a.rounded()) * .pi / 4 * d < 0.7 {
+                    edge.addRect(dot); continue
+                }
+                let centre = centres[slot]
+                let cell = dot.offsetBy(dx: 24 - radius - centre.x, dy: 24 - radius - centre.y)
+                if cell.minX >= 0, cell.minY >= 0, cell.maxX <= 48, cell.maxY <= 48 { art[slot].addRect(cell) }
+                if d >= radius / 2 - 2 { light.addRect(dot); high[slot].addRect(dot) }
                 else {
                     face.addRect(dot)
                     if d < 22 { low[slot].addRect(dot) } else { gold[slot].addRect(dot) }
@@ -402,26 +425,27 @@ public struct GodWheel: View {
                 let active = rows.first { $0.slot == w.slot }
                 let dx = w.anchor.x - c.x, dy = w.anchor.y - c.y
                 Canvas { context, _ in
-                    if hypot(dx, dy) > 84 {
+                    let radius = ActionWheel.radius
+                    if hypot(dx, dy) > radius {
                         var line = Path(); let length = hypot(dx, dy)
-                        line.move(to: CGPoint(x: c.x + 84 * dx / length, y: c.y + 84 * dy / length))
+                        line.move(to: CGPoint(x: c.x + radius * dx / length, y: c.y + radius * dy / length))
                         line.addLine(to: w.anchor)
                         context.stroke(line, with: .color(god.brassHi), style: StrokeStyle(lineWidth: 2, dash: [4, 4]))
                     }
                     if case .being = w.subject {
-                        context.translateBy(x: w.anchor.x - 84, y: w.anchor.y - 102 + w.feet)
+                        context.translateBy(x: w.anchor.x.rounded(), y: w.anchor.y.rounded() + ActionWheel.feet)
                         context.fill(Self.rim.marker, with: .color(god.brassHi))
                     }
                 }
                 ZStack {
                     Canvas { context, _ in
                         let r = Self.rim
-                        context.fill(r.edge, with: .color(god.edge)); context.fill(r.seam, with: .color(god.line))
+                        context.fill(r.edge, with: .color(god.edge))
                         context.fill(r.face, with: .color(god.surface)); context.fill(r.light, with: .color(god.light))
                         if let a = active, a.whyNot == nil {
                             context.fill(r.gold[a.slot], with: .color(god.brass)); context.fill(r.high[a.slot], with: .color(god.brassHi)); context.fill(r.low[a.slot], with: .color(god.brassLo))
                         }
-                    }.frame(width: 168, height: 168)
+                    }.frame(width: ActionWheel.radius * 2, height: ActionWheel.radius * 2)
                     Color.clear.frame(width: 72, height: 72).accessibilityElement()
                         .accessibilityLabel(w.branch == nil ? "Open \(title)" : "Back to \(title)")
                         .accessibilityAddTraits(.isButton).accessibilityAction { session.pickWheel(nil) }
@@ -430,7 +454,9 @@ public struct GodWheel: View {
                         let label = ActionWheel.location(row.slot, label: true)
                         let on = w.slot == row.slot && row.whyNot == nil
                         if let power = session.power(named: row.picture) {
-                            PowerPicture(power, size: 48).frame(width: 48, height: 48).opacity(row.whyNot == nil ? 1 : 0.35)
+                            picture(power).frame(width: 48, height: 48)
+                                .clipShape(Self.rim.art[row.slot], style: FillStyle(antialiased: false))
+                                .opacity(row.whyNot == nil ? 1 : 0.35)
                                 .offset(x: q.x, y: q.y).accessibilityHidden(true)
                         }
                         Text(row.name).font(.system(size: 12)).lineLimit(1).minimumScaleFactor(0.85)
@@ -456,9 +482,9 @@ public struct GodWheel: View {
                     }
                     .lineLimit(1).padding(.horizontal, 14).frame(maxWidth: 336).fixedSize(horizontal: true, vertical: false)
                     .frame(height: 48).background(PixelPanel(corners: false))
-                    .offset(y: c.y + 174 <= g.size.height ? 144 : -144).accessibilityHidden(true)
+                    .offset(y: ActionWheel.effectOffset(c, in: g.size)).accessibilityHidden(true)
                 }
-                .frame(width: 168, height: 168).position(c).foregroundStyle(god.ink)
+                .frame(width: ActionWheel.radius * 2, height: ActionWheel.radius * 2).position(c).foregroundStyle(god.ink)
                 .opacity(reduced || opened ? 1 : 0).offset(y: reduced || opened ? 0 : 4)
                 .onAppear { withAnimation(reduced ? nil : .easeOut(duration: 0.12)) { opened = true } }
                 .animation(reduced ? nil : .easeOut(duration: 0.08), value: w.branch)
@@ -466,6 +492,19 @@ public struct GodWheel: View {
                 .accessibilityAction(.escape) { session.wheel = nil }
             }
         }.environment(\.god, god).allowsHitTesting(false)
+    }
+    @ViewBuilder private func picture(_ power: Power) -> some View {
+        let art = PowerPicture(power, size: 48)
+        if art.portrait == nil, art.kind == nil, let icon = Pictures.icon(art.rows) {
+            // A transformed SwiftUI Image can soften a 24-dot sprite during compositing.
+            Canvas { context, size in
+                context.withCGContext { c in
+                    c.interpolationQuality = .none
+                    c.translateBy(x: 0, y: size.height); c.scaleBy(x: 1, y: -1)
+                    c.draw(icon, in: CGRect(origin: .zero, size: size))
+                }
+            }
+        } else { art }
     }
     private func effect(_ deed: Deed?, title: String, wheel: ActionWheel, empty: Bool) -> String {
         if let deed { return "\(title) · \(deed.whyNot ?? deed.hint)" }

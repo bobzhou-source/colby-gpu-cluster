@@ -708,7 +708,7 @@ public enum BookTab: String, CaseIterable, Sendable {
         if let subject = wheelSubject(at, spot) {
             var w = ActionWheel(subject: subject, origin: at, anchor: at, press: .secondary, dead: isBody(subject))
             if case let .being(id) = subject, let p = desk.aim.face(id)?.place, let feet = host.project(spot?.feet ?? p) {
-                w.feet = min(24, max(0, feet.y - at.y))
+                w.anchor = CGPoint(x: feet.x, y: feet.y - ActionWheel.feet)
             }
             wheel = w
         } else if spot?.seat != nil {

@@ -40,7 +40,11 @@ import XCTest
             for x in [1, size.width / 2, size.width - 1] { for y in [1, size.height / 2, size.height - 1] {
                 let p = CGPoint(x: x, y: y), c = ActionWheel.centre(p, in: size)
                 let w = ActionWheel(subject: .tile(0), origin: p, anchor: p, press: .reading)
-                XCTAssertTrue(bounds.contains(CGRect(x: c.x - 190, y: c.y - 114, width: 380, height: 228)))
+                XCTAssertTrue(bounds.contains(CGRect(x: c.x - 202, y: c.y - 126, width: 404, height: 252)))
+                let caption = CGRect(x: c.x - 168, y: c.y + ActionWheel.effectOffset(c, in: size) - 24, width: 336, height: 48)
+                XCTAssertTrue(bounds.contains(caption)); XCTAssertTrue(w.obscures(caption, in: size))
+                XCTAssertTrue(w.obscures(CGRect(x: c.x + 32, y: c.y - 96, width: 144, height: 20), in: size))
+                XCTAssertFalse(w.obscures(CGRect(x: 2, y: 2, width: 40, height: 20), in: size))
                 for slot in 0..<8 {
                     let d = ActionWheel.location(slot), hit = CGPoint(x: c.x + d.x, y: c.y + d.y)
                     XCTAssertTrue(w.contains(hit, in: size)); XCTAssertEqual(w.hit(hit, in: size), slot)
@@ -75,7 +79,8 @@ import XCTest
     func testTracksWalkerAndDeathCancelsOldAction() throws {
         let (t, s, _, id) = try world()
         s.rightDown(here); t.hamlet.place(id, at: [26,20,0]); publish(t, s); s.tick()
-        XCTAssertEqual(s.wheel?.anchor, CGPoint(x: 260, y: 200))
+        let anchor = try XCTUnwrap(s.wheel?.anchor)
+        XCTAssertEqual(CGPoint(x: anchor.x, y: anchor.y + ActionWheel.feet), CGPoint(x: 260, y: 200))
         t.hamlet.hurt(id, 2, push: .zero, cause: .hand); publish(t, s)
         s.up(CGPoint(x: 230, y: 270))
         XCTAssertFalse(s.hasWheel); XCTAssertTrue(t.strokes().isEmpty); XCTAssertEqual(s.subject, .being(id))
