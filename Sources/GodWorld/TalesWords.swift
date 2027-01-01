@@ -238,7 +238,8 @@ enum Words {
         case let .need(n, x): "it \(needs[n]!.low) (below \(Int(x * 100))%)"; case let .ground(f, x): x <= 0 ? "there is \(fields[f]!) on the ground" : "there is enough \(fields[f]!) on the ground"; case let .biome(b): "it stands on \(name(.biome, "\(b)"))"
         case let .law(l): "the law \u{201C}\(Realm.lawBook.first { $0.id == l }?.name ?? plain(l))\u{201D} is on"; case let .age(a): "it is the age of \(a.title)"; case .night: "it is night"; case .indoors: "it is indoors"
         case let .stat(s, x): "its \(stats[s]!) is above \(number(x))"; case let .healthBelow(x): "its health is below \(Int(x * 100))%"; case let .mood(x): "its mood is below \(Int(x * 100))"; case .likesOther: "it likes the other"; case .hatesOther: "it hates the other"
-        case let .sameGroup(k): "both share a \(plain("\(k)"))"; case let .belongs(k): "it belongs to a \(plain("\(k)"))"; case let .chance(x): x < 0.01 ? "it is very unlucky" : "chance allows (\(Int((x * 100).rounded()))%)"; case let .not(x): "not: " + text(x) } }
+        case let .sameGroup(k): "both share a \(plain("\(k)"))"; case let .belongs(k): "it belongs to a \(plain("\(k)"))"; case let .chance(x): x < 0.01 ? "it is very unlucky" : "chance allows (\(Int((x * 100).rounded()))%)"; case let .not(x): "not: " + text(x)
+        case .single: "it has nobody"; case .paired: "it has somebody and no child on the way"; case .grudge: "it cannot stand somebody" } }
     static func text(_ t: Rule.Then) -> String { switch t {
         case let .need(n, x): "\(needs[n]!.name.lowercased()) \(x < 0 ? "falls" : "rises")"; case let .health(x, w): x < 0 ? "it loses \(number(-x)) health (\(plain("\(w)")))" : "it heals \(number(x))"
         case let .afflict(s, x): "it gets \u{201C}\(name(.status, s))\u{201D}" + (x > 0 ? " for \(span(Double(x)))" : ""); case let .cure(s): "\u{201C}\(name(.status, s))\u{201D} ends"; case let .gain(x): "it becomes \(name(.trait, x))"; case let .lose(x): "it is no longer \(name(.trait, x))"
@@ -246,7 +247,7 @@ enum Words {
         case let .mood(x, why): "it feels \(x < 0 ? "worse" : "better"): \u{201C}\(why)\u{201D}"; case let .feel(x): "it likes the other \(x < 0 ? "less" : "more")"
         case let .turn(s, x): "it turns into \(species(s))" + (x > 0 ? " for \(span(Double(x)))" : ""); case let .spawn(s): "\(species(s)) appears"; case let .drop(g, n): "\(n) \(plain(g.rawValue)) for the village"
         case let .tell(e): "everybody near learns: somebody \(deed(e))"; case let .renown(n): "\(n < 0 ? "less" : "more") renown"; case let .money(n): "\(n < 0 ? "loses" : "gains") \(abs(n)) coins"
-        case let .other(x): "to the other: " + text(x); case let .near(tag, _, x): "to all near" + (tag.map { " who are \(plain("\($0)"))" } ?? "") + ": " + text(x) } }
+        case let .pocket(n): "it takes up to \(n) coins from the other's purse"; case let .other(x): "to the other: " + text(x); case let .near(tag, _, x): "to all near" + (tag.map { " who are \(plain("\($0)"))" } ?? "") + ": " + text(x) } }
     static func text(_ r: Rule) -> String { var s = text(r.when); if !r.ifs.isEmpty { s += ", if " + list(r.ifs.map(text)) }; return s + ": " + list(r.thens.map(text)) + "." }
     /// What an entry does to its bearer, in one line of numbers.
     static func numbers(_ e: Entry) -> String { (e.add.sorted { $0.key.rawValue < $1.key.rawValue }.map { "\(signed($0.value)) \(stats[$0.key]!)" } + e.times.sorted { $0.key.rawValue < $1.key.rawValue }.map { "\(signed(($0.value - 1) * 100))% \(stats[$0.key]!)" }).joined(separator: ", ") }

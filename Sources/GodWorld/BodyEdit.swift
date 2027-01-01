@@ -20,7 +20,9 @@ public extension Realm {
 
     // MARK: A being
     private func cell(_ e: Entry, glow: Float = 0) -> Page.Cell { Page.Cell(e.id, e.name, e.line, colour: [0x8A8F98, 0x3E7BD1, 0xA35BC9, 0xE88A3A][e.rarity.rawValue], glow: glow, icon: e.icon) }
-    func traitCells(_ id: BodyID) -> [Page.Cell] { (souls[id]?.traits ?? []).compactMap { Lore.find(.trait, $0) }.sorted { ($0.group, $0.id) < ($1.group, $1.id) }.map { cell($0) } }
+    func traitCells(_ id: BodyID) -> [Page.Cell] { (souls[id]?.traits ?? []).compactMap { Lore.find(.trait, $0) }.sorted { ($0.group, $0.id) < ($1.group, $1.id) }.map { e in var c = cell(e); if let why = traitReason(id, e.id) { c.line = e.line + " " + why + "." }; return c } }
+    /// What in its life made it so. Nil: born with it, or given by you.
+    func traitReason(_ id: BodyID, _ trait: TraitID) -> String? { guard has(id, trait) else { return nil }; return body.more[id]?.why?[trait] }
     /// Every trait there is, whoever wrote it, by group.
     var traitChoices: [(group: String, cells: [Page.Cell])] { Dictionary(grouping: Lore.all(.trait), by: \.group).sorted { $0.key < $1.key }.map { ($0.key, $0.value.map { cell($0) }) } }
     /// What it wants, what it nearly wanted, what the god switched off, and why it feels the way it does.
@@ -29,6 +31,7 @@ public extension Realm {
         let thoughts = s.thoughts.reversed().map { Page.Line($0.text, $0.change == 0 ? "" : $0.change > 0 ? "+\(Int($0.change * 100))" : "\(Int($0.change * 100))", colour: $0.change >= 0 ? 0x9BD45A : 0xD1493F) }
         var needs = Need.allCases.filter { s[$0] < 0.999 }.map { Page.Line("\($0)".capitalized, bar: s[$0], colour: s[$0] < 0.25 ? 0xD1493F : 0x9BD45A) }
         if let avoided = body.more[id]?.avoiding { needs.append(Page.Line("Learnt to avoid", Lore.find(.food, avoided)?.name ?? avoided)) }
+        for (trade, years) in (body.more[id]?.trades ?? [:]).filter({ $0.value >= 1 }).sorted(by: { ($0.value, $1.key) > ($1.value, $0.key) }).prefix(2) { needs.append(Page.Line("Has worked as", "\((Lore.find(.job, trade)?.name ?? trade).lowercased()), \(Int(years)) \(Int(years) == 1 ? "year" : "years")")) }
         if let helper = body.more[id]?.waitingFor, isAlive(helper) { needs.append(Page.Line("Bringing supper", say(helper))) }
         if s.isGrown, s.lover == nil, can(id, .feeling), has(id, tag: .person) { let taste = body.preference(id); needs.append(Page.Line("Company", has(status: "mourning", id) ? "In mourning" : taste == 47 ? "Happiest alone" : taste % 12 == 0 ? "Seeks the same sex" : "Looking for a partner")) }
         return [Page.Section("Mood", tab: "Mind", [Page.Line("Mood", s.mood > 0.4 ? "Merry" : s.mood > 0.1 ? "Fine" : s.mood > -0.2 ? "So-so" : s.mood > -0.5 ? "Gloomy" : "Miserable", bar: (s.mood + 1) / 2)] + needs), Page.Section("Urges", tab: "Mind", blocks: [.board(cells, across: 8, power: power)]), Page.Section("Thoughts", tab: "Mind", thoughts)] }

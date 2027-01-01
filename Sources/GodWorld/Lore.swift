@@ -45,7 +45,9 @@ public struct Rule: Sendable {
         case to(Event), by(Event), seen(Event)
         public var event: Event? { switch self { case .always: nil; case let .to(e), let .by(e), let .seen(e): e } } }
     /// "Other" is who did it to me, whom I did it to, or whom I saw it happen to.
-    public indirect enum If: Sendable { case me(Tag), other(Tag), trait(TraitID), status(StatusID), need(Need, below: Float), ground(Field, above: Float), biome(Biome), law(String), age(Age), night, indoors, stat(Stat, above: Float), healthBelow(Float), mood(below: Float), likesOther, hatesOther, sameGroup(GroupKind), belongs(GroupKind), chance(Float), not(If) }
+    public indirect enum If: Sendable { case me(Tag), other(Tag), trait(TraitID), status(StatusID), need(Need, below: Float), ground(Field, above: Float), biome(Biome), law(String), age(Age), night, indoors, stat(Stat, above: Float), healthBelow(Float), mood(below: Float), likesOther, hatesOther, sameGroup(GroupKind), belongs(GroupKind), chance(Float), not(If)
+        /// Has nobody and does not mourn; has somebody, and nothing in the way of a child; cannot stand somebody, whether here or not.
+        case single, paired, grudge }
     public indirect enum Then: Sendable {
         case need(Need, Float), health(Float, Wound), afflict(StatusID, Float), cure(StatusID), gain(TraitID), lose(TraitID)
         /// Adds to a field of the ground here, within a radius in tiles.
@@ -56,6 +58,8 @@ public struct Rule: Sendable {
         case feel(Float)
         /// Becomes another kind; `forSeconds` more than 0: and turns back after that.
         case turn(String, forSeconds: Float), spawn(String), drop(Good, Int), tell(Event), renown(Int), money(Int)
+        /// At most this many coins go from the other's purse into mine.
+        case pocket(Int)
         /// The same done to the other, or to everybody near with that tag.
         case other(Then), near(Tag?, radius: Float, Then) }
     public var when: When, ifs: [If], thens: [Then]
@@ -110,8 +114,8 @@ public enum Lore {
 
     /// What an entry listens to and what it changes, as words two entries can share.
     static func ties(_ e: Entry) -> (reads: Set<String>, writes: Set<String>) { var i = Set<String>(), o = Set<String>()
-        func see(_ c: Rule.If) { switch c { case let .me(t), let .other(t): i.insert("tag.\(t)"); case let .trait(t): i.insert("trait." + t); case let .status(s): i.insert("status." + s); case let .need(n, _): i.insert("need.\(n)"); case let .ground(f, _): i.insert("field.\(f)"); case let .biome(b): i.insert("biome.\(b)"); case let .age(a): i.insert("age." + a.rawValue); case .mood: i.insert("mood"); case .likesOther, .hatesOther: i.insert("feeling"); case let .stat(s, _): i.insert("stat.\(s)"); case .night: i.insert("event.dusk"); case let .not(x): see(x); default: break } }
-        func act(_ t: Rule.Then) { switch t { case let .need(n, _): o.insert("need.\(n)"); case .health: o.insert("event.hurt"); case let .afflict(s, _): o.insert("status." + s); case let .cure(s): o.insert("status." + s); case let .gain(x), let .lose(x): o.insert("trait." + x); case let .ground(f, _, _): o.insert("field.\(f)"); case let .biome(b, _): o.insert("biome.\(b)"); case .mood: o.insert("mood"); case .feel: o.insert("feeling"); case let .turn(s, _), let .spawn(s): o.insert("species." + s); case let .drop(g, _): o.insert("good.\(g)"); case let .tell(e): o.insert("event.\(e)"); case .renown, .money: break; case let .other(x): act(x); case let .near(t, _, x): if let t { i.insert("tag.\(t)") }; act(x) } }
+        func see(_ c: Rule.If) { switch c { case let .me(t), let .other(t): i.insert("tag.\(t)"); case let .trait(t): i.insert("trait." + t); case let .status(s): i.insert("status." + s); case let .need(n, _): i.insert("need.\(n)"); case let .ground(f, _): i.insert("field.\(f)"); case let .biome(b): i.insert("biome.\(b)"); case let .age(a): i.insert("age." + a.rawValue); case .mood: i.insert("mood"); case .likesOther, .hatesOther: i.insert("feeling"); case let .stat(s, _): i.insert("stat.\(s)"); case .grudge: i.insert("feeling"); case .single: i.insert("status.mourning"); case .paired: i.formUnion(["status.afterglow", "status.pregnant"]); case .night: i.insert("event.dusk"); case let .not(x): see(x); default: break } }
+        func act(_ t: Rule.Then) { switch t { case let .need(n, _): o.insert("need.\(n)"); case .health: o.insert("event.hurt"); case let .afflict(s, _): o.insert("status." + s); case let .cure(s): o.insert("status." + s); case let .gain(x), let .lose(x): o.insert("trait." + x); case let .ground(f, _, _): o.insert("field.\(f)"); case let .biome(b, _): o.insert("biome.\(b)"); case .mood: o.insert("mood"); case .feel: o.insert("feeling"); case let .turn(s, _), let .spawn(s): o.insert("species." + s); case let .drop(g, _): o.insert("good.\(g)"); case let .tell(e): o.insert("event.\(e)"); case .renown, .money: break; case .pocket: o.insert("event.stole"); case let .other(x): act(x); case let .near(t, _, x): if let t { i.insert("tag.\(t)") }; act(x) } }
         for r in e.rules { if let v = r.when.event { i.insert("event.\(v)") }; r.ifs.forEach(see); r.thens.forEach(act) }
         e.ending.forEach(act); for t in e.tags.all { o.insert("tag.\(t)") }; for t in e.regard.keys { i.insert("tag.\(t)") }; for u in e.urges.keys { o.insert("urge." + u) }
         for s in e.add.keys { o.insert("stat.\(s)") }; for s in e.times.keys { o.insert("stat.\(s)") }
