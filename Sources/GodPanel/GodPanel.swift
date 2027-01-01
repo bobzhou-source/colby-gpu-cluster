@@ -200,7 +200,7 @@ struct PowerDesk: View {
                 }
                 if session.isSearching { search }
                 else if let t = session.tab {
-                    pages(session.strip(t).map(session.variant), group: nil) { session.search() }.id(t)
+                    powerGrid(session.strip(t).map(session.variant), group: nil) { session.search() }.id(t)
                 }
             }
             HStack(spacing: 0) {
@@ -223,11 +223,12 @@ struct PowerDesk: View {
         }.buttonStyle(.plain).deskID("tab.\(n)").deskTip(n, n == "Search" ? "Find any power by name or effect. Press /." : isOn ? "Click to put this row away." : "Click to see these powers.").accessibilityAddTraits(isOn ? .isSelected : [])
     }
     private var search: some View {
-        let hits = session.hits
+        let hits = session.hits, matches = session.matching(hits)
         let counts = hits.reduce(into: ["All": hits.count]) { $0[$1.tab.rawValue, default: 0] += 1 }
         let names = PowerTab.allCases.map(\.rawValue).filter { counts[$0] != nil }
         return VStack(spacing: 0) {
-            HStack(spacing: 6) {
+            if session.choosing == nil {
+                HStack(spacing: 6) {
                 SearchField(hint: "Find a power", text: $session.query, takesKeys: true)
                     .frame(width: isLarge ? 220 : 145)
                     .onSubmit { session.chooseResult() }
@@ -247,19 +248,23 @@ struct PowerDesk: View {
                     }.fixedSize()
                     ChoiceMenu(name: "Filter powers", all: (["All"] + names).map { ($0, "\($0) · \(counts[$0] ?? 0)") }, now: session.searchTab ?? "All") { session.searchTab = $0 == "All" ? nil : $0 }
                 }.onChange(of: names) { _, tabs in if let t = session.searchTab, !tabs.contains(t) { session.searchTab = nil } }
-            }.padding(.horizontal, 10).padding(.bottom, 3)
-            pages(session.matching(hits), group: session.searchTab, reset: session.showCatalogue)
+                if matches.count > GodSession.stripLimit {
+                    SearchFamilies(session: session, matches: matches)
+                }
+                }.padding(.horizontal, 10).padding(.bottom, 3)
+            }
+            powerGrid(session.suggestions(matches), group: session.searchTab, reset: session.showCatalogue)
                 .id([session.query, session.searchTab ?? ""])
         }
     }
-    private func pages(_ powers: [Power], group: String?, reset: @escaping () -> Void) -> some View {
+    private func powerGrid(_ powers: [Power], group: String?, reset: @escaping () -> Void) -> some View {
         let height: CGFloat = isLarge ? 54 : 34
         return Group {
             if powers.isEmpty {
                 NoMatches(kind: session.isSearching && session.query.isEmpty ? "recent powers" : "powers", filter: group,
                           query: session.isSearching ? session.query : "", reset: reset)
             } else {
-                PowerPages(session: session, items: powers, height: height, over: $over)
+                PowerGrid(session: session, items: powers, height: height, over: $over)
             }
         }.frame(height: height * 2 + 4).padding(.horizontal, 10)
         .onDisappear { over = nil }
@@ -348,30 +353,36 @@ struct PowerDesk: View {
     }
 }
 
-private struct PowerPages: View {
-    let session: GodSession, items: [Power], height: CGFloat
-    private let columns = 8
-    @Binding var over: Power?
-    @State private var page = 0
-    @Environment(\.god) private var god
-    private var perPage: Int { columns * 2 }
+private struct SearchFamilies: View {
+    let session: GodSession, matches: [Power]
     var body: some View {
-        let count = (items.count + perPage - 1) / perPage, now = min(page, max(count - 1, 0))
-        HStack(spacing: 6) {
-            LazyVGrid(columns: .init(repeating: GridItem(.flexible(), spacing: 4), count: columns), spacing: 4) {
-                ForEach(items.dropFirst(now * perPage).prefix(perPage)) { q in cell(q) }
-            }.frame(height: height * 2 + 4, alignment: .top)
-            if count > 1 {
-                VStack(spacing: 0) {
-                    SignButton("chevron.up", "Previous powers") { page = now - 1 }.disabled(now == 0)
-                    Text("\(now + 1)/\(count)").font(.small).foregroundStyle(god.soft)
-                    SignButton("chevron.down", "Next powers") { page = now + 1 }.disabled(now + 1 >= count)
-                }.frame(width: 34)
+        Menu("By family") {
+            let groups = session.searchGroups(matches)
+            ForEach(PowerTab.allCases.filter { groups[$0] != nil }, id: \.self) { tab in
+                Menu(tab == .chosen ? "Hand" : tab.rawValue) {
+                    ForEach(groups[tab]!) { f in
+                        if f.single {
+                            let p = session.variant(f)
+                            Button(p.name) { session.take(p) }
+                        } else {
+                            Button("\(f.name) · \(f.members.count)") { session.showGrid(f) }
+                        }
+                    }
+                }
             }
-        }.onChange(of: session.candidate?.id, initial: true) { _, id in
-            guard let id else { return }
-            if let i = items.firstIndex(where: { $0.id == id }) { page = i / perPage }
-        }
+        }.fixedSize().deskID("Search families")
+            .deskTip("All \(matches.count) matches", "The first \(GodSession.stripLimit) are below. Choose a family to see all its matches.")
+    }
+}
+
+private struct PowerGrid: View {
+    let session: GodSession, items: [Power], height: CGFloat
+    @Binding var over: Power?
+    @Environment(\.god) private var god
+    var body: some View {
+        LazyVGrid(columns: .init(repeating: GridItem(.flexible(), spacing: 4), count: GodSession.stripLimit / 2), spacing: 4) {
+            ForEach(items) { q in cell(q) }
+        }.frame(height: height * 2 + 4, alignment: .top)
     }
     private func cell(_ q: Power) -> some View {
         let f = session.isSearching ? nil : session.family(of: q)

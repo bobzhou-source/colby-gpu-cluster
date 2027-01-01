@@ -169,6 +169,24 @@ import XCTest
         try w.press("Map mode"); try w.press("map.People"); try w.press("map.Moods")
         XCTAssertTrue(g.marksShown.contains(.mood))
     }
+    func testBroadSearchReachesEveryMatchWithoutTurningPages() throws {
+        let s = Sitting(), g = GodSession(desk: s.desk, store: nil)
+        let w = host(g); defer { w.close() }
+        try w.press("tab.Search"); try w.type("s")
+        let hits = g.hits, shown = w.ids("power.")
+        XCTAssertNotNil(w.controls["Search families"])
+        XCTAssertEqual(shown, Set(hits.prefix(16).map { "power." + $0.id }))
+        let groups = g.searchGroups(hits).values.flatMap { $0 }
+        XCTAssertEqual(groups.flatMap(\.members).sorted(), hits.map(\.id).sorted())
+        _ = g.key(Key(.left, control: true))
+        XCTAssertEqual(g.candidate, hits.prefix(16).last)
+        let f = try XCTUnwrap(groups.first { $0.isCreature && !$0.single })
+        let id = try XCTUnwrap(f.members.last { !shown.contains("power." + $0) })
+        g.showGrid(f); w.settle()
+        try w.press("variant." + id)
+        XCTAssertFalse(g.isSearching)
+        XCTAssertEqual(g.power?.id, id)
+    }
     func testSearchFieldAndTabChip() throws {
         let s = Sitting(), w = host(s.session, large: true); defer { w.close() }
         try w.press("tab.Search"); try w.type("s")
@@ -393,7 +411,10 @@ import XCTest
             own.host.project = { p in CGPoint(x: CGFloat(p.x), y: CGFloat(p.y)).applying(flat) }; own.host.spot = { p in let q = p.applying(flat.inverted()); return Spot(ground: [Float(q.x), Float(q.y)]) }; own.host.enlarge = {}
             Self.now = own; set(s); try shoot("\(tag)-\(n)", Whole(session: own, theme: theme, land: land, flat: flat), size, dark: dark) }
         try room("scene") { _ in Self.now.show(.kingdoms); Self.now.say("The rain has opinions today.") }
-        for t in PowerTab.allCases where t != .chosen { try room("drawer-\(t.rawValue)") { _ in Self.now.tab = t } }
+        let available = Set(Families.all(Realm.powers).map(\.tab))
+        for t in PowerTab.allCases where t != .chosen && available.contains(t) {
+            try room("drawer-\(t.rawValue)") { _ in Self.now.tab = t }
+        }
         try room("brush") { _ in Self.now.take(Self.now.power(named: "land.raise")!); Self.now.brush.radius = 3; Self.now.tab = .land; Self.now.moved(CGPoint(x: size.width * 0.45, y: size.height * 0.3)) }
         try room("search") { _ in Self.now.isSearching = true; Self.now.query = "s" }
         try room("hand") { _ in Self.now.tab = .land; Self.now.take(Self.now.power(named: "land.sand")!) }

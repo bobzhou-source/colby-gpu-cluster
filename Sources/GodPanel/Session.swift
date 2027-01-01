@@ -206,7 +206,7 @@ public struct Key: Equatable, Sendable { public enum Code: Equatable, Sendable {
     var query = "" { didSet { if oldValue != query { catalogue = false; candidate = nil } } }
     var catalogue = false
     var searchTab: String? { didSet { candidate = nil } }
-    var isSearching = false { didSet { if oldValue != isSearching { candidate = nil } } }
+    var isSearching = false { didSet { if oldValue != isSearching { candidate = nil; choosing = nil } } }
     var browsing: Bool { tab != nil || isSearching }
     private var searchOrigin: (String, String?, Bool)?
     private(set) var sourceSetup: Int?
@@ -345,7 +345,32 @@ public struct Key: Equatable, Sendable { public enum Code: Equatable, Sendable {
     func family(of p: Power) -> PowerFamily? { Families.family(of: p.id, in: families) }
     func strip(_ t: PowerTab) -> [PowerFamily] { families.filter { $0.tab == t } }
     var hits: [Power] { catalogue ? powers : found(query) }
-    var results: [Power] { matching(hits) }
+    static let stripLimit = 16
+    var results: [Power] { suggestions(matching(hits)) }
+    func suggestions(_ matches: [Power]) -> [Power] {
+        guard matches.count > Self.stripLimit else { return matches }
+        var shown = Array(matches.prefix(Self.stripLimit))
+        if let power, searchOrigin != nil, !shown.contains(power), matches.contains(power) {
+            shown[Self.stripLimit - 1] = power
+        }
+        return shown
+    }
+    /// Broad searches offer every match by family, including powers normally reached through a room.
+    func searchGroups(_ matches: [Power]) -> [PowerTab: [PowerFamily]] {
+        let ids = Set(matches.map(\.id))
+        var groups: [PowerTab: [PowerFamily]] = [:]
+        for f in families {
+            let members = f.members.filter(ids.contains)
+            if !members.isEmpty {
+                groups[f.tab, default: []].append(PowerFamily(id: f.id, tab: f.tab, name: f.name, line: f.line, members: members))
+            }
+        }
+        let other = Dictionary(grouping: matches.filter { Families.elsewhere[$0.id] != nil }) { Families.elsewhere[$0.id]! }
+        for name in other.keys.sorted() {
+            groups[.world, default: []].append(PowerFamily(id: name, tab: .world, name: name, line: "", members: other[name]!.map(\.id)))
+        }
+        return groups
+    }
     func matching(_ hits: [Power]) -> [Power] {
         guard let searchTab, hits.contains(where: { $0.tab.rawValue == searchTab }) else { return hits }
         return hits.filter { $0.tab.rawValue == searchTab }
