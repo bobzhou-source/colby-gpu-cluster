@@ -383,9 +383,11 @@ extension Happening {
     var signature: String { "\(year.bitPattern):\(text)" }
     @MainActor func visit(in session: GodSession) {
         session.close()
-        if let subject { session.open(subject) }
-        if let place { session.go(to: place) }
-        else if let subject { session.link(subject) }
+        if let place {
+            session.go(to: place)
+            if let subject { session.open(subject) }
+        } else if let subject { session.link(subject) }
+        else { session.book = .story; session.chronicleFilter = nil; session.bookQuery = text }
     }
 }
 
@@ -475,24 +477,107 @@ struct ChronicleRoom: View {
     }
 }
 
-struct GraphsRoom: View { let session: GodSession; @State private var isRecent = false; @State private var picked: Set<String> = ["souls"]; @State private var query = ""; @Environment(\.god) private var god
-
-    var body: some View { let v = session.view, keys = v.counts.keys.filter { query.isEmpty || Desk.View.countTitle($0).localizedStandardContains(query) }.sorted { (v.counts[$0]!, $1) > (v.counts[$1]!, $0) }
-        ScrollView { VStack(alignment: .leading, spacing: 12) {
-            let series = picked.sorted().enumerated().compactMap { i, k in v.statistics[k].map { (name: Desk.View.countTitle(k), colour: CompareView.tones[i % 6], points: (isRecent ? $0.suffix(36) : $0[...]).map(Float.init)) } }
-            HStack(spacing: 4) { Button("All years") { isRecent = false }.buttonStyle(.desk(isOn: !isRecent)); Button("Last six") { isRecent = true }.buttonStyle(.desk(isOn: isRecent)); Spacer() }
-            if series.contains(where: { $0.points.count > 1 }) { GraphView(series, height: 150) } else { Text("Lines appear once the world is about half a year old.").font(.plain).foregroundStyle(god.soft).frame(maxWidth: .infinity, minHeight: 100) }
-            SearchField(hint: "Find a number", text: $query)
-            if keys.isEmpty && !query.isEmpty { NoMatches(kind: "numbers", filter: nil, query: query) { query = "" } }
-            LazyVStack(spacing: 0) { ForEach(keys, id: \.self) { k in let isOn = picked.contains(k); Button { if isOn { picked.remove(k) } else if picked.count < 6 { picked.insert(k) } } label: { HStack(spacing: 8) { Image(systemName: isOn ? "checkmark.square.fill" : "square").foregroundStyle(isOn ? god.brass : god.soft); Text(Desk.View.countTitle(k)).foregroundStyle(god.ink); Spacer(); Text(v.counts[k]!.formatted()).monospacedDigit().foregroundStyle(god.ink) }.font(.plain).frame(minHeight: 28).contentShape(.rect) }.buttonStyle(.plain).disabled(!isOn && picked.count >= 6).accessibilityAddTraits(isOn ? .isSelected : []) } }
-            VStack(alignment: .leading, spacing: 5) { Text("You, in all worlds").font(.plain.weight(.semibold)).foregroundStyle(god.ink); fact("Worlds made", session.life.worlds.formatted()); fact("Powers used", session.life.used.formatted()); fact("Hours at the desk", (session.life.minutes / 60).formatted(.number.precision(.fractionLength(1)))) }
-        }.padding(12) } }
-    private func fact(_ a: String, _ b: String) -> some View { HStack { Text(a).foregroundStyle(god.soft); Spacer(); Text(b).monospacedDigit().foregroundStyle(god.ink) }.font(.plain) } }
+struct GraphsRoom: View {
+    let session: GodSession
+    @State private var isRecent = false
+    @State private var picked = ["souls"]
+    @State private var query = ""
+    @Environment(\.god) private var god
+    private struct Metric: Identifiable {
+        let id, name: String, value: Int, history: [Float], years: [Double]
+    }
+    private var metrics: [Metric] {
+        let v = session.view
+        var list = v.counts.map { k, n in
+            Metric(id: k, name: Desk.View.countTitle(k), value: n, history: [], years: [])
+        }
+        if let p = v.page, p.subject == .world {
+            for section in p.sections where section.tab == "Numbers" {
+                for case let .graph(series) in section.blocks {
+                    for line in series {
+                        let times = line.points.indices.map { max(0, (floor(v.year * 12) - Double(line.points.count - 1 - $0)) / 12) }
+                        list.append(Metric(id: "monthly." + line.name, name: line.name, value: Int(line.points.last ?? 0), history: line.points, years: times))
+                    }
+                }
+            }
+        }
+        return list.sorted { ($0.value, $1.name) > ($1.value, $0.name) }
+    }
+    private func chart(_ selected: [Metric]) -> (series: [GraphView.Series], years: [Double]) {
+        let v = session.view
+        let samples = selected.map { m -> ([Float], [Double]) in
+            if !m.history.isEmpty { return (m.history, m.years) }
+            let points = (v.statistics[m.id] ?? []).map(Float.init)
+            let years = v.sampleYears.count < points.count ? Desk.View.years(endingAt: v.year, count: points.count) : Array(v.sampleYears.suffix(points.count))
+            return (points, years)
+        }
+        let timeline = Set(samples.flatMap { $0.1 }).filter { !isRecent || $0 >= v.year - 6 }.sorted()
+        let lines = selected.indices.map { i -> GraphView.Series in
+            let (values, dates) = samples[i]
+            var j = 0, points = [Float]()
+            for year in timeline where !dates.isEmpty && year >= dates[0] {
+                while j + 1 < dates.count && dates[j + 1] <= year { j += 1 }
+                points.append(values[j])
+            }
+            return (selected[i].name, CompareView.tones[i], points)
+        }
+        return (lines, timeline)
+    }
+    var body: some View {
+        let all = metrics, selected = picked.compactMap { id in all.first { $0.id == id } }
+        let graph = chart(selected), visible = all.filter { query.isEmpty || $0.name.localizedStandardContains(query) }
+        RoomScroll {
+            VStack(alignment: .leading, spacing: 8) {
+                HStack(spacing: 4) {
+                    Button("All years") { isRecent = false }.buttonStyle(.desk(isOn: !isRecent))
+                    Button("Last six years") { isRecent = true }.buttonStyle(.desk(isOn: isRecent))
+                    Spacer()
+                    Text("\(picked.count) of 6 lines").font(.small).foregroundStyle(god.soft)
+                }
+                if !graph.years.isEmpty {
+                    GraphView(graph.series, height: 180, years: graph.years, events: session.view.history.filter { $0.section == .wars || $0.section == .disasters }) {
+                        $0.visit(in: session)
+                    }
+                } else {
+                    Text(selected.isEmpty ? "Choose a number below to see it over time." : "The first point appears after ten seconds of play.")
+                        .foregroundStyle(god.soft).fixedSize(horizontal: false, vertical: true)
+                }
+                SearchField(hint: "Find a number", text: $query)
+                if visible.isEmpty && !query.isEmpty { NoMatches(kind: "numbers", filter: nil, query: query) { query = "" } }
+                LazyVGrid(columns: [GridItem(.adaptive(minimum: 176), spacing: 8)], alignment: .leading, spacing: 4) {
+                    ForEach(visible) { metric in choice(metric) }
+                }
+                DisclosureGroup("World totals and causes of death") { WorldLines(session: session, tab: "Numbers") }
+                DisclosureGroup("You, in all worlds") {
+                    fact("Worlds made", session.life.worlds.formatted())
+                    fact("Powers used", session.life.used.formatted())
+                    fact("Hours playing", (session.life.minutes / 60).formatted(.number.precision(.fractionLength(1))))
+                }
+            }.padding(14)
+        }
+    }
+    private func choice(_ m: Metric) -> some View {
+        let index = picked.firstIndex(of: m.id)
+        return Button {
+            if let index { picked.remove(at: index) } else if picked.count < 6 { picked.append(m.id) }
+        } label: {
+            HStack(spacing: 4) {
+                Image(systemName: index == nil ? "square" : "checkmark.square.fill")
+                    .foregroundStyle(index.map { Color(rgb: CompareView.tones[$0]) } ?? god.soft)
+                Text(m.name).fixedSize(horizontal: false, vertical: true).multilineTextAlignment(.leading)
+                Spacer(minLength: 0)
+                Text(m.value.formatted()).monospacedDigit()
+            }.frame(minHeight: 28).contentShape(.rect)
+        }.buttonStyle(.plain).disabled(index == nil && picked.count >= 6).accessibilityAddTraits(index != nil ? .isSelected : [])
+    }
+    private func fact(_ a: String, _ b: String) -> some View {
+        HStack { Text(a).foregroundStyle(god.soft); Spacer(); Text(b).monospacedDigit().foregroundStyle(god.ink) }.font(.plain)
+    }
+}
 
 struct LawsRoom: View {
     @Bindable var session: GodSession
     var isHatch = false
-    @State private var query = ""
     @State private var reset = false
     @Environment(\.god) private var god
     private static func groups(_ advanced: Bool) -> [(name: String, laws: [Law])] {
@@ -508,7 +593,8 @@ struct LawsRoom: View {
     private var selection: Binding<String?> { isHatch ? $session.advancedFilter : $session.lawFilter }
     private func on(_ law: Law) -> Bool { session.view.laws[law.id] ?? law.isOnAtFirst }
     var body: some View {
-        let groups = isHatch ? Self.advanced : Self.standard, filter = selection.wrappedValue
+        let query = session.bookQuery, filter = selection.wrappedValue
+        let groups = isHatch ? Self.advanced : (query.isEmpty && filter != "Changed" ? Self.standard : Self.standard + Self.advanced)
         let shown = groups.compactMap { group -> (name: String, laws: [Law])? in
             guard filter == nil || filter == "Changed" || filter == group.name else { return nil }
             let laws = group.laws.filter { law in
@@ -520,18 +606,21 @@ struct LawsRoom: View {
         VStack(spacing: 0) {
             VStack(spacing: 8) {
                 HStack(spacing: 8) {
-                    SearchField(hint: "Find a law", text: $query)
+                    SearchField(hint: "Find a rule", text: $session.bookQuery)
                     if !isHatch { Button("Reset laws") { reset = true }.buttonStyle(.desk).fixedSize() }
                 }
                 FilterRow(names: ["Changed"] + groups.map(\.name), selection: selection)
             }.padding(12)
             if shown.isEmpty {
-                NoMatches(kind: "laws", filter: filter, query: query) { query = ""; selection.wrappedValue = nil }
+                NoMatches(kind: "rules", filter: filter, query: query) { session.bookQuery = ""; selection.wrappedValue = nil }
             } else {
-                ScrollView {
+                RoomScroll {
                     LazyVStack(alignment: .leading, spacing: 12) {
                         ForEach(shown, id: \.name) { g in laws(g.name, g.laws) }
-                    }.padding(.horizontal, 12).padding(.bottom, 12)
+                        if !isHatch, query.isEmpty, filter == nil {
+                            Button("Advanced") { session.visit(.hatch) }.buttonStyle(.desk)
+                        }
+                    }.padding(.horizontal, 14).padding(.bottom, 14)
                 }.id([filter ?? "", query])
             }
         }.confirmationDialog("Reset all laws to their defaults?", isPresented: $reset, titleVisibility: .visible) {
@@ -548,8 +637,16 @@ struct LawsRoom: View {
                 Spacer()
                 Text("\(laws.count(where: { on($0) })) of \(laws.count) on").font(.small).foregroundStyle(god.soft)
             }
-            ForEach(laws) { l in
-                FuseRow(law: l, isOn: on(l)) { session.setLaw(l.id, $0) }.deskID("law.\(l.id)")
+            LazyVGrid(columns: [GridItem(.adaptive(minimum: 282), spacing: 8)], spacing: 4) {
+                ForEach(laws) { l in
+                    HStack(spacing: 4) {
+                        FuseRow(law: l, isOn: on(l)) { session.setLaw(l.id, $0) }.deskID("law.\(l.id)")
+                        if on(l) != l.isOnAtFirst {
+                            Button("Reset") { session.setLaw(l.id, l.isOnAtFirst) }.buttonStyle(.desk)
+                                .accessibilityLabel("Reset \(l.name)")
+                        }
+                    }.frame(minHeight: 52)
+                }
             }
         }
     }
