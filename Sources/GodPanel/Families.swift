@@ -162,7 +162,7 @@ enum Families {
     private static let labels: [String: String] = [
         "city.heal": "Rescue",
         "hand.made": "Custom spawn", "hand.kept": "Saved setup", "hand.magnet": "Magnet", "hand.pack": "Pack", "hand.unpack": "Unpack", "hand.clone": "Clone", "hand.flick": "Sling", "hand.kill": "Kill",
-        "hand.erase": "Erase", "hand.heal": "Everything", "hand.revive": "Revive", "hand.favourite": "Favourite", "hand.traits": "Traits", "hand.statuses": "Statuses", "hand.items": "Gear", "hand.groups": "Membership",
+        "hand.erase": "Erase", "hand.heal": "Heal all", "hand.revive": "Revive", "hand.favourite": "Favourite", "hand.traits": "Traits", "hand.statuses": "Statuses", "hand.items": "Gear", "hand.groups": "Membership",
         "hand.turn": "Change kind", "hand.befriend": "Friends", "hand.love": "Love", "hand.fight": "Fight", "hand.follow": "Follow", "hand.join": "Join village", "hand.send": "Selection", "hand.gather": "Favourites",
         "hand.copy": "Copy brush", "hand.stamp": "Stamp brush", "hand.spawn.headlessRider": "Night rider", "hand.spawn.hoppingVampire": "Hop vampire", "hand.spawn.mosquito": "Mosquito", "hand.spawn.plagueDoctor": "Plague doc",
         "hand.spawn.orc": "Orc", "hand.spawn.elf": "Elf", "hand.spawn.dwarf": "Dwarf",
@@ -178,7 +178,7 @@ enum Families {
         "sky.rain": "Paint rain", "sky.snow": "Paint snow", "sky.seedcloud": "Seed cloud", "sky.sootcloud": "Soot cloud", "sky.straycloud": "Magic cloud", "sky.tempercloud": "Anger cloud", "sky.embercloud": "Ember cloud",
         "sky.etchcloud": "Acid cloud", "sky.lightning": "Small bolt", "sky.great": "Storm bolt",
         "states.crown": "Make king", "states.war": "Start war", "states.ally": "Ally", "states.peace": "End wars", "states.spite": "Attack all", "states.discord": "End alliance", "states.breakaway": "Break away", "states.scheme": "Start plot",
-        "states.hush": "Stop plots", "states.paint": "Paint border", "states.scissors": "Cut border", "states.dust.all": "Everything", "states.dust.words": "Language", "states.dust.kin": "Family", "states.dust.crown": "Kingdom", "states.dust.ways": "Customs",
+        "states.hush": "Stop plots", "states.paint": "Paint border", "states.scissors": "Cut border", "states.dust.all": "Forget all", "states.dust.words": "Language", "states.dust.kin": "Family", "states.dust.crown": "Kingdom", "states.dust.ways": "Customs",
         "states.dust.faith": "Faith",
         "towns.found": "New village", "towns.claim": "To nearest", "towns.cut": "No owner", "towns.wake": "Bring alive", "towns.burn": "Set alight", "towns.raze": "Take down", "towns.raise.fire": "Campfire", "towns.raise.dummy": "Dummy",
         "life.stock": "Add wildlife", "life.rise": "Make smart", "life.place.cabinet": "Mind cabinet", "life.place.freezer": "Ice tower", "life.place.kiln": "Fire tower", "life.place.sundial": "Sleep tower", "life.place.hummingLamp": "Bug lamp", "life.place.mutteringLamp": "Daze lamp",
