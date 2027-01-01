@@ -276,6 +276,7 @@ public enum BookTab: String, CaseIterable, Sendable {
     func openBook() { book = lastBook }
     private(set) var trail: [Subject] = []
     private(set) var pageTab = ""
+    private var cardPath: [String] = []
     public var isHidden = false
     public var showsMap = false
     var mapGroup: Int? { MapPlate.groups.firstIndex { $0.layers.contains(layer) } }
@@ -404,32 +405,6 @@ public enum BookTab: String, CaseIterable, Sendable {
     var isAnybodyChosen: Bool { !view.chosen.isEmpty || chosenBeing != nil }
     /// The being whose strip or page is open.
     var chosenBeing: BodyID? { if case let .being(id)? = subject { id } else { nil } }
-    /// The being the strip belongs to while nothing is in the hand.
-    var selected: BodyID? { power == nil && !browsing && room == nil && view.chosen.count < 2 ? chosenBeing ?? view.chosen.first : nil }
-    var activity: String? {
-        guard let page else { return nil }
-        for section in page.sections {
-            for case let .lines(lines) in section.blocks {
-                if let task = lines.first(where: { $0.label == "Now" }) { return task.value }
-            }
-        }
-        return page.subtitle
-    }
-    /// These rows are already newest first; the last button in Remembers is not a memory.
-    var latest: String? {
-        guard let page, case .being? = page.subject else { return nil }
-        for section in page.sections where section.title == "Remembers" || section.title == "In the chronicle" {
-            for case let .lines(rows) in section.blocks {
-                if let event = rows.first(where: { $0.power == nil }) { return event.label + " · " + event.value }
-            }
-        }
-        for section in page.sections where section.title == "Mood" {
-            for case let .lines(rows) in section.blocks {
-                if let thought = rows.first(where: { $0.power == nil }) { return thought.label }
-            }
-        }
-        return nil
-    }
     /// A family's own picture and name: whichever of its members was last used.
     func variant(_ f: PowerFamily) -> Power {
         if let id = variants[f.id], f.members.contains(id), let p = byID[id] { return p }
@@ -509,17 +484,6 @@ public enum BookTab: String, CaseIterable, Sendable {
         case .basket: power = p; restoreTool(p); visit(.basket)
         default: power = !fromSearch && power?.id == p.id ? nil : p; if power != nil { restoreTool(p) } }
         if power != nil, searchOrigin != nil, room == nil { tab = family(of: p)?.tab ?? p.tab }
-    }
-    /// Everything the strip offers about one being, as the power it really is.
-    static let deeds: [(name: String, sign: String, power: String)] = [
-        ("Favourite", "star", "hand.favourite"), ("Become", "gamecontroller", "hand.possess"), ("Send home", "house", "hand.home"),
-        ("Heal", "cross.case", "hand.heal"), ("Curse", "bolt.trianglebadge.exclamationmark", "gifts.curse")]
-    /// Does one of those to the chosen being alone, whatever the hand holds.
-    func deed(_ id: String, on who: BodyID) {
-        guard let p = power(named: id) else { return }
-        if p.id == "hand.possess" { possess(); return }
-        changed = true
-        apply(p.id, to: .being(who), at: view.page?.place ?? pointer ?? middle, chosen: [who])
     }
     /// Is the switch on? A law of the same name knows better than the panel.
     func isOn(_ p: Power) -> Bool {
@@ -832,17 +796,10 @@ public enum BookTab: String, CaseIterable, Sendable {
         self.tab = nil; isSearching = false; choosing = nil
         if trail.last != s { trail.append(s); if trail.count > 40 { trail.removeFirst() } }
         if case let .being(id) = s, !view.chosen.isEmpty, !view.chosen.contains(id) { desk.choose([]) }
-        pageTab = tab
-        // A being belongs in the strip; its page opens only when one is asked for.
-        if case .being = s, tab.isEmpty, room == nil { desk.look(at: s); return }
-        room = .page; desk.look(at: s) }
-    /// The full page of whatever the strip shows.
-    func inspect(_ tab: String = "") {
-        if let selected { open(.being(selected), tab: tab) }
-        if let s = subject { room = .page; pageTab = tab; desk.look(at: s) }
+        pageTab = tab; cardPath = []
+        room = .page; desk.look(at: s)
     }
-    /// Lets go of the being whose strip is open.
-    func letGo() { trail = []; following = false; desk.look(at: nil); desk.choose([]) }
+    func letGo() { trail = []; following = false; desk.look(at: nil); desk.choose([]); if room == .page { room = nil } }
     func link(_ s: Subject) { open(s); if s != .world { flight = s } }
     func goBack() {
         if bookDetail != nil {
@@ -852,6 +809,7 @@ public enum BookTab: String, CaseIterable, Sendable {
         }
         if room == .keys || room == .maker { book = .worlds; return }
         if room == .hatch { book = .rules; return }
+        if room == .page, !pageTab.isEmpty { pageTab = cardPath.popLast() ?? ""; return }
         guard room == .page, trail.count > 1 else { close(); return }
         trail.removeLast(); pageTab = ""; desk.look(at: trail.last)
     }
@@ -889,7 +847,7 @@ public enum BookTab: String, CaseIterable, Sendable {
         if let i = mapGroup { lastLayers[i] = l; showsMap = true }
     }
     func turnTab(_ by: Int) { guard let page else { return }; let all = page.tabs; guard all.count > 1, let i = all.firstIndex(of: pageTab) ?? all.indices.first else { return }; pageTab = all[(i + by + all.count) % all.count] }
-    func pickTab(_ t: String) { pageTab = t }
+    func pickTab(_ t: String) { if t != pageTab { cardPath.append(pageTab); pageTab = t } }
     /// Things of the same sort, in the order of the list they came from.
     var siblings: [Subject] { let list = view.list.compactMap(\.link); if let s = subject, list.contains(s) { return list }; return view.chosen.map(Subject.being) }
     func sibling(_ by: Int) { let all = siblings; guard let s = subject, let i = all.firstIndex(of: s), all.count > 1 else { return }; trail[trail.count - 1] = all[(i + by + all.count) % all.count]; desk.look(at: trail.last) }
@@ -1049,7 +1007,10 @@ public enum BookTab: String, CaseIterable, Sendable {
                 if v.switches.contains(key) { marksShown.insert(kind) } else { marksShown.remove(kind) }
             }
         }
+        let picked = view.chosen != v.chosen
         view = v
+        if picked, let id = v.chosen.first, room == nil, power == nil, v.driven.isEmpty { open(.being(id)) }
+        if room == .page, page?.summary.isGone == true { close(); say("It is no longer here.") }
         if let flight, page?.subject == flight { go(to: page?.place); self.flight = nil }
         if room == .list, !comparing.isEmpty { if let p = v.page, let q = p.subject, comparing[turn % comparing.count] == q { compared[q] = p; turn += 1 }; desk.look(at: comparing[turn % comparing.count]) }
         usher.watch(following ? v.driven.first ?? v.chosen.first ?? chosenBeing : nil); if following, v.driven.isEmpty, v.chosen.isEmpty, chosenBeing == nil { following = false }
