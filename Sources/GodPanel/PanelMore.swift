@@ -16,49 +16,61 @@ extension View {
     }
 }
 
-/// Null means All. The arrow buttons also make long rows usable with a one-axis mouse.
+/// A short list takes its natural height; a long one takes only the available height.
+/// Measure the scroll content, not the viewport, so a growing list can expand again.
+struct RoomScroll<Content: View>: View {
+    @ViewBuilder let content: () -> Content
+    @State private var height: CGFloat?
+    var body: some View {
+        ScrollView { content() }
+            .scrollBounceBehavior(.basedOnSize)
+            .onScrollGeometryChange(for: CGFloat.self) { $0.contentSize.height.rounded(.up) } action: { _, h in
+                height = h > 0 ? h : nil
+            }
+            .frame(maxHeight: height)
+    }
+}
+
+/// Common categories stay one click away; the rest are in the same named menu at every width.
 struct FilterRow: View {
     let names: [String]
     @Binding var selection: String?
     var counts: [String: Int] = [:]
-    @Environment(\.wideDesk) private var wide
     @Environment(\.god) private var god
-    @State private var position = ScrollPosition(idType: String.self)
-    @State private var edges = Edges()
-    private struct Edges: Equatable { var x: CGFloat = 0, right = false }
-    private var selected: String { selection.flatMap { names.contains($0) ? $0 : nil } ?? "All" }
 
     var body: some View {
-        if wide { Flow(gap: 4) { chips } }
-        else {
-            GeometryReader { g in
-                ScrollView(.horizontal) {
-                    HStack(spacing: 4) { chips }.scrollTargetLayout()
+        ViewThatFits(in: .horizontal) {
+            HStack(spacing: 4) { chips(names[...]) }.fixedSize()
+            compact(3)
+            compact(2)
+            compact(1)
+            compact(0)
+        }
+    }
+    private func compact(_ n: Int) -> some View {
+        let extra = names.dropFirst(n), active = selection.flatMap { extra.contains($0) ? $0 : nil }
+        return HStack(spacing: 4) {
+            chips(names.prefix(n))
+            Menu {
+                ForEach(extra, id: \.self) { name in
+                    Button { selection = name } label: {
+                        if name == active { Label(name, systemImage: "checkmark") } else { Text(name) }
+                    }
                 }
-                .scrollIndicators(.hidden).scrollPosition($position)
-                .onScrollGeometryChange(for: Edges.self) { s in
-                    Edges(x: s.visibleRect.minX.rounded(), right: s.visibleRect.maxX < s.contentSize.width - 1)
-                } action: { _, e in edges = e }
-                .onChange(of: selected, initial: true) { _, name in position.scrollTo(id: name, anchor: .center) }
-                .overlay(alignment: .leading) { if edges.x > 1 { arrow(false, g.size.width) } }
-                .overlay(alignment: .trailing) { if edges.right { arrow(true, g.size.width) } }
-            }.frame(height: 28)
-        }
-    }
-    private func arrow(_ forward: Bool, _ width: CGFloat) -> some View {
-        SignButton(forward ? "chevron.right" : "chevron.left", forward ? "More filters" : "Previous filters") {
-            position.scrollTo(x: max(0, edges.x + (forward ? 1 : -1) * (width - 100)))
-        }
-        .frame(width: 46, alignment: forward ? .trailing : .leading)
-        .background(LinearGradient(stops: [.init(color: god.surface, location: 0.6), .init(color: .clear, location: 1)],
-                                   startPoint: forward ? .trailing : .leading, endPoint: forward ? .leading : .trailing))
-    }
-    private var chips: some View {
-        ForEach(["All"] + names, id: \.self) { name in
-            let active = name == selected
-            Button {
-                selection = active || name == "All" ? nil : name
             } label: {
+                HStack(spacing: 4) {
+                    Text(active ?? "More")
+                    Image(systemName: "chevron.down").font(.small)
+                }.font(.plain).padding(.horizontal, 8).frame(minHeight: 28)
+                    .foregroundStyle(active == nil ? god.ink : god.brass)
+                    .background(active == nil ? god.raised : god.brass.opacity(0.16), in: .rect(cornerRadius: 6))
+            }.menuStyle(.button).buttonStyle(.plain).menuIndicator(.hidden)
+        }.fixedSize()
+    }
+    private func chips(_ first: ArraySlice<String>) -> some View {
+        ForEach(["All"] + Array(first), id: \.self) { name in
+            let active = name == (selection ?? "All")
+            Button { selection = active || name == "All" ? nil : name } label: {
                 HStack(spacing: 5) {
                     Text(name)
                     if let n = counts[name] { Text("\(n)").font(.small).monospacedDigit() }
@@ -66,7 +78,6 @@ struct FilterRow: View {
             }
             .buttonStyle(.desk(isOn: active)).fixedSize()
             .deskID("filter.\(name)").accessibilityAddTraits(active ? .isSelected : [])
-            .id(name)
         }
     }
 }
@@ -76,10 +87,10 @@ struct NoMatches: View {
     @Environment(\.god) private var god
     var body: some View {
         VStack(spacing: 8) {
-            Text("No \(kind) in \(filter ?? "All")" + (query.isEmpty ? "" : " for “\(query)”"))
-                .lineLimit(2).multilineTextAlignment(.center).foregroundStyle(god.soft)
+            Text("No \(kind)" + (filter.map { " in \($0)" } ?? "") + (query.isEmpty ? "" : " for “\(query)”"))
+                .multilineTextAlignment(.center).foregroundStyle(god.soft).fixedSize(horizontal: false, vertical: true)
             Button("Show all", action: reset).buttonStyle(.desk(isOn: true))
-        }.padding(.horizontal, 12).frame(maxWidth: .infinity, maxHeight: .infinity)
+        }.padding(12).frame(maxWidth: .infinity)
     }
 }
 

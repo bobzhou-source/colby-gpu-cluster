@@ -51,7 +51,7 @@ final class LooseGear {
 
     /// The standing pose without the wearer. Turn the broad face of a blade up, keeping the grip and edge intact.
     static func boxes(_ item: Item) -> [Box] {
-        let metal = Folk.metal, ink = Folk.dark, gold = Folk.gold, folk = Folk.byKind[.civilian]!
+        let metal = Folk.metal, ink = Folk.dark, gold = Folk.gold, folk = Figures.townFit
         var s = Folk.Clay()
         switch item.slot {
         case .weapon:

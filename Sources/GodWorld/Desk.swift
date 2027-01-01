@@ -22,15 +22,62 @@ public final class Desk: Companion, @unchecked Sendable { // `realm` belongs to 
         /// Colour per tile of the chosen layer, with the map's place, or empty. `statistics`: a sample every ten seconds.
         /// `ground`: the land itself in one colour per tile, for the small map, every two seconds.
         public var ground: [UInt32] = []
+        public var sampleYears: [Double] = []
+        public var failedToOpen = false
+        /// Samples are normally 296 frames apart. Only older worlds need an estimated calendar.
+        public static func years(endingAt end: Double, count: Int) -> [Double] {
+            (0..<count).map { max(0, end - Double(count - 1 - $0) * 296 / (30 * Realm.secondsPerYear)) }
+        }
+        mutating func sample(_ values: [String: Int], at year: Double) {
+            sampleYears.append(year)
+            for key in statistics.keys where values[key] == nil { statistics[key]!.append(0) }
+            for (key, value) in values { statistics[key, default: []].append(value) }
+            if sampleYears.count > 2400 {
+                sampleYears.removeFirst(300)
+                for key in statistics.keys where statistics[key]!.count > sampleYears.count {
+                    let excess = statistics[key]!.count - sampleYears.count
+                    statistics[key]!.removeFirst(excess)
+                }
+            }
+        }
         public var zones: [UInt32] = [], origin = SIMD2<Float>.zero, width = 0
         public var counts: [String: Int] = [:], statistics: [String: [Int]] = [:], failure: String?; public init() {} }
     struct Mail { var lightning: [LightningStrike]?; var restored: [(BodyID, BodyID)] = []; var redraw = false, queuedDeeds: [Drive.Deed] = []; var strokes: [Stroke] = [], laws: [(String, Bool)] = [], age: Age?, ages: AgeClock?, wantsSave = false, saveID: UInt64 = 0, saved: Data?, haste = 1.0, look: Subject?, hover: Stroke?, layer = Layer.none, list: Layer?, chosen: [BodyID] = [], drive: Drive?, undos = 0, view = View() }
     let mail = OSAllocatedUnfairLock(uncheckedState: Mail()); private(set) var realm: Realm?
     private var start: Realm.Saved?, beats = 0; private let map: Land, plan: WorldPlan
-    public init(map: Land, plan: WorldPlan) { (self.map, self.plan) = (map, plan) }
+    private var firstVillage = false
+    public static var firstValley: WorldPlan {
+        var p = WorldPlan()
+        p.name = "Maple Hollow"; p.side = 80; p.seed = 41
+        p.amounts = ["water": 0.28, "roughness": 0.28, "forest": 0.4]
+        return p
+    }
+    public init(map: Land, plan: WorldPlan, firstVillage: Bool = false) { (self.map, self.plan, self.firstVillage) = (map, plan, firstVillage) }
+    /// Settle on the actual generated terrain, not the maker's low-resolution sketch.
+    private func populate(_ r: Realm) {
+        let middle = r.land.origin + SIMD2(Float(r.land.width), Float(r.land.depth)) * 0.5
+        let sites = r.land.under(middle, Brush(radius: 14, shape: .round)).filter { r.land[$0].takesHouse }
+            .sorted { simd_distance_squared(r.land.middle($0), middle) < simd_distance_squared(r.land.middle($1), middle) }
+        let hand = r.part(HandDomain.self), towns = r.part(TownsDomain.self)
+        var residents = [BodyID]()
+        for i in sites {
+            let at = r.land.middle(i)
+            guard simd_distance_squared(at, middle) > 5, r.people.isFree(at - 0.5, at + 0.5) else { continue }
+            if let id = hand.bring("human", at: at, nil, r) { residents.append(id) }
+            if residents.count == 12 { break }
+        }
+        guard let first = residents.first else { return }
+        for i in sites {
+            if let v = towns.settle(first, at: r.land.middle(i), r) {
+                for id in residents.dropFirst() { r.join(id, .village, v) }
+                return
+            }
+        }
+    }
     /// A world that was kept, on its own land. The app shows `land` before the first step.
     public init(opening d: Data) throws { let (s, l) = try Realm.read(d); (map, plan, start) = (l, s.plan, s) }
     public var land: Land { map }
+    public var initialPlan: WorldPlan { plan }
     /// Installed before the desk joins the simulation lane.
     public var giantArt: (any GiantArt)?
     public var placeArt: (any PlaceArt)?
@@ -55,7 +102,7 @@ public final class Desk: Companion, @unchecked Sendable { // `realm` belongs to 
     public func look(at s: Subject?) { mail.withLockUnchecked { $0.look = s; if s == nil { $0.view.page = nil } } }
     /// What a click here would do; read `View.foretold`.
     public func hover(_ s: Stroke?) { mail.withLockUnchecked { m in
-        if s?.hit != m.hover?.hit || s?.power != m.hover?.power || s?.at != m.hover?.at || s?.value?.isOn != m.hover?.value?.isOn {
+        if s?.hit != m.hover?.hit || s?.from != m.hover?.from || s?.power != m.hover?.power || s?.at != m.hover?.at || s?.value?.isOn != m.hover?.value?.isOn {
             m.view.foretold = nil; m.view.hoverFact = nil
         }
         m.hover = s
@@ -79,12 +126,33 @@ public final class Desk: Companion, @unchecked Sendable { // `realm` belongs to 
 
     public func step(_ people: any Populace, truth: Truth, events: [SimEvent], dt: Double) -> CompanionNews {
         let m = mail.withLockUnchecked { m in defer { m.redraw = false; m.queuedDeeds = []; (m.strokes, m.laws, m.age, m.ages, m.wantsSave, m.undos, m.drive) = ([], [], nil, nil, false, 0, nil) }; return m }
+        guard !m.view.failedToOpen else { return CompanionNews() }
         let isNew = realm == nil, r = realm ?? Realm(land: map, people: people, plan: plan); realm = r; r.people = people; r.truth = truth; r.events = events; r.news = CompanionNews(); r.watched = m.look; r.loop = m.chosen
         r.changes.enabled = m.haste < 5 && !truth.reduceMotion
         if isNew { r.placeArt = placeArt }
         var said: String?, failure: String?, saved: Data?
         if isNew { r.giantArt = giantArt }
-        if isNew { if let s = start { start = nil; do { try r.open(s, map); if let statistics = s.statistics { mail.withLockUnchecked { $0.view.statistics = statistics } } } catch { failure = "This world could not be opened: \(error.localizedDescription)" } } else { r.begin() } }
+        if isNew {
+            if let s = start {
+                start = nil
+                do { try r.open(s, map) }
+                catch {
+                    mail.withLockUnchecked {
+                        $0.view.failedToOpen = true; $0.view.error += 1
+                        $0.view.failure = "This world could not be opened: \(error.localizedDescription)"
+                    }
+                    return CompanionNews()
+                }
+                if let statistics = s.statistics {
+                    let count = statistics["souls"]?.count ?? statistics.values.map(\.count).max() ?? 0
+                    let years = s.sampleYears ?? View.years(endingAt: r.years, count: count)
+                    mail.withLockUnchecked { $0.view.statistics = statistics; $0.view.sampleYears = years }
+                }
+            } else {
+                r.begin()
+                if firstVillage { populate(r) }
+            }
+        }
         if !m.laws.isEmpty || m.ages != nil || m.age != nil {
             let edit = Stroke("world", hit: .world); r.beforehand(edit)
             for (id, on) in m.laws { r.setLaw(id, on) }
@@ -129,7 +197,10 @@ public final class Desk: Companion, @unchecked Sendable { // `realm` belongs to 
             for id in ids { _ = r.build(id) }
         }
         r.part(LandDomain.self).draw(r, whole: whole)
-        do { if m.wantsSave { saved = try r.saved(statistics: m.view.statistics) } } catch { failure = "This world could not be saved: \(error.localizedDescription)" }
+        do { if m.wantsSave {
+            let latest = isNew ? view : m.view
+            saved = try r.saved(statistics: latest.statistics, sampleYears: latest.sampleYears)
+        } } catch { failure = "This world could not be saved: \(error.localizedDescription)" }
         let edited = !m.strokes.isEmpty || m.undos > 0 || m.drive?.deeds.isEmpty == false || !m.laws.isEmpty || m.ages != nil || m.age != nil
         let publishing = isNew || edited || (dt > 0 ? r.frames % 8 == 0 : beats % 8 == 0)
         // The first mouse move can precede the first hover message. Keep names current even with the hand away.
@@ -145,8 +216,16 @@ public final class Desk: Companion, @unchecked Sendable { // `realm` belongs to 
             let relations = m.layer == .wars ? tales.relations(m.hover, r) : nil
             let zones = relations?.zones ?? r.parts.lazy.compactMap { $0.zones(m.layer, r) }.first ?? []
             let foretold = relations?.hint ?? m.hover.flatMap { h in r.parts.lazy.compactMap { $0.foretell(h, r) }.first }
-            let fact = relations == nil ? m.hover.flatMap { tales.hoverFact($0, r, foretold) } : nil
-            let marks = r.parts.flatMap { $0.marks(r) }, switches = tales.on
+            let fact = m.hover.flatMap { tales.hoverFact($0, r, foretold, layer: m.layer) }
+            var marks = r.parts.flatMap { $0.marks(r) }
+            let switches = tales.on
+            for i in marks.indices where marks[i].kind == .name && marks[i].village != 0 {
+                let village = marks[i].village
+                marks[i].population = r.members[village]?.count ?? 0
+                if let v = r.groups[village], let kingdom = r.groups[v.parent], kingdom.ended == nil {
+                    marks[i].kingdom = kingdom.id; marks[i].realmName = kingdom.name
+                }
+            }
             let places = r.loop.compactMap { people.being($0)?.place }
             let setups = r.part(HandDomain.self).kept.map(\.name)
             let angle = r.part(SkyDomain.self).kept.wind
@@ -154,14 +233,16 @@ public final class Desk: Companion, @unchecked Sendable { // `realm` belongs to 
             mail.withLockUnchecked { b in b.view.year = r.years; b.view.hour = r.hour; b.view.isFullMoon = r.isFullMoon; b.view.isBloodMoon = r.isBloodMoon; b.view.age = r.age; b.view.ages = r.ages; b.view.plan = r.plan; b.view.laws = r.laws; b.view.history = r.history; b.view.driven = r.driven; b.view.canUndo = !r.undone.isEmpty
                 b.view.skyHour = r.skyHour; b.view.isNight = r.isNight
                 if b.look == r.watched { b.view.page = page }
-                if let h = b.hover, h.at == m.hover?.at, h.hit == m.hover?.hit, h.power == m.hover?.power, h.value?.isOn == m.hover?.value?.isOn {
+                if let h = b.hover, h.at == m.hover?.at, h.hit == m.hover?.hit, h.from == m.hover?.from, h.power == m.hover?.power, h.value?.isOn == m.hover?.value?.isOn {
                     b.view.foretold = foretold; b.view.hoverFact = fact
                 }
                 b.chosen.removeAll { r.souls[$0] == nil }; b.view.chosen = b.chosen; b.view.list = list; b.view.zones = zones; b.view.marks = marks
                 b.view.switches = switches; b.view.chosenPlaces = places; b.view.setups = setups
                 b.view.wind = SIMD2(cos(angle), sin(angle) * 0.6)
                 b.view.origin = r.land.origin; b.view.width = r.land.width; b.view.counts = counts
-                if dt > 0, r.frames % 296 == 0 { for (k, n) in counts { b.view.statistics[k, default: []].append(n); if b.view.statistics[k]!.count > 2400 { b.view.statistics[k]!.removeFirst(300) } } } } }
+                if dt > 0, r.frames % 296 == 0 || isNew && b.view.sampleYears.isEmpty { b.view.sample(counts, at: r.years) }
+            }
+        }
         if isNew || beats % 60 == 0 || m.wantsSave || (dt == 0 && edited) { let ground = r.land.picture(); mail.withLockUnchecked { $0.view.ground = ground } }; beats += 1
         if said != nil || failure != nil || saved != nil { mail.withLockUnchecked { b in
             if let said { b.view.said = said; b.view.reply += 1 }

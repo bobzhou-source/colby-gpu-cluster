@@ -100,7 +100,19 @@ public final class Realm {
     public func setLaw(_ id: String, _ on: Bool) { guard laws[id] != nil, laws[id] != on else { return }; heed(.world); laws[id] = on; tell(Tiding(.ruled, word: id)) }
     public func setAge(_ a: Age) { guard a != age else { return }; heed(.world); age = a; ages.left = part(SkyDomain.self).duration(a); builds.removeAll(keepingCapacity: true); tell(Tiding(.aged, word: a.rawValue)); record("\(a.title) begins.", 0xF3CF55, in: .disasters) }
     public func tell(_ t: Tiding) { told.append(t); if changes.enabled { changes.hear(t, self) } }
-    public func record(_ text: String, _ colour: UInt32 = 0xF4F1E6, at p: SIMD2<Float>? = nil, in section: Happening.Section = .places, of subject: Subject? = nil) { let h = Happening(year: years, text: text, colour: colour, place: p, section: section, subject: subject); if before != nil {
+    public func record(_ text: String, _ colour: UInt32 = 0xF4F1E6, at p: SIMD2<Float>? = nil, in section: Happening.Section = .places, of subject: Subject? = nil) {
+        var h = Happening(year: years, text: text, colour: colour, place: p, section: section, subject: subject)
+        if case let .being(id)? = subject {
+            if let b = people.being(id) {
+                h.portrait = b.kind.rawValue
+                if b.look != 0 { h.look = b.look }
+            } else if let s = souls[id] { h.portrait = Lore.species[s.species]?.kind.rawValue }
+            if let b = builds[id] {
+                if b.coat != 0 { h.coat = b.coat }
+                if b.metal != 0 { h.metal = b.metal }
+            }
+        } else if case let .group(id)? = subject { h.banner = groups[id]?.banner }
+        if before != nil {
             let position = historyBase + history.count
             onUndo { r in let i = position - r.historyBase; if r.history.indices.contains(i) { r.history.remove(at: i) } }
             if let subject, case .group = subject { heed(subject) }
@@ -320,6 +332,7 @@ public final class Realm {
             case let .cloud(c): p.place = clouds[c].map { SIMD2($0.at.x, $0.at.y) }; p.title = clouds[c].flatMap { Lore.find(.weather, $0.kind)?.name } ?? ""
             case let .tile(i): if land.tiles.indices.contains(i) { p.place = land.middle(i); p.isTouched = land[i].isTouched; p.title = Lore.find(.biome, "\(land[i].biome)")?.name ?? Words.title("\(land[i].soil)"); p.subtitle = Lore.find(.cover, "\(land[i].cover)")?.name ?? "" }
             case .world: p.title = plan.name; p.subtitle = "Year \(Int(years))" }
+        if s != .world { p.summary = summary(of: s, page: p) }
         return p }
 
     // MARK: Undo
@@ -416,19 +429,21 @@ public final class Realm {
     private func swap(_ i: Item, _ m: [BodyID: BodyID]) -> Item { guard case let .being(x) = i.holder, let y = m[x] else { return i }; var i = i; i.holder = .being(y); return i }
 
     // MARK: Keeping
-    struct Saved: Codable { var format: Int, plan: WorldPlan, time: Double, nights: Int, dice: Dice, age: Age, ages: AgeClock, laws: [String: Bool], tiles, owner: Data, origin: SIMD2<Float>, width, depth: Int, history: [Happening], nextRef: Ref, beings: [Kept], groups: [Ref: Group], items: [Ref: Item], structures: [Ref: Structure], clouds: [Ref: Cloud], wars: [SIMD2<Ref>], counts: [String: Int], parts: [String: Data], clock: Clock?, pending: [Tiding]?, statistics: [String: [Int]]?, membership: [Ref: [BodyID]]?, shots: [SavedShot<BodyID, Impact>]?, landings: [Impact]? }
+    struct Saved: Codable { var format: Int, plan: WorldPlan, time: Double, nights: Int, dice: Dice, age: Age, ages: AgeClock, laws: [String: Bool], tiles, owner: Data, origin: SIMD2<Float>, width, depth: Int, history: [Happening], nextRef: Ref, beings: [Kept], groups: [Ref: Group], items: [Ref: Item], structures: [Ref: Structure], clouds: [Ref: Cloud], wars: [SIMD2<Ref>], counts: [String: Int], parts: [String: Data], clock: Clock?, pending: [Tiding]?, statistics: [String: [Int]]?, membership: [Ref: [BodyID]]?, shots: [SavedShot<BodyID, Impact>]?, landings: [Impact]?
+        var sampleYears: [Double]?
+    }
     struct Clock: Codable { var steps: UInt64, night, full, blood: Bool, subframe: UInt64?, sunrise: Double? }
     struct Kept: Codable { var id: BodyID, kind: UInt8, look: UInt16, at: SIMD3<Float>, health: Float, soul: Soul, flight: UInt8?, velocity: SIMD3<Float>? }
     /// Numbers of bodies change when a world is opened again: parts translate theirs by this in `load`.
     public internal(set) var reborn: [BodyID: BodyID] = [:]
-    func saved(statistics: [String: [Int]]? = nil) throws -> Data {
+    func saved(statistics: [String: [Int]]? = nil, sampleYears: [Double]? = nil) throws -> Data {
         let crowd = people as? CrowdWorld
         let shots: [SavedShot<BodyID, Impact>]? = crowd?.saveShots(identity: { $0 }, effect: { ($0 as! Delivery).impact })
         let beings = souls.keys.sorted().compactMap { id in people.being(id).map { b in
             let flight = crowd?.airborne(id)
             return Kept(id: id, kind: b.kind.rawValue, look: b.look, at: b.place, health: b.health, soul: souls[id]!, flight: flight, velocity: flight == nil ? nil : b.velocity)
         } }
-        return try PropertyListEncoder.binary.encode(Saved(format: Self.format, plan: plan, time: time, nights: nights, dice: dice, age: age, ages: ages, laws: laws, tiles: land.tiles.withUnsafeBytes { Data($0) }, owner: land.owner.withUnsafeBytes { Data($0) }, origin: land.origin, width: land.width, depth: land.depth, history: history, nextRef: nextRef, beings: beings, groups: groups, items: items, structures: structures, clouds: clouds, wars: wars.sorted { ($0.x, $0.y) < ($1.x, $1.y) }, counts: counts, parts: Dictionary(uniqueKeysWithValues: try parts.map { (type(of: $0).name, try $0.save(self)) }), clock: Clock(steps: steps, night: wasNight, full: wasFull, blood: isBloodMoon, subframe: subframe, sunrise: sunrise), pending: told, statistics: statistics, membership: members, shots: shots, landings: landings)) }
+        return try PropertyListEncoder.binary.encode(Saved(format: Self.format, plan: plan, time: time, nights: nights, dice: dice, age: age, ages: ages, laws: laws, tiles: land.tiles.withUnsafeBytes { Data($0) }, owner: land.owner.withUnsafeBytes { Data($0) }, origin: land.origin, width: land.width, depth: land.depth, history: history, nextRef: nextRef, beings: beings, groups: groups, items: items, structures: structures, clouds: clouds, wars: wars.sorted { ($0.x, $0.y) < ($1.x, $1.y) }, counts: counts, parts: Dictionary(uniqueKeysWithValues: try parts.map { (type(of: $0).name, try $0.save(self)) }), clock: Clock(steps: steps, night: wasNight, full: wasFull, blood: isBloodMoon, subframe: subframe, sunrise: sunrise), pending: told, statistics: statistics, membership: members, shots: shots, landings: landings, sampleYears: sampleYears)) }
     static func read(_ d: Data) throws -> (Saved, Land) { let s = try PropertyListDecoder().decode(Saved.self, from: d); guard s.depth > 0, s.width > 0, s.width <= s.tiles.count / MemoryLayout<Tile>.stride / s.depth else { throw CocoaError(.fileReadCorruptFile) }; let n = s.width * s.depth
         guard s.format == format, s.tiles.count == n * MemoryLayout<Tile>.stride, s.owner.count == n * 4 else { throw CocoaError(.fileReadCorruptFile) }
         let tiles = [Tile](unsafeUninitializedCapacity: n) { b, c in s.tiles.copyBytes(to: UnsafeMutableRawBufferPointer(b)); c = n }

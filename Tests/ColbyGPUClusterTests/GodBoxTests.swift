@@ -119,7 +119,10 @@ import simd
         let s = CitySceneSelection(liveDirector: CitySceneDriver(CityWorldSimulation())); s.play(copying: copy); XCTAssertEqual(s.choice, .godBox)
         let box = try XCTUnwrap(s.preview?.box); box.prepareCapture(on: paths, clock: { 0 }) { _ in }
         XCTAssertNotNil(box.session); XCTAssertNil(box.session?.room); XCTAssertFalse(box.isWild); XCTAssertEqual(box.city?.nodes.map(\.name), copy.nodes.map(\.name))
-        let greeted = GodBox(); greeted.prepareCapture(on: paths, clock: { 0 }) { _ in }; XCTAssertEqual(greeted.session?.room, .start) }
+        let greeted = GodBox(); greeted.prepareCapture(on: paths, clock: { 0 }) { _ in }
+        XCTAssertEqual(greeted.plan.shape, .valley); XCTAssertTrue(greeted.isWild)
+        XCTAssertNotNil(greeted.session); XCTAssertNil(greeted.session?.room)
+    }
 
     func testTheSceneIsACopyAndOnlyItHasAGod() async throws { let copy = CityScenario.fixture(.colby, date: SmallCity.now), box = CityScenePreview(.godBox, copying: copy)
         func hasGod(_ d: CitySceneDriver) async -> Bool { await withCheckedContinuation { k in d.enqueue { k.resume(returning: $0.decree != nil) } } }

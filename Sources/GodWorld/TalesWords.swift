@@ -8,6 +8,114 @@ extension Soul {
     var displayKind: String { name.isEmpty ? "" : Words.species(species) }
 }
 
+extension Realm {
+    /// A short reading of the subject. Keep the full, editable sections for a closer look.
+    func summary(of subject: Subject, page: Page) -> Page.Summary {
+        var c = Page.Summary()
+        func person(_ id: BodyID?, _ role: String) -> Page.Line? {
+            guard let id, let s = souls[id] else { return nil }
+            return Page.Line(role, s.displayName, link: .being(id))
+        }
+        func group(_ id: Ref, _ role: String) -> Page.Line? {
+            groups[id].map { Page.Line(role, $0.name, link: .group(id)) }
+        }
+        func line(_ label: String) -> Page.Line? {
+            for section in page.sections {
+                for case let .lines(lines) in section.blocks {
+                    if let l = lines.first(where: { $0.label == label }) { return l }
+                }
+            }
+            return nil
+        }
+        func sentence(_ words: String) -> String {
+            guard let first = words.first else { return "" }
+            return first.uppercased() + words.dropFirst() + (words.last?.isPunctuation == true ? "" : ".")
+        }
+        switch subject {
+        case let .being(id):
+            guard let x = souls[id], let b = people.being(id) else { c.isGone = true; break }
+            c.kind = x.displayKind
+            c.age = max(0, Int(years - x.born))
+            c.home = group(x[.village], "Home")
+            c.links = [person(x.lover, "Loves"), person(x.mother, "Mother"), person(x.father, "Father")].compactMap { $0 }
+            c.isDead = !isAlive(id)
+            if c.isDead {
+                if let body = part(GoreDomain.self).remains.first(where: { $0.body == id }) {
+                    c.age = max(0, Int(body.died - x.born))
+                    c.now = "Died " + GoreDomain.word(body.cause) + " in " + Words.date(body.died) + "."
+                    if let killer = person(body.killer, "Killed by") { c.links.append(killer) }
+                } else { c.now = "Died." }
+                break
+            }
+            let doing = driven.contains(id) ? "under your control" : held.contains(id) ? "in your hand" : x.task
+            c.now = sentence(doing)
+            let danger = ["burning", "drowning", "bleeding", "starving", "poisoned", "sick", "frozen"]
+            if let status = danger.first(where: { x.statuses[$0] != nil }) {
+                let who = x.sex == .female ? "She" : x.sex == .male ? "He" : "It"
+                c.now += (c.now.isEmpty ? "" : " ") + who + " is " + Words.name(.status, status).lowercased() + "."
+            }
+            let kind = Lore.species[x.species]
+            if kind?.isSapient != true, let habit = Lore.find(.species, x.species)?.line {
+                c.now += (c.now.isEmpty ? "" : " ") + habit
+            }
+            let health = Int((b.health * 100).rounded())
+            c.meters = [.init("Health", "\(health)", bar: b.health)]
+            if kind?.diet.isEmpty == false && !LifeDomain.giants.contains(x.species) {
+                let food = x[.food]
+                c.meters.append(.init("Food", food < 0.2 ? "Starving" : food < 0.4 ? "Hungry" : food < 0.7 ? "Peckish" : "Full", bar: food))
+            }
+            if kind?.isSapient == true {
+                let thoughts = x.thoughts.suffix(2).reversed().map { $0.text + " " + Words.signed($0.change * 100) }
+                let mood = Words.title(Words.mood(x.mood)) + (thoughts.isEmpty ? "" : ": " + thoughts.joined(separator: ", "))
+                c.meters.append(.init("Mood", mood, bar: (x.mood + 1) / 2))
+            }
+            if let u = Lore.urge[x.urge], u.layer == .wish { c.wants = sentence(u.line) }
+            c.traits = traitCells(id)
+            for slot in Item.Slot.allCases {
+                if let n = x.items[slot], let item = items[n] { c.links.append(.init("Worn", item.name, link: .item(n))) }
+            }
+        case let .group(id):
+            guard let x = groups[id] else { c.isGone = true; break }
+            c.kind = Words.title(String(describing: x.kind))
+            c.home = group(x.parent, x.kind == .village ? "Kingdom" : "Member of")
+            if let leader = person(x.leader, x.kind == .kingdom ? "King" : "Leader") { c.links.append(leader) }
+            if x.kind == .kingdom, let capital = group(x.seat, "Capital") { c.links.append(capital) }
+            let count = line("People")?.value ?? String(members[id]?.count ?? 0)
+            c.now = "\(count) \(count == "1" ? "person" : "people")."
+            if let end = x.ended { c.now = "Ended " + Words.date(end) + "." }
+            else if x.numbers["famine"] != nil { c.now += " Food is running out." }
+            else if let fire = line("Fire") { c.now += " " + sentence(fire.value) }
+            if let project = line("Building") { c.links.append(project) }
+            if x.kind == .village {
+                if let food = line("Food") { c.meters.append(food) }
+                if let beds = line("Beds") { c.meters.append(beds) }
+            } else if let strength = line("Strength") { c.meters.append(strength) }
+        case let .structure(id):
+            guard let b = structures[id] else { c.isGone = true; break }
+            c.home = group(b.group, "Owner")
+            c.now = b.health <= 0 ? "A ruin." : b.fire > 0 ? "On fire." : b.done < 1 ? "Being built: \(Int(b.done * 100))%." : page.subtitle
+            c.meters = [.init("Condition", "\(Int(b.health * 100))%", bar: b.health)]
+            c.links = b.residents.prefix(3).compactMap { person($0, "Lives here") }
+        case let .item(id):
+            guard let x = items[id] else { c.isGone = true; break }
+            c.kind = Words.name(.material, x.material)
+            c.now = [line("Rarity")?.value, Words.name(.item, x.kind)].compactMap { $0 }.joined(separator: " · ")
+            c.meters = [.init("Condition", "\(Int(x.wear * 100))%", bar: x.wear)]
+            switch x.holder {
+            case let .being(b): c.home = person(b, "Owner")
+            case let .group(g): c.home = group(g, "Owner")
+            case .ground: break
+            }
+        case let .cloud(id):
+            guard let cloud = clouds[id] else { c.isGone = true; break }
+            c.now = Lore.find(.weather, cloud.kind)?.line ?? ""
+        case .tile: c.now = page.subtitle
+        case .world: break
+        }
+        return c
+    }
+}
+
 extension Desk.View {
     public static func countTitle(_ key: String) -> String {
         if key == "souls" { return "Everyone" }

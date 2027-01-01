@@ -274,6 +274,12 @@ public struct Page: Sendable {
         public init(_ title: String, tab: String = "", _ lines: [Line]) { (self.title, self.tab, self.blocks) = (title, tab, [.lines(lines)]) }
         public init(_ title: String, tab: String = "", blocks: [Block]) { (self.title, self.tab, self.blocks) = (title, tab, blocks) } }
     public var subject: Subject?, title, subtitle: String, sections: [Section], portrait: BodyKind?, banner: Banner?, isFavourite = false, isTouched = false
+    public struct Summary: Sendable {
+        public var kind = "", age: Int?, home: Line?, now = "", wants = "", meters: [Line] = [], links: [Line] = [], traits: [Cell] = []
+        public var isDead = false, isGone = false
+        public init() {}
+    }
+    public var summary = Summary()
     /// Where it is, for whoever wants to go and look.
     public var place: SIMD2<Float>?, look: UInt16 = 0
     public var coat: UInt32 = 0, metal: UInt32 = 0
@@ -283,6 +289,7 @@ public enum Layer: String, CaseIterable, Sendable, Codable { case none = "None",
 /// Something small above the world: a crown, a battle, a speech bubble, a name.
 public struct Mark: Sendable { public enum Kind: String, Sendable, CaseIterable, Codable { case name, king, leader, army, battle, boat, plot, favourite, mood, task, speech, coin, arrow, species, status, capture, love, family, fight }
     public var kind: Kind, at: SIMD3<Float>, text: String, icon: [String], colour: UInt32, to: SIMD3<Float>?, village: Ref
+    public var kingdom: Ref = 0, realmName = "", population = 0
     public init(_ kind: Kind, at: SIMD3<Float>, text: String = "", icon: [String] = [], colour: UInt32 = 0xFFFFFF, to: SIMD3<Float>? = nil, village: Ref = 0) { self.village = village; (self.kind, self.at, self.text, self.icon, self.colour, self.to) = (kind, at, text, icon, colour, to) } }
 
 // MARK: Laws, ages, history
@@ -291,7 +298,10 @@ public struct Law: Sendable, Identifiable { public let id, group, name, hint: St
 public enum Age: String, CaseIterable, Sendable, Codable { case morning, longNoon, blackout, greatRain, twinMoons, overclock, strayMagic, deepFreeze, smog, yellowSign
     public var title: String { switch self { case .morning: "Morning"; case .longNoon: "Long Noon"; case .blackout: "Blackout"; case .greatRain: "Great Rain"; case .twinMoons: "Twin Moons"; case .overclock: "Overclock"; case .strayMagic: "Stray Magic"; case .deepFreeze: "Deep Freeze"; case .smog: "Smog"; case .yellowSign: "Yellow Sign" } } }
 public struct Happening: Sendable, Codable { public enum Section: String, Sendable, Codable, CaseIterable { case rulers = "Rulers", favourites = "Favourites", places = "Places", wars = "Wars", houses = "Houses", beliefs = "Beliefs", horrors = "Horrors", disasters = "Disasters", god = "You" }
-    public var year: Double, text: String, colour: UInt32, place: SIMD2<Float>?, section = Section.places, subject: Subject? }
+    public var year: Double, text: String, colour: UInt32, place: SIMD2<Float>?, section = Section.places, subject: Subject?
+    /// Keep the clothes or flag from that day. Older stories have no picture.
+    public var portrait: UInt8?, look: UInt16?, coat: UInt32?, metal: UInt32?, banner: Banner?
+}
 /// The sky's order of ages.
 public struct AgeClock: Sendable, Codable { public var slots: [Age] = [.morning, .longNoon, .greatRain, .strayMagic, .morning, .deepFreeze, .twinMoons, .smog], now = 0, left = 20.0, isHeld = false; public init() {} }
 /// How to make a world. The land part turns it into ground.

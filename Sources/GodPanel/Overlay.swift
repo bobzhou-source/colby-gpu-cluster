@@ -245,7 +245,7 @@ extension GodSession {
         if power == nil || (power?.requiresPerson(second: first != nil) == true && pull == nil) {
             if let seat = spot.seat, let b = spot.body, let pose = Silhouette.pose(b) {
                 frame.target = Silhouette.sprite(pose)
-                frame.label = world.name(row: seat.row, generation: seat.generation) ?? BodyKind(rawValue: b.kind).map { String(describing: $0).capitalized }
+                frame.label = world.name(row: seat.row, generation: seat.generation)
             } else if let seat = spot.seat {
                 frame.label = world.name(row: seat.row, generation: seat.generation)
             } else if power != nil { frame.label = "Point at somebody" }
@@ -268,7 +268,10 @@ extension GodSession {
 /// Projected names and icons share one collision map.
 struct MapLabels {
     let bounds: CGRect, tile: CGFloat
-    private(set) var occupied: [CGRect] = []
+    private(set) var occupied: [CGRect]
+    init(bounds: CGRect, tile: CGFloat, avoiding panels: [CGRect] = []) {
+        self.bounds = bounds; self.tile = tile; occupied = panels
+    }
     private var far: Bool { tile < 8 }
     private func priority(_ kind: Mark.Kind) -> Int {
         switch kind {
@@ -295,7 +298,9 @@ struct MapLabels {
         func distance(_ p: CGPoint) -> CGFloat { let x = p.x - bounds.midX, y = p.y - bounds.midY; return x * x + y * y }
         result.sort { a, b in
             let x = priority(a.0.kind), y = priority(b.0.kind)
-            return x != y ? x < y : distance(a.1) < distance(b.1)
+            if x != y { return x < y }
+            if a.0.population != b.0.population { return a.0.population > b.0.population }
+            return distance(a.1) < distance(b.1)
         }
         return result
     }
@@ -342,7 +347,7 @@ public struct GodOverlay: View { let session: GodSession, theme: GodTheme
     }
     private func labels(_ c: inout GraphicsContext, _ size: CGSize) {
         let host = session.host, bounds = CGRect(origin: .zero, size: size)
-        session.villageLabels.removeAll(keepingCapacity: true)
+        session.labelHits.removeAll(keepingCapacity: true)
         guard !session.view.marks.isEmpty, let o = host.project(.zero), let x = host.project([1, 0, 0]) else { return }
         let tile = hypot(x.x - o.x, x.y - o.y)
         var visible: [(Mark, CGPoint)] = []
@@ -351,13 +356,24 @@ public struct GodOverlay: View { let session: GodSession, theme: GodTheme
             if let to = m.to.flatMap(host.project) { arrow(&c, p, to, Color(rgb: m.colour)) }
             if !m.text.isEmpty || !m.icon.isEmpty { visible.append((m, p)) }
         }
-        var layout = MapLabels(bounds: bounds, tile: tile)
-        for (m, p) in layout.ordered(visible) {
+        var layout = MapLabels(bounds: bounds, tile: tile, avoiding: session.panelRects)
+        let showKingdoms = session.layer == .kingdoms || (tile < 8 && session.layer != .villages)
+        var named = Set<Ref>()
+        for (mark, p) in layout.ordered(visible) {
+            var m = mark
+            let realm = showKingdoms && mark.kind == .name && mark.kingdom != 0
+            if realm {
+                guard !named.contains(mark.kingdom) else { continue }
+                m.text = mark.realmName
+            }
             let icon = Pictures.icon(m.icon), words = m.text.isEmpty ? nil : c.resolve(Text(m.text).font(.small.weight(.medium)).foregroundStyle(.white))
             let w = words?.measure(in: CGSize(width: 200, height: 60)) ?? .zero
             let width = (icon == nil ? 0 : 16) + (words == nil ? 0 : ceil(w.width) + (icon == nil ? 0 : 3))
             guard width > 0, let plate = layout.place(CGSize(width: width + 10, height: max(20, ceil(w.height) + 6)), near: p) else { continue }
-            if m.village != 0 { session.villageLabels.append((plate, m.village)) }
+            if realm { named.insert(m.kingdom) }
+            if m.village != 0 && (m.kind == .name || m.kind == .king) {
+                session.labelHits.append((plate, realm ? m.kingdom : m.village))
+            }
             var x = plate.minX + 5
             if words != nil { c.fill(Path(roundedRect: plate, cornerRadius: 5), with: .color(.black.opacity(0.62))); c.fill(Path(CGRect(x: x, y: plate.maxY - 2, width: width, height: 2)), with: .color(Color(rgb: m.colour))) }
             if let icon { c.withCGContext { g in g.interpolationQuality = .none; g.saveGState(); g.translateBy(x: x, y: plate.midY + 8); g.scaleBy(x: 1, y: -1); g.draw(icon, in: CGRect(x: 0, y: 0, width: 16, height: 16)); g.restoreGState() }; x += 19 }
@@ -448,7 +464,7 @@ public struct GodOverlay: View { let session: GodSession, theme: GodTheme
         }
         for g in plan.ghosts { if let image = Silhouette.sprite(g) { drawSprite(image, at: g.place, scale: g.kind == nil ? g.size : 1, target: false, blocked: g.failure != nil) } }
         if let image = f.target, let feet = f.spot.feet, f.spot.body != nil { drawSprite(image, at: feet, scale: 1, target: true, blocked: false) }
-        if let label = f.label {
+        if let label = f.label, f.style != .none {
             let text = c.resolve(Text(label).font(.system(size: 12, weight: .semibold)).foregroundStyle(plan.why == nil ? mint : coral))
             let w = text.measure(in: CGSize(width: size.width, height: 20)).width + 16
             let rect = CGRect(x: max(3, min(size.width-w-3, top.x-w/2)), y: max(3, top.y-31), width: w, height: 22)
@@ -459,25 +475,3 @@ public struct GodOverlay: View { let session: GodSession, theme: GodTheme
         var p = Path(); p.move(to: a); p.addLine(to: b); p.move(to: CGPoint(x: b.x - u.dx * 8 - u.dy * 5, y: b.y - u.dy * 8 + u.dx * 5)); p.addLine(to: b); p.addLine(to: CGPoint(x: b.x - u.dx * 8 + u.dy * 5, y: b.y - u.dy * 8 - u.dx * 5)); c.stroke(p, with: .color(.black.opacity(0.35)), lineWidth: 4); c.stroke(p, with: .color(colour), lineWidth: 2) }
 }
 
-/// The whole land, small, lying as the scene lies; a click goes there.
-struct MapView: View { let session: GodSession, width: CGFloat; @Environment(\.god) private var god; @State private var picture: CGImage?
-    private var height: CGFloat { width * 0.62 }
-    /// From tiles to the picture.
-    private var flat: CGAffineTransform { let v = session.view, w = max(1, CGFloat(v.width)), d = max(1, CGFloat(v.ground.isEmpty ? v.zones.count : v.ground.count) / w), k = width / (w + d), l = height / (w + d); return CGAffineTransform(a: k, b: l, c: -k, d: l, tx: d * k, ty: 0) }
-    var body: some View {
-        Canvas { c, _ in
-            guard let picture = picture ?? draw() else { return }
-            c.withCGContext { g in g.saveGState(); g.concatenate(flat); g.interpolationQuality = .none; g.translateBy(x: 0, y: CGFloat(picture.height)); g.scaleBy(x: 1, y: -1); g.draw(picture, in: CGRect(x: 0, y: 0, width: picture.width, height: picture.height)); g.restoreGState() }
-            let o = session.view.origin
-            for p in session.usher.dots(true) { let q = CGPoint(x: Double(p.x - o.x), y: Double(p.y - o.y)).applying(flat); c.fill(Path(CGRect(x: q.x - 0.75, y: q.y - 0.75, width: 1.5, height: 1.5)), with: .color(.white)) }
-            if let m = session.host.middle() { let q = CGPoint(x: Double(m.x - o.x), y: Double(m.y - o.y)).applying(flat), r = CGRect(x: q.x - 11, y: q.y - 7, width: 22, height: 14); c.stroke(Path(r), with: .color(.black.opacity(0.5)), lineWidth: 3); c.stroke(Path(r), with: .color(Color(rgb: 0xF3CF55)), lineWidth: 1.5) } }
-            .frame(width: width, height: height).contentShape(.rect)
-            .gesture(DragGesture(minimumDistance: 0).onChanged { g in let p = g.location.applying(flat.inverted()), v = session.view; guard p.x >= 0, p.y >= 0, p.x < CGFloat(v.width), p.y < CGFloat(session.usher.land.depth) else { return }; session.go(to: v.origin + SIMD2(Float(p.x), Float(p.y))) })
-            .onChange(of: session.view.ground, initial: true) { picture = draw() }
-            .onChange(of: session.view.zones) { if session.layer != .none { picture = draw() } }
-            .onChange(of: session.layer) { picture = draw() }
-            .onDisappear { _ = session.usher.dots(false) }
-            .accessibilityElement().accessibilityLabel("Map of the whole land") }
-    private func draw() -> CGImage? { let v = session.view; var p = v.ground.map { $0 | 0xFF00_0000 }
-        if session.layer != .none, p.count == v.zones.count { for i in p.indices where v.zones[i] != 0 { let a = p[i], b = v.zones[i]; p[i] = 0xFF00_0000 | (a >> 2 & 0x3F3F3F) + (b >> 1 & 0x7F7F7F) + (b >> 2 & 0x3F3F3F) } }
-        return Pictures.image(p, v.width) } }

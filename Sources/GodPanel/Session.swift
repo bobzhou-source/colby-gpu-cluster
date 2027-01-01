@@ -91,9 +91,37 @@ public struct Key: Equatable, Sendable { public enum Code: Equatable, Sendable {
     public var code: Code, shift = false, control = false, option = false, command = false
     public init(_ code: Code, shift: Bool = false, control: Bool = false, option: Bool = false, command: Bool = false) { (self.code, self.shift, self.control, self.option, self.command) = (code, shift, control, option, command) } }
 
+public enum BookTab: String, CaseIterable, Sendable {
+    case story = "Story", who = "Who and what", numbers = "Numbers", rules = "Rules"
+    case ages = "Ages", album = "Album", worlds = "Worlds", newWorld = "New world"
+
+    var room: GodSession.Room {
+        switch self {
+        case .story: .chronicle
+        case .who: .list
+        case .numbers: .graphs
+        case .rules: .laws
+        case .ages: .ages
+        case .album: .album
+        case .worlds: .shelf
+        case .newWorld: .maker
+        }
+    }
+}
+
 /// One god at one desk: what is in the hand, what is being looked at, and what the windows show of it. A new world has a new one.
 @MainActor @Observable public final class GodSession {
-    public enum Room: Hashable, Sendable { case page, list, chronicle, graphs, laws, ages, shelf, maker, hatch, basket, keys, start }
+    public enum Room: Hashable, Sendable {
+        case page, list, chronicle, graphs, laws, ages, album, shelf, maker, hatch, basket, keys
+        var bookTab: BookTab? {
+            switch self {
+            case .keys: .worlds
+            case .hatch: .rules
+            case .page, .basket: nil
+            default: BookTab.allCases.first { $0.room == self }
+            }
+        }
+    }
     public enum Tool: Sendable, Equatable { case hand, loop }
 
     public let desk: Desk, usher: Usher, powers: [Power], shelf: Shelf
@@ -155,7 +183,7 @@ public struct Key: Equatable, Sendable { public enum Code: Equatable, Sendable {
     private(set) var candidate: Power?
     private(set) var variants: [String: String] = [:]
     private(set) var choosing: PowerFamily? { didSet { typed = ""; gridChoice = choosing.map(variant) } }
-    static let gridColumns = 10
+    static let gridColumns = 8
     /// These are the people of the live city, rather than the other peoples of a realm.
     static let cityCrew = ["hand.spawn.human": "Townsfolk", "hand.spawn.worker": "Tech", "hand.spawn.rifle": "Soldier",
                            "hand.spawn.heavy": "Heavy", "hand.spawn.hazmat": "Hazmat", "hand.spawn.firefighter": "Firefighter", "hand.spawn.medic": "Medic"]
@@ -238,16 +266,27 @@ public struct Key: Equatable, Sendable { public enum Code: Equatable, Sendable {
         candidate = choices[(i + by + choices.count) % choices.count]; isHidden = false
     }
     public private(set) var room: Room?
+    private(set) var lastBook: BookTab = .story
+    var bookDetail: String?
+    var bookQuery = ""
+    public var book: BookTab? {
+        get { room?.bookTab }
+        set { if let newValue { visit(newValue.room) } else if book != nil { close() } }
+    }
+    func openBook() { book = lastBook }
     private(set) var trail: [Subject] = []
     private(set) var pageTab = ""
     public var isHidden = false
-    public var showsMap = false { didSet { if !showsMap { mapGroup = nil } } }
-    var mapGroup: Int?
+    public var showsMap = false
+    var mapGroup: Int? { MapPlate.groups.firstIndex { $0.layers.contains(layer) } }
+    private(set) var lastLayers: [Int: Layer] = [:]
+    @ObservationIgnored var panelRects: [CGRect] = []
+    @ObservationIgnored var labelHits: [(rect: CGRect, group: Ref)] = []
     private(set) var recent: [String] = []
     private(set) var slots: [Int: String] = [:]
     public private(set) var layer = Layer.none
     var listed = Layer.kingdoms
-    var marksShown: Set<Mark.Kind> = [.name, .king, .leader, .battle, .speech, .capture]
+    var marksShown: Set<Mark.Kind> = [.name, .battle, .favourite]
     var chronicleFilter: String?
     var lawFilter: String?
     var advancedFilter: String?
@@ -263,6 +302,9 @@ public struct Key: Equatable, Sendable { public enum Code: Equatable, Sendable {
     public private(set) var isSaving = false
     public var autosaveMinutes = 5 { didSet { store?.set(autosaveMinutes, forKey: "godBox.autosaveMinutes") } }
     var note: String?
+    private(set) var backup: KeptWorld?
+    private(set) var retrySave: (() -> Void)?
+    private var openedWorld: KeptWorld?
     var life = Lifetime()
 
     @ObservationIgnored private var painter = Painter()
@@ -665,8 +707,10 @@ public struct Key: Equatable, Sendable { public enum Code: Equatable, Sendable {
     }
     private func hover(_ spot: Spot) {
         if !view.driven.isEmpty { steer(); return }
-        // With an empty hand this asks who or what is there; with Shift, for the group instead of the being.
-        var s = power.map { stroke($0, spot) } ?? Stroke("look", at: spot.ground, value: .switched(shiftHeld)); if let first { s.from = usher.land.index(first).map(Subject.tile) }
+        var s = power.map { stroke($0, spot) } ?? Stroke("look", at: spot.ground, value: .switched(shiftHeld))
+        if let first { s.from = usher.land.index(first).map(Subject.tile) }
+        else if power == nil, spot.seat == nil, spot.loose == nil, let point = pointerAt,
+                let hit = labelHits.first(where: { $0.rect.contains(point) }) { s.from = .group(hit.group) }
         s.hit = spot.loose; usher.hover(s, seat: spot.seat) }
     func panView(_ by: CGSize) {
         guard case .none = gesture, wheel == nil else { return }
@@ -739,6 +783,7 @@ public struct Key: Equatable, Sendable { public enum Code: Equatable, Sendable {
         else if choosing != nil { choosing = nil }
         else if isSearching { if query.isEmpty { isSearching = false } else { query = "" } }
         else if room != nil { goBack() }
+        else if showsMap { showsMap = false }
         else if first != nil { first = nil; usher.forget() }
         else if power != nil || tool != .hand { drop(); tool = .hand }
         else if following { following = false }
@@ -783,6 +828,8 @@ public struct Key: Equatable, Sendable { public enum Code: Equatable, Sendable {
     /// The page of what is looked at, as soon as the world has written it.
     var page: Page? { view.page.flatMap { $0.subject == subject ? $0 : nil } }
     public func open(_ s: Subject, tab: String = "") {
+        if s == .world { book = .worlds; return }
+        if book != nil { close() }
         self.tab = nil; isSearching = false; choosing = nil
         if trail.last != s { trail.append(s); if trail.count > 40 { trail.removeFirst() } }
         if case let .being(id) = s, !view.chosen.isEmpty, !view.chosen.contains(id) { desk.choose([]) }
@@ -797,9 +844,23 @@ public struct Key: Equatable, Sendable { public enum Code: Equatable, Sendable {
     }
     /// Lets go of the being whose strip is open.
     func letGo() { trail = []; following = false; desk.look(at: nil); desk.choose([]) }
-    func link(_ s: Subject) { flight = s; open(s) }
-    func goBack() { guard room == .page, trail.count > 1 else { close(); return }; trail.removeLast(); pageTab = ""; desk.look(at: trail.last) }
-    public func close() { if room == .page || room == .list { trail = []; desk.look(at: nil); desk.list(nil); flight = nil }; if room == .basket { power = nil }; room = nil; comparing = []; compared = [:] }
+    func link(_ s: Subject) { open(s); if s != .world { flight = s } }
+    func goBack() {
+        if bookDetail != nil {
+            bookDetail = nil; comparing = []; compared = [:]
+            if book == .who { desk.look(at: nil) }
+            return
+        }
+        if room == .keys || room == .maker { book = .worlds; return }
+        if room == .hatch { book = .rules; return }
+        guard room == .page, trail.count > 1 else { close(); return }
+        trail.removeLast(); pageTab = ""; desk.look(at: trail.last)
+    }
+    public func close() {
+        if room == .page || book != nil { trail = []; desk.look(at: nil); desk.list(nil); flight = nil }
+        if room == .basket { power = nil }
+        room = nil; comparing = []; compared = [:]; bookDetail = nil; bookQuery = ""
+    }
     /// Return to the strip without losing the selected being or the prepared basket.
     func shut() {
         let basket = room == .basket
@@ -807,14 +868,27 @@ public struct Key: Equatable, Sendable { public enum Code: Equatable, Sendable {
         if basket, let power { tab = family(of: power)?.tab ?? power.tab }
     }
     func toggle(_ r: Room) { if room == r { close() } else { visit(r) } }
-    public func visit(_ r: Room) { if room != r, room == .page || room == .list { close() }; tab = nil; isSearching = false; room = r; if r == .shelf || r == .start { refreshWorlds() }; if r == .list { desk.list(listed) } }
-    func list(_ l: Layer) { listed = l; desk.list(l); desk.look(at: nil); comparing = []; compared = [:]; room = .list }
+    public func visit(_ r: Room) {
+        if room != r, room != nil { close() }
+        tab = nil; isSearching = false; choosing = nil; showsMap = false; isHidden = false
+        room = r
+        if let t = r.bookTab {
+            lastBook = t
+            if t == .album || t == .ages || t == .numbers || t == .worlds { desk.look(at: .world) }
+        }
+        if r == .shelf { refreshWorlds() }
+        if r == .list { desk.list(listed) }
+    }
+    func list(_ l: Layer) { listed = l; visit(.list); desk.look(at: nil); comparing = []; compared = [:] }
     static let colours = Layer.allCases.filter { ![.books, .items].contains($0) }
     func toggleMap() {
         if room != nil || tab != nil || isSearching { close(); tab = nil; isSearching = false; showsMap = true }
         else { showsMap.toggle() }
     }
-    func show(_ l: Layer) { layer = l; desk.show(l); if l != .none { showsMap = true }; say(l == .none ? "Map colours are off." : "The map shows \(l.rawValue.lowercased()).") }
+    func show(_ l: Layer) {
+        layer = l; desk.show(l)
+        if let i = mapGroup { lastLayers[i] = l; showsMap = true }
+    }
     func turnTab(_ by: Int) { guard let page else { return }; let all = page.tabs; guard all.count > 1, let i = all.firstIndex(of: pageTab) ?? all.indices.first else { return }; pageTab = all[(i + by + all.count) % all.count] }
     func pickTab(_ t: String) { pageTab = t }
     /// Things of the same sort, in the order of the list they came from.
@@ -854,24 +928,78 @@ public struct Key: Equatable, Sendable { public enum Code: Equatable, Sendable {
     func refreshWorlds() { worlds = shelf.list() }
     private func line() -> KeptWorld { var w = KeptWorld(name: view.plan.name, date: .now, year: view.year, souls: view.counts["souls"] ?? 0, age: view.age, shape: view.plan.shape); (w.map, w.mapWidth) = Shrink.map(view.ground, view.width, to: 64); return w }
     /// `copy`: into a place of its own, whatever this world was saved as before.
-    public func saveNow(copy: Bool = false) { guard !isSaving else { return }; var w = line(); if let kept, let title = worlds.first(where: { $0.id == kept })?.name { w.name = title }; if copy { w.name += " copy" } else if let kept { w.id = kept }; begin(w, isAuto: false) }
-    private func begin(_ w: KeptWorld, isAuto: Bool) { isSaving = true; pending = (w, isAuto); waited = clock; desk.requestSave() }
+    public func saveNow(copy: Bool = false) {
+        guard !isSaving, !desk.view.failedToOpen else { return }
+        var w = line()
+        if let kept, let title = worlds.first(where: { $0.id == kept })?.name { w.name = title }
+        if copy { w.name = String(w.name.prefix(25)) + " copy" } else if let kept { w.id = kept }
+        begin(w, isAuto: false)
+    }
+    private func begin(_ w: KeptWorld, isAuto: Bool) {
+        isSaving = true; pending = (w, isAuto); waited = clock
+        retrySave = { [weak self] in
+            guard let self, !self.isSaving else { return }
+            let continuation = self.stuck
+            self.forgive()
+            if isAuto || continuation != nil { self.autosave(then: continuation) }
+            else { self.saveNow(copy: w.id != self.kept && self.kept != nil) }
+        }
+        desk.requestSave()
+    }
     private func autosave(then: (() -> Void)? = nil) { after = then; guard !isSaving else { saveAgain = then != nil; return }; var w = line(); w.autosaveOf = kept ?? unsavedID; begin(w, isAuto: true) }
     @ObservationIgnored private let unsavedID = UUID()
     private func put(_ d: Data) { guard let (w, isAuto) = pending else { return }; pending = nil; let shelf = shelf, city = view.plan.shape == .city ? host.city() : nil
-        Task { do { let work = Task.detached { try shelf.save(w, city: city, world: d) }; try await work.value } catch { trouble(error.localizedDescription); return }
-            if !isAuto { kept = w.id; note = "\(w.name) is saved."; say("\(w.name) is saved.") }; isSaving = false; stuck = nil; refreshWorlds(); let next = after; after = nil; if saveAgain { saveAgain = false; autosave(then: next) } else { next?() } } }
+        Task {
+            do { try await Task.detached { try shelf.save(w, city: city, world: d, played: true) }.value }
+            catch { trouble(error.localizedDescription); return }
+            if !isAuto { kept = w.id }
+            note = isAuto ? "Autosaved" : "Saved"
+            retrySave = nil; isSaving = false; stuck = nil; refreshWorlds()
+            let next = after; after = nil
+            if saveAgain { saveAgain = false; autosave(then: next) } else { next?() }
+        }
+    }
     /// Nobody leaves a world that could not be kept without being asked.
-    private func trouble(_ t: String) { saveAgain = false; isSaving = false; pending = nil; note = t; say(t); if let a = after { after = nil; stuck = a; visit(.shelf) } }
+    private func trouble(_ t: String) {
+        saveAgain = false; isSaving = false; pending = nil
+        note = "Not saved. Your world is still open. \(t)"
+        say("Not saved. Try again in Worlds.")
+        if let a = after { after = nil; stuck = a; visit(.shelf) }
+    }
+    public func opening(_ world: KeptWorld?) { openedWorld = world }
+    public func couldNotOpen(_ world: KeptWorld?, reason: String) {
+        pending = nil; isSaving = false; retrySave = nil; after = nil; saveAgain = false
+        backup = world.flatMap { shelf.backup(for: $0) }
+        note = "\(world?.name ?? "This world") could not open. The file is unchanged. \(reason)"
+        visit(.shelf)
+    }
+    func duplicate(_ world: KeptWorld) {
+        do {
+            let copy = try shelf.duplicate(world)
+            refreshWorlds(); note = "Saved \(copy.name)"
+        } catch { note = error.localizedDescription }
+    }
     public var isStuck: Bool { stuck != nil }
     func leaveAnyway() { let s = stuck; forgive(); s?() }
-    func forgive() { stuck = nil; note = nil }
+    func forgive() { stuck = nil; note = nil; retrySave = nil; backup = nil }
     /// Nothing was done here and it was never kept: there is nothing to lose.
     public func createdWorld() { changed = true }
     private var isUntouched: Bool { !changed && kept == nil && life.used == usedBefore && view.year < 1 && !view.canUndo }
     /// Keeps the world first; whatever comes next waits for that.
-    public func depart(_ next: @escaping () -> Void) { life.minutes += clock / 60; waited -= clock; (clock, lastAutosave) = (0, 0); drop(); keepLife(); if isUntouched && !isSaving { next(); return }; autosave(then: next) }
-    func reopen(_ w: KeptWorld) { do { let (city, world) = try shelf.open(w); depart { [host] in host.start(.kept(w, city: city, world: world)) } } catch { note = error.localizedDescription } }
+    public func depart(_ next: @escaping () -> Void) {
+        life.minutes += clock / 60; waited -= clock; (clock, lastAutosave) = (0, 0); drop(); keepLife()
+        if desk.view.failedToOpen || isUntouched && !isSaving { next(); return }
+        autosave(then: next)
+    }
+    func reopen(_ w: KeptWorld, recovering: Bool = false) {
+        do {
+            let (city, world) = try shelf.open(w)
+            var target = w
+            // Saving a restored backup must never replace the damaged original.
+            if recovering { target.id = UUID(); target.autosaveOf = nil; target.name = String(w.name.prefix(20)) + " restored" }
+            depart { [host] in host.start(.kept(target, city: city, world: world)) }
+        } catch { couldNotOpen(w, reason: error.localizedDescription) }
+    }
     func delete(_ w: KeptWorld) { do { try shelf.delete(w); if kept == w.id { kept = nil } } catch { note = error.localizedDescription }; refreshWorlds() }
     func rename(_ w: KeptWorld, _ name: String) { let n = String(name.trimmingCharacters(in: .whitespacesAndNewlines).prefix(30)); guard !n.isEmpty else { return }; do { try shelf.rename(w, n) } catch { note = error.localizedDescription }; refreshWorlds() }
     func make(_ plan: WorldPlan) { life.worlds += 1; keepLife(); var plan = plan
@@ -901,7 +1029,7 @@ public struct Key: Equatable, Sendable { public enum Code: Equatable, Sendable {
             default: break } }
         if beat % 4 == 0 { refresh() }
         if isSaving, pending != nil, clock - waited > 6 { trouble("The world did not answer, so it was not saved.") }
-        if autosaveMinutes > 0, clock - lastAutosave >= Double(autosaveMinutes) * 60, !isSaving, speed > 0 { lastAutosave = clock; autosave(); keepLife() } }
+        if autosaveMinutes > 0, clock - lastAutosave >= Double(autosaveMinutes) * 60, !isSaving, !view.failedToOpen, !isStuck, speed > 0 { lastAutosave = clock; autosave(); keepLife() } }
     public func refresh() { let v = desk.view
         for (old, new) in desk.takeRestorations() {
             for i in trail.indices where trail[i] == .being(old) { trail[i] = .being(new) }
@@ -910,7 +1038,9 @@ public struct Key: Equatable, Sendable { public enum Code: Equatable, Sendable {
             if flight == .being(old) { flight = .being(new) }
         }
         if v.reply != view.reply, let s = v.said { say(s) }
-        if v.error != view.error, let f = v.failure { trouble(f) }
+        if v.error != view.error, let f = v.failure {
+            if v.failedToOpen { couldNotOpen(openedWorld, reason: f) } else { trouble(f) }
+        }
         if v.driven.isEmpty != view.driven.isEmpty {
             pressed.removeAll(); following = !v.driven.isEmpty
             if following { drop(); tab = nil; close(); lastAim = pointer ?? host.middle() ?? middle }

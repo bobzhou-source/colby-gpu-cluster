@@ -1,12 +1,170 @@
 import GodWorld
 import SwiftUI
+import WorldSim
 
-extension GodSession.Room { var title: String { switch self { case .page: "About"; case .list: "Lists"; case .chronicle: "Chronicle"; case .graphs: "Graphs"; case .laws: "Laws"; case .ages: "Ages"; case .shelf: "Worlds"; case .maker: "New world"; case .hatch: "Advanced"; case .basket: "Set up"; case .keys: "Keys"; case .start: "God Box" } }
-    var hint: String { switch self { case .list: "Everyone and everything, sorted, and side by side."; case .chronicle: "What happened, year by year."; case .graphs: "The world in numbers."; case .laws: "The fuse box: what may happen at all."; case .ages: "The tower clock: which age comes when."; case .shelf: "Keep this world, or take another from the shelf."; case .maker: "Land, sea and seed for a new world."; case .hatch: "Stop single parts of the world. For the curious."; case .keys: "Everything the keyboard and the mouse can do."; default: "" } }
-    static let shelfOrder: [Self] = [.list, .chronicle, .graphs, .laws, .ages, .shelf, .maker, .hatch, .keys] }
+extension GodSession.Room {
+    var title: String {
+        switch self {
+        case .page: "About"
+        case .basket: "Set up"
+        case .keys: "Keys"
+        case .hatch: "Advanced"
+        default: bookTab!.rawValue
+        }
+    }
+}
+
+struct BookView: View {
+    let session: GodSession
+    @Environment(\.god) private var god
+    private static let tabs = BookTab.allCases.filter { $0 != .newWorld }
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            HStack(spacing: 4) {
+                if session.room == .keys || session.room == .hatch || session.room == .maker {
+                    SignButton("chevron.left", "Back", hint: "Esc") { session.goBack() }
+                    Text(session.room!.title).font(.head)
+                    Spacer()
+                } else {
+                    ViewThatFits(in: .horizontal) {
+                        HStack(spacing: 2) { tabs(Self.tabs[...], compact: false) }.fixedSize()
+                        VStack(alignment: .leading, spacing: 2) {
+                            HStack(spacing: 2) { tabs(Self.tabs.prefix(4), compact: true) }
+                            HStack(spacing: 2) { tabs(Self.tabs.suffix(3), compact: true) }
+                        }
+                    }
+                    Spacer(minLength: 0)
+                }
+                SignButton("xmark", "Close", hint: "Esc") { session.close() }
+            }.padding(6).background(god.raised.opacity(0.45))
+            Divider().overlay(god.line)
+            content
+        }.font(.plain).foregroundStyle(god.ink)
+    }
+    private func tabs(_ tabs: ArraySlice<BookTab>, compact: Bool) -> some View {
+        ForEach(tabs, id: \.self) { tab in
+            let active = tab == session.book
+            Button { if !active { session.book = tab } } label: {
+                HStack(spacing: 4) {
+                    PixelIcon(rows: tab == .album ? Art.tab(.gifts) : Art.room(tab.room), size: compact ? 14 : 18)
+                    Text(tab.rawValue).font(compact ? .small : .plain).foregroundStyle(active ? god.brass : god.ink)
+                }.fixedSize().padding(.horizontal, compact ? 5 : 7).frame(minHeight: 28)
+                    .background(active ? god.brass.opacity(0.16) : Color.clear, in: .rect(cornerRadius: 6))
+                    .contentShape(.rect)
+            }.buttonStyle(.plain).deskID("book." + tab.rawValue).accessibilityAddTraits(active ? .isSelected : [])
+        }
+    }
+    @ViewBuilder private var content: some View {
+        switch session.room {
+        case .chronicle: ChronicleRoom(session: session)
+        case .list: ListRoom(session: session)
+        case .graphs: GraphsRoom(session: session)
+        case .laws, .hatch: LawsRoom(session: session, isHatch: session.room == .hatch)
+        case .ages: AgesRoom(session: session)
+        case .album: AlbumRoom(session: session)
+        case .shelf: ShelfRoom(session: session)
+        case .keys: KeysRoom()
+        case .maker: MakerRoom(session: session)
+        default: EmptyView()
+        }
+    }
+}
+
+struct FirstHints: View {
+    let session: GodSession
+    @Environment(\.god) private var god
+    @State private var step = 3
+    private static let prompts = ["Point at somebody", "Pick a power and use it", "Speed up time here"]
+    private static let key = "godBox.hintStep"
+    var body: some View {
+        Group {
+            if Self.prompts.indices.contains(step), session.room == nil, !session.isHidden, !session.isSearching,
+               !session.showsMap, session.view.driven.isEmpty, session.choosing == nil {
+                HStack(spacing: 6) {
+                    Image(systemName: step == 2 ? "arrow.up" : "arrow.down")
+                    Text(Self.prompts[step]).font(.plain)
+                    Button("Skip") { advance(3) }.buttonStyle(.desk)
+                }.foregroundStyle(god.ink).padding(6).plate(god)
+            }
+        }
+        .onAppear { if let store = session.store { step = store.integer(forKey: Self.key) } }
+        .onChange(of: session.view.hoverFact?.subject) { _, s in if step == 0, case .being = s { advance(1) } }
+        .onChange(of: session.life.used) { before, after in if step == 1, after > before { advance(2) } }
+        .onChange(of: session.speed) { before, after in if step == 2, after > max(1, before) { advance(3) } }
+    }
+    private func advance(_ next: Int) { step = next; session.store?.set(next, forKey: Self.key) }
+}
+
+struct AlbumRoom: View {
+    let session: GodSession
+    @State private var deeds = false
+    @State private var reading: Page.Cell?
+    @Environment(\.god) private var god
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            HStack {
+                Button("Discoveries") { deeds = false; reading = nil }.buttonStyle(.desk(isOn: !deeds))
+                Button("Deeds") { deeds = true; reading = nil }.buttonStyle(.desk(isOn: deeds))
+            }.padding(10)
+            if let page = session.view.page, page.subject == .world {
+                RoomScroll {
+                    LazyVStack(alignment: .leading, spacing: 10) {
+                        ForEach(page.sections.filter { $0.tab == (deeds ? "Deeds" : "Album") }, id: \.title) { section in
+                            Text(section.title).fontWeight(.semibold).accessibilityAddTraits(.isHeader)
+                            ForEach(section.blocks.indices, id: \.self) { i in
+                                switch section.blocks[i] {
+                                case let .lines(lines):
+                                    ForEach(lines.indices, id: \.self) { j in
+                                        LineView(line: lines[j], open: session.link, use: session.use)
+                                    }
+                                case let .board(cells, _, _):
+                                    LazyVGrid(columns: [GridItem(.adaptive(minimum: 70), spacing: 6)], spacing: 6) {
+                                        ForEach(cells, id: \.id) { cell in tile(cell) }
+                                    }
+                                default: EmptyView()
+                                }
+                            }
+                        }
+                    }.padding(.horizontal, 12).padding(.bottom, 12)
+                }.id(deeds)
+            } else { Text("Opening the album…").foregroundStyle(god.soft).padding(12) }
+        }.popover(isPresented: Binding(get: { reading != nil }, set: { if !$0 { reading = nil } })) {
+            if let cell = reading {
+                VStack(alignment: .leading, spacing: 8) {
+                    HStack { Text(cell.name == "?" ? "Not seen yet" : cell.name).font(.head); Spacer(); SignButton("xmark", "Close details") { reading = nil } }
+                    RoomScroll { Text(cell.line).font(.plain).fixedSize(horizontal: false, vertical: true).frame(maxWidth: .infinity, alignment: .leading) }
+                        .frame(maxHeight: 180)
+                }.padding(12).frame(width: 280).foregroundStyle(god.ink).background(god.surface)
+            }
+        }
+    }
+    private func tile(_ cell: Page.Cell) -> some View {
+        let hidden = cell.name == "?"
+        return Button { reading = cell } label: {
+            VStack(spacing: 4) {
+                if hidden {
+                    if let icon = Lore.byKey[cell.id]?.icon, !icon.isEmpty {
+                        god.soft.mask(PixelIcon(rows: icon, size: 26)).frame(width: 26, height: 26)
+                    } else { Image(systemName: "questionmark.diamond.fill").font(.system(size: 20)).frame(height: 26) }
+                } else if cell.icon.isEmpty { Monogram(name: cell.name, size: 26) }
+                else { PixelIcon(rows: cell.icon, size: 26) }
+                Text(hidden ? "Unseen" : cell.name).font(.small).multilineTextAlignment(.center).fixedSize(horizontal: false, vertical: true)
+            }.foregroundStyle(hidden ? god.soft : god.ink).padding(4).frame(maxWidth: .infinity, minHeight: 56)
+                .background(god.raised.opacity(hidden ? 0.4 : 0.8), in: .rect(cornerRadius: 6))
+                .contentShape(.rect)
+        }.buttonStyle(.plain).deskTip(.board(cell, power: nil))
+    }
+}
 
 struct Empty: View { let title, line: String; var button: String?, deed: () -> Void = {}; @Environment(\.god) private var god
-    var body: some View { VStack(spacing: 6) { Text(title).font(.head).foregroundStyle(god.ink); Text(line).font(.plain).foregroundStyle(god.soft).multilineTextAlignment(.center).fixedSize(horizontal: false, vertical: true); if let button { Button(button, action: deed).buttonStyle(.desk(isOn: true)).padding(.top, 4) } }.padding(24).frame(maxWidth: .infinity, maxHeight: .infinity) } }
+    var body: some View {
+        VStack(spacing: 6) {
+            Text(title).font(.head).foregroundStyle(god.ink)
+            Text(line).font(.plain).foregroundStyle(god.soft).multilineTextAlignment(.center).fixedSize(horizontal: false, vertical: true)
+            if let button { Button(button, action: deed).buttonStyle(.desk(isOn: true)).padding(.top, 4) }
+        }.padding(16).frame(maxWidth: .infinity)
+    }
+}
 
 /// The window about one thing.
 struct PageRoom: View { let session: GodSession; @Environment(\.god) private var god
@@ -26,25 +184,133 @@ struct PageRoom: View { let session: GodSession; @Environment(\.god) private var
             if let at = p.place { SignButton("scope", "Go there") { session.go(to: at) } } } }.padding(.horizontal, 12).padding(.bottom, 8).overlay(alignment: .bottom) { Rectangle().fill(god.line).frame(height: 1) } } }
 
 /// A basket: what a power is filled with before it is used.
-struct BasketRoom: View { let session: GodSession; @State private var tab = ""; @State private var name = ""; @Environment(\.god) private var god
-    var body: some View { if let p = session.basketPage { VStack(spacing: 0) { PageBody(page: p, tab: tab, pick: { tab = $0 }, open: { session.link($0) }, use: { session.use($0, $1) })
-            HStack(spacing: 6) { EntryField("Name, to keep this set-up", name, limit: 30) { name = $0 }; Button("Keep") { session.keepBasket(as: name); name = "" }.buttonStyle(.desk).disabled(name.isEmpty).deskTip("Keep", name.isEmpty ? "Give the setup a name first." : "Keep this setup for another time."); Button("Empty") { session.emptyBasket() }.buttonStyle(.desk) }.padding(12).background(god.surface).overlay(alignment: .top) { Rectangle().fill(god.line).frame(height: 1) } } }
-        else { Empty(title: "Nothing to set up", line: "This one works as it is. Paint with it on the ground.") } } }
+struct BasketRoom: View {
+    let session: GodSession
+    @State private var tab = ""
+    @State private var name = ""
+    @State private var resetting = false
+    @Environment(\.god) private var god
+    var body: some View {
+        if let p = session.basketPage {
+            VStack(spacing: 0) {
+                PageBody(page: p, tab: tab, pick: { tab = $0 }, open: { session.link($0) }, use: { session.use($0, $1) })
+                HStack(spacing: 6) {
+                    Text("Setup name").foregroundStyle(god.soft)
+                    RoomField(label: "Setup name", text: $name)
+                    let title = name.trimmingCharacters(in: .whitespacesAndNewlines)
+                    Button("Save") { session.keepBasket(as: title); name = "" }.buttonStyle(.desk)
+                        .disabled(title.isEmpty).deskTip("Save setup", "Find it again among your saved setups.")
+                    Button("Clear") { resetting = true }.buttonStyle(.desk)
+                        .disabled(session.power.flatMap { session.baskets[$0.id] }?.isEmpty ?? true)
+                }.padding(10).overlay(alignment: .top) { Rectangle().fill(god.line).frame(height: 1) }
+            }.confirmationDialog("Clear these choices?", isPresented: $resetting, titleVisibility: .visible) {
+                Button("Clear setup", role: .destructive) { session.emptyBasket(); name = "" }
+                Button("Cancel", role: .cancel) {}
+            } message: { Text("Saved setups stay as they are.") }
+        } else { Empty(title: "Ready to paint", line: "This power needs no setup. Choose Paint to use it on the ground.") }
+    }
+}
+
+/// Live editing matters here: pressing Save or Make must use the last keystroke, even before focus moves.
+struct RoomField: View {
+    let label: String
+    @Binding var text: String
+    var limit = 30
+    @FocusState private var focused: Bool
+    @Environment(\.god) private var god
+    var body: some View {
+        TextField(label, text: $text).textFieldStyle(.plain).focused($focused)
+            .font(.plain).foregroundStyle(god.ink).accessibilityLabel(label)
+            .padding(.horizontal, 8).frame(minHeight: 28).background(god.ground, in: .rect(cornerRadius: 6))
+            .overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(focused ? god.brass : god.line, lineWidth: focused ? 1.5 : 1))
+            .onChange(of: text) { _, s in if s.count > limit { text = String(s.prefix(limit)) } }
+    }
+}
 
 /// All there are of one sort, and several of them side by side.
-struct ListRoom: View { let session: GodSession; @State private var query = ""; @State private var order = Order.given; @State private var isComparing = false; @Environment(\.god) private var god
+struct ListRoom: View { let session: GodSession; @State private var query = ""; @State private var order = Order.given; @Environment(\.god) private var god
     enum Order: String, CaseIterable { case given = "Default order", name = "By name", value = "By number" }
     static let layers = Layer.allCases.filter { $0 != .none }
     static func sorted(_ l: [Page.Line], _ query: String, _ order: Order) -> [Page.Line] { let l = query.isEmpty ? l : l.filter { $0.label.localizedStandardContains(query) || $0.value.localizedStandardContains(query) }
         func number(_ s: String) -> Double { Double(s.prefix { $0.isNumber || $0 == "." || $0 == "-" || $0 == "," }.replacingOccurrences(of: ",", with: "")) ?? -.infinity }
         switch order { case .given: return l; case .name: return l.sorted { $0.label.localizedStandardCompare($1.label) == .orderedAscending }; case .value: return l.sorted { number($0.value) > number($1.value) } } }
-    var body: some View { let all = Self.sorted(session.view.list, query, order); VStack(spacing: 0) {
-            HStack(spacing: 6) { ChoiceMenu(name: "What to list", all: Self.layers.map { ($0.rawValue, $0.rawValue) }, now: session.listed.rawValue) { session.list(Layer(rawValue: $0)!) }; SearchField(hint: "Find", text: $query); ChoiceMenu(name: "Order", all: Order.allCases.map { ($0.rawValue, $0.rawValue) }, now: order.rawValue) { order = Order(rawValue: $0)! } }.padding(12)
-            if isComparing { CompareView(session: session) { isComparing = false } }
-            else if all.isEmpty && !query.isEmpty { NoMatches(kind: "matches", filter: session.listed.rawValue, query: query) { query = "" } }
-            else if all.isEmpty { Empty(title: "None yet", line: "There are no \(session.listed.rawValue.lowercased()) in this world so far. Give it time, or give it a push.") }
-            else { ScrollView { LazyVStack(spacing: 0) { ForEach(Array(all.enumerated()), id: \.offset) { _, l in HStack(spacing: 6) { LineView(line: l, open: { session.link($0) }, use: { session.use($0, $1) }); if let s = l.link { let isIn = session.comparing.contains(s); SignButton(isIn ? "checkmark.square.fill" : "square", isIn ? "Leave out of the comparison" : "Compare", isOn: isIn) { session.compare(s) } } }.padding(.horizontal, 12).padding(.vertical, 3); Rectangle().fill(god.line).frame(height: 1).padding(.leading, 12) } } }
-                if !session.comparing.isEmpty { HStack { Text(session.comparing.count == 1 ? "Tick another to compare" : "\(session.comparing.count) ticked").font(.plain).foregroundStyle(god.soft); Spacer(); Button("Compare") { isComparing = true }.buttonStyle(.desk(isOn: true)).disabled(session.comparing.count < 2) }.padding(12).background(god.raised) } } } } }
+    var body: some View {
+        if session.bookDetail == "Compare" { CompareView(session: session, done: session.goBack) }
+        else {
+            let all = Self.sorted(session.view.list, query, order)
+            VStack(alignment: .leading, spacing: 0) {
+                HStack(spacing: 6) {
+                    ChoiceMenu(name: "What to list", all: Self.layers.map { ($0.rawValue, $0.rawValue) }, now: session.listed.rawValue) {
+                        query = ""; session.list(Layer(rawValue: $0)!)
+                    }.fixedSize()
+                    SearchField(hint: "Find", text: $query)
+                    ChoiceMenu(name: "Order", all: Order.allCases.map { ($0.rawValue, $0.rawValue) }, now: order.rawValue) { order = Order(rawValue: $0)! }.fixedSize()
+                }.padding(12)
+                if all.isEmpty && !query.isEmpty {
+                    NoMatches(kind: "matches", filter: session.listed.rawValue, query: query) { query = "" }
+                } else if all.isEmpty {
+                    let layer = session.listed
+                    if layer == .beings {
+                        Empty(title: "Nobody lives here yet", line: "Choose a creature and click on land to give it a home.", button: "Choose a creature") { session.browse(.life) }
+                    } else {
+                        Empty(title: layer == .sickness ? "Everyone is healthy" : "Nothing in \(layer.rawValue) yet",
+                              line: layer == .favourites ? "Mark a favourite on its card to find it here." : "Look through the people and animals living here.",
+                              button: "Show everyone") { session.list(.beings) }
+                    }
+                } else {
+                    RoomScroll {
+                        LazyVStack(spacing: 0) {
+                            ForEach(all.indices, id: \.self) { i in row(all[i]) }
+                        }.padding(.horizontal, 12).padding(.bottom, 8)
+                    }.id(session.listed)
+                }
+                if !session.comparing.isEmpty {
+                    HStack(spacing: 8) {
+                        Text(session.comparing.count == 1 ? "Choose one more" : "\(session.comparing.count) of 6 selected").foregroundStyle(god.soft)
+                        Spacer()
+                        Button("Clear") { for s in session.comparing { session.compare(s) } }.buttonStyle(.desk)
+                        Button("Compare") { session.bookDetail = "Compare" }.buttonStyle(.desk(isOn: true)).disabled(session.comparing.count < 2)
+                    }.padding(10).background(god.raised.opacity(0.5))
+                }
+            }
+        }
+    }
+    private func row(_ line: Page.Line) -> some View {
+        HStack(spacing: 10) {
+            if let subject = line.link, case nil = line.control {
+                Button { session.link(subject) } label: {
+                    VStack(spacing: 5) {
+                        HStack(alignment: .firstTextBaseline, spacing: 6) {
+                            Text(line.label).fontWeight(.semibold).foregroundStyle(god.ink)
+                            Spacer(minLength: 4)
+                            Text(value(line)).monospacedDigit().foregroundStyle(god.soft)
+                            Image(systemName: "chevron.right").font(.small).foregroundStyle(god.soft)
+                        }.multilineTextAlignment(.leading).fixedSize(horizontal: false, vertical: true)
+                        if let bar = line.bar { BarView(value: bar, colour: line.colour ?? 0x4E9A45) }
+                    }.frame(minHeight: 32).contentShape(.rect)
+                }.buttonStyle(.plain).deskID("line." + line.label)
+            } else { LineView(line: line, open: { session.link($0) }, use: { session.use($0, $1) }) }
+            if let s = line.link {
+                let included = session.comparing.contains(s)
+                Button(included ? "Remove" : session.comparing.isEmpty ? "Compare" : "Add") { session.compare(s) }
+                    .buttonStyle(.desk(isOn: included)).disabled(!included && session.comparing.count == 6)
+                    .accessibilityLabel((included ? "Remove " : "Compare ") + line.label)
+                    .deskID("compare." + line.label)
+            }
+        }.padding(.vertical, 5)
+    }
+    private func value(_ line: Page.Line) -> String {
+        guard let count = Int(line.value) else { return line.value }
+        switch session.listed {
+        case .biomes: return "\(count.formatted()) tiles"
+        case .crowds: return "\(count.formatted()) per 100 tiles"
+        case .warmth: return "\(count.formatted()) heat"
+        case .kingdoms, .villages, .alliances, .clans, .cultures, .religions, .languages, .families, .makes, .armies:
+            return "\(count.formatted()) \(count == 1 ? "member" : "members")"
+        default: return line.value
+        }
+    }
+}
 struct CompareView: View { let session: GodSession, done: () -> Void; @Environment(\.god) private var god
     static let tones: [UInt32] = [0xD1493F, 0x3E7BD1, 0x4E9A45, 0xE88A3A, 0xA35BC9, 0x5FC9D6]
     /// The same graph of each page in one, a colour to a page.
@@ -55,46 +321,157 @@ struct CompareView: View { let session: GodSession, done: () -> Void; @Environme
     static func rows(_ p: [Page]) -> [(label: String, values: [String])] { var order: [String] = [], by: [String: [Int: String]] = [:]
         for (i, page) in p.enumerated() { for case let .lines(l) in page.sections.flatMap(\.blocks) { for x in l where !x.value.isEmpty { if by[x.label] == nil { order.append(x.label) }; if by[x.label]?[i] == nil { by[x.label, default: [:]][i] = x.value } } } }
         return order.compactMap { l in by[l]!.count > 1 ? (l, p.indices.map { by[l]![$0] ?? "–" }) : nil } }
-    var body: some View { let pages = session.comparing.compactMap { session.compared[$0] }; VStack(alignment: .leading, spacing: 0) { HStack { Button("Back to the list", action: done).buttonStyle(.desk); Spacer() }.padding(.horizontal, 12).padding(.bottom, 8)
-            ScrollView { VStack(alignment: .leading, spacing: 14) { ForEach(Self.graphs(pages), id: \.name) { g in VStack(alignment: .leading, spacing: 6) { Text(g.name).font(.plain.weight(.semibold)).foregroundStyle(god.ink); GraphView(g.series) } }
-                Grid(alignment: .leading, horizontalSpacing: 10, verticalSpacing: 6) { GridRow { Text(""); ForEach(Array(pages.enumerated()), id: \.offset) { i, p in HStack(spacing: 4) { RoundedRectangle(cornerRadius: 2).fill(Color(rgb: Self.tones[i % Self.tones.count])).frame(width: 9, height: 9); Text(p.title).fontWeight(.semibold).lineLimit(2) } } }
-                    ForEach(Self.rows(pages), id: \.label) { r in GridRow { Text(r.label).foregroundStyle(god.soft); ForEach(Array(r.values.enumerated()), id: \.offset) { Text($1).monospacedDigit() } } } }.font(.plain).foregroundStyle(god.ink) }.padding(12).frame(maxWidth: .infinity, alignment: .leading) } } } }
-
-struct ChronicleRoom: View {
-    @Bindable var session: GodSession
-    @State private var query = ""
-    @Environment(\.god) private var god
     var body: some View {
-        let filter = session.chronicleFilter
-        let all = session.view.history.reversed().filter {
-            (filter == nil || $0.section.rawValue == filter) && (query.isEmpty || $0.text.localizedStandardContains(query))
-        }
-        VStack(spacing: 0) {
-            VStack(spacing: 8) {
-                SearchField(hint: "Find in the chronicle", text: $query)
-                FilterRow(names: Happening.Section.allCases.map(\.rawValue), selection: $session.chronicleFilter)
+        let pages = session.comparing.compactMap { session.compared[$0] }
+        VStack(alignment: .leading, spacing: 0) {
+            HStack {
+                Button(action: done) { Label("Back to list", systemImage: "chevron.left") }.buttonStyle(.desk)
+                Spacer()
+                Text("Comparing \(session.comparing.count)").foregroundStyle(god.soft)
             }.padding(12)
-            if all.isEmpty {
-                NoMatches(kind: "events", filter: filter, query: query) { session.chronicleFilter = nil; query = "" }
+            if pages.count != session.comparing.count {
+                Empty(title: "Gathering records", line: "\(pages.count) of \(session.comparing.count) ready")
             } else {
-                ScrollView {
-                    LazyVStack(alignment: .leading, spacing: 0) {
-                        ForEach(all.indices, id: \.self) { i in event(all[i]) }
-                    }.padding(.bottom, 12)
-                }.id([filter ?? "", query])
+                let rows = Self.rows(pages), charts = Self.graphs(pages)
+                RoomScroll {
+                    VStack(alignment: .leading, spacing: 14) {
+                        ForEach(charts, id: \.name) { g in
+                            Text(g.name).fontWeight(.semibold)
+                            GraphView(g.series)
+                        }
+                        if pages.count <= 3 {
+                            Grid(alignment: .topLeading, horizontalSpacing: 10, verticalSpacing: 8) {
+                                GridRow {
+                                    Color.clear.frame(width: 0, height: 0)
+                                    ForEach(pages.indices, id: \.self) { i in name(pages, i) }
+                                }
+                                ForEach(rows, id: \.label) { row in
+                                    GridRow {
+                                        Text(row.label).foregroundStyle(god.soft)
+                                        ForEach(pages.indices, id: \.self) { i in Text(row.values[i]).monospacedDigit() }
+                                    }
+                                }
+                            }.fixedSize(horizontal: false, vertical: true)
+                        } else {
+                            ForEach(rows, id: \.label) { row in
+                                VStack(alignment: .leading, spacing: 5) {
+                                    Text(row.label).foregroundStyle(god.soft)
+                                    ForEach(pages.indices, id: \.self) { i in
+                                        HStack(alignment: .firstTextBaseline) {
+                                            name(pages, i); Spacer()
+                                            Text(row.values[i]).monospacedDigit().multilineTextAlignment(.trailing)
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        if charts.isEmpty && rows.isEmpty { Text("No shared numbers or details. Choose two of the same kind.").foregroundStyle(god.soft) }
+                    }.padding(.horizontal, 12).padding(.bottom, 12).frame(maxWidth: .infinity, alignment: .leading)
+                }
             }
         }
     }
+    private func name(_ pages: [Page], _ i: Int) -> some View {
+        HStack(spacing: 4) {
+            RoundedRectangle(cornerRadius: 2).fill(Color(rgb: Self.tones[i])).frame(width: 9, height: 9)
+            Text(pages[i].title).fontWeight(.semibold).fixedSize(horizontal: false, vertical: true)
+        }
+    }
+}
+
+extension Happening {
+    var signature: String { "\(year.bitPattern):\(text)" }
+    @MainActor func visit(in session: GodSession) {
+        session.close()
+        if let subject { session.open(subject) }
+        if let place { session.go(to: place) }
+        else if let subject { session.link(subject) }
+    }
+}
+
+struct ChronicleRoom: View {
+    @Bindable var session: GodSession
+    @State private var lastRead: String?
+    @Environment(\.god) private var god
+    private static let sections: [Happening.Section] = [.favourites, .rulers, .wars, .horrors, .disasters, .god, .places, .houses, .beliefs]
+    private var key: String {
+        let world = session.kept?.uuidString ?? "\(session.view.plan.seed).\(session.view.plan.name)"
+        return "godBox.story.\(world)"
+    }
+    var body: some View {
+        let filter = session.chronicleFilter, query = session.bookQuery
+        let history = session.view.history
+        let all = history.indices.reversed().filter { i in
+            (filter == nil || history[i].section.rawValue == filter) && (query.isEmpty || history[i].text.localizedStandardContains(query))
+        }
+        let boundary = lastRead.flatMap { mark in history.lastIndex { $0.signature == mark } }
+        VStack(alignment: .leading, spacing: 0) {
+            VStack(alignment: .leading, spacing: 6) {
+                SearchField(hint: "Find a story", text: $session.bookQuery)
+                FilterRow(names: Self.sections.map(\.rawValue), selection: $session.chronicleFilter)
+            }.padding(10)
+            if history.isEmpty {
+                Empty(title: "The story starts here", line: "Bring someone into the world to see what happens.", button: "Choose a creature") {
+                    session.close(); session.browse(.life)
+                }
+            } else if all.isEmpty {
+                NoMatches(kind: "events", filter: filter, query: query) { session.chronicleFilter = nil; session.bookQuery = "" }
+            } else {
+                RoomScroll {
+                    LazyVStack(alignment: .leading, spacing: 0) {
+                        ForEach(all.indices, id: \.self) { i in
+                            let h = history[all[i]]
+                            if let boundary, i == 0, all[i] > boundary { separator("Since you last looked") }
+                            if i == 0 || Int(history[all[i - 1]].year) != Int(h.year) {
+                                separator("Year \(Int(h.year))")
+                            } else if let boundary, all[i] <= boundary, all[i - 1] > boundary {
+                                separator("Earlier")
+                            }
+                            event(h)
+                        }
+                    }.padding(.horizontal, 12).padding(.bottom, 8)
+                }.id([filter ?? "", query])
+            }
+        }.onAppear { lastRead = session.store?.string(forKey: key) }
+            .onDisappear { if let newest = history.last { session.store?.set(newest.signature, forKey: key) } }
+    }
+    private func separator(_ title: String) -> some View {
+        HStack {
+            Text(title).font(.small.weight(.semibold)).monospacedDigit().foregroundStyle(god.soft).fixedSize()
+            Rectangle().fill(god.line).frame(height: 1)
+        }.padding(.vertical, 4).accessibilityAddTraits(.isHeader)
+    }
     private func event(_ h: Happening) -> some View {
-        Button { session.go(to: h.place); if let s = h.subject { session.open(s) } } label: {
-            HStack(alignment: .firstTextBaseline, spacing: 8) {
-                Text("\(Int(h.year))").monospacedDigit().foregroundStyle(god.soft).frame(minWidth: 28, alignment: .trailing)
-                RoundedRectangle(cornerRadius: 1.5).fill(Color(rgb: h.colour)).frame(width: 3, height: 13)
+        let linked = h.place != nil || h.subject != nil
+        return Button { h.visit(in: session) } label: {
+            HStack(spacing: 10) {
+                portrait(h).frame(width: 32, height: 32).accessibilityHidden(true)
                 Text(h.text).foregroundStyle(god.ink).multilineTextAlignment(.leading).fixedSize(horizontal: false, vertical: true)
-                Spacer(minLength: 4)
-                if h.place != nil || h.subject != nil { Image(systemName: "scope").font(.small).foregroundStyle(god.brass).deskTip("Go to this event") }
-            }.font(.plain).padding(.horizontal, 12).padding(.vertical, 7).contentShape(.rect)
-        }.buttonStyle(.plain).disabled(h.place == nil && h.subject == nil).deskID("event.\(h.section.rawValue)")
+                Spacer(minLength: 0)
+                if linked { Image(systemName: "chevron.right").font(.small).foregroundStyle(god.soft) }
+            }.padding(.vertical, 3).contentShape(.rect)
+        }.buttonStyle(.plain).disabled(!linked).deskID("event.\(h.section.rawValue)")
+            .accessibilityHint(linked ? "Go to this event" : "")
+    }
+    @ViewBuilder private func portrait(_ h: Happening) -> some View {
+        if let raw = h.portrait, let kind = BodyKind(rawValue: raw) {
+            FigureView(kind: kind, look: h.look ?? 0, size: 32, coat: h.coat ?? 0, metal: h.metal ?? 0)
+        } else if let flag = h.banner { BannerView(flag, size: 28) }
+        else {
+            let tool = switch h.section {
+            case .rulers: "states.crown"
+            case .favourites: "hand.favourite"
+            case .places: "hand.village"
+            case .wars: "states.war"
+            case .houses: "towns.found"
+            case .beliefs: "states.dust.faith"
+            case .horrors: "hand.spawn.zombie"
+            case .disasters: "ruin.meteor"
+            case .god: "hand.magnet"
+            }
+            if let p = session.power(named: tool) { PowerPicture(p, size: 24) }
+            else { PixelIcon(rows: Art.room(.chronicle), size: 24) }
+        }
     }
 }
 
@@ -213,17 +590,161 @@ struct AgesRoom: View { let session: GodSession; @State private var picked: Int?
 /// A world in a globe of glass.
 struct Globe: View { let map: [UInt32], width: Int; var size: CGFloat = 56; @Environment(\.god) private var god
     var body: some View { VStack(spacing: -2) { ZStack { Circle().fill(Color(rgb: 0x9FC4D6).opacity(0.35)); if let i = Pictures.image(map.map { $0 | 0xFF00_0000 }, width) { Image(decorative: i, scale: 1).interpolation(.none).resizable().frame(width: size * 0.6, height: size * 0.6).rotationEffect(.degrees(45)).scaleEffect(x: 1, y: 0.62).offset(y: size * 0.1) }; Ellipse().fill(.white.opacity(0.35)).frame(width: size * 0.2, height: size * 0.1).rotationEffect(.degrees(-35)).offset(x: -size * 0.26, y: -size * 0.28); Circle().strokeBorder(god.line, lineWidth: 1) }.frame(width: size, height: size); UnevenRoundedRectangle(topLeadingRadius: 2, bottomLeadingRadius: 4, bottomTrailingRadius: 4, topTrailingRadius: 2).fill(Color(rgb: 0x9A6A43)).frame(width: size * 0.62, height: size * 0.14) }.accessibilityHidden(true) } }
-struct ShelfRoom: View { let session: GodSession, isStart: Bool; @State private var gone: KeptWorld?; @State private var renaming: UUID?; @Environment(\.god) private var god
-    init(session: GodSession, isStart: Bool = false) { (self.session, self.isStart) = (session, isStart) }
-    var body: some View { ScrollView { VStack(alignment: .leading, spacing: 14) {
-            if isStart { Text("A town, a sky and nobody in charge. Paint land, drop in wolves, start a faith, or only watch. Nothing here touches the real cluster.").font(.plain).foregroundStyle(god.soft).fixedSize(horizontal: false, vertical: true)
-                VStack(spacing: 6) { Button("Play with this city") { session.close() }.buttonStyle(.desk(isOn: true, isWide: true)); if let w = session.worlds.first { Button("Resume \(w.name), year \(Int(w.year))") { session.reopen(w) }.buttonStyle(.desk(isWide: true)) }; Button("Make a new world") { session.visit(.maker) }.buttonStyle(.desk(isWide: true)) } }
-            else { Flow { Button("Save") { session.saveNow() }.buttonStyle(.desk(isOn: true)).disabled(session.isSaving); Button("Save a copy") { session.saveNow(copy: true) }.buttonStyle(.desk).disabled(session.isSaving); Button("New world") { session.visit(.maker) }.buttonStyle(.desk) }; Text("This world is a copy. It saves automatically every five minutes and when you leave.").font(.small).foregroundStyle(god.soft) }
-            if let n = session.note { HStack { Text(n).font(.plain).foregroundStyle(god.ink).fixedSize(horizontal: false, vertical: true); Spacer(); if session.isStuck { Button("Leave without saving") { session.leaveAnyway() }.buttonStyle(.desk(isBad: true)) }; SignButton("xmark", "Dismiss") { session.forgive() } }.padding(.leading, 10).background(god.raised, in: .rect(cornerRadius: 6)) }
-            if !session.worlds.isEmpty { Text(isStart ? "On the shelf" : "\(session.worlds.count) on the shelf").font(.plain.weight(.semibold)).foregroundStyle(god.ink); LazyVStack(spacing: 8) { ForEach(session.worlds) { w in row(w) } } } else if !isStart { Empty(title: "An empty shelf", line: "Worlds you save stand here, each in its globe.") }
-        }.padding(12) }.confirmationDialog("Delete \(gone?.name ?? "")?", isPresented: Binding { gone != nil } set: { if !$0 { gone = nil } }) { Button("Delete", role: .destructive) { if let g = gone { session.delete(g) }; gone = nil }; Button("Keep it", role: .cancel) { gone = nil } } message: { Text("This world cannot be brought back, not even by you.") } }
-    private func row(_ w: KeptWorld) -> some View { HStack(spacing: 10) { Globe(map: w.map, width: w.mapWidth, size: 48); VStack(alignment: .leading, spacing: 1) { if renaming == w.id { EntryField("Name", w.name, limit: 30) { session.rename(w, $0); renaming = nil } } else { Text(w.name + (w.autosaveOf == nil ? "" : " (kept by itself)")).font(.plain.weight(.medium)).foregroundStyle(god.ink).lineLimit(1) }; Text(w.summary).font(.small).monospacedDigit().foregroundStyle(god.soft); Text(w.date, format: .dateTime.day().month().hour().minute()).font(.small).foregroundStyle(god.soft) }; Spacer(minLength: 0)
-            Button("Open") { session.reopen(w) }.buttonStyle(.desk).disabled(session.isSaving); Menu { Button("Rename") { renaming = w.id }; Button("Delete", role: .destructive) { gone = w } } label: { Image(systemName: "ellipsis").font(.plain).foregroundStyle(god.ink).frame(width: 28, height: 28).contentShape(.rect) }.menuStyle(.button).buttonStyle(.plain).menuIndicator(.hidden).fixedSize().deskTip(w.name, "Rename or delete this world.").accessibilityLabel("More for \(w.name)") }.padding(8).background(god.raised.opacity(0.5), in: .rect(cornerRadius: 8)) } }
+private struct WorldLines: View {
+    let session: GodSession
+    let tab: String
+    var include: (Page.Line) -> Bool = { _ in true }
+    @State private var discarding: Page.Line?
+    var body: some View {
+        if let p = session.view.page, p.subject == .world {
+            ForEach(p.sections.filter { $0.tab == tab }, id: \.title) { s in
+                ForEach(s.blocks.indices, id: \.self) { i in
+                    if case let .lines(lines) = s.blocks[i] {
+                        ForEach(lines.indices, id: \.self) { j in
+                            if include(lines[j]) {
+                                let line = lines[j]
+                                LineView(line: line, open: session.link) { power, value in
+                                    if power.hasPrefix("hand.world.keptDrop.") { discarding = line }
+                                    else { session.use(power, value) }
+                                }
+                            }
+                        }
+                    }
+                }
+            }.confirmationDialog("Remove this saved setup?", isPresented: Binding(get: { discarding != nil }, set: { if !$0 { discarding = nil } }), titleVisibility: .visible) {
+                Button("Remove setup", role: .destructive) { if let power = discarding?.power { session.use(power) } }
+                Button("Cancel", role: .cancel) {}
+            }
+        }
+    }
+}
+
+struct ShelfRoom: View {
+    let session: GodSession
+    @State private var gone: KeptWorld?
+    @State private var leaving = false
+    @State private var renaming: UUID?
+    @State private var name = ""
+    @Environment(\.god) private var god
+    @Environment(\.godViewMenu) private var viewMenu
+    var body: some View {
+        RoomScroll {
+            VStack(alignment: .leading, spacing: 8) {
+                if !session.view.failedToOpen {
+                    HStack(spacing: 4) {
+                        Text(session.view.plan.name).font(.head).fixedSize(horizontal: false, vertical: true)
+                        Spacer(minLength: 4)
+                        if session.isSaving { Text("Saving…").foregroundStyle(god.soft) }
+                        Button("Save") { session.saveNow() }.buttonStyle(.desk).fixedSize().disabled(session.isSaving)
+                        Button("Save a copy") { session.saveNow(copy: true) }.buttonStyle(.desk).fixedSize().disabled(session.isSaving)
+                    }
+                }
+                if let note = session.note, !session.isSaving {
+                    Text(note).font(.plain).foregroundStyle(god.soft).fixedSize(horizontal: false, vertical: true)
+                    if session.retrySave != nil || session.backup != nil || session.isStuck {
+                        Flow(gap: 4) {
+                            if let retry = session.retrySave { Button("Try again", action: retry).buttonStyle(.desk) }
+                            if let backup = session.backup {
+                                Button("Open backup · Year \(Int(backup.year))") { session.reopen(backup, recovering: true) }.buttonStyle(.desk)
+                            }
+                            if session.isStuck { Button("Leave without saving") { leaving = true }.buttonStyle(.desk(isBad: true)) }
+                            Button("Dismiss") { session.forgive() }.buttonStyle(.desk)
+                        }
+                    }
+                }
+                Flow(gap: 4) {
+                    if let viewMenu { viewMenu }
+                    else if let enlarge = session.host.enlarge { Button("Own window", action: enlarge).buttonStyle(.desk) }
+                    Button("Keys") { session.visit(.keys) }.buttonStyle(.desk)
+                    if viewMenu == nil { Button("Hide interface") { session.isHidden = true }.buttonStyle(.desk) }
+                }
+                LazyVGrid(columns: [GridItem(.adaptive(minimum: 184, maximum: 184), spacing: 8)], alignment: .leading, spacing: 8) {
+                    Button { session.visit(.maker) } label: {
+                        VStack(spacing: 8) {
+                            PixelIcon(rows: Art.room(.maker), size: 48)
+                            Text("New world").font(.head)
+                            if session.worlds.isEmpty { Text("Choose the land and who lives there.").font(.small).foregroundStyle(god.soft).multilineTextAlignment(.center) }
+                        }.padding(8).frame(width: 184, height: 152).background(god.raised).contentShape(.rect)
+                    }.buttonStyle(.plain).deskID("New world")
+                    ForEach(session.worlds) { w in card(w) }
+                }
+                if !session.view.failedToOpen {
+                    DisclosureGroup("World name and saved setups") {
+                        WorldLines(session: session, tab: "World") { $0.power == "hand.world.name" }
+                        WorldLines(session: session, tab: "Set-ups")
+                    }
+                }
+            }.padding(14)
+        }
+        .confirmationDialog("Delete \(gone?.name ?? "")?", isPresented: Binding(get: { gone != nil }, set: { if !$0 { gone = nil } }), titleVisibility: .visible, presenting: gone) { w in
+            Button("Delete world", role: .destructive) { session.delete(w) }
+            Button("Cancel", role: .cancel) {}
+        } message: { _ in Text("This saved world cannot be brought back.") }
+        .confirmationDialog("Leave without saving?", isPresented: $leaving, titleVisibility: .visible) {
+            Button("Leave without saving", role: .destructive) { session.leaveAnyway() }
+            Button("Cancel", role: .cancel) {}
+        } message: { Text("You will lose everything since the last successful save.") }
+    }
+    private func card(_ w: KeptWorld) -> some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Button { session.reopen(w) } label: {
+                ZStack(alignment: .bottomLeading) {
+                    if let image = Pictures.image(w.map.map { $0 | 0xFF00_0000 }, w.mapWidth) {
+                        Image(decorative: image, scale: 1).interpolation(.none).resizable().aspectRatio(contentMode: .fill)
+                            .frame(width: 176, height: 96).clipped()
+                    } else { PixelIcon(rows: Art.room(.shelf), size: 48).frame(width: 176, height: 96) }
+                    Text("Open").font(.plain.weight(.semibold)).padding(.horizontal, 8).frame(height: 28).background(god.surface)
+                }.contentShape(.rect)
+            }.buttonStyle(.plain).accessibilityLabel("Open \(w.name)").disabled(session.isSaving)
+            if renaming == w.id {
+                HStack(spacing: 4) {
+                    RoomField(label: "Name", text: $name)
+                    Button("Done") { session.rename(w, name); renaming = nil }.buttonStyle(.desk)
+                        .disabled(name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                }
+                Button("Cancel") { renaming = nil }.buttonStyle(.desk)
+            } else {
+                HStack(alignment: .firstTextBaseline, spacing: 4) {
+                    Text(w.name).font(.plain.weight(.semibold)).fixedSize(horizontal: false, vertical: true)
+                    Spacer(minLength: 0)
+                    Menu("More") {
+                        Button("Rename") { name = w.name; renaming = w.id }
+                        Button("Duplicate") { session.duplicate(w) }
+                        Button("Delete", role: .destructive) { gone = w }
+                    }.fixedSize().disabled(session.isSaving).accessibilityLabel("More for \(w.name)")
+                }
+            }
+            Text("Year \(Int(w.year)) · \(w.souls.formatted()) alive" + (w.autosaveOf == nil ? "" : " · Auto"))
+                .font(.small).monospacedDigit().foregroundStyle(god.soft).fixedSize(horizontal: false, vertical: true)
+        }.padding(4).frame(width: 184, alignment: .leading).background(god.raised)
+            .deskTip(w.name, w.summary + " · " + w.date.formatted(date: .abbreviated, time: .shortened))
+    }
+}
+
+/// The same seed and shape as the new ground, revealed from the centre out.
+public struct GrowingLand: View {
+    let plan: WorldPlan, theme: GodTheme
+    @State private var image: CGImage?
+    @State private var grown = false
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    public init(plan: WorldPlan, theme: GodTheme) { self.plan = plan; self.theme = theme }
+    public var body: some View {
+        VStack(spacing: 16) {
+            if let image {
+                Image(decorative: image, scale: 1).interpolation(.none).resizable().frame(width: 168, height: 168)
+                    .mask { Rectangle().scaleEffect(grown || reduceMotion ? 1 : 0.12) }
+                    .rotationEffect(.degrees(45)).scaleEffect(x: 1, y: 0.62)
+                    .onAppear { withAnimation(reduceMotion ? nil : .easeOut(duration: 0.26)) { grown = true } }
+            }
+            Text(plan.name).font(.head).foregroundStyle(theme.ink)
+        }.frame(maxWidth: .infinity, maxHeight: .infinity).background(theme.ground)
+            .task(id: plan) {
+                let p = plan
+                let pixels = await Task.detached { Realm.sketch(p, side: 48).map { $0 | 0xFF00_0000 } }.value
+                if !Task.isCancelled { image = Pictures.image(pixels, 48) }
+            }
+    }
+}
 
 /// Plans a world and shows what it would be.
 struct MakerRoom: View { let session: GodSession; @State private var plan = MakerRoom.fresh(); @State private var map: [UInt32] = []; @State private var shapes: [WorldPlan.Shape: [UInt32]] = [:]; @State private var showsMore = false; @Environment(\.god) private var god

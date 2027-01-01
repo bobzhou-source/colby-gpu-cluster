@@ -1,6 +1,32 @@
 import GodWorld
 import SwiftUI
 
+/// Try progressively narrower faces, never smaller type or a clipped name.
+struct NamedPicture: View {
+    let power: Power, name: String, height: CGFloat, walking: Bool
+    var body: some View {
+        let size = min(40, height - 18)
+        VStack(spacing: 0) {
+            PowerPicture(power, size: size, isWalking: walking).frame(width: size, height: size)
+            ViewThatFits(in: .horizontal) {
+                Text(name).fixedSize()
+                Text(name).fontWidth(.condensed).fixedSize()
+                Text(name).fontWidth(.compressed).fixedSize()
+                Text(Self.shorter[name] ?? name).fontWidth(.compressed).fixedSize()
+            }.font(.system(size: 11, weight: .medium)).lineLimit(1).frame(height: 14)
+        }.frame(maxWidth: .infinity).frame(height: height)
+    }
+
+    private static let shorter = [
+        "Custom spawn": "Custom", "Mushroom man": "Mycel", "Memory stone": "Memory",
+        "Draw shapes": "Shapes", "Between two": "Pair", "Temperature": "Heat & cold",
+        "Mad thoughts": "Madness", "Random ruin": "Random", "Spawn group": "Groups",
+        "Night curses": "Curses", "Change kind": "Turn into", "Living house": "House",
+        "Small things": "Small", "Membership": "Groups", "Stamp square": "Stamp tile",
+        "City weather": "Weather", "Huge button": "Huge", "Raise undead": "Raise dead"
+    ]
+}
+
 /// No page turns or scroll gestures: every member stays put, even during type-ahead.
 struct FamilyPicker: View {
     let session: GodSession, family: PowerFamily, available: CGSize
@@ -11,11 +37,10 @@ struct FamilyPicker: View {
         let order = GodSession.gridOrder(family)
         let crew = order.prefix { GodSession.cityCrew[$0] != nil }
         let others = order.dropFirst(crew.count)
-        let rows = max(1, (others.count + columns - 1) / columns)
-        let reserve: CGFloat = crew.isEmpty ? 60 : 116
-        let side = min(available.width >= 760 ? 52 : 40, floor((available.height - reserve) / CGFloat(rows)) - 3,
-                       floor((available.width - 32) / CGFloat(columns)) - 3)
-        let width = max(min(available.width - 32, 318), CGFloat(columns) * (side + 3) - 3)
+        let rows = max(1, (others.count + columns - 1) / columns + (crew.isEmpty ? 0 : 1))
+        let reserve: CGFloat = crew.isEmpty ? 52 : 64
+        let height = min(available.width >= 760 ? 58 : 46, floor((available.height - reserve) / CGFloat(rows)) - 3)
+        let width = min(available.width - 32, max(318, CGFloat(max(crew.count, columns)) * 78 - 3))
         VStack(spacing: 6) {
             HStack(spacing: 6) {
                 Text(family.name).font(.plain.weight(.semibold))
@@ -27,15 +52,17 @@ struct FamilyPicker: View {
             if !crew.isEmpty {
                 HStack(spacing: 3) {
                     ForEach(crew.compactMap(session.power(named:))) { q in
-                        cell(q, size: 28, caption: GodSession.cityCrew[q.id])
+                        cell(q, height: height, caption: GodSession.cityCrew[q.id])
                     }
                 }
                 Divider().overlay(god.line)
             }
-            LazyVGrid(columns: .init(repeating: GridItem(.fixed(side), spacing: 3), count: columns), spacing: 3) {
-                ForEach(others.compactMap(session.power(named:))) { q in cell(q, size: side) }
+            if !others.isEmpty {
+                LazyVGrid(columns: .init(repeating: GridItem(.flexible(), spacing: 3), count: columns), spacing: 3) {
+                    ForEach(others.compactMap(session.power(named:))) { q in cell(q, height: height) }
+                }
             }
-        }.frame(width: crew.isEmpty ? width : min(available.width - 32, 550)).padding(8).plate(god).focusable().focused($focused).focusEffectDisabled()
+        }.frame(width: width).padding(8).plate(god).focusable().focused($focused).focusEffectDisabled()
             .onAppear { focused = true }
             .onKeyPress(phases: [.down, .repeat]) { k in
                 guard !k.modifiers.contains(.command), !k.modifiers.contains(.control) else { return .ignored }
@@ -54,13 +81,10 @@ struct FamilyPicker: View {
                 return session.key(Key(code)) ? .handled : .ignored
             }
     }
-    private func cell(_ q: Power, size: CGFloat, caption: String? = nil) -> some View {
+    private func cell(_ q: Power, height: CGFloat, caption: String? = nil) -> some View {
         let active = session.isOn(q), selected = session.gridChoice?.id == q.id
         return Button { session.choose(q) } label: {
-            VStack(spacing: 0) {
-                PowerPicture(q, size: max(12, size - 4), isWalking: selected).frame(width: size, height: size)
-                if let caption { Text(caption).font(.small).lineLimit(1).minimumScaleFactor(0.8).padding(.bottom, 3) }
-            }.frame(maxWidth: .infinity)
+            NamedPicture(power: q, name: caption ?? Families.short(q), height: height, walking: selected)
                 .background(active ? god.brass.opacity(0.2) : god.raised, in: .rect(cornerRadius: 6))
                 .overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(selected ? god.brass : .clear, lineWidth: 2))
                 .contentShape(.rect)
@@ -71,7 +95,7 @@ struct FamilyPicker: View {
 
 extension View {
     func pinActions(_ power: Power, _ session: GodSession) -> some View {
-        draggable(power.id) { PowerPicture(power, size: 32) }
+        godDrag(power, in: session)
             .contextMenu {
                 if let slot = session.slots.first(where: { $0.value == power.id })?.key {
                     Button("Unpin from \(slot)") { session.unpin(slot) }
@@ -91,32 +115,29 @@ struct QuickTools: View {
     @Binding var over: Power?
     @State private var targeted = false
     var body: some View {
-        let recent = session.recent.filter { !session.slots.values.contains($0) }.prefix(3).compactMap(session.power(named:))
-        HStack(spacing: 2) {
-            Image(systemName: "pin").font(.small).foregroundStyle(god.soft).accessibilityLabel("Pinned")
+        HStack(spacing: 3) {
             ForEach(GodSession.pinOrder, id: \.self) { n in
-                Group {
-                    if let p = session.slots[n].flatMap(session.power(named:)) { shortcut(p).overlay(alignment: .topTrailing) { Text("\(n)").font(.system(size: 9, weight: .bold)).foregroundStyle(god.brass).allowsHitTesting(false) } }
-                    else { Text("\(n)").font(.small).foregroundStyle(god.soft).frame(width: 26, height: 26).background(god.raised.opacity(0.5), in: .rect(cornerRadius: 5)).deskTip("Pin to \(n)", "Drop a power here or right-click its picture. Press \(n) to use it.") }
-                }.contentShape(.rect).dropDestination(for: String.self) { ids, _ in
-                    guard let p = ids.first.flatMap(session.power(named:)) else { return false }
-                    session.keep(n, p); return true
+                if let p = session.slots[n].flatMap(session.power(named:)) {
+                    shortcut(p, slot: n).dropDestination(for: String.self) { ids, _ in pin(ids, to: n) }
                 }
             }
-            if !recent.isEmpty {
-                Image(systemName: "clock").font(.small).foregroundStyle(god.soft).padding(.leading, 4).accessibilityLabel("Recent")
-                ForEach(recent) { p in shortcut(p) }
+            if session.draggedPower != nil, let free = GodSession.pinOrder.first(where: { session.slots[$0] == nil }) {
+                Label("Pin to \(free)", systemImage: "pin").font(.system(size: 11))
+                    .padding(.horizontal, 6).frame(height: 30).background(targeted ? god.brass.opacity(0.18) : god.raised, in: .rect(cornerRadius: 5))
+                    .dropDestination(for: String.self) { ids, _ in pin(ids, to: free) } isTargeted: { targeted = $0 }
             }
-        }.fixedSize().padding(.vertical, 2).frame(maxWidth: .infinity)
-            .background(god.brass.opacity(targeted ? 0.12 : 0))
-            .dropDestination(for: String.self) { ids, _ in
-                guard let p = ids.first.flatMap(session.power(named:)), let free = GodSession.pinOrder.first(where: { session.slots[$0] == nil }) else { return false }
-                session.keep(free, p); return true
-            } isTargeted: { targeted = $0 }
+        }.padding(.vertical, 2).frame(maxWidth: .infinity)
     }
-    private func shortcut(_ p: Power) -> some View {
+    private func pin(_ ids: [String], to slot: Int) -> Bool {
+        guard let p = ids.first.flatMap(session.power(named:)) else { return false }
+        session.keep(slot, p); return true
+    }
+    private func shortcut(_ p: Power, slot: Int) -> some View {
         Button { session.take(p) } label: {
-            PowerPicture(p, size: 24).frame(width: 26, height: 26)
+            HStack(spacing: 1) {
+                Text("\(slot)").font(.system(size: 11, weight: .medium))
+                PowerPicture(p, size: 24)
+            }.frame(width: 39, height: 30)
                 .background(session.isOn(p) ? god.brass.opacity(0.18) : god.raised, in: .rect(cornerRadius: 5)).contentShape(.rect)
         }.buttonStyle(.plain).accessibilityLabel(p.name).deskID("quick.\(p.id)").deskTip(.tool(p, in: session))
             .pinActions(p, session).onHover { over = $0 ? p : over?.id == p.id ? nil : over }

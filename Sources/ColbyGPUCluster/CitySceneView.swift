@@ -309,8 +309,9 @@ enum CitySceneChoice: String, CaseIterable {
     /// The city it stands in, copied once. Nil: a land without one.
     @ObservationIgnored fileprivate(set) var city: ClusterSnapshot?
     let isWild: Bool
-    /// Nobody chose this world yet: the first window offers the others.
-    private let greets: Bool, opened: Desk?
+    private let firstVillage: Bool, opened: Desk?
+    private var sourceWorld: KeptWorld?
+    private var openFailure: String?
     /// Asked for in the maker, so worth keeping before anything happens in it.
     private let isMade: Bool
     @ObservationIgnored private(set) lazy var feeder = EngineFeeder(figures: true)
@@ -328,12 +329,36 @@ enum CitySceneChoice: String, CaseIterable {
     @ObservationIgnored private var date = Date.now
     @ObservationIgnored private var seen = CACurrentMediaTime()
     @ObservationIgnored private var age: Age?
-    init(greets: Bool = true) { var p = WorldPlan(); (p.name, p.shape) = ("My city", .city); (plan, kept, isWild, self.greets, opened, isMade) = (p, nil, false, greets, nil, false) }
-    init(_ start: GodStart) throws { greets = false; isMade = true
+    init(greets: Bool = true) {
+        var p = Desk.firstValley
+        if !greets { p = WorldPlan(); (p.name, p.shape) = ("My city", .city) }
+        (plan, kept, isWild, firstVillage, opened, isMade) = (p, nil, greets, greets, nil, greets)
+    }
+    static func resume(from shelf: Shelf = .usual) -> GodBox {
+        do { if let last = try shelf.lastWorld() { return try GodBox(last) } }
+        catch {
+            let box = GodBox()
+            box.sourceWorld = shelf.lastPlayed
+            box.openFailure = error.localizedDescription
+            return box
+        }
+        return GodBox()
+    }
+    init(_ start: GodStart) throws { firstVillage = false; isMade = true
         switch start {
         case let .city(p): (plan, kept, isWild, opened) = (p, nil, false, nil)
         case let .world(p): (plan, kept, isWild, opened) = (p, nil, true, nil)
-        case let .kept(w, data, world): opened = try Desk(opening: world); city = try data.map { try JSONDecoder().decode(ClusterSnapshot.self, from: $0) }; (plan, kept, isWild) = (WorldPlan(), w.autosaveOf ?? w.id, data == nil) } }
+        case let .kept(w, data, world):
+            sourceWorld = w
+            let desk = try Desk(opening: world)
+            opened = desk; city = try data.map { try JSONDecoder().decode(ClusterSnapshot.self, from: $0) }
+            (plan, kept, isWild) = (desk.initialPlan, w.autosaveOf ?? w.id, data == nil)
+        }
+    }
+    static func report(_ error: Error, opening start: GodStart, to session: GodSession?) {
+        if case let .kept(w, _, _) = start { session?.couldNotOpen(w, reason: error.localizedDescription) }
+        else { session?.say("Could not create a world: \(error.localizedDescription)") }
+    }
     /// Made away from the main thread, as the city itself is.
     fileprivate var groundwork: @Sendable (CitySceneStaticPaths) -> GodGround { let land = opened?.land, side = isWild ? plan.side : nil
         return { paths in if let side { return land.map(GodGround.init(under:)) ?? GodGround(side: side) }
@@ -345,10 +370,14 @@ enum CitySceneChoice: String, CaseIterable {
         lendPowerModels { GiantPose.usesRig($0) ? CityGiantArt.portrait($0) : nil }
         lendPowerPlaces(CityPlaceArt())
         var host = GodHost(); if !g.isWild { host.cityPowers = CityPower.kind.map { $0.power("Kindness to the city") } + CityPower.cruel.map { $0.power("Trouble for the city") } }
-        let s = GodSession(desk: opened ?? Desk(map: g.land, plan: plan), host: host, shelf: shelf, store: store, kept: kept)
+        let s = GodSession(desk: opened ?? Desk(map: g.land, plan: plan, firstVillage: firstVillage), host: host, shelf: shelf, store: store, kept: kept)
+        s.opening(sourceWorld)
         s.desk.placeArt = CityPlaceArt()
         if opened != nil, !isWild, g.isWild { s.say("This version of the app lays your city out differently, so the land stands without it.") }
-        (ground, session) = (g, s); feeder.join(s.desk); feeder.life.join(s.usher); if greets { s.visit(.start) } else if opened == nil, isMade { s.createdWorld() } }
+        (ground, session) = (g, s); feeder.join(s.desk); feeder.life.join(s.usher)
+        if let openFailure { s.couldNotOpen(sourceWorld, reason: openFailure) }
+        else if opened == nil, isMade { s.createdWorld() }
+    }
     /// The city's own time. It stops with the world and never runs faster than the clock on the wall.
     var now: Date { let t = CACurrentMediaTime(); date += min(t - seen, 1.5) * min(1, session?.desk.haste ?? 1); seen = t; return date }
     /// What the sky shows, 0..<24.
@@ -476,7 +505,7 @@ extension CityPower {
         guard let p = preview else { return nil }
         window?.close(); preview = nil; return p
     }
-    fileprivate func start(_ s: GodStart, copying: ClusterSnapshot) { do { preview = CityScenePreview(.godBox, copying: copying, box: try GodBox(s)) } catch { preview?.box?.session?.say("That world could not be opened: \(error.localizedDescription)") } }
+    fileprivate func start(_ s: GodStart, copying: ClusterSnapshot) { do { preview = CityScenePreview(.godBox, copying: copying, box: try GodBox(s)) } catch { GodBox.report(error, opening: s, to: preview?.box?.session) } }
     fileprivate func leave() { preview = nil; window?.close() }
     /// The world is kept before it goes out of sight.
     func windowShouldClose(_ sender: NSWindow) -> Bool {
@@ -600,14 +629,13 @@ private struct GameMenu: View {
                     Text("On close only").tag(0)
                     ForEach([1, 5, 10, 15], id: \.self) { Text("Every \($0) min").tag($0) }
                 }.pickerStyle(.menu)
-                Button("Save now") { session.saveNow() }.disabled(session.isSaving)
             }
         } label: { Text("View").font(.system(size: 12, weight: .medium)).padding(.horizontal, 6).frame(height: 28) }
         .menuStyle(.button).buttonStyle(.plain).fixedSize().help("Window, picture, panel, sound and time")
     }
 }
 extension ClusterIdentity { fileprivate static var pretend: Self { .init(clusterUsername: "qzhou29", localUsername: "") } }
-extension AppPalette { var god: GodTheme { .init(ground: background, surface: surface, raised: elevated, line: divider, ink: primary, soft: secondary, brass: .adaptive(light: 0x8A6414, dark: 0xE0B65C)) } }
+extension AppPalette { var god: GodTheme { adapts ? GodTheme { dark, light in .adaptive(light: light, dark: dark) } : .walnut } }
 /// A city as it was built, with what is in it now.
 private struct RetainedCity { var scape: CityScape
     let paths: CitySceneStaticPaths
@@ -627,7 +655,7 @@ private struct RetainedCity { var scape: CityScape
     /// `copying`: the city a God Box starts from. It is copied once and never looked at again.
     init(_ choice: CitySceneChoice, date: Date = .now, copying: ClusterSnapshot? = nil, box given: GodBox? = nil) {
         self.choice = choice
-        let box = choice == .godBox ? given ?? GodBox() : nil; self.box = box
+        let box = choice == .godBox ? given ?? GodBox(greets: false) : nil; self.box = box
         let world = CityWorldSimulation()
         var prior: ClusterSnapshot?
         switch choice {
@@ -736,11 +764,11 @@ struct CitySceneView: View {
         if let place { home.place = place }
         previewPlotID = nil
         if home.place != .small, home.window != nil { home.front(home.place); return }
-        let p = home.take() ?? CityScenePreview(.godBox, copying: store.snapshot, box: GodBox(greets: greets))
+        let p = home.take() ?? CityScenePreview(.godBox, copying: store.snapshot, box: greets ? GodBox.resume() : GodBox(greets: false))
         if home.place == .small { selection.show(p) }
         else { selection.show(nil); home.open(p, store: store) }
     }
-    private func start(_ s: GodStart, copying snapshot: ClusterSnapshot) { do { selection.show(CityScenePreview(.godBox, copying: snapshot, box: try GodBox(s))) } catch { selection.preview?.box?.session?.say("That world could not be opened: \(error.localizedDescription)") } }
+    private func start(_ s: GodStart, copying snapshot: ClusterSnapshot) { do { selection.show(CityScenePreview(.godBox, copying: snapshot, box: try GodBox(s))) } catch { GodBox.report(error, opening: s, to: selection.preview?.box?.session) } }
     nonisolated static func fitCamera(to bounds: CGRect, in viewport: CGSize) -> CityCamera {
         CityCamera.fitting(worldScreenBounds: bounds, in: viewport, margin: 24, labelInset: 30)
     }
@@ -862,6 +890,8 @@ private struct CitySceneWorld: View { let store: ClusterStore, palette: AppPalet
             Group {
                 if let publication, let layout, publicationSource == source, self.source == source {
                     sceneLayers(publication, layout: layout, viewport: proxy.size, live: live)
+                } else if live, let box {
+                    GrowingLand(plan: box.plan, theme: palette.god)
                 } else if live, preview != nil {
                     ProgressView().controlSize(.small).frame(maxWidth: .infinity, maxHeight: .infinity)
                 } else { Color.clear } }
