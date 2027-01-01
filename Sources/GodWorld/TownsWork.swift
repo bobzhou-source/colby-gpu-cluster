@@ -15,8 +15,8 @@ extension TownsDomain {
             if s.job == "hunter" { r.souls[id]!.urge = trade }; return out }
         let old = doing[id], isNew = old?.urge != urge; var d = Doing(urge: urge, began: r.time, seen: r.time)
         if let old, !isNew { d = old } else if let was = paused[id], was.urge == urge { d = was } else if Self.trades.contains(urge) { d.pace = Double(max(0.25, r.knack(id, String(urge.dropFirst(6))))) }
-        // What was laid down for a while goes on where it stopped.
-        let gap = r.time - d.seen; if gap > 1 { d.began += gap; if d.until > 0 { d.until += gap } }; d.seen = r.time
+        // What was laid down for a while goes on where it stopped. Only missed turns count as laid down, not time: with long steps a whole second passes between two turns, and a meal would never end.
+        if r.steps - d.step > 30 { let gap = r.time - d.seen; d.began += gap; if d.until > 0 { d.until += gap } }; d.seen = r.time; d.step = r.steps
         let isLong = ["towns.sleep", "towns.nap", "towns.board", "towns.settle", "towns.miner", "towns.carter", "towns.found"].contains(urge); if !isLong, r.time - d.began > 75 { return conclude(.failed) }
         let out: Pursuit = urge == "towns.found" ? home(id, s, p, &d, r) : urge == "towns.board" || urge == "towns.settle" ? march(id, p, r) : towns[s[.village]].map { act(urge, id, s, p, $0, &d, r) } ?? .failed
         return conclude(out)

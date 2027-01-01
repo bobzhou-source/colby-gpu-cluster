@@ -108,6 +108,22 @@ final class BodyLivesTests: XCTestCase {
         for x in 0..<8 { _ = t.wield("hand.spawn.human", 6 + Float(x) * 7, 30) }; t.run(1.5)
         let folk = r.souls.filter { $0.value.species == "human" }.keys; XCTAssertGreaterThanOrEqual(folk.count, 8); XCTAssertTrue(folk.allSatisfy { r.can($0, .reason) })
     }
+    /// However long the steps are, somebody who sits down at a full store gets up fed.
+    func testAMealEndsHoweverLongTheStepsAre() throws {
+        for dt in [1.0 / 30, 0.1, 0.11] {
+            let t = Trial(), r = t.r, id = try people(t, [24, 22])[0], towns = r.part(TownsDomain.self)
+            let village = try XCTUnwrap(towns.settle(nil, at: [22, 22], r))
+            r.join(id, .village, village); r.souls[id]![.food] = 0.3
+            XCTAssertNotNil(towns.meal(for: id, r.souls[id]!, village, r))
+            let began = r.time; var last = Pursuit.going, eaten = 0
+            while last == .going, r.time - began < 30 {
+                let stored = towns.food(village, r); last = towns.pursue("towns.eat", id, r); eaten += stored - towns.food(village, r)
+                for _ in 0..<10 { t.hamlet.walk(Float(dt)); r.step(dt) }
+            }
+            XCTAssertEqual(last, .done, "steps of \(dt)")
+            XCTAssertGreaterThan(r.souls[id]![.food], 0.4, "steps of \(dt)"); XCTAssertEqual(eaten, 1, "steps of \(dt)")
+        }
+    }
     func testAWishThatCannotBeginLeavesTheOldOneAlone() throws {
         let t = Trial(), a = try people(t, [9, 9])[0], body = t.r.part(BodyDomain.self)
         for _ in 0..<3 { XCTAssertEqual(body.pursue("body.mourn", a, t.r), .going); t.run(1.0 / 3) }
