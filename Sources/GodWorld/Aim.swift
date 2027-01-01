@@ -191,6 +191,12 @@ public struct AimWorld: Sendable {
     }
     var names = Directory(), kept: Value?, cut: [SIMD2<Int32>: Tile]?
     public var favourites: [Subject] { names.favourites }
+    public func companions(of id: BodyID, visible: (SIMD3<Float>) -> Bool) -> [BodyID] {
+        guard let person = face(id) else { return [] }
+        return names.people.values.compactMap {
+            !$0.dead && !$0.indoors && $0.species == person.species && visible($0.place) ? $0.id : nil
+        }.sorted()
+    }
     public func face(row: Int, generation: UInt8) -> Face? {
         guard let f = names.people[row], UInt8(truncatingIfNeeded: f.id.generation) == generation else { return nil }
         return f

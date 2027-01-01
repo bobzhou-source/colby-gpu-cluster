@@ -37,7 +37,7 @@ public struct GodPad: NSViewRepresentable { let session: GodSession
             contact = .button(e.buttonNumber)
             window?.makeFirstResponder(self)
             if e.buttonNumber == 1 || e.modifierFlags.contains(.control) { session?.rightDown(at(e)) }
-            else { session?.down(at(e), shift: e.modifierFlags.contains(.shift)) }
+            else { session?.down(at(e), shift: e.modifierFlags.contains(.shift), option: e.modifierFlags.contains(.option), clicks: e.clickCount) }
         }
         public override func mouseDragged(with e: NSEvent) {
             if contact == .button(e.buttonNumber) { session?.drag(at(e)) }
@@ -91,7 +91,13 @@ public struct GodPad: NSViewRepresentable { let session: GodSession
         public override func resignFirstResponder() -> Bool { session?.releaseKeys(); return super.resignFirstResponder() }
         public override func keyDown(with e: NSEvent) { if let k = Key(e), !e.isARepeat || k.repeats, session?.key(k) == true { return }; super.keyDown(with: e) }
         public override func keyUp(with e: NSEvent) { if let k = Key(e) { _ = session?.key(k, isDown: false) } }
-        public override func performKeyEquivalent(with e: NSEvent) -> Bool { if e.type == .keyDown, e.modifierFlags.contains(.command), window?.firstResponder === self, let k = Key(e), session?.key(k) == true { return true }; return super.performKeyEquivalent(with: e) }
+        public override func performKeyEquivalent(with e: NSEvent) -> Bool {
+            if e.type == .keyDown, let k = Key(e) {
+                let global = k.command && k.code == .char("k") || k.code == .char("/") && !(window?.firstResponder is NSTextView)
+                if global || k.command && window?.firstResponder === self, session?.key(k) == true { return true }
+            }
+            return super.performKeyEquivalent(with: e)
+        }
     }
 }
 extension Key {

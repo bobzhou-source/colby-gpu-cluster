@@ -80,6 +80,7 @@ public enum GodStart: Sendable { case city(WorldPlan), world(WorldPlan), kept(Ke
     public var cityPowers: [Power] = [], cityDeed: (String, CGPoint?) -> Void = { _, _ in }, cityState: () -> String? = { nil }
     /// What a saved world needs to put up the same city again.
     public var city: () -> Data? = { nil }
+    public var photograph: (@escaping @MainActor @Sendable (CGImage?) -> Void) -> Void = { $0(nil) }
     public var start: (GodStart) -> Void = { _ in }, leave: () -> Void = {}
     /// Into a window of its own, or back. Nil: there is no such thing here.
     public var enlarge: (() -> Void)?
@@ -554,8 +555,13 @@ public enum BookTab: String, CaseIterable, Sendable {
         if inspecting || power == nil, spot.seat == nil, grip == nil { spot.loose = desk.aim.loose(at: spot.ground, height: spot.height, slope: Silhouette.Ray.slope) }
         return spot
     }
-    public func down(_ at: CGPoint, shift: Bool = false) {
+    public func down(_ at: CGPoint, shift: Bool = false, option: Bool = false, clicks: Int = 1) {
         if wheel != nil { pressWheel(at); return }
+        guard !acting || grip != nil else { return }
+        if grip == nil, view.driven.isEmpty {
+            if option { sample(at); return }
+            if clicks == 2, power == nil, !shift, chooseKind(at) { return }
+        }
         let spot = pointed(at); pointerAt = at; pointer = spot?.ground; lastSeat = spot?.seat
         if grip != nil { return }
         if let giving {
@@ -566,7 +572,11 @@ public enum BookTab: String, CaseIterable, Sendable {
         }
         if !view.driven.isEmpty { act(.strike); return }
         if room == .basket { say("Choose Paint with it first."); return }
-        if power == nil, shift || tool == .loop { gesture = .loop; trace = [at]; loop = spot.map { [$0.ground] } ?? []; return }
+        if power == nil, shift || tool == .loop {
+            quick.adds = shift
+            quick.toggle = shift ? person(spot)?.id : nil
+            gesture = .loop; trace = [at]; loop = spot.map { [$0.ground] } ?? []; return
+        }
         guard let p = power else {
             gesture = .press(at, spot); return
         }
@@ -613,12 +623,17 @@ public enum BookTab: String, CaseIterable, Sendable {
         case .inspect, .pair, .none: break } }
     public func up(_ at: CGPoint, shift: Bool = false) {
         if wheel != nil { releaseWheel(at); return }
-        defer { gesture = .none; painting = nil; held = 0 }; let spot = pointed(at)
+        defer { gesture = .none; painting = nil; held = 0; if quick.restoreOnRelease { endErase() } }; let spot = pointed(at)
         pointerAt = at; pointer = spot?.ground
         switch gesture {
         case let .press(_, origin): if let origin { look(there: origin) }
         case .carry: carry(spot, last: true)
-        case .loop: if trace.last != at { trace.append(at); if let spot { loop.append(spot.ground) } }; finishLoop(adds: shift && tool == .hand)
+        case .loop:
+            if trace.last != at { trace.append(at); if let spot { loop.append(spot.ground) } }
+            if let id = quick.toggle, let start = trace.first, !trace.contains(where: { hypot($0.x - start.x, $0.y - start.y) > 3 }) {
+                toggleChoice(id); loop = []; trace = []
+            } else { finishLoop(adds: quick.adds) }
+            quick.toggle = nil
         case let .sling(from): if let p = power, let (a, b) = pull { var s = stroke(p, from, last: true); s.pull = a - (spot?.ground ?? b); usher.hand(s, seat: from.seat, reach: from.reach); life.used += 1 }; pull = nil
         case .paint: if let p = power, let s = painting { if p.use == .hold { var x = stroke(p, spot ?? s.spot, first: false, last: true); x.held = held; usher.hand(x) } else if p.use == .brush || p.use == .basket { send(p, spot ?? s.spot, at: at, first: false, last: true) } }
         // Dragged from one to the other in one go.
@@ -683,6 +698,13 @@ public enum BookTab: String, CaseIterable, Sendable {
     // MARK: Keys
 
     public func key(_ k: Key, isDown: Bool = true) -> Bool {
+        if !isDown, k.code == .char("v") || k.code == .char("V"), quick.erasing {
+            if acting { quick.restoreOnRelease = true } else { endErase() }; return true
+        }
+        if isDown, acting, k.code != .escape { return true }
+        if isDown, k.command && k.code == .char("k") || k.code == .char("/") {
+            wheel = nil; search(); return true
+        }
         if isDown, wheel != nil { return wheelKey(k) }
         if isDown, k.code == .char("r") || k.code == .char("R"), view.driven.isEmpty, choosing == nil, !k.command, !k.control, !acting {
             rightDown(pointerAt ?? CGPoint(x: playSize.width / 2, y: playSize.height / 2))
@@ -713,10 +735,20 @@ public enum BookTab: String, CaseIterable, Sendable {
         return true }
     private func letter(_ c: Character, _ k: Key) -> Bool {
         if let n = c.wholeNumberValue { if k.control || k.command { keep(n, candidate) } else if let p = slots[n].flatMap(power(named:)) { take(p) } else { say("Slot \(n) is empty. Take a power and press Control-\(n).") }; return true }
-        if k.command { switch c { case "z": desk.undo(); case "s": saveNow(); case "f": search(); default: return false }; return true }
+        if k.command { switch c { case "z": if k.shift { desk.redo() } else { desk.undo() }; case "s": saveNow(); case "f": search(); default: return false }; return true }
         switch c {
         case "h": isHidden.toggle()
-        case "u": desk.undo()
+        case "v":
+            if !quick.erasing, first == nil, let eraser = power(named: "hand.erase") {
+                quick.previous = power; quick.erasing = true
+                power = eraser; restoreTool(eraser)
+            }
+        case "t":
+            if let p = recent.lazy.compactMap({ self.power(named: $0) }).first(where: { $0 != self.power && $0.use != .instant && $0.use != .toggle }) { choose(p) }
+            else { say("Use another tool first.") }
+        case "n": jump(back: k.shift)
+        case "p": picture()
+        case "u": if k.shift { desk.redo() } else { desk.undo() }
         case "f": follow()
         case "g": possess()
         case "b": pick(.loop)
@@ -735,6 +767,14 @@ public enum BookTab: String, CaseIterable, Sendable {
         case "a": nudge(-1, 0); case "d": nudge(1, 0); case "w": nudge(0, -1); case "s": nudge(0, 1)
         default: return false }
         return true }
+    func endErase() {
+        guard quick.erasing else { return }
+        if power?.id == "hand.erase" {
+            power = quick.previous
+            if let power { restoreTool(power) } else { brush = startingBrush }
+        }
+        quick.erasing = false; quick.restoreOnRelease = false; quick.previous = nil
+    }
     private func nudge(_ x: Int, _ y: Int) { panView(CGSize(width: -60 * x, height: -60 * y)) }
     func search() { if room != nil { close() }; isHidden = false; tab = nil; query = ""; catalogue = false; choosing = nil; isSearching = true }
     private func nextTab(_ by: Int) { let all = tabs; guard !all.isEmpty else { return }; tab = tab.flatMap(all.firstIndex(of:)).map { all[($0 + by + all.count) % all.count] } ?? all[0] }
@@ -963,7 +1003,7 @@ public enum BookTab: String, CaseIterable, Sendable {
         if plan.switches["animals"] == false { plan.amounts["wildlife"] = 0 }
         depart { [host] in host.start(plan.shape == .city ? .city(plan) : .world(plan)) } }
     func leave() { depart { [host] in host.leave() } }
-    public func loseFocus() { wheel = nil; releaseKeys(); drop(keepsPower: true); pointer = nil; pointerAt = nil }
+    public func loseFocus() { wheel = nil; releaseKeys(); drop(keepsPower: true); endErase(); quick.clearDrag(); pointer = nil; pointerAt = nil }
     public func detach() { loseFocus(); let city = host.cityPowers; host = GodHost(); host.cityPowers = city }
     private func keepLife() { store?.set(try? JSONEncoder().encode(life), forKey: "godBox.life") }
 

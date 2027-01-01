@@ -15,6 +15,7 @@ public final class Desk: Companion, @unchecked Sendable { // `realm` belongs to 
         public var hoverFact: HoverFact?
         public var skyHour = 8.0, isNight = false
         public var chosen: [BodyID] = [], driven: [BodyID] = [], canUndo = false
+        public var undoName: String?, redoName: String?
         public var switches: Set<String> = [], chosenPlaces: [SIMD3<Float>] = []
         public var wind = SIMD2<Float>.zero
         public var reply = 0, error = 0
@@ -42,7 +43,8 @@ public final class Desk: Companion, @unchecked Sendable { // `realm` belongs to 
         }
         public var zones: [UInt32] = [], origin = SIMD2<Float>.zero, width = 0
         public var counts: [String: Int] = [:], statistics: [String: [Int]] = [:], failure: String?; public init() {} }
-    struct Mail { var lightning: [LightningStrike]?; var restored: [(BodyID, BodyID)] = []; var redraw = false, queuedDeeds: [Drive.Deed] = []; var strokes: [Stroke] = [], laws: [(String, Bool)] = [], age: Age?, ages: AgeClock?, wantsSave = false, saveID: UInt64 = 0, saved: Data?, haste = 1.0, look: Subject?, hover: Stroke?, layer = Layer.none, list: Layer?, chosen: [BodyID] = [], drive: Drive?, undos = 0, view = View() }
+    enum History { case undo, redo }
+    struct Mail { var lightning: [LightningStrike]?; var restored: [(BodyID, BodyID)] = []; var redraw = false, queuedDeeds: [Drive.Deed] = []; var strokes: [Stroke] = [], laws: [(String, Bool)] = [], age: Age?, ages: AgeClock?, wantsSave = false, saveID: UInt64 = 0, saved: Data?, haste = 1.0, look: Subject?, hover: Stroke?, layer = Layer.none, list: Layer?, chosen: [BodyID] = [], drive: Drive?, history: [History] = [], view = View() }
     let mail = OSAllocatedUnfairLock(uncheckedState: Mail()); private(set) var realm: Realm?
     private var start: Realm.Saved?, beats = 0; private let map: Land, plan: WorldPlan
     private var firstVillage = false
@@ -94,7 +96,8 @@ public final class Desk: Companion, @unchecked Sendable { // `realm` belongs to 
     } }
     private let picture = OSAllocatedUnfairLock<AimWorld?>(initialState: nil)
     public var aim: AimWorld { picture.withLock { $0 } ?? AimWorld(map, seed: plan.seed) }
-    public func undo() { mail.withLockUnchecked { $0.undos += 1 } }
+    public func undo() { mail.withLockUnchecked { $0.history.append(.undo) } }
+    public func redo() { mail.withLockUnchecked { $0.history.append(.redo) } }
     public func redraw() { mail.withLockUnchecked { $0.redraw = true } }
     public func setLaw(_ id: String, _ on: Bool) { mail.withLockUnchecked { $0.laws.append((id, on)) } }
     public func setAge(_ a: Age) { mail.withLockUnchecked { $0.age = a } }
@@ -125,7 +128,7 @@ public final class Desk: Companion, @unchecked Sendable { // `realm` belongs to 
     public func takeSaved() -> Data? { mail.withLockUnchecked { m in defer { m.saved = nil }; return m.saved } }
 
     public func step(_ people: any Populace, truth: Truth, events: [SimEvent], dt: Double) -> CompanionNews {
-        let m = mail.withLockUnchecked { m in defer { m.redraw = false; m.queuedDeeds = []; (m.strokes, m.laws, m.age, m.ages, m.wantsSave, m.undos, m.drive) = ([], [], nil, nil, false, 0, nil) }; return m }
+        let m = mail.withLockUnchecked { m in defer { m.redraw = false; m.queuedDeeds = []; (m.strokes, m.laws, m.age, m.ages, m.wantsSave, m.history, m.drive) = ([], [], nil, nil, false, [], nil) }; return m }
         guard !m.view.failedToOpen else { return CompanionNews() }
         let isNew = realm == nil, r = realm ?? Realm(land: map, people: people, plan: plan); realm = r; r.people = people; r.truth = truth; r.events = events; r.news = CompanionNews(); r.watched = m.look; r.loop = m.chosen
         r.changes.enabled = m.haste < 5 && !truth.reduceMotion
@@ -159,8 +162,9 @@ public final class Desk: Companion, @unchecked Sendable { // `realm` belongs to 
             if let c = m.ages { r.ages = c }; if let a = m.age { r.setAge(a) }
             r.afterwards(edit)
         }
-        for s in m.strokes { said = r.wield(s) ?? said }; for _ in 0..<m.undos {
-            said = r.undo()
+        for s in m.strokes { said = r.wield(s) ?? said }
+        for change in m.history {
+            said = change == .undo ? r.undo() : r.redo()
             if !r.renamed.isEmpty { mail.withLockUnchecked { b in
                 for (old, new) in r.renamed {
                     b.restored.append((old, new))
@@ -201,7 +205,7 @@ public final class Desk: Companion, @unchecked Sendable { // `realm` belongs to 
             let latest = isNew ? view : m.view
             saved = try r.saved(statistics: latest.statistics, sampleYears: latest.sampleYears)
         } } catch { failure = "This world could not be saved: \(error.localizedDescription)" }
-        let edited = !m.strokes.isEmpty || m.undos > 0 || m.drive?.deeds.isEmpty == false || !m.laws.isEmpty || m.ages != nil || m.age != nil
+        let edited = !m.strokes.isEmpty || !m.history.isEmpty || m.drive?.deeds.isEmpty == false || !m.laws.isEmpty || m.ages != nil || m.age != nil
         let publishing = isNew || edited || (dt > 0 ? r.frames % 8 == 0 : beats % 8 == 0)
         // The first mouse move can precede the first hover message. Keep names current even with the hand away.
         if publishing || m.hover != nil {
@@ -231,6 +235,7 @@ public final class Desk: Companion, @unchecked Sendable { // `realm` belongs to 
             let angle = r.part(SkyDomain.self).kept.wind
             var counts = r.counts; counts["souls"] = r.souls.count - r.dead.count; for (id, s) in r.souls where !r.dead.contains(id) { counts[s.species, default: 0] += 1 }
             mail.withLockUnchecked { b in b.view.year = r.years; b.view.hour = r.hour; b.view.isFullMoon = r.isFullMoon; b.view.isBloodMoon = r.isBloodMoon; b.view.age = r.age; b.view.ages = r.ages; b.view.plan = r.plan; b.view.laws = r.laws; b.view.history = r.history; b.view.driven = r.driven; b.view.canUndo = !r.undone.isEmpty
+                b.view.undoName = r.undoName; b.view.redoName = r.redoName
                 b.view.skyHour = r.skyHour; b.view.isNight = r.isNight
                 if b.look == r.watched { b.view.page = page }
                 if let h = b.hover, h.at == m.hover?.at, h.hit == m.hover?.hit, h.from == m.hover?.from, h.power == m.hover?.power, h.value?.isOn == m.hover?.value?.isOn {
