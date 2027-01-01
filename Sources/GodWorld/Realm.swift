@@ -332,6 +332,7 @@ public final class Realm {
             case let .cloud(c): p.place = clouds[c].map { SIMD2($0.at.x, $0.at.y) }; p.title = clouds[c].flatMap { Lore.find(.weather, $0.kind)?.name } ?? ""
             case let .tile(i): if land.tiles.indices.contains(i) { p.place = land.middle(i); p.isTouched = land[i].isTouched; p.title = Lore.find(.biome, "\(land[i].biome)")?.name ?? Words.title("\(land[i].soil)"); p.subtitle = Lore.find(.cover, "\(land[i].cover)")?.name ?? "" }
             case .world: p.title = plan.name; p.subtitle = "Year \(Int(years))" }
+        if s != .world { p.summary = summary(of: s, page: p) }
         return p }
 
     // MARK: Undo

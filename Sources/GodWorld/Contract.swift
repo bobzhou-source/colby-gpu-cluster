@@ -275,6 +275,12 @@ public struct Page: Sendable {
         public init(_ title: String, tab: String = "", _ lines: [Line]) { (self.title, self.tab, self.blocks) = (title, tab, [.lines(lines)]) }
         public init(_ title: String, tab: String = "", blocks: [Block]) { (self.title, self.tab, self.blocks) = (title, tab, blocks) } }
     public var subject: Subject?, title, subtitle: String, sections: [Section], portrait: BodyKind?, banner: Banner?, isFavourite = false, isTouched = false
+    public struct Summary: Sendable {
+        public var kind = "", age: Int?, home: Line?, now = "", wants = "", meters: [Line] = [], links: [Line] = [], traits: [Cell] = []
+        public var isDead = false, isGone = false
+        public init() {}
+    }
+    public var summary = Summary()
     /// Where it is, for whoever wants to go and look.
     public var place: SIMD2<Float>?, look: UInt16 = 0
     public var coat: UInt32 = 0, metal: UInt32 = 0

@@ -332,7 +332,20 @@ public enum BookTab: String, CaseIterable, Sendable {
     @ObservationIgnored private var waited = 0.0
     private enum Gesture { case none, press(CGPoint, Spot?), pan(CGPoint), carry, paint, loop, sling(Spot), pair(CGPoint), inspect(Spot?) }
     private(set) var grip: Spot?
-    var wheel: ActionWheel?
+    @ObservationIgnored var playSize = CGSize(width: 460, height: 390)
+    var wheel: ActionWheel? {
+        didSet {
+            if oldValue?.subject != wheel?.subject {
+                if case let .being(id)? = wheel?.subject { usher.track(id) } else { usher.track(nil) }
+            }
+        }
+    }
+    public var hasWheel: Bool { wheel != nil }
+    let quick = QuickHands()
+    var draggedPower: Power? {
+        get { quick.power }
+        set { quick.power = newValue }
+    }
     var giving: Subject?
     func lift(_ subject: Subject, at p: SIMD2<Float>, chosen: [BodyID]) {
         drop(); shut(); tab = nil; following = false
@@ -577,7 +590,9 @@ public enum BookTab: String, CaseIterable, Sendable {
         if inspecting || power == nil, spot.seat == nil, grip == nil { spot.loose = desk.aim.loose(at: spot.ground, height: spot.height, slope: Silhouette.Ray.slope) }
         return spot
     }
-    public func down(_ at: CGPoint, shift: Bool = false) { let spot = pointed(at); pointerAt = at; pointer = spot?.ground; lastSeat = spot?.seat
+    public func down(_ at: CGPoint, shift: Bool = false) {
+        if wheel != nil { pressWheel(at); return }
+        let spot = pointed(at); pointerAt = at; pointer = spot?.ground; lastSeat = spot?.seat
         if grip != nil { return }
         if let giving {
             guard let spot, let seat = spot.seat, let face = desk.aim.face(row: seat.row, generation: seat.generation), !face.dead else {
@@ -604,7 +619,9 @@ public enum BookTab: String, CaseIterable, Sendable {
     private func finishPair(_ p: Power, _ spot: Spot) {
         if p.requiresPerson(second: true), spot.seat == nil { return }
         usher.hand(stroke(p, spot, last: true), seat: spot.seat, reach: 0, part: .second); first = nil; life.used += 1 }
-    public func drag(_ at: CGPoint) { pointerAt = at; let spot = pointed(at); pointer = spot?.ground
+    public func drag(_ at: CGPoint) {
+        if wheel != nil { pointWheel(at); return }
+        pointerAt = at; let spot = pointed(at); pointer = spot?.ground
         switch gesture {
         case let .press(from, was): guard hypot(at.x - from.x, at.y - from.y) > 3 else { return }
             following = false
@@ -630,7 +647,9 @@ public enum BookTab: String, CaseIterable, Sendable {
                 for q in painter.drag(to: spot.ground, origin: usher.land.origin) { send(p, Spot(ground: q), at: at, first: false) }
             }
         case .inspect, .pair, .none: break } }
-    public func up(_ at: CGPoint, shift: Bool = false) { defer { gesture = .none; painting = nil; held = 0 }; let spot = pointed(at)
+    public func up(_ at: CGPoint, shift: Bool = false) {
+        if wheel != nil { releaseWheel(at); return }
+        defer { gesture = .none; painting = nil; held = 0 }; let spot = pointed(at)
         pointerAt = at; pointer = spot?.ground
         switch gesture {
         case let .press(_, origin): if let origin { look(there: origin) }
@@ -643,9 +662,17 @@ public enum BookTab: String, CaseIterable, Sendable {
         case let .inspect(origin): if let origin { look(there: origin, details: power != nil || view.chosen.count > 1 || !view.driven.isEmpty) }
         case .pan, .none: break } }
     public func rightDown(_ at: CGPoint) {
-        if grip != nil { drop(keepsPower: true) }
+        if wheel != nil { wheel = nil; return }
+        guard !acting else { return }
         let spot = pointed(at, inspecting: true)
-        pointerAt = at; pointer = spot?.ground; gesture = .inspect(spot)
+        if let subject = wheelSubject(at, spot) {
+            pointerAt = nil; pointer = nil; usher.hover(nil); releaseKeys()
+            wheel = ActionWheel(subject: subject, origin: at, anchor: at, press: .secondary)
+            wheel?.dead = isBody(subject)
+        } else if spot?.seat != nil {
+            // A newly drawn row not yet in the directory must be resolved by the usher, never by proximity.
+            gesture = .inspect(spot)
+        }
     }
     /// Click with the loop tool to send the people already in the loop.
     private func orders(_ spot: Spot?) { if power != nil || first != nil { drop(); return }
@@ -671,6 +698,7 @@ public enum BookTab: String, CaseIterable, Sendable {
         }
     }
     public func moved(_ at: CGPoint?, shift: Bool = false) {
+        if wheel != nil { if let at { pointWheel(at) }; return }
         shiftHeld = shift; pointerAt = at
         guard let at, let spot = pointed(at) else { pointer = nil; usher.hover(nil); return }
         pointer = spot.ground
@@ -684,13 +712,20 @@ public enum BookTab: String, CaseIterable, Sendable {
                 let hit = labelHits.first(where: { $0.rect.contains(point) }) { s.from = .group(hit.group) }
         s.hit = spot.loose; usher.hover(s, seat: spot.seat) }
     func panView(_ by: CGSize) {
-        guard case .none = gesture else { return }
+        guard case .none = gesture, wheel == nil else { return }
         following = false; host.pan(by)
     }
 
     // MARK: Keys
 
     public func key(_ k: Key, isDown: Bool = true) -> Bool {
+        if isDown, wheel != nil { return wheelKey(k) }
+        if isDown, k.code == .char("r") || k.code == .char("R"), view.driven.isEmpty, choosing == nil, !k.command, !k.control, !acting {
+            rightDown(pointerAt ?? CGPoint(x: playSize.width / 2, y: playSize.height / 2))
+            wheel?.press = .reading
+            if case let .inspect(spot) = gesture { gesture = .none; if let spot { look(there: spot) } }
+            return true
+        }
         if isDown, k.code == .escape, isHidden || room != nil { return back() }
         if isDown, let choosing, !k.command, !k.control, gridKey(k.code, in: choosing) { return true }
         if !view.driven.isEmpty, !k.command, driveKey(k, isDown) { return true }
@@ -741,6 +776,7 @@ public enum BookTab: String, CaseIterable, Sendable {
     private func nextTab(_ by: Int) { let all = tabs; guard !all.isEmpty else { return }; tab = tab.flatMap(all.firstIndex(of:)).map { all[($0 + by + all.count) % all.count] } ?? all[0] }
     /// One step back: the first of two, the power, the loop, the window, the drawer. False: nothing was open.
     public func back() -> Bool {
+        if wheel != nil { wheel = nil; return true }
         if grip != nil || giving != nil { drop() }
         else if isHidden { isHidden = false }
         else if choosing != nil { choosing = nil }
@@ -969,7 +1005,7 @@ public enum BookTab: String, CaseIterable, Sendable {
         if plan.switches["animals"] == false { plan.amounts["wildlife"] = 0 }
         depart { [host] in host.start(plan.shape == .city ? .city(plan) : .world(plan)) } }
     func leave() { depart { [host] in host.leave() } }
-    public func loseFocus() { releaseKeys(); drop(keepsPower: true); pointer = nil; pointerAt = nil }
+    public func loseFocus() { wheel = nil; releaseKeys(); drop(keepsPower: true); pointer = nil; pointerAt = nil }
     public func detach() { loseFocus(); let city = host.cityPowers; host = GodHost(); host.cityPowers = city }
     private func keepLife() { store?.set(try? JSONEncoder().encode(life), forKey: "godBox.life") }
 
@@ -977,6 +1013,8 @@ public enum BookTab: String, CaseIterable, Sendable {
 
     /// Twenty times a second while the box is on screen.
     public func tick(_ dt: Double = 0.05) { clock += dt; beat += 1
+        if wheel != nil { trackWheel() }
+        quick.finishDragIfReleased()
         if let at = pointerAt, let spot = pointed(at) {
             if pointer != spot.ground { pointer = spot.ground }
             if case .carry = gesture, motion?.at != spot.ground { carry(spot) }
