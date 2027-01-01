@@ -8,6 +8,12 @@ public struct KeptWorld: Codable, Sendable, Identifiable, Equatable {
     public var map: [UInt32] = [], mapWidth = 0
     /// Kept by itself, for this world.
     public var autosaveOf: UUID?
+    /// The projection-space centre, independent of the window size or monitor.
+    public struct Camera: Codable, Sendable, Equatable {
+        public let middle: CGPoint, scale: CGFloat
+        public init(middle: CGPoint, scale: CGFloat) { self.middle = middle; self.scale = scale }
+    }
+    public var camera: Camera?
     public init(name: String, date: Date, year: Double, souls: Int, age: Age, shape: WorldPlan.Shape) { (self.name, self.date, self.year, self.souls, self.age, self.shape) = (name, date, year, souls, age, shape) }
     public var summary: String { "Year \(Int(year)) · \(souls.formatted()) alive · \(age.title)" } }
 

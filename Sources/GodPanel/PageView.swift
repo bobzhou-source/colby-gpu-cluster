@@ -105,16 +105,19 @@ struct GraphView: View {
                 ForEach(data.indices, id: \.self) { j in
                     let i = data[j], line = series[i], shown = !hidden.contains(i)
                     let value = Self.short(atPointer(line.points))
-                    Button {
-                        if shown { hidden.insert(i) } else { hidden.remove(i) }
-                    } label: {
-                        HStack(spacing: 4) {
-                            Text(line.name).font(.small).strikethrough(!shown).multilineTextAlignment(.leading)
-                                .lineLimit(2).minimumScaleFactor(0.85)
-                            Spacer(minLength: 0)
-                            Text(value).font(.small).monospacedDigit().fixedSize().foregroundStyle(god.soft)
-                        }.foregroundStyle(shown ? god.ink : god.soft).frame(width: labels, height: 28).contentShape(.rect)
-                    }.buttonStyle(.plain).allowsHitTesting(visit == nil).offset(x: wide + 46, y: lanes[j] - 14)
+                    let label = HStack(spacing: 4) {
+                        Text(line.name).font(.small).strikethrough(!shown).multilineTextAlignment(.leading)
+                            .lineLimit(2).minimumScaleFactor(0.92)
+                        Spacer(minLength: 0)
+                        Text(value).font(.small).monospacedDigit().fixedSize().foregroundStyle(god.soft)
+                    }.foregroundStyle(shown ? god.ink : god.soft).frame(width: labels, height: 28).contentShape(.rect)
+                    Group {
+                        if visit == nil {
+                            Button {
+                                if shown { hidden.insert(i) } else { hidden.remove(i) }
+                            } label: { label }.buttonStyle(.plain)
+                        } else { label.accessibilityElement(children: .combine) }
+                    }.offset(x: wide + 46, y: lanes[j] - 14)
                         .deskTip(line.name, value, action: visit == nil ? (shown ? "Hide this line." : "Show this line.") : "Choose lines below.")
                 }
                 if let first = years.first, let last = years.last, last > first {
@@ -140,12 +143,16 @@ struct GraphView: View {
         return points[lo]
     }
     private func axis(_ first: Double, _ last: Double, _ width: CGFloat) -> some View {
+        func stamp(_ year: Double) -> String {
+            if last - first >= 1 { return "Year \(Int(year))" }
+            return "\(Month.names[Int(year * 12) % 12]), \(Int(year))"
+        }
         let slots = max(1, Int(width / 28))
         let buckets = Dictionary(grouping: events.filter { $0.year >= first && $0.year <= last }) { event in
             min(slots - 1, Int((event.year - first) / (last - first) * Double(slots)))
         }
         return ZStack(alignment: .topLeading) {
-            HStack { Text("Year \(Int(first))"); Spacer(); Text("Year \(Int(last))") }
+            HStack { Text(stamp(first)); Spacer(); Text(stamp(last)) }
                 .font(.small).foregroundStyle(god.soft).monospacedDigit().frame(width: width).offset(y: 12)
             ForEach(buckets.keys.sorted(), id: \.self) { slot in
                 let group = buckets[slot]!, event = group.last!

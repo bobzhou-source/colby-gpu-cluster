@@ -527,6 +527,23 @@ import XCTest
         XCTAssertTrue(g.key(Key(.escape))); XCTAssertNil(g.room); XCTAssertNil(g.subject)
     }
 
+    func testEveryDropHasAVisiblePicture() throws {
+        let page = try XCTUnwrap(Realm.setUp("gifts.drop", nil))
+        var pictured = Set<String>()
+        for section in page.sections {
+            for case let .lines(lines) in section.blocks {
+                for line in lines where line.power == "give" {
+                    guard case let .choice(choices, _, _) = line.control else { return XCTFail("No way to choose items") }
+                    for choice in choices {
+                        let rows = try XCTUnwrap(GearArt.picture(.item, choice.id), choice.name)
+                        XCTAssertTrue(rows.joined().contains { Icon.palette[$0, default: 0] != 0 }, choice.name)
+                        XCTAssertTrue(pictured.insert(rows.joined()).inserted, "No distinct picture for \(choice.name)")
+                    }
+                }
+            }
+        }
+        XCTAssertFalse(pictured.isEmpty)
+    }
     func testBookShortcutsGoBackOneLevelAndRememberTab() {
         let s = Sitting(), g = s.session
         g.open(.world)
@@ -549,7 +566,13 @@ import XCTest
 
     // MARK: Worlds
 
-    func testAWorldIsKeptAndTakenUpAgain() async throws { let s = Sitting(); s.beat(); s.session.saveNow(); for _ in 0..<40 where s.session.isSaving { s.beat(2); s.session.tick(); try await Task.sleep(for: .milliseconds(20)) }
+    func testAWorldIsKeptAndTakenUpAgain() async throws {
+        let s = Sitting(), framing = KeptWorld.Camera(middle: CGPoint(x: -19, y: 204), scale: 3.5)
+        s.session.host.framing = { framing }
+        s.beat(); s.session.saveNow()
+        for _ in 0..<40 where s.session.isSaving { s.beat(2); s.session.tick(); try await Task.sleep(for: .milliseconds(20)) }
+        XCTAssertEqual(s.shelf.lastPlayed?.camera, framing)
+        XCTAssertEqual(s.session.activeSave, s.shelf.lastPlayed?.id)
         XCTAssertEqual(s.shelf.list().map(\.name), ["New world"]); XCTAssertEqual(s.shelf.list()[0].id, s.session.kept); let (city, world) = try s.shelf.open(s.shelf.list()[0]); XCTAssertNil(city); XCTAssertEqual(try Desk(opening: world).land.width, 64)
         s.session.saveNow(); for _ in 0..<40 where s.session.isSaving { s.beat(2); s.session.tick(); try await Task.sleep(for: .milliseconds(20)) }; XCTAssertEqual(s.shelf.list().count, 1, "saved again it is still one"); try? FileManager.default.removeItem(at: s.shelf.folder) }
     func testLeavingKeepsTheWorldFirst() async throws { let s = Sitting(); s.beat(); s.session.leave(); XCTAssertEqual(s.left, 1, "nothing happened here, so nothing is kept"); XCTAssertTrue(s.shelf.list().isEmpty)
@@ -723,7 +746,18 @@ import XCTest
         try room("old-save") { _ in
             Self.now.couldNotOpen(nil, reason: "This file was saved by a newer version.", atStartup: true)
         }
-        try room("shelf") { s in for (i, n) in ["Maple Hollow", "The Wet One", "Goats Only"].enumerated() { var w = KeptWorld(name: n, date: .now - Double(i) * 90_000, year: Double(42 - i * 9), souls: 164 + i * 31, age: [.greatRain, .smog, .morning][i], shape: i == 0 ? .city : .islands); (w.map, w.mapWidth) = Shrink.map(Self.now.view.ground, 64, to: 64); if i == 2 { w.autosaveOf = UUID() }; try? s.shelf.save(w, city: nil, world: Data([1])) }; Self.now.visit(.shelf) }
+        try room("shelf") { s in
+            let shapes: [WorldPlan.Shape] = [.valley, .islands, .ring]
+            for (i, n) in ["Maple Hollow", "The Wet One", "Goats Only"].enumerated() {
+                var plan = WorldPlan(); plan.shape = shapes[i]; plan.seed = UInt64(42 + i)
+                var w = KeptWorld(name: n, date: .now - Double(i) * 90_000, year: Double(42 - i * 9), souls: 164 + i * 31, age: [.greatRain, .smog, .morning][i], shape: plan.shape)
+                w.map = Realm.sketch(plan, side: 64); w.mapWidth = 64
+                if i == 0 { Self.now.opening(w) }
+                if i == 2 { w.autosaveOf = UUID() }
+                XCTAssertNoThrow(try s.shelf.save(w, city: nil, world: Data([1])))
+            }
+            Self.now.visit(.shelf)
+        }
         try room("basket") { _ in if let p = Realm.powers.first(where: { $0.use == .basket && Realm.setUp($0.id, nil) != nil }) { Self.now.take(p) } else { Self.now.take(Sitting.powers[7]) } }
         try room("driving") { s in s.desk.mail.withLockUnchecked { $0.view.driven = [BodyID(index: 1, generation: 1)] }; Self.now.refresh() }
         try room("chosen") { s in s.desk.mail.withLockUnchecked { $0.view.chosen = (1...5).map { BodyID(index: $0, generation: 1) } }; Self.now.refresh() } }
