@@ -1724,7 +1724,12 @@ final class EngineFeeder: @unchecked Sendable { // `feed` belongs to the lane th
                 if let sim = world as? CrowdWorld { let cars = box.withLockUnchecked { b in b.cars }; sim.hold(rows, n, cars) }
                 box.withLockUnchecked { b in b.walls.dress(rows, n, events)
                     // No duration: a cut or a still city, and neither bleeds.
-                    if duration > 0, let gore = b.world?.gore { gore.add(b.fight.bursts(events, rows, n), at: time, over: duration) }; FightMarks.dress(rows, n, figures: figures) }
+                    if duration > 0, let gore = b.world?.gore {
+                        // The Box keeps the fallen drops in its land, not the city's decal ring.
+                        gore.add(b.fight.bursts(events, rows, n), at: time, over: duration,
+                                 stains: !figures, blood: !figures || (world as? CrowdWorld)?.showsBlood != false)
+                    }
+                    FightMarks.dress(rows, n, figures: figures) }
                 let drawn = figures ? (box.withLockUnchecked { $0.desk }?.dressChanges(rows, n, city: CityWardrobe.realm.costumes) ?? n) : n
                 art?.hideCostumes(rows, n)
                 return drawn }

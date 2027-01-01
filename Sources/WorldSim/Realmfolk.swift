@@ -245,6 +245,7 @@ extension CrowdWorld: Populace {
         life.sever(frame, self, i, part, velocity) }
     public func restore(_ id: BodyID, _ part: Part) { guard let i = row(id), life.minds[i].generation == id.generation else { return }; life.minds[i].marks &= ~part.mark; if folk.isOn, folk.isOwn(i, c), c.posture[i] == .crawling { c.posture[i] = .standing } }
     public func lost(_ id: BodyID) -> UInt16 { guard let i = row(id), life.minds[i].generation == id.generation else { return 0 }; return life.minds[i].marks & 0x3F }
+    public var showsBlood: Bool { folk.gore != 0 }
     public func setGore(_ level: UInt8) { on(); let next = min(2, level); if folk.gore != next { folk.gore = next; posed = false } }
 
     public func shoot(_ shot: Shot, from a: SIMD3<Float>, to b: SIMD3<Float>, by id: BodyID?, harm: Float) { on(); folk.fire(self, shot, from: a, to: b, by: id, harm: harm) }

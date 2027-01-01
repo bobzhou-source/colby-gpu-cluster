@@ -56,6 +56,7 @@ public final class Picture {
         }
     }
     private var lastStructureCount = 0, lastDraw: UInt64 = 0
+    private var shownGore = Gore.full
     public private(set) var plantCount = 0, patches = 0
     /// More would crowd the graphics card; trees and ores always find room.
     static let crowded = 11_000, full = 15_000
@@ -63,6 +64,10 @@ public final class Picture {
     /// The colour of the blood on a tile, if somebody keeps count of it.
     public func draw(_ r: Realm, blood: ((Int) -> UInt32)? = nil) {
         let n = r.land.tiles.count, reopening = shown.isEmpty && !r.reborn.isEmpty; var redo: [Int]
+        if shownGore != r.gore {
+            shownGore = r.gore
+            for i in r.part(GoreDomain.self).stains.keys where r.land[i].blood > 0 { r.land.redraw(i) }
+        }
         if shown.count != n { shown = Array(repeating: Shown(), count: n); plants = Array(repeating: 0, count: n); looses = plants; isNew = r.plan.shape != .city; _ = r.land.drain()
             if !isNew { findVerge(r.land) }
             redo = isNew ? Array(0..<n) : (0..<n).filter { r.land.tiles[$0].isTouched || r.land.tiles[$0].isMarked || r.land.tiles[$0].rise != 0 || r.land.tiles[$0].water > 0 || r.land.tiles[$0].growth != .none } }
@@ -95,21 +100,29 @@ public final class Picture {
 
     // MARK: Ground
     private func ground(_ r: Realm, _ first: [Int], _ blood: ((Int) -> UInt32)?) { let w = r.land.width, d = r.land.depth; var list: [Int] = [], edges: [Int] = []
-        let all = first.count == shown.count
+        let all = first.count == shown.count, gore = r.part(GoreDomain.self)
         r.land.tiles.withUnsafeBufferPointer { tiles in
             func rise(_ x: Int, _ y: Int) -> Int? { guard x >= 0, y >= 0, x < w, y < d else { return nil }; let t = tiles[y * w + x]; return t.hasPool || t.soil == .summit || t.cover.isWall ? nil : Int(t.rise) }
             func links(_ i: Int, _ c: Cover) -> Int { let x = i % w, y = i / w; func same(_ x: Int, _ y: Int) -> Bool { guard x >= 0, y >= 0, x < w, y < d else { return false }; let o = tiles[y * w + x].cover; return c.isWall ? o.isWall : o == c }; return (same(x + 1, y) ? 1 : 0) | (same(x - 1, y) ? 2 : 0) | (same(x, y + 1) ? 4 : 0) | (same(x, y - 1) ? 8 : 0) }
             func paint(_ i: Int) { let t = tiles[i]; if !isNew, t.isBuilt, !t.isTouched, !t.isMarked, shown[i] == Shown() { return }
                 let x = i % w, y = i / w; var s = Shown()
                 // A city survey starts at zero. A first frame (especially after load) already includes generated hills and player edits.
-                let original = !isNew && t.rise == 0 && t.water == 0
+                let original = !isNew && t.rise == 0 && !t.hasPool
                 let bare = original && !t.isTouched && t.cover == .none
                 if bare { s.cells = GroundCells(loose: t) }
                 else {
-                    s.cells = GroundCells(t, fresh: isNew && t == Tile(), verge: isNew ? nil : verge[i]) { rise(x + $0, y + $1) }
+                    // Heat, wetness and stains are overlays, not newly dug soil.
+                    s.cells = GroundCells(t, fresh: isNew && !t.isTouched && t.rise == 0, verge: isNew ? nil : verge[i]) { rise(x + $0, y + $1) }
                     if original, t.cover != .solder, t.cover != .etchant { s.cells.heights = SIMD4(repeating: .nan) }
                 }
-                if t.blood >= 8, let c = blood?(i) { s.cells.skin.blood = Self.vein(c) }
+                if t.blood > 0, t.snowDepth == 0, shownGore != .off {
+                    let amount = shownGore == .some ? t.blood / 2 : t.blood
+                    if amount > 0 {
+                        s.cells.skin[.blood] = max(1, Int(amount) >> 4)
+                        s.cells.skin.blood = Self.vein(blood?(i) ?? gore.colour(at: i))
+                        s.cells.skin.drying = gore.stains[i]?.drying ?? 0
+                    }
+                }
                 s.plant = Self.plantKey(t, i)
                 if t.cover.isWall || Self.hasThing(t.cover, i) { s.loose = 1 << 31 | UInt32(t.cover.rawValue) << 8 | UInt32(t.cover.isWall || t.cover == .tracks ? links(i, t.cover) : 0) }
                 if t.fire >= 40 || t.cover == .solder { hot.insert(i) } else { hot.remove(i) }
@@ -398,4 +411,4 @@ public final class Picture {
 }
 private extension Growth { var isRocky: Bool { switch self { case .stone, .copper, .silicon, .gold, .cobalt, .moonstone: true; default: false } } }
 private extension Tile { /// Something shows on it although nobody may have said so.
-    var isMarked: Bool { fire >= 8 || frost >= 8 || char >= 8 || blood >= 8 || taint >= 8 || magic >= 8 || cover != .none } }
+    var isMarked: Bool { fire >= 8 || frost >= 8 || char >= 8 || blood > 0 || taint >= 8 || magic >= 8 || cover != .none } }

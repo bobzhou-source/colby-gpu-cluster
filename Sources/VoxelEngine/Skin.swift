@@ -20,6 +20,8 @@ public struct GroundSkin: Sendable, Equatable {
     public var pattern: Pattern { Pattern(rawValue: UInt8(bits.x >> 24)) ?? .none }
     /// Which of the eight colours of Ground.metal is spilt here: red, green, black, blue, gold, white, pink, violet.
     public var blood: Int { get { Int(bits.w >> 26 & 7) } set { bits.w = bits.w & ~(7 << 26) | UInt32(max(0, min(7, newValue))) << 26 } }
+    /// Fresh and glossy at zero; oxidised and matte at seven.
+    public var drying: Int { get { Int(bits.w >> 29) } set { bits.w = (bits.w & 0x1FFF_FFFF) | UInt32(clamping: newValue) << 29 } }
     var isPlain: Bool { bits.x >> 24 == 0 && bits.z == 0 }
 }
 

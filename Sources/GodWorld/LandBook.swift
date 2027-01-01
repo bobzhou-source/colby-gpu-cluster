@@ -37,7 +37,8 @@ public extension Tile {
     @inline(__always) var floor: Int { max(-3, Int(rise)) * 85 }
     @inline(__always) var surface: Int { floor + Int(water) }
     /// A damp trace has no surface of its own. A pool need not be deep enough to swim in.
-    internal var hasPool: Bool { water >= 8 }
+    internal static let poolDepth: UInt8 = 8
+    internal var hasPool: Bool { water >= Self.poolDepth }
     internal var isFrozen: Bool { frost > 128 }
     internal var snowDepth: Int { hasPool || frost < 8 ? 0 : max(1, Int(frost) >> 4) }
     var isIce: Bool { hasPool && isFrozen }

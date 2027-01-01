@@ -132,8 +132,6 @@ static void gLayers(thread GroundFace& o, uint z, uint w, float2 u, float q, flo
     o.rgb = mix(o.rgb, float3(59, 52, 54), burnt);
     o.glow *= 1 - 0.5 * burnt;
   }
-  float red = over(0, 0.82); if (red > 0) { bool pool = red > 0.16; float3 x = gRGB(gSpilt[(w >> 26) & 7]); o.rgb = mix(o.rgb, pool ? x * 0.88 : x * 1.1, pool ? 0.92 : 0.74); if (pool && gNoise(u / float2(8, 4), 343) > 0.76) o.rgb = min(255.0, x * 1.3 + 48); if (o.material == 7) o.material = 0; }
-  else if (((z >> 0) & 15) > 1 && gUnit(a >> 1, 345) < 0.03) o.rgb = gRGB(gSpilt[(w >> 26) & 7]);
   float frost = float((z >> 8) & 15) / 15 * top;
   if (frost > 0) {
     float cold = saturate(frost - 0.5 * drift * (4 * frost * (1 - frost)));
@@ -156,6 +154,28 @@ static void gLayers(thread GroundFace& o, uint z, uint w, float2 u, float q, flo
 
 static inline bool gHas(int2 c, device const Scene& S) { return all(c >= 0) && all(c < int2(S.landSize.xy)); }
 static inline float2 gAt(int2 c, device const Scene& S) { return S.ground[c.y * int(S.landSize.x) + c.x]; }
+// The four cells of a tile share a blot. Test the same ragged contour at
+// every age: outer pixels go first, the heart stays opaque until it sinks.
+static inline float gBlot(float2 u, uint4 k, device const Scene& S) {
+  float2 tile = (u - S.land.xy) * (0.5 * S.land.z);
+  float4 seed = gFour(int2(floor(tile)), 345);
+  float2 d = (fract(tile) - 0.5) * 36 - (seed.xy - 0.5) * 7;
+  d.x += (seed.z - 0.5) * d.y;
+  float tooth = (gNoise(u / 7, 343) - 0.5) * 9 + (gNoise(u / 2.6, 349) - 0.5) * 4;
+  return 1.8 + float(k.z & 15) * (1.0 + seed.w * 0.26) - length(d) + tooth;
+}
+static void gStain(thread GroundFace& o, float2 u, uint4 k, device const Scene& S) {
+  float inside = gBlot(u, k, S);
+  if (inside < 0) return;
+  uint hue = (k.w >> 26) & 7;
+  float dry = float(k.w >> 29) / 7;
+  float3 ink = hue == 0 ? mix(float3(194, 20, 31), float3(97, 53, 37), dry) : gRGB(gSpilt[hue]) * (1 - 0.4 * dry);
+  float gleam = gNoise(u / float2(7, 3), 351);
+  o.rgb = ink * (inside < 1.4 ? 0.77 : gleam < 0.4 ? 0.89 : 1.0);
+  if (dry < 0.43 && gleam > 0.76) o.rgb = min(255.0, ink * 1.14 + 67);
+  if (o.material == 7) o.material = 0;
+}
+
 // Whose ground this art pixel shows. The seam between two kinds wanders, so fields of tiles look grown and not cut.
 static int2 gOwner(int2 c, float2 u, device const Scene& S) { uint4 k = S.skin[c.y * int(S.landSize.x) + c.x]; if ((k.x >> 24) == 0 || (k.w >> 24 & 1)) return c; float2 here = gAt(c, S);
   float2 off = (float2(gNoise(u / 19, 401), gNoise(u / 19, 403)) - 0.5) * 20
@@ -205,7 +225,9 @@ static GroundFace groundFace(float3 p, uint face, uint paint, constant Frame& F,
     for (int i = 0; i < 4; i++) { int2 e = c + way[i]; if (!gHas(e, S)) { if (off[i] < 2.4 && i > 1) o.rgb = min(255.0, o.rgb * 1.1 + 8); continue; } float2 h = gAt(e, S); float rise = max(h.x, h.y) - me.x; if (rise > 4) { float deep = min(9.0, 2 + rise * 0.22) * (i < 2 ? 1.0 : 0.55); if (off[i] < deep) dark = max(dark, off[i] < deep * 0.45 ? 0.36 : 0.2); }
       else if (i > 1 && me.x - max(h.x, h.y) > 4 && off[i] < 2.4) o.rgb = min(255.0, o.rgb * 1.12 + 9); else if (h.y >= h.x && off[i] < 3 + 3 * gNoise(u / 7, 431)) o.rgb = mix(o.rgb, float3(120, 98, 80), 0.36); }
     o.rgb *= 1 - dark; }
-  uint z = n.z; if (z == 0 && (kind == 0)) z = k.z; gLayers(o, z, k.w, p.xy, q, 1); return o; }
+  uint z = n.z; if (z == 0 && (kind == 0)) z = k.z; gLayers(o, z & ~15u, k.w, p.xy, q, 1);
+  if (k.z & 15) gStain(o, p.xy, k, S);
+  return o; }
 // Hills throw their shade on the land beside them. A few steps towards the sun find anything that matters.
 static inline bool groundShades(float3 p, constant Frame& F, device const Scene& S) { if (F.sunRay.w == 0) return false; const float up[5] = {6, 14, 26, 42, 64}; for (int i = 0; i < 5; i++) { int2 c = int2(floor((p.xy + F.sunRay.xy * up[i] - S.land.xy) * S.land.z)); if (!gHas(c, S)) return false; if (gAt(c, S).x > p.z + up[i]) return true; } return false; }
 
@@ -216,4 +238,9 @@ static GroundWater groundWater(float3 p, float shore, constant Frame& F, device 
   for (int i = 0; i < 5; i++) { int2 e = clamp(int2(floor((u + sway + way[i] - S.land.xy) * S.land.z)), 0, size - 1); float2 h = gAt(e, S); deep += h.y >= h.x ? (h.y - h.x) / TEXELS : 0; } deep /= 5;
   float wave = gNoise(u / float2(108, 64), 445) - 0.5, f = saturate((deep - 0.08) / 0.66 + wave * 0.1);
   f = round(f * 8) / 8;
-  float3 pale = gRGB(k.x) / 255, dark = gRGB(k.y) / 255; o.c = mix(pale, dark, f); if (shore < 0.5) o.c = mix(o.c, float3(1), 0.3); else if (shore < 1.3 && wave > -0.1) o.c = mix(o.c, float3(1), 0.09); o.bed = 0.5 * (1 - smoothstep(0.02, 0.4, deep)); return o; }
+  float3 pale = gRGB(k.x) / 255, dark = gRGB(k.y) / 255; o.c = mix(pale, dark, f); if (shore < 0.5) o.c = mix(o.c, float3(1), 0.3); else if (shore < 1.3 && wave > -0.1) o.c = mix(o.c, float3(1), 0.09); o.bed = 0.5 * (1 - smoothstep(0.02, 0.4, deep));
+  if (k.z & 15) {
+    float cloud = gBlot(u, k, S) + 0.35 * sway.x;
+    if (cloud > 0) o.c = mix(o.c, gRGB(gSpilt[(k.w >> 26) & 7]) / 255, cloud > 4 ? 0.7 : 0.4);
+  }
+  return o; }

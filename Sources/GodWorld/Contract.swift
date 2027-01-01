@@ -108,6 +108,8 @@ public struct Land: Sendable {
     public var owner: [Ref]
     /// While the god's hand is on it: tiles as they were before.
     var before: [Int: Tile]?
+    /// New traces for the next weather beat, including stamps, brush strokes and undo.
+    var deposits: [Int] = []
     public init(origin: SIMD2<Float>, width: Int, depth: Int, tiles: [Tile]? = nil) { (self.origin, self.width, self.depth) = (origin, width, depth); self.tiles = tiles ?? .init(repeating: Tile(), count: width * depth); isListed = .init(repeating: false, count: width * depth); owner = .init(repeating: 0, count: width * depth) }
     public subscript(_ i: Int) -> Tile { tiles[i] }
     public func index(_ p: SIMD2<Float>) -> Int? { let q = p - origin; guard q.x >= 0, q.y >= 0, q.x < Float(width), q.y < Float(depth) else { return nil }; return Int(q.y) * width + Int(q.x) }
@@ -119,7 +121,12 @@ public struct Land: Sendable {
         for dy in -r...r { for dx in -r...r where x + dx >= 0 && x + dx < width && y + dy >= 0 && y + dy < depth { let i = (y + dy) * width + x + dx
             let isIn = switch b.shape { case .square: true; case .round: dx * dx + dy * dy <= r * r + r / 2; case .diamond: abs(dx) + abs(dy) <= r; case .spray: dx * dx + dy * dy <= r * r + r / 2 && Dice.hash(UInt64(i), salt) % 5 == 0 }
             if isIn { out.append(i) } } }; return out }
-    public mutating func edit(_ i: Int, _ change: (inout Tile) -> Void) { let was = tiles[i]; change(&tiles[i]); guard tiles[i] != was else { return }; if before != nil, before![i] == nil { before![i] = was }; if !isListed[i] { isListed[i] = true; changed.append(Int32(i)) } }
+    public mutating func edit(_ i: Int, _ change: (inout Tile) -> Void) {
+        let was = tiles[i]; change(&tiles[i]); guard tiles[i] != was else { return }
+        if was.blood == 0 && tiles[i].blood > 0 || was.growth != .bones && tiles[i].growth == .bones { deposits.append(i) }
+        if before != nil, before![i] == nil { before![i] = was }
+        redraw(i)
+    }
     /// Draw it again although nothing changed.
     mutating func redraw(_ i: Int) { if !isListed[i] { isListed[i] = true; changed.append(Int32(i)) } }
     public mutating func drain() -> [Int32] { for i in changed { isListed[Int(i)] = false }; defer { changed = [] }; return changed }
