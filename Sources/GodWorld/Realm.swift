@@ -86,6 +86,8 @@ public final class Realm {
     private let byName: [String: any Domain]
     private var nextInstance = CompanionNews.numbers.lowerBound; var nextRef: Ref = 1
     var nextWitness: [BodyID: Double] = [:]
+    /// Whom your deeds hurt last, so that a death soon after is yours too.
+    private var yourBlows: [BodyID: (deed: Int, time: Double)] = [:]
     var builds: [BodyID: Build] = [:], dead: Set<BodyID> = [], lastBlow: [BodyID: (by: BodyID?, cause: Wound)] = [:], rota: [[BodyID]] = .init(repeating: [], count: 30), wasNight = false, wasFull = false
     var undone: [Before] = [], before: Before?, renamed: [BodyID: BodyID] = [:], isDragged = false
     private var future: [Replay] = [], replaying = false
@@ -103,7 +105,13 @@ public final class Realm {
     public func setLaw(_ id: String, _ on: Bool) { guard laws[id] != nil, laws[id] != on else { return }; heed(.world); laws[id] = on; tell(Tiding(.ruled, word: id)) }
     public func setAge(_ a: Age) { guard a != age else { return }; heed(.world); age = a; ages.left = part(SkyDomain.self).duration(a); builds.removeAll(keepingCapacity: true); tell(Tiding(.aged, word: a.rawValue)); record("A new age began: \(a.title).", 0xF3CF55, in: .disasters) }
     var audit: Audit?
-    public func tell(_ t: Tiding) { told.append(t); audit?.hear(t, self); if changes.enabled { changes.hear(t, self) } }
+    /// The number of the deed of yours that is being done or still at work, nil when the world acts by itself.
+    /// A meteor that falls later keeps the number it was called with and lands inside `inYourName`.
+    public var deed: Int? { before?.deed ?? continued }
+    private var continued: Int?
+    /// Runs something that goes on after your stroke as part of it: what is told, harmed and remembered is yours. Nil: as if the world did it.
+    public func inYourName<T>(_ deed: Int?, _ f: () -> T) -> T { let was = continued; continued = deed; defer { continued = was }; return f() }
+    public func tell(_ t: Tiding) { var t = t; if t.deed == nil { t.deed = deed }; told.append(t); audit?.hear(t, self); if changes.enabled { changes.hear(t, self) } }
     public func record(_ text: String, _ colour: UInt32 = 0xF4F1E6, at p: SIMD2<Float>? = nil, in section: Happening.Section = .places, of subject: Subject? = nil) {
         var h = Happening(year: years, text: text, colour: colour, place: p, section: section, subject: subject)
         if case let .being(id)? = subject {
@@ -168,7 +176,7 @@ public final class Realm {
         }
         for k in GroupKind.allCases where s[k] != 0 { members[s[k]]?.removeAll { $0 == id } }
         for i in s.items.values { guard case .being(id)? = items[i]?.holder else { continue }; if items[i]?.isLasting == true, let t = s.lastTile { if items[i] != nil { items[i]!.holder = .ground(t) } } else { items[i] = nil } }
-        rota[Int(id.index) % 30].removeAll { $0 == id }; builds[id] = nil; dead.remove(id); lastBlow[id] = nil; nextWitness[id] = nil; held.remove(id); driven.removeAll { $0 == id } }
+        rota[Int(id.index) % 30].removeAll { $0 == id }; builds[id] = nil; dead.remove(id); lastBlow[id] = nil; nextWitness[id] = nil; yourBlows[id] = nil; held.remove(id); driven.removeAll { $0 == id } }
     // A founder can lead several groups without belonging to them. Sweep once per
     // batch, not once per casualty, after undo has had a chance to remap bodies.
     private var lostBodies = false
@@ -206,11 +214,13 @@ public final class Realm {
     public func harm(_ id: BodyID, _ amount: Float, _ cause: Wound, by other: BodyID? = nil, push: SIMD3<Float> = .zero) { harm(id, amount, cause, by: other, push: push, isReaction: false) }
     func harm(_ id: BodyID, _ amount: Float, _ cause: Wound, by other: BodyID?, push: SIMD3<Float> = .zero, isReaction: Bool) { guard isAlive(id), !has(status: "shielded", id), let b = build(id) else { return }; heed(.being(id)); let amount = other.map { part(GiftsDomain.self).met(id, amount, cause, by: $0, self) } ?? amount; guard amount > 0 else { return }
         let bare: Set<Wound> = [.sickness, .hunger, .age, .drowning, .hand, .curse], share = amount * (bare.contains(cause) ? 1 : 1 / (1 + max(0, b.stats[.armour]) / 50)) / max(1, b.stats[.health])
-        lastBlow[id] = (other, cause); people.hurt(id, share, push: push, cause: cause); var hit = Tiding(.hurt, id, by: other, at: place(id), amount: share, cause: cause); hit.isReaction = isReaction; tell(hit); if let x = people.being(id), x.isDead || x.health <= 0 { died(id) } }
+        lastBlow[id] = (other, cause); if let deed { yourBlows[id] = (deed, time) }; people.hurt(id, share, push: push, cause: cause); var hit = Tiding(.hurt, id, by: other, at: place(id), amount: share, cause: cause); hit.isReaction = isReaction; tell(hit); if let x = people.being(id), x.isDead || x.health <= 0 { died(id) } }
     public func mend(_ id: BodyID, _ amount: Float, by other: BodyID? = nil) { guard amount > 0, let b = build(id) else { return }; heed(.being(id)); let share = amount / max(1, b.stats[.health]); people.heal(id, share); let revived = dead.remove(id) != nil; if revived { part(LifeDomain.self).census[souls[id]!.species, default: 0] += 1 }; if revived || other != nil { tell(Tiding(.healed, id, by: other, at: place(id), amount: share)) } }
     func died(_ id: BodyID) { guard let s = souls[id], dead.insert(id).inserted else { return }; part(LifeDomain.self).census[s.species, default: 0] -= 1; let blow = lastBlow[id], p = place(id)
         lastResident(s[.village], finalLoss(id, blow?.by, blow?.cause))
-        tell(Tiding(.died, id, by: blow?.by, at: p, cause: blow?.cause)); counts["died", default: 0] += 1; counts["died.\(blow.map { "\($0.cause)" } ?? "age")", default: 0] += 1
+        var end = Tiding(.died, id, by: blow?.by, at: p, cause: blow?.cause)
+        if blow?.by == nil, blow?.cause != .age, let y = yourBlows[id], time - y.time < 10 { end.deed = y.deed }
+        tell(end); counts["died", default: 0] += 1; counts["died.\(blow.map { "\($0.cause)" } ?? "age")", default: 0] += 1
         if let k = blow?.by, souls[k] != nil { souls[k]!.kills += 1; tell(Tiding(.killed, id, by: k, at: p, cause: blow?.cause)) }
         // What was carried through life has its say at the end.
         for t in s.traits.sorted() { if let e = Lore.find(.trait, t), !e.ending.isEmpty { note(e.key); for x in e.ending { act(x, Moment(me: id, other: blow?.by, at: p, key: e.key)) } } } }
@@ -253,6 +263,48 @@ public final class Realm {
         if back { souls[id]!.was = nil; souls[id]!.wasLook = nil }
         for t in Lore.species[was]?.traits ?? [] where !k.traits.contains(t) { souls[id]!.traits.remove(t) }; souls[id]!.traits.formUnion(k.traits); souls[id]!.species = species; renew(id); _ = build(id); tell(Tiding(.turned, id, by: other, at: place(id), word: was)) }
     public func remember(_ id: BodyID, _ m: Memory) { guard souls[id] != nil else { return }; heed(.being(id)); souls[id]!.memories.append(m); if souls[id]!.memories.count > 12, let i = souls[id]!.memories.indices.min(by: { souls[id]!.memories[$0].weight < souls[id]!.memories[$1].weight }) { souls[id]!.memories.remove(at: i) } }
+    /// A lasting memory in its own words.
+    public func remember(_ id: BodyID, _ what: String, about: BodyID?, at p: SIMD2<Float>?, weight: Double) {
+        var m = Memory(event: .discovered, other: about, name: about.flatMap { souls[$0]?.name } ?? "", year: years, weight: Float(weight)); m.what = what; m.at = p
+        keep(id, m)
+    }
+    /// The same again is one memory, fresher.
+    private func keep(_ id: BodyID, _ m: Memory) {
+        if let i = souls[id]?.memories.firstIndex(where: { $0.what == m.what && $0.other == m.other && $0.isYours == m.isYours }) { heed(.being(id)); souls[id]!.memories.remove(at: i) }
+        remember(id, m)
+    }
+    /// It saw or felt something of yours: `amount` -1 terror ... +1 devotion, `word` how it would put it, such as "A hand from the sky healed Ann".
+    /// Everybody takes it differently; whoever is already sure is moved less. Writes one memory and moves belief.
+    public func witness(_ id: BodyID, _ amount: Double, _ word: String) { witness(id, amount, word, about: nil, at: place(id)) }
+    func witness(_ id: BodyID, _ amount: Double, _ word: String, about: BodyID?, at p: SIMD2<Float>?) {
+        guard amount != 0, isAlive(id), let s = souls[id], has(id, tag: .person) else { return }
+        let was = s.awe ?? 0; var x = amount
+        if x < 0 { if s.traits.contains("coward") { x *= 1.6 }; if s.traits.contains("brave") { x *= 0.6 } } else if s[.religion] != 0 { x *= 1.3 }
+        if s.traits.contains("strongminded") { x *= 0.5 }; if !s.isGrown { x *= 1.3 }
+        if was * x > 0 { x *= 1 - abs(was) }
+        let now = max(-1, min(1, was + x)), moved = now - was
+        heed(.being(id)); souls[id]!.awe = now
+        // Any deed is a proof. Only from those you were good to does cruelty take their faith.
+        souls[id]![.belief] += Float(amount > 0 || was <= 0.15 ? abs(moved) * 0.5 : moved)
+        var m = Memory(event: .touched, other: about, name: about.flatMap { souls[$0]?.name } ?? "", year: years, weight: Float(min(1, 0.6 + abs(amount) * 0.4)))
+        (m.what, m.at, m.deed, m.awe) = (word, p, deed, moved); keep(id, m)
+    }
+    /// What the teller thinks of you, told over a fence. True if there was something to tell and it was news.
+    @discardableResult public func retell(_ teller: BodyID, _ listener: BodyID) -> Bool {
+        guard let a = souls[teller], let awe = a.awe, abs(awe) > 0.15, isAlive(listener), let b = souls[listener], has(listener, tag: .person) else { return false }
+        guard let m = a.memories.filter({ $0.isYours && $0.what != nil }).max(by: { ($0.weight, $0.year) < ($1.weight, $1.year) }), let what = m.what, m.other != listener, !b.memories.contains(where: { $0.what == what && $0.other == m.other }) else { return false }
+        // Second hand counts for less, and every mouth takes something off.
+        let weight = m.weight * 0.6; guard weight > 0.25 else { return false }
+        let trust = Double(0.15 + 0.15 * max(0, regard(listener, teller))) * (b.traits.contains("strongminded") ? 0.4 : 1), was = b.awe ?? 0, now = max(-1, min(1, was + (awe - was) * trust))
+        heed(.being(listener)); souls[listener]!.awe = now; souls[listener]![.belief] += Float(abs(now - was) * 0.5)
+        var n = Memory(event: .touched, other: m.other, name: m.name, year: years, weight: weight); (n.what, n.at, n.deed, n.awe) = (what, m.at, m.deed, now - was); remember(listener, n); return true
+    }
+    /// What nobody saw after all, because you took it back.
+    private func unsee(_ deed: Int) {
+        for id in Array(souls.keys) { guard let s = souls[id], s.memories.contains(where: { $0.deed == deed }) else { continue }
+            let back = s.memories.reduce(0) { $0 + ($1.deed == deed ? $1.awe ?? 0 : 0) }; souls[id]!.memories.removeAll { $0.deed == deed }
+            let now = (s.awe ?? 0) - back; souls[id]!.awe = abs(now) < 0.01 && !souls[id]!.memories.contains(where: \.isYours) ? nil : max(-1, min(1, now)) }
+    }
     public func cheer(_ id: BodyID, _ change: Float, _ thought: String) {
         guard souls[id] != nil else { return }
         heed(.being(id))
@@ -412,7 +464,7 @@ public final class Realm {
         return result ?? "Redone: \(next.name)."
     }
     /// What a stroke changed, as it was. Time that has passed since is not taken back.
-    struct Before { var pendingStep: UInt64 = 0, pendingStart = 0, pendingEnd = 0
+    struct Before { var pendingStep: UInt64 = 0, pendingStart = 0, pendingEnd = 0, deed = 0
         var replay = Replay()
         final class Lift {
             var parts: [BodyID] = [], gear: [Ref] = [], bones: [Int] = []
@@ -454,6 +506,8 @@ public final class Realm {
     func skip(_ s: Double) { time += s; before?.skipped += s; for id in souls.keys { souls[id]!.statuses = souls[id]!.statuses.mapValues { $0 > 1e9 ? $0 : $0 + s }; souls[id]!.rests = souls[id]!.rests.mapValues { $0 + s }; if let t = souls[id]!.turnsBack { souls[id]!.turnsBack = t + s } } }
     func beforehand(_ s: Stroke) {
         before = Before(pendingStep: steps, pendingStart: told.count, owner: land.owner)
+        // A drag is one deed. The number outlives the save, so no later deed is taken for an earlier one.
+        if !s.isFirst, isDragged, let last = undone.last { before!.deed = last.deed } else { counts["hand.deeds", default: 0] += 1; before!.deed = counts["hand.deeds"]! }
         before?.replay.dabs.append((s, dice))
         land.before = [:]; for id in s.beings { heed(.being(id)) }; for x in [s.hit, s.from] { if let x { heed(x) } }
     }
@@ -483,7 +537,7 @@ public final class Realm {
         replay.born = b.born; replay.made = b.made
         if b.lift == nil || replay.dabs.last?.stroke.isLast == true { future.append(replay) }
         changes.cancel()
-        isDragged = false; if b.pendingStep == steps, b.pendingStart < b.pendingEnd, b.pendingEnd <= told.count { told.removeSubrange(b.pendingStart..<b.pendingEnd) }; for f in b.also.reversed() { f(self) }; if b.skipped != 0 { skip(-b.skipped) }
+        isDragged = false; if b.pendingStep == steps, b.pendingStart < b.pendingEnd, b.pendingEnd <= told.count { told.removeSubrange(b.pendingStart..<b.pendingEnd) }; for f in b.also.reversed() { f(self) }; unsee(b.deed); if b.skipped != 0 { skip(-b.skipped) }
         for (i, t) in b.tiles.sorted(by: { $0.key < $1.key }) { land.edit(i) { $0 = t } }; for (i, o) in b.owners { land.owner[i] = o }
         let new = Set(b.born); for id in b.born { erase(id) }
         for n in b.made { if groups[n] != nil { end(n); groups[n] = nil; members[n] = nil; history.removeAll { $0.subject == .group(n) } }

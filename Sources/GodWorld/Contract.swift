@@ -151,7 +151,11 @@ public struct Item: Sendable, Equatable, Codable { public enum Slot: String, Sen
     public var holder: Holder, isEverlasting = false, isClingy = false, isTouched = false, isFavourite = false
     public init(id: Ref, kind: String, slot: Slot, name: String, material: String, holder: Holder) { (self.id, self.kind, self.slot, self.name, self.material, self.holder) = (id, kind, slot, name, material, holder) } }
 /// Something somebody lived through or saw.
-public struct Memory: Sendable, Codable, Equatable { public var event: Event, other: BodyID?, name = "", year: Double, weight: Float }
+public struct Memory: Sendable, Codable, Equatable { public var event: Event, other: BodyID?, name = "", year: Double, weight: Float
+    /// In its own words, where it happened, and, if it was you, which of your deeds and how far it moved `Soul.awe`.
+    public var what: String?, at: SIMD2<Float>?, deed: Int?, awe: Double?
+    public var isYours: Bool { deed != nil || awe != nil }
+}
 public struct Thought: Sendable, Codable, Equatable { public var text: String, change: Float, year: Double }
 /// What one being is beyond its body. Everyone out in the open has one: city people, animals and monsters.
 public struct Soul: Sendable, Codable {
@@ -185,6 +189,8 @@ public struct Soul: Sendable, Codable {
     public var favouriteFood: Good?, isFavourite = false, isTouched = false
     /// Parts of the body that are gone, by `Part.mark`, and those that brass replaced.
     public var lost: UInt16 = 0, brass: UInt16 = 0
+    /// What it feels about you, -1 terror ... +1 devotion; nil: never met you. Moved by `Realm.witness` and `Realm.retell`, and fades.
+    public var awe: Double?
     /// At most a dozen each, the weakest forgotten first.
     public var memories: [Memory] = [], thoughts: [Thought] = [], feelings: [BodyID: Float] = [:]
     /// What it does now and why: the urge that won, those that nearly did, and those the god switched off.
@@ -344,6 +350,9 @@ public struct Tiding: Sendable, Codable { public var event: Event, who: BodyID?,
     public enum Force: UInt8, Sendable, Codable { case harm, ground, fire, waste, erase }
     public var force: Set<Force> = [.harm, .ground]
     var isReaction = false
+    /// Which of your deeds this came of, see `Realm.deed`. Nil: the world did it by itself.
+    public var deed: Int?
+    public var isYours: Bool { deed != nil }
     public init(_ event: Event, _ who: BodyID? = nil, by other: BodyID? = nil, at: SIMD2<Float>? = nil, amount: Float = 0, radius: Float = 0, word: String = "", subject: Subject? = nil, cause: Wound? = nil) { (self.event, self.who, self.other, self.at, self.amount, self.radius, self.word, self.subject, self.cause) = (event, who, other, at, amount, radius, word, subject, cause) } }
 /// One part of the world. It keeps its own state and shares only what stands in `Realm`.
 public protocol Domain: AnyObject {
