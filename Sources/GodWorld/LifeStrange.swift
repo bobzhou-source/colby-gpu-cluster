@@ -111,10 +111,10 @@ extension LifeDomain {
         guard w > 2, h > 2 else { return home }; for _ in 0..<80 { let k = r.dice.below(2 * (w + h)); look(k < w ? w + k : k < 2 * w ? (h - 2) * w + k - w : k < 2 * w + h ? (k - 2 * w) * w + 1 : (k - 2 * w - h) * w + w - 2) }; if let out { return out }
         for _ in 0..<300 { let i = r.dice.below(r.land.tiles.count); guard !r.land[i].soil.isSea else { continue }; var isBeach = false; r.land.around(i) { if r.land[$0].soil.isSea { isBeach = true } }; if isBeach { look(i) } }; return out ?? home }
     /// A company of one kind somewhere in one of its homes, or on its way there from outside; how many found room.
-    @discardableResult func arrive(_ c: Creature, _ r: Realm, _ n: Int, isNew: Bool = false) -> Int { let f = feet(c, r); guard n > 0, let b = r.dice.pick(c.s.biomes.filter { grounds[$0]?.isEmpty == false }) else { return 0 }; var at: SIMD2<Float>?
-        for _ in 0..<12 { guard let i = r.dice.pick(grounds[b]!) else { break }; if fits(c.s.habitat, r.land[i]), Self.ill(r.land[i], f) < Self.unbearable { at = r.land.middle(i); break }
-            if c.s.habitat == .water, let w = tile(near: r.land.middle(i), 14, r, tries: 30, worth: { isWet($0) ? 1 : 0 }) { at = r.land.middle(w); break } }
-        guard let home = at else { return 0 }; let at = isNew ? gate(c, to: home, r) : home, isWalking = simd_distance(at, home) > 3; var done = 0, herd: Ref = 0
+    @discardableResult func arrive(_ c: Creature, _ r: Realm, _ n: Int, isNew: Bool = false) -> Int { let f = feet(c, r); guard n > 0, let b = r.dice.pick(c.s.biomes.filter { grounds[$0]?.isEmpty == false }) else { return 0 }; var spot: SIMD2<Float>?
+        for _ in 0..<12 { guard let i = r.dice.pick(grounds[b]!) else { break }; if fits(c.s.habitat, r.land[i]), Self.ill(r.land[i], f) < Self.unbearable { spot = r.land.middle(i); break }
+            if c.s.habitat == .water, let w = tile(near: r.land.middle(i), 14, r, tries: 30, worth: { isWet($0) ? 1 : 0 }) { spot = r.land.middle(w); break } }
+        guard let home = spot else { return 0 }; let at = isNew ? gate(c, to: home, r) : home, isWalking = simd_distance(at, home) > 3; var done = 0, herd: Ref = 0
         for k in 0..<n { var q = k == 0 ? at : about(at, 2.5, r); if r.land.index(q).map({ fits(c.s.habitat, r.land[$0]) }) != true { q = at }; guard let id = r.create(c.s.id, at: q, shape: { $0.sex = c.s.birth == .live || c.s.birth == .eggs ? (done % 2 == 0 ? .female : .male) : .none; $0[.food] = 0.7 }) else { continue }; done += 1
             r.souls[id]!.born = r.years - Double(r.stats(id)[.lifespan] * (0.15 + r.dice.roll() * 0.3)); if c.s.isHerd, r.isLaw("life.herds") { if herd == 0 { herd = r.found(.family, "The Newly Arrived \(c.e.name)s", by: id) { $0.leader = id; $0.numbers["wild"] = 1 }; herds.insert(herd) }; r.join(id, .family, herd) }
             // It knows where it is going, and was born to that ground and not to the edge of the map.

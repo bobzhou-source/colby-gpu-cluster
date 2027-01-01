@@ -6,10 +6,10 @@ import WorldSim
 // What the years bring: the schedule of disasters, storms and quakes, and the visitors who come with them. Plus the toys that travel.
 
 /// `size`: 0.6 ... 6. It carries what it picked up.
-struct Whirl: Codable { var id: Ref, at: SIMD2<Float>, way: Float, size: Float, left: Float, water: Float = 0, solder = 0, stroke = 0, deed: Int? }
+struct Whirl: Codable { var id: Ref, at: SIMD2<Float>, way: Float, size: Float, left: Float, water: Float = 0, solder = 0, stroke = 0, deed: Int? = nil }
 /// Something that works on an area for a while: "quake", "heatwave". `isGentle`: strips and frightens, moves no ground.
-struct Trouble: Codable { var kind: String, at: SIMD2<Float>, radius, left: Float, isGentle: Bool, stroke = 0, deed: Int? }
-struct Sleigh: Codable { var at: SIMD2<Float>, way: Float, next: Double, picture: InstanceID = 0, stroke = 0, deed: Int? }
+struct Trouble: Codable { var kind: String, at: SIMD2<Float>, radius, left: Float, isGentle: Bool, stroke = 0, deed: Int? = nil }
+struct Sleigh: Codable { var at: SIMD2<Float>, way: Float, next: Double, picture: InstanceID = 0, stroke = 0, deed: Int? = nil }
 /// A disaster until the last of it is over: who was in it, what it cost and who helped. `isVisit`: somebody came, and is the disaster.
 struct Woe: Codable { var what: String, at: SIMD2<Float>, radius: Float, began, last: Double, deed: Int?, stroke = 0, isVisit: Bool, guests, there: [BodyID]
     var place: String?, dead = 0, lost = 0, helpers: [BodyID: Int] = [:] }

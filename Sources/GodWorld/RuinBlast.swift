@@ -18,7 +18,7 @@ struct Bomb: Sendable { var id: String, radius, harm: Float, dig: Int, push: Flo
         Bomb(id: "parcel", radius: 3, harm: 160, dig: 2, push: 3, strength: 2), Bomb(id: "clock", radius: 3, harm: 160, dig: 2, push: 3, strength: 2), Bomb(id: "squeaker", radius: 1.6, harm: 140, dig: 1, push: 3, strength: 1), Bomb(id: "bath", radius: 4, harm: 35, dig: 1, push: 5, strength: 1),
         Bomb(id: "marble", radius: 1.5, harm: 600, dig: 1, push: 3, strength: 3, isBare: true), Bomb(id: "meteor", radius: 5, harm: 260, dig: 3, push: 4, strength: 3, force: [.harm, .ground, .fire]), Bomb(id: "pebble", radius: 3, harm: 130, dig: 2, push: 3, strength: 2, force: [.harm, .ground, .fire])].map { ($0.id, $0) }) }
 /// Something on its way down.
-struct Faller: Codable { var what: String, at, velocity: SIMD3<Float>, by: BodyID?, bounces = 0, generation = 0, picture: InstanceID = 0, stroke = 0, deed: Int? }
+struct Faller: Codable { var what: String, at, velocity: SIMD3<Float>, by: BodyID?, bounces = 0, generation = 0, picture: InstanceID = 0, stroke = 0, deed: Int? = nil }
 extension Faller {
     mutating func advance() -> SIMD2<Float> {
         let dt: Float = 1 / 30
