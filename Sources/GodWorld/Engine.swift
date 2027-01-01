@@ -90,7 +90,7 @@ final class Wish: Sendable {
 }
 struct Choice { let wish: Wish, weight: Float }
 /// One rule's here and now.
-struct Moment { var me: BodyID, other: BodyID?, at: SIMD2<Float>?, key: String, reactingToHurt = false }
+struct Moment { var me: BodyID, other: BodyID?, at: SIMD2<Float>?, key: String, reactingToHurt = false, was: Tags? = nil }
 
 extension Realm {
     func note(_ key: String) { tally[key, default: 0] += 1 }
@@ -220,7 +220,7 @@ extension Realm {
     /// What is worth knowing here is whom it happened to. Of everything else one remembers who did it.
     private static let suffered: Set<Event> = [.hurt, .died, .killed, .bitten, .drained, .maimed, .turned, .healed, .buried, .possessed]
     /// Done alone: whoever it is told of is also the one who did it.
-    private static let alone: Set<Event> = [.built, .learned, .discovered]
+    private static let alone: Set<Event> = [.built, .learned, .discovered, .plotted]
     private static let worldwide: Set<Event> = [.dawn, .dusk, .fullMoon, .bloodMoon, .aged, .year], quiet: Set<Event> = [.left, .month, .ate, .slept, .woke, .talked]
     private func react() { for t in tidings where !t.isReaction {
         if Self.worldwide.contains(t.event) || t.event == .ruled { for b in rota { for id in b {
@@ -246,7 +246,7 @@ extension Realm {
             if t.event == .killed, let killer { m.other = killer; m.name = souls[killer]?.name ?? ""; m.what = "Saw \(say(killer)) kill \(say(o))"; m.at = p }
             remember(id, m) } } }
     private func run(_ e: Event, _ way: Rule.When, _ id: BodyID, _ other: BodyID?, _ t: Tiding) { guard souls[id] != nil else { return }; if trial != nil { trial!.heard["\(way)", default: 0] += 1 }
-        guard let rules = build(id)?.on[e] else { return }; for (key, r) in rules where r.when == way { follow(r, Moment(me: id, other: other, at: t.at ?? place(id), key: key, reactingToHurt: e == .hurt)) } }
+        guard let rules = build(id)?.on[e] else { return }; for (key, r) in rules where r.when == way { follow(r, Moment(me: id, other: other, at: t.at ?? place(id), key: key, reactingToHurt: e == .hurt, was: other == t.who ? t.was : nil)) } }
     func follow(_ r: Rule, _ m: Moment) { let start = profileMind == nil ? 0 : DispatchTime.now().uptimeNanoseconds
         defer { profileMind?("rule." + m.key, DispatchTime.now().uptimeNanoseconds - start) }
         for c in r.ifs where !holds(c, m) { return }; note(m.key); for t in r.thens { act(t, m) } }
@@ -290,7 +290,7 @@ extension Realm {
     private func ground(_ rules: [(String, Rule)], _ id: BodyID, _ p: SIMD2<Float>) { for (key, rule) in rules { follow(rule, Moment(me: id, other: nil, at: p, key: key)) } }
 
     func holds(_ c: Rule.If, _ m: Moment) -> Bool { switch c {
-        case let .me(t): has(m.me, tag: t); case let .other(t): m.other.map { has($0, tag: t) } ?? false; case let .trait(t): has(m.me, t); case let .status(s): has(status: s, m.me)
+        case let .me(t): has(m.me, tag: t); case let .other(t): m.was?.contains(t) ?? m.other.map { has($0, tag: t) } ?? false; case let .trait(t): has(m.me, t); case let .status(s): has(status: s, m.me)
         case let .need(n, x): (souls[m.me]?[n] ?? 1) < x; case let .ground(f, x): (m.at.flatMap(land.index).map { level(f, at: $0) } ?? 0) > x; case let .biome(b): m.at.flatMap(land.index).map { land[$0].biome == b } ?? false
         case let .law(l): isLaw(l); case let .age(a): age == a; case .night: isNight; case .indoors: people.being(m.me)?.isIndoors ?? false
         case let .stat(s, x): stats(m.me)[s] > x; case let .mood(below: x): (souls[m.me]?.mood ?? 0) < x; case let .healthBelow(x): (people.being(m.me)?.health ?? 1) < x; case .likesOther: m.other.map { regard(m.me, $0) > 0.2 } ?? false; case .hatesOther: m.other.map { regard(m.me, $0) < -0.2 } ?? false

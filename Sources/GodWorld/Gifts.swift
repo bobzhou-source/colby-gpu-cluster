@@ -354,6 +354,7 @@ public final class GiftsDomain: Domain {
     func pinch(_ id: BodyID, _ from: BodyID, _ r: Realm) { guard let o = r.souls[from] else { return }; let quiet = 0.5 + r.stats(id)[.stealth] * 0.04 - r.stats(from)[.sight] * 0.01
         guard r.dice.roll() < quiet else { r.afflict(from, "angry", for: 12); r.feel(from, for: id, -0.5); r.afflict(id, "afraid", for: 6); r.lastBlow[id] = r.lastBlow[id] ?? (from, .hand); r.counts["caught thieves", default: 0] += 1; return }
         let k = o.items.values.sorted().filter { r.items[$0].map { !$0.isClingy && canHold(id, $0, r) && value($0.id, r) > value(r.souls[id]!.items[$0.slot], r) } ?? false }.max { value($0, r) < value($1, r) }
+        var theft = Tiding(.stole, from, by: id, at: r.place(from)); theft.was = r.build(from)?.tags
         if let k { let i = r.items[k]!; swap(id, k, r); if i.rarity.rawValue >= Entry.Rarity.epic.rawValue { r.record("\(r.say(id)) stole \(i.name) from \(o.called).", 0xD1493F, at: r.place(id), of: .item(k)) } } else if o.money > 0 { let n = min(o.money, 5 + o.money / 4); r.souls[from]!.money -= n; r.souls[id]!.money += n } else { return }
-        r.afflict(from, "stunned", for: 1); r.afflict(id, "sneaking", for: 30); r.feel(from, for: id, -0.4); r.cheer(from, -0.2, "My pocket is lighter than it was."); r.tell(Tiding(.stole, from, by: id, at: r.place(from))); r.counts["thefts", default: 0] += 1 }
+        r.afflict(from, "stunned", for: 1); r.afflict(id, "sneaking", for: 30); r.feel(from, for: id, -0.4); r.cheer(from, -0.2, "My pocket is lighter than it was."); r.tell(theft); r.counts["thefts", default: 0] += 1 }
 }

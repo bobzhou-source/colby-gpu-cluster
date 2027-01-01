@@ -362,6 +362,8 @@ public struct Tiding: Sendable, Codable { public var event: Event, who: BodyID?,
     public enum Force: UInt8, Sendable, Codable { case harm, ground, fire, waste, erase }
     public var force: Set<Force> = [.harm, .ground]
     var isReaction = false
+    /// What `who` still was before it, when the deed itself can take that away: no longer rich once robbed. Nil: as it is now.
+    var was: Tags?
     /// Which of your deeds this came of, see `Realm.deed`. Nil: the world did it by itself.
     public var deed: Int?
     public var isYours: Bool { deed != nil }
