@@ -175,6 +175,7 @@ public struct GodDirections: View {
     }
     public var body: some View {
         GeometryReader { g in
+            let _ = session.deskPass?("directions")
             if !session.hasWheel, !session.acting, !session.isHidden, session.room == nil, session.view.driven.isEmpty,
                session.following || session.quick.newsTarget != nil || !session.desk.aim.favourites.isEmpty {
                 TimelineView(.periodic(from: .now, by: 0.1)) { _ in

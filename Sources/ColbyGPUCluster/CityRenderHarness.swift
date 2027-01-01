@@ -118,6 +118,7 @@ private func pinned<T>(_ dayFraction: Double, dayOfYear: Double = CityPalette.mi
     /// [--law id=on|off ...] [--at-step N --radius R --amount N --power id@x,y ...]
     /// [--view whole|x,y[,z]|village|fight|boat ...] [--layer kingdoms] [--inspect Body]
     /// [--desk] [--desk-state map|world[:TAB]|tray:GROUP|drawer:BUTTON|card:nearest|card:NAME|wheel:nearest] [--light]
+    /// [--desk-bench TICKS --desk-speed 1|10] (one view and frame; also measures a frozen mailbox)
     /// [--frames N --step N --city-size WxH --city-scale N --city-camera-scale N --city-scenario colby]
     /// Positions are world coordinates, not tile indices. An explicit hour pins the lighting, not the simulation.
     private struct GodOptions {
@@ -154,6 +155,7 @@ private func pinned<T>(_ dayFraction: Double, dayOfYear: Double = CityPalette.mi
             }
         }
         var state: DeskState?
+        var deskTicks = 0, deskSpeed = 1
         var laws: [(String, Bool)] = []
         let city: Options, frames, step, advance: Int, hour: Double?
         static func point(_ text: String) throws -> SIMD3<Float> {
@@ -186,6 +188,10 @@ private func pinned<T>(_ dayFraction: Double, dayOfYear: Double = CityPalette.mi
                 case "--at-step": at = try integer(key, value, 0...100000000)
                 case "--inspect": inspector = value
                 case "--desk-state": state = try DeskState(value)
+                case "--desk-bench": deskTicks = try integer(key, value, 1...100000)
+                case "--desk-speed":
+                    guard value == "1" || value == "10" else { throw ArgumentError("--desk-speed expects 1 or 10") }
+                    deskSpeed = value == "10" ? 10 : 1
                 case "--power":
                     let pair = value.split(separator: "@")
                     guard pair.count == 2, Realm.powers.contains(where: { $0.id == pair[0] }) else { throw ArgumentError("Expected a known God Box power id@x,y: \(value)") }
@@ -201,7 +207,7 @@ private func pinned<T>(_ dayFraction: Double, dayOfYear: Double = CityPalette.mi
             }
             if views.isEmpty { views = ["whole"] }
             if inspector != nil, let state { guard case .card = state else { throw ArgumentError("--inspect needs a card") } }
-            if state == nil, o.flags.contains("--desk") { state = .plain }
+            if state == nil, o.flags.contains("--desk") || deskTicks > 0 { state = .plain }
             if o.values["--city-scenario"] != nil { plan.shape = .city }
             guard let years = Double(o.values["--years"] ?? "0"), (0...10000).contains(years),
                   (1...8192).contains(o.size.width * o.renderScale), (1...8192).contains(o.size.height * o.renderScale),
@@ -209,6 +215,8 @@ private func pinned<T>(_ dayFraction: Double, dayOfYear: Double = CityPalette.mi
             advance = try Int((years * Realm.year / SimDriver.dt).rounded()) + integer("--steps", o.values["--steps"] ?? "0", 0...10000000)
             frames = try integer("--frames", o.values["--frames"] ?? "1", 1...100000)
             step = try integer("--step", o.values["--step"] ?? "1", 1...100000)
+            if deskTicks > 0, frames != 1 || views.count != 1 { throw ArgumentError("--desk-bench needs one frame and one view") }
+            if deskTicks == 0, o.values["--desk-speed"] != nil { throw ArgumentError("--desk-speed requires --desk-bench") }
             if (strokes.keys.max() ?? 0) > advance + (frames - 1) * step { throw ArgumentError("Power scheduled after the last frame") }
             if let text = o.values["--hour"] { guard let h = Double(text), (0..<24).contains(h) else { throw ArgumentError("Invalid hour") }; hour = h } else { hour = nil }
         }
@@ -348,7 +356,8 @@ private func pinned<T>(_ dayFraction: Double, dayOfYear: Double = CityPalette.mi
                     let url = dir.appendingPathComponent(stem + ".png")
                     let image = stage.image(scene, time: time)
                     if g.state != nil || g.inspector != nil, let image {
-                        try save(withDesk(image, session, size, scale, light: o.flags.contains("--light")), to: url)
+                        let bench = g.deskTicks > 0 ? DeskBench(ticks: g.deskTicks, speed: g.deskSpeed, step: tick) : nil
+                        try save(withDesk(image, session, size, scale, light: o.flags.contains("--light"), bench: bench), to: url)
                     } else { try save(image, to: url) }
                     print("\(url.path) year \(view.year), \(view.counts["souls"] ?? 0) souls")
                 }
@@ -429,7 +438,66 @@ private func pinned<T>(_ dayFraction: Double, dayOfYear: Double = CityPalette.mi
             if mode != "nearest" { _ = session.key(Key(.char("2"))) }
         }
     }
-    private static func withDesk(_ image: CGImage, _ session: GodSession, _ size: CGSize, _ scale: CGFloat, light: Bool) throws -> CGImage? {
+    /// Measure the real persistent host, not repeated construction of an image renderer.
+    /// The fixed 30 Hz simulation runs outside the timed region; the interface samples it
+    /// at 20 Hz. Also tick the same host without advancing the world as a negative control.
+    @MainActor private final class DeskBench {
+        let ticks, speed: Int
+        let step: (Int) -> Void
+        var passes: [String: Int] = [:]
+        init(ticks: Int, speed: Int, step: @escaping (Int) -> Void) {
+            (self.ticks, self.speed, self.step) = (ticks, speed, step)
+        }
+        func run(_ session: GodSession, in host: NSView) {
+            func cpu() -> UInt64 { clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID) }
+            func flush() {
+                host.layoutSubtreeIfNeeded()
+                // Drain SwiftUI's run-loop observer and layout preferences. Sleep does
+                // not contribute to CLOCK_THREAD_CPUTIME_ID, unlike elapsed time.
+                RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.0002))
+                host.layoutSubtreeIfNeeded(); host.displayIfNeeded()
+            }
+            func sample(playing: Bool, count: Int) {
+                var updates = 0.0, layout = 0.0, costs = [Double](), quiet = 0, unchanged = 0, quietBodies = 0
+                costs.reserveCapacity(count)
+                passes.removeAll(keepingCapacity: true)
+                for i in 0..<count {
+                    if playing {
+                        step(speed)
+                        if !i.isMultiple(of: 2) { step(speed) }
+                    }
+                    let revision = session.view.revision
+                    let before = passes.values.reduce(0, +) - (passes["canvas"] ?? 0)
+                    let a = cpu()
+                    session.tick(0.05)
+                    let b = cpu()
+                    flush()
+                    let c = cpu()
+                    updates += Double(b - a) / 1e6; layout += Double(c - b) / 1e6
+                    costs.append(Double(c - a) / 1e6)
+                    if revision == session.view.revision {
+                        unchanged += 1
+                        let bodies = passes.values.reduce(0, +) - (passes["canvas"] ?? 0) - before
+                        quietBodies += bodies
+                        if bodies == 0 { quiet += 1 }
+                    }
+                }
+                let n = Double(count), label = playing ? "play" : "frozen"
+                let names = passes.keys.sorted().map { "\($0)=\(passes[$0]!)" }.joined(separator: " ")
+                let times = String(format: "tick=%.4f ui=%.4f total=%.4f p95=%.4f", updates / n, layout / n, (updates + layout) / n, p95(costs.sorted()))
+                print("DESK \(label) \(speed)x n=\(count) main-thread ms \(times) unchanged=\(unchanged) unchangedBodyPasses=\(quietBodies) zeroBodyTicks=\(quiet) [\(names)]")
+            }
+            for _ in 0..<8 { session.tick(0.05); flush() }
+            sample(playing: false, count: min(ticks, 40))
+            sample(playing: true, count: ticks)
+        }
+    }
+    private static func withDesk(_ image: CGImage, _ session: GodSession, _ size: CGSize, _ scale: CGFloat, light: Bool, bench: DeskBench?) throws -> CGImage? {
+        if let bench {
+            session.setSpeed(Double(bench.speed))
+            session.deskPass = { bench.passes[$0, default: 0] += 1 }
+        }
+        defer { session.deskPass = nil }
         let theme: GodTheme = light ? .parchment : .walnut
         let content = ZStack {
             Image(decorative: image, scale: scale)
@@ -448,6 +516,7 @@ private func pinned<T>(_ dayFraction: Double, dayOfYear: Double = CityPalette.mi
         host.layoutSubtreeIfNeeded(); RunLoop.main.run(until: .now + 0.25); host.layoutSubtreeIfNeeded(); host.displayIfNeeded()
         guard let rep = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: image.width, pixelsHigh: image.height, bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true, isPlanar: false, colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0) else { throw ArgumentError("Desk bitmap unavailable") }
         rep.size = size; host.cacheDisplay(in: host.bounds, to: rep)
+        bench?.run(session, in: host)
         return rep.cgImage
     }
     private static func audio(_ args: [String]) throws -> Int32 {

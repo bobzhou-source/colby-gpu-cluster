@@ -270,7 +270,7 @@ struct BoardView: View { let cells: [Page.Cell], across: Int; let power: String?
                     ForEach(cells.indices, id: \.self) { i in
                         let c = cells[i], found = matches(c)
                         if found || genes {
-                            Button { pick(i, c) } label: { tile(c, genes: genes) }
+                            Button { pick(i, c) } label: { tile(c, genes: genes).deskID("tile." + c.name) }
                                 .buttonStyle(.plain).accessibilityLabel(c.name).deskTip(.board(c, power: power))
                                 .accessibilityAddTraits(!genes && c.glow > 0 ? .isSelected : [])
                                 .opacity(found ? 1 : 0.35).deskID("cell.\(i).\(c.id)")

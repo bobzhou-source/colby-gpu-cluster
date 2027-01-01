@@ -131,6 +131,8 @@ public enum BookTab: String, CaseIterable, Sendable {
     /// Which of the player's worlds this is; the shelf replaces it when it is saved again.
     public private(set) var kept: UUID?
     @ObservationIgnored public var host: GodHost
+    /// When present the capture harness, not the wall-clock task, owns the desk ticks.
+    @ObservationIgnored public var deskPass: ((String) -> Void)?
     @ObservationIgnored let store: UserDefaults?
 
     // MARK: State
@@ -201,7 +203,7 @@ public enum BookTab: String, CaseIterable, Sendable {
         "hand.spawn.firefighter": "firefighters fire crew", "hand.spawn.zombie": "zombies outbreak horde",
         "hand.spawn.kaiju": "godzilla", "hand.spawn.saucer": "flying saucer ufo", "hand.spawn.deepOne": "cthulhu",
         "hand.heal": "heal ambulance rescue", "hand.revive": "revive ambulance rescue", "towns.repair": "rebuild repair",
-        "states.peace": "peace", "sky.clear": "sun sunshine", "sky.thundercloud": "storm thunderstorm",
+        "states.peace": "peace", "states.war": "war", "sky.clear": "sun sunshine", "sky.thundercloud": "storm thunderstorm",
         "land.fire": "fire", "ruin.meteor": "meteor", "sky.rain": "rain", "sky.snow": "snow"
     ]
     private static let keywords = aliases.mapValues { $0.split(separator: " ") }
@@ -483,7 +485,20 @@ public enum BookTab: String, CaseIterable, Sendable {
     func members(_ f: PowerFamily) -> [Power] { f.members.compactMap(power(named:)) }
     func family(of p: Power) -> PowerFamily? { Families.family(of: p.id, in: families) }
     func strip(_ t: PowerTab) -> [PowerFamily] { families.filter { $0.tab == t } }
-    var hits: [Power] { catalogue ? powers : found(query) }
+    private var countedSearch: (amount: Int, name: String)? {
+        guard query.first?.isNumber == true else { return nil }
+        let parts = query.split(maxSplits: 1, whereSeparator: \.isWhitespace)
+        guard parts.count == 2, let n = Int(parts[0]), (1...200).contains(n) else { return nil }
+        return (n, String(parts[1]))
+    }
+    var hits: [Power] {
+        if catalogue { return powers }
+        if let countedSearch {
+            let choices = found(countedSearch.name).filter(\.takesAmount)
+            if !choices.isEmpty { return choices }
+        }
+        return found(query)
+    }
     static let stripLimit = 16
     var results: [Power] { suggestions(matching(hits)) }
     func suggestions(_ matches: [Power]) -> [Power] {
@@ -532,6 +547,7 @@ public enum BookTab: String, CaseIterable, Sendable {
         func rank(_ p: Power) -> Int? {
             let rank = Find.rank(p.name, q)
             if rank == 0 { return 0 }
+            if Families.short(p).caseInsensitiveCompare(q) == .orderedSame { return 1 }
             if Self.keywords[p.id]?.contains(word) == true { return 1 }
             if rank < 3 { return rank + 1 }
             if Self.matches(p, q) { return 4 }
@@ -567,6 +583,7 @@ public enum BookTab: String, CaseIterable, Sendable {
         }
         remember(p); tool = .hand; drop(keepsPower: true)
         let fromSearch = isSearching
+        let count = fromSearch && p.takesAmount ? countedSearch?.amount : nil
         isSearching = false
         if room != nil { close() }
         tab = nil
@@ -576,6 +593,7 @@ public enum BookTab: String, CaseIterable, Sendable {
         case .toggle: use(p); if lasting.remove(p.id) == nil { lasting.insert(p.id) }
         case .basket: power = p; restoreTool(p); visit(.basket)
         default: power = !fromSearch && power?.id == p.id ? nil : p; if power != nil { restoreTool(p) } }
+        if let count { amount = count }
     }
     /// Is the switch on? A law of the same name knows better than the panel.
     func isOn(_ p: Power) -> Bool {
@@ -1225,7 +1243,7 @@ public enum BookTab: String, CaseIterable, Sendable {
             for h in v.headlines.suffix(v.headlineCount - view.headlineCount) { offer(h) }
         }
         let picked = view.chosen != v.chosen
-        view = v
+        if view.revision != v.revision { view = v }
         if picked, let id = v.chosen.first, room == nil, power == nil, v.driven.isEmpty { open(.being(id)) }
         if room == .page, page?.summary.isGone == true { close(); say("It is no longer here.") }
         if let flight, page?.subject == flight { go(to: page?.place); self.flight = nil }

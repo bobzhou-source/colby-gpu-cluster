@@ -31,7 +31,7 @@ import XCTest
 
 @MainActor final class PanelTests: XCTestCase {
     /// Read the controls SwiftUI actually placed in a window, not the data source feeding them.
-    private final class PanelWindow: NSWindow {
+    final class PanelWindow: NSWindow {
         override var canBecomeKey: Bool { true }
         func settle() {
             contentView?.layoutSubtreeIfNeeded()
@@ -68,7 +68,8 @@ import XCTest
         }
         func ids(_ prefix: String) -> Set<String> { Set(controls.keys.filter { $0.hasPrefix(prefix) }) }
     }
-    private func host(_ s: GodSession, large: Bool = false) -> PanelWindow {
+    private func host(_ s: GodSession, large: Bool = false) -> PanelWindow { Self.host(s, large: large) }
+    static func host(_ s: GodSession, large: Bool) -> PanelWindow {
         _ = NSApplication.shared
         let rect = CGRect(x: 0, y: 0, width: large ? 760 : 460, height: large ? 560 : 390)
         let w = PanelWindow(contentRect: rect, styleMask: .borderless, backing: .buffered, defer: false)

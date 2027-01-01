@@ -20,6 +20,7 @@ public struct GodPanel: View { @Bindable var session: GodSession; let theme: God
     @Environment(\.accessibilityReduceMotion) private var reducedMotion
     public init(_ s: GodSession, theme: GodTheme) { (session, self.theme) = (s, theme) }
     public var body: some View { GeometryReader { g in let isLarge = g.size.width >= 760
+            let _ = session.deskPass?("desk")
             ZStack(alignment: .topLeading) {
                 if session.isHidden {
                     if session.showReturn { SignButton("rectangle.bottomthird.inset.filled", "Show the desk (H)") { session.isHidden = false }.padding(8).frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomTrailing) }
@@ -39,7 +40,10 @@ public struct GodPanel: View { @Bindable var session: GodSession; let theme: God
                     }
                 }.allowsHitTesting(false)
             }
-            .task(id: ObjectIdentifier(session)) { while !Task.isCancelled { session.tick(); try? await Task.sleep(for: .milliseconds(50)) } } }
+            .task(id: ObjectIdentifier(session)) {
+                guard session.deskPass == nil else { return }
+                while !Task.isCancelled { session.tick(); try? await Task.sleep(for: .milliseconds(50)) }
+            } }
     private func desk(_ size: CGSize) -> some View {
         let room = session.browsing ? nil : session.room
         let wide = size.width >= 700
@@ -180,13 +184,21 @@ struct ClockPlate: View {
     @Environment(\.god) private var god
     static func time(_ h: Double) -> String { let m = Int(h * 60) % 1440; return String(format: "%02d:%02d", m / 60, m / 10 % 6 * 10) }
     var body: some View {
+        let _ = session.deskPass?("clock")
         let v = session.view, paused = session.speed == 0
         let i = session.speedIndex, speeds = GodSession.speeds
         HStack(spacing: 4) {
             SignButton(paused ? "play.fill" : "pause.fill", paused ? "Play (Space)" : "Pause (Space)", isOn: paused) { session.pause() }
-            Button { session.setSpeed(speeds[(i + 1) % speeds.count]) } label: {
+            Menu {
+                ForEach(speeds, id: \.self) { speed in
+                    Button { session.setSpeed(speed) } label: {
+                        let title = speed == 0.5 ? "½×" : "\(Int(speed))×"
+                        if session.speed == speed { Label(title, systemImage: "checkmark") } else { Text(title) }
+                    }
+                }
+            } label: {
                 Text(speeds[i] == 0.5 ? "½×" : "\(Int(speeds[i]))×").frame(width: 40)
-            }.buttonStyle(PixelButton(inset: 0)).deskTip("Speed", "Click to cycle. Comma slows time, period speeds it up.")
+            }.menuStyle(.button).menuIndicator(.hidden).buttonStyle(PixelButton(inset: 0)).deskTip("Speed", "Choose a speed. Comma slows time, period speeds it up.")
             Button { session.toggle(.ages) } label: {
                 HStack(spacing: 6) {
                     let year = "Year \(Int(v.year))"
@@ -211,6 +223,7 @@ struct ToolPlate: View {
     let session: GodSession
     var body: some View {
         HStack(spacing: 4) {
+            let _ = session.deskPass?("tools")
             let redo = session.view.redoName, undo = session.view.undoName
             Button { if session.view.canUndo { session.desk.undo() } else { session.desk.redo() } } label: {
                 Text(!session.view.canUndo && redo != nil ? "Redo" : "Undo").frame(width: 52)
@@ -259,6 +272,7 @@ struct MapPlate: View { let session: GodSession, width: CGFloat, compact: Bool; 
     ]
     @State private var signs = false
     var body: some View {
+        let _ = session.deskPass?("map")
         VStack(alignment: .trailing, spacing: 4) {
             HStack(spacing: 4) {
                 ForEach(Self.groups.indices, id: \.self) { i in
@@ -385,6 +399,7 @@ struct PowerDesk: View {
         return nil
     }
     var body: some View {
+        let _ = session.deskPass?("tray")
         VStack(spacing: 0) {
             Group {
                 if session.room == nil && session.choosing == nil {
@@ -512,14 +527,43 @@ struct PowerDesk: View {
             SignButton("plus", "Bigger brush") { session.widen(1) }.disabled(session.brush.radius == GodSession.widest)
         }
         if settings.count {
-            Stepper(value: $session.amount, in: 1...200) { Text("×\(session.amount)").frame(minWidth: 32) }
-                .fixedSize().accessibilityLabel("Count").accessibilityValue(String(session.amount)).deskTip("Count", "Place up to 200 at once. Choose more than one to spread them with the brush.")
+            SpawnCount(session: session).fixedSize()
         }
         if session.canChange { Button("Change") { session.change() }.buttonStyle(.desk).fixedSize().deskID("Change") }
         SignButton("xmark", "Put away (Esc)") { session.drop() }
     }
     static func how(_ u: Power.Use) -> String {
         switch u { case .brush, .basket: "Hold and drag to paint"; case .click: "Click the land or hold to pour"; case .pair: "Click one, then the other"; case .hold: "Hold to let it grow"; case .sling: "Pull back and let go"; case .instant, .toggle: "" }
+    }
+}
+
+private struct SpawnCount: View {
+    let session: GodSession
+    private static let stops = [1, 5, 10, 25, 50, 75, 100, 125, 150, 175, 200]
+    @State private var draft = ""
+    @FocusState private var editing: Bool
+    var body: some View {
+        HStack(spacing: 2) {
+            step(false)
+            TextField("Count", text: Binding(get: { editing ? draft : String(session.amount) }, set: { value in
+                draft = String(value.filter(\.isNumber).prefix(3))
+                if let n = Int(draft) { session.amount = min(200, max(1, n)) }
+            })).textFieldStyle(.plain).multilineTextAlignment(.center).frame(width: 32, height: 28)
+                .focused($editing).onChange(of: editing) { _, now in if now { draft = String(session.amount) } }
+                .onSubmit { editing = false }.accessibilityLabel("Count").deskID("Count")
+            step(true)
+        }.deskTip("Count", "Type 1 to 200, or hold + or −. You can also search for ‘10 sheep’.")
+    }
+    private func step(_ up: Bool) -> some View {
+        let title = up ? "More at once" : "Fewer at once"
+        return Button {
+            editing = false
+            let n = session.amount
+            if let next = up ? Self.stops.first(where: { $0 > n }) : Self.stops.last(where: { $0 < n }) { session.amount = next }
+        } label: {
+            Image(systemName: up ? "plus" : "minus").frame(width: 26, height: 28)
+        }.buttonStyle(PixelButton(inset: 0)).buttonRepeatBehavior(.enabled).disabled(session.amount == (up ? 200 : 1))
+            .accessibilityLabel(title).deskID(title)
     }
 }
 

@@ -328,12 +328,14 @@ public struct GodOverlay: View { let session: GodSession, theme: GodTheme
 
     private var isNeeded: Bool { session.room == .page || !session.view.marks.isEmpty || session.pointerAt != nil || !session.trace.isEmpty || !session.view.chosen.isEmpty || !session.desk.aim.flying.isEmpty }
     public var body: some View {
+        let _ = session.deskPass?("overlay")
         TimelineView(.animation(paused: session.isHidden || !isNeeded)) { _ in
             let frame = session.hasWheel ? nil : session.aimFrame()
             if !session.isHidden { Canvas { c, size in draw(&c, size, frame) } }
         }.transaction { $0.disablesAnimations = true; $0.animation = nil }
             .allowsHitTesting(false).accessibilityHidden(true) }
     func draw(_ c: inout GraphicsContext, _ size: CGSize, _ frame: AimFrame?) { let host = session.host
+        session.deskPass?("canvas")
         let brass = Color(rgb: 0xF3CF55)
         for place in session.view.chosenPlaces {
             guard let p = host.project(place) else { continue }

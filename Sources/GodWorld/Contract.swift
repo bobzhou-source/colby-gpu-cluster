@@ -225,6 +225,8 @@ public struct Banner: Sendable, Codable, Equatable { public var pattern = 0, bad
 /// Everything with a name that beings belong to or make. One shape, so that the god can rename, dress, favour and change any of them alike.
 public struct Group: Sendable, Codable { public var id: Ref, kind: GroupKind, name = "", motto = "", banner = Banner(), traits: Set<String> = []
     public var founded = 0.0, founder = "", ended: Double?, leader: BodyID?, heir: BodyID?
+    /// A village can lose its final resident years before its land disappears.
+    var finalLoss: String?
     /// A village's kingdom, a kingdom's alliance, an army's kingdom, a clan's culture. And a kingdom's capital, a plot's target.
     public var parent: Ref = 0, seat: Ref = 0, target: Subject?, sides: [[Ref]] = []
     public var middle = SIMD2<Float>.zero, goods: [Good: Int] = [:], money = 0

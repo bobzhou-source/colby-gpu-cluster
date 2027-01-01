@@ -47,6 +47,7 @@ struct SubjectCard: View {
         }
     }
     var body: some View {
+        let _ = session.deskPass?("placement")
         if let subject = session.subject {
             let placed = session.cardPoint, point = placed ?? CGPoint(x: size.width / 2, y: size.height / 2)
             let origin = home ?? Self.origin(for: point, in: size, height: min(326, limit))
@@ -108,6 +109,7 @@ private struct CardContent: View {
         switch subject { case .being, .group, .structure, .item: true; default: false }
     }
     var body: some View {
+        let _ = session.deskPass?("card")
         let deeds = Deeds.of(subject, in: session)
         VStack(alignment: .leading, spacing: 0) {
             if session.pageTab.isEmpty {

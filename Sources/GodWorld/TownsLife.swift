@@ -5,6 +5,29 @@ import WorldSim
 
 // What happens to a village by itself: its months, its plans, its homes, its fires.
 
+extension Realm {
+    // Capture this before a corpse or its attacker can be forgotten. The live
+    // membership test is after removal; a later resettlement gets its own end.
+    func lastResident(_ village: Ref, _ reason: @autoclosure () -> String) {
+        guard village != 0, groups[village]?.ended == nil, members[village]?.contains(where: isAlive) != true else { return }
+        heed(.group(village))
+        groups[village]?.finalLoss = reason()
+    }
+    func finalLoss(_ victim: BodyID, _ killer: BodyID?, _ wound: Wound?) -> String {
+        if let killer, killer != victim, let s = souls[killer] {
+            let name = s.name.isEmpty ? Words.species(s.species) : s.name
+            return "\(name) killed its last resident"
+        }
+        switch wound {
+        case .burn: return "its last resident died in a fire"
+        case .hunger: return "its last resident starved"
+        case .sickness: return "its last resident died of sickness"
+        case .none: return "its last resident died"
+        case let cause?: return "its last resident died " + GoreDomain.word(cause.rawValue)
+        }
+    }
+}
+
 extension TownsDomain {
     // MARK: What is told
     func listen(_ r: Realm) { for t in r.tidings { switch t.event {
@@ -59,7 +82,14 @@ extension TownsDomain {
     /// An empty village: the land goes tile by tile, then the name.
     private func fade(_ t: Town, _ r: Realm) { guard t.beat % 5 == 0 else { return }; for i in t.zone.sorted(by: { a, b in let m = r.groups[t.id]!.middle; return (simd_distance_squared(r.land.middle(a), m), a) > (simd_distance_squared(r.land.middle(b), m), b) }).prefix(max(8, t.zone.count / 20)) { r.land.owner[i] = 0 }
         for s in t.builds { if let x = r.structures[s], x.health > 0, r.dice.roll() < 0.3 { r.batter(s, 0.25) } }
-        if t.zone.count <= 8 { let g = r.groups[t.id]!; for s in t.builds + t.boats { r.structures[s]?.group = 0 }; r.record("\(g.name) stands empty. The doors still open.", at: g.middle, in: .places, of: .group(t.id)); r.end(t.id); towns[t.id] = nil; order.removeAll { $0 == t.id } } }
+        if t.zone.count <= 8 {
+            let g = r.groups[t.id]!
+            for s in t.builds + t.boats { r.structures[s]?.group = 0 }
+            let story = g.finalLoss.map { "\(g.name) vanished after \($0)." } ?? "\(g.name) stands empty."
+            r.record(story, at: g.middle, in: .places, of: .group(t.id))
+            r.end(t.id); towns[t.id] = nil; order.removeAll { $0 == t.id }
+        }
+    }
 
     /// Towers shoot at enemies at war and at whatever hunts people.
     private func watch(_ t: Town, _ r: Realm) { let k = r.groups[t.id]!.parent; for s in t.builds { guard let x = r.structures[s], x.kind == "tower", x.done >= 1, x.health > 0, x.fire == 0 else { continue }

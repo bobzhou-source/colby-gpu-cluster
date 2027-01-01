@@ -425,6 +425,7 @@ public struct GodWheel: View {
     public init(_ session: GodSession, theme: GodTheme) { self.session = session; god = theme }
     public var body: some View {
         GeometryReader { g in
+            let _ = session.deskPass?("wheel")
             if let w = session.wheel {
                 let rows = session.wheelRows(w), title = session.wheelTitle(w)
                 let c = ActionWheel.centre(w.anchor, in: g.size)

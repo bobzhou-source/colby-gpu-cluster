@@ -20,6 +20,7 @@ struct BookView: View {
     @Environment(\.wideDesk) private var wide
     private static let tabs = BookTab.allCases.filter { $0 != .newWorld }
     var body: some View {
+        let _ = session.deskPass?("book")
         VStack(alignment: .leading, spacing: 0) {
             HStack(alignment: .top, spacing: wide ? 2 : 0) {
                 if session.room == .keys || session.room == .hatch || session.room == .maker {
@@ -321,6 +322,7 @@ struct RoomField: View {
 struct ListRoom: View { let session: GodSession; @State private var query = ""; @State private var order = Order.given; @Environment(\.god) private var god
     enum Order: String, CaseIterable { case given = "Default order", name = "By name", value = "By number" }
     @State private var peopleOnly = false
+    @State private var pickingOrder = false
     @State private var choosing = false
     static let layers = [Layer.beings, .favourites, .villages] + Layer.allCases.filter { ![.beings, .favourites, .villages, .none].contains($0) }
     static let choices = [("People", "People")] + layers.map { ($0.rawValue, $0.rawValue) }
@@ -351,12 +353,24 @@ struct ListRoom: View { let session: GodSession; @State private var query = ""; 
                         session.list(peopleOnly ? .beings : Layer(rawValue: $0)!)
                     }.fixedSize()
                     SearchField(hint: "Find", text: $query)
-                    ChoiceMenu(name: "Order", all: Order.allCases.map { ($0.rawValue, orderTitle($0)) }, now: order.rawValue) { order = Order(rawValue: $0)! }.fixedSize()
+                    Button { pickingOrder.toggle() } label: {
+                        HStack(spacing: 4) { Text(orderTitle(order)); Image(systemName: "chevron.down").font(.small) }
+                    }.buttonStyle(.desk(isOn: pickingOrder)).fixedSize().deskID("order." + orderTitle(order))
                     Button(choosing ? "Cancel" : "Compare") {
                         choosing.toggle()
                         if !choosing { clearComparison() }
                     }.buttonStyle(.desk).fixedSize().disabled(!choosing && list.isEmpty).deskID("chooseComparison")
                 }.padding(12)
+                if pickingOrder {
+                    Flow(gap: 4) {
+                        ForEach(Order.allCases, id: \.self) { choice in
+                            Chip(orderTitle(choice)) { order = choice; pickingOrder = false }.deskID("sort." + orderTitle(choice))
+                        }
+                        if session.listed == .beings && !onlyPeople {
+                            Chip("Oldest person") { peopleOnly = true; order = .value; pickingOrder = false }.deskID("sort.Oldest person")
+                        }
+                    }.padding(.horizontal, 12).padding(.bottom, 8)
+                }
                 if all.isEmpty && !query.isEmpty {
                     NoMatches(kind: "matches", filter: session.listed.rawValue, query: query) { query = "" }
                 } else if all.isEmpty {
@@ -626,7 +640,7 @@ struct ChronicleRoom: View {
         let row = HStack(spacing: 12) {
             NewsPortrait(session: session, event: h, size: 40).frame(width: 40, height: 40).accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 2) {
-                Text(h.text).font(.plain.weight(.semibold)).foregroundStyle(god.ink)
+                Text(h.text).font(.plain.weight(.semibold)).foregroundStyle(god.ink).deskID("story." + h.text)
                 Text(dateline(h)).font(.small).foregroundStyle(god.soft)
             }.multilineTextAlignment(.leading).fixedSize(horizontal: false, vertical: true)
             Spacer(minLength: 0)
@@ -721,6 +735,7 @@ struct GraphsRoom: View {
         return (lines, timeline)
     }
     var body: some View {
+        let _ = session.deskPass?("numbers")
         let all = Self.metrics(session.view), selected = picked.compactMap { id in all.first { $0.id == id } }
         let graph = chart(selected), visible = all.filter { query.isEmpty || $0.name.localizedStandardContains(query) }
         RoomScroll {
@@ -869,7 +884,7 @@ struct FuseRow: View {
     @Environment(\.god) private var god
     var body: some View {
         HStack(spacing: 8) {
-            Switch(isOn: isOn) { flip(!isOn) }.accessibilityLabel(law.name)
+            Switch(isOn: isOn) { flip(!isOn) }.accessibilityLabel(law.name).deskID("switch." + law.name)
             VStack(alignment: .leading, spacing: 2) {
                 HStack(spacing: 4) {
                     if isOn != law.isOnAtFirst { Rectangle().fill(god.brass).frame(width: 6, height: 6) }
@@ -1235,7 +1250,7 @@ struct MakerRoom: View {
                 Text(session.isSaving ? "Saving…" : "Your current world is saved first.").font(.small).foregroundStyle(god.soft)
                 Spacer(minLength: 0)
                 Button { session.make(plan) } label: { Text("Create").frame(width: 120) }
-                    .buttonStyle(PixelButton(isOn: true, height: 36, inset: 0))
+                    .buttonStyle(PixelButton(isOn: true, height: 36, inset: 0)).deskID("Create")
                     .disabled(session.isSaving || plan.name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
             }.padding(.horizontal, 14).padding(.vertical, 8).overlay(alignment: .top) { god.line.frame(height: 2) }
         }

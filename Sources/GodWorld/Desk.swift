@@ -12,6 +12,8 @@ public struct Drive: Sendable { public enum Deed: String, Sendable, CaseIterable
 public final class Desk: Companion, @unchecked Sendable { // `realm` belongs to the simulation's queue, the rest is behind the lock
     /// What the windows show. Renewed four times a second.
     public struct View: Sendable { public var year = 0.0, hour = 8.0, isFullMoon = false, isBloodMoon = false, age = Age.morning, ages = AgeClock(), plan = WorldPlan(), laws: [String: Bool] = [:], history: [Happening] = [], said: String?, foretold: String?, page: Page?, list: [Page.Line] = [], marks: [Mark] = []
+        /// Includes out-of-band changes (hover, selection and save errors), not just world publications.
+        public fileprivate(set) var revision: UInt64 = 0
         public var hoverFact: HoverFact?
         public var headlines: [Happening] = []
         public var headlineCount = 0
@@ -63,7 +65,10 @@ public final class Desk: Companion, @unchecked Sendable { // `realm` belongs to 
             (m.strokes, m.laws, m.age, m.ages) = ([], [], nil, nil)
         }
     }
-    struct Mail { var lightning: [LightningStrike]?; var restored: [(BodyID, BodyID)] = []; var redraw = false, queuedDeeds: [Drive.Deed] = []; var strokes: [Stroke] = [], laws: [(String, Bool)] = [], age: Age?, ages: AgeClock?, wantsSave = false, saveID: UInt64 = 0, saved: Data?, haste = 1.0, look: Subject?, hover: Stroke?, layer = Layer.none, list: Layer?, chosen: [BodyID] = [], drive: Drive?, history: [History] = [], view = View() }
+    struct Mail { var lightning: [LightningStrike]?; var restored: [(BodyID, BodyID)] = []; var redraw = false, queuedDeeds: [Drive.Deed] = []; var strokes: [Stroke] = [], laws: [(String, Bool)] = [], age: Age?, ages: AgeClock?, wantsSave = false, saveID: UInt64 = 0, saved: Data?, haste = 1.0, look: Subject?, hover: Stroke?, layer = Layer.none, list: Layer?, chosen: [BodyID] = [], drive: Drive?, history: [History] = []
+        var revision: UInt64 = 0
+        var view = View() { didSet { revision &+= 1 } }
+    }
     let mail = OSAllocatedUnfairLock(uncheckedState: Mail()); private(set) var realm: Realm?
     private var start: Realm.Saved?, beats = 0; private let map: Land, plan: WorldPlan
     private var firstVillage = false
@@ -151,7 +156,7 @@ public final class Desk: Companion, @unchecked Sendable { // `realm` belongs to 
     public func show(_ l: Layer) { mail.withLockUnchecked { $0.layer = l } }
     public func list(_ l: Layer?) { mail.withLockUnchecked { $0.list = l } }
     public func takeRestorations() -> [(BodyID, BodyID)] { mail.withLockUnchecked { b in defer { b.restored = [] }; return b.restored } }
-    public var view: View { mail.withLockUnchecked { $0.view } }
+    public var view: View { mail.withLockUnchecked { var copy = $0.view; copy.revision = $0.revision; return copy } }
     public var lightning: [LightningStrike]? { mail.withLockUnchecked { $0.lightning } }
     /// Ask, then poll `takeSaved` until it is there.
     public func requestSave() { mail.withLockUnchecked { $0.saveID &+= 1; $0.saved = nil; $0.wantsSave = true } }
@@ -271,7 +276,9 @@ public final class Desk: Companion, @unchecked Sendable { // `realm` belongs to 
             let places = r.loop.compactMap { people.being($0)?.place }
             let setups = r.part(HandDomain.self).kept.map(\.name)
             let angle = r.part(SkyDomain.self).kept.wind
-            var counts = r.counts; counts["souls"] = r.souls.count - r.dead.count; for (id, s) in r.souls where !r.dead.contains(id) { counts[s.species, default: 0] += 1 }
+            var counts = r.counts; counts["souls"] = r.souls.count - r.dead.count
+            // Birth, transformation, death, removal, undo and load maintain the live census.
+            for (species, n) in r.part(LifeDomain.self).census where n > 0 { counts[species, default: 0] += n }
             mail.withLockUnchecked { b in b.view.year = r.years; b.view.hour = r.hour; b.view.isFullMoon = r.isFullMoon; b.view.isBloodMoon = r.isBloodMoon; b.view.age = r.age; b.view.ages = r.ages; b.view.plan = r.plan; b.view.laws = r.laws; b.view.history = r.history; b.view.driven = r.driven; b.view.canUndo = !r.undone.isEmpty
                 b.view.undoName = r.undoName; b.view.redoName = r.redoName
                 for key in b.view.counts.keys where counts[key] == nil && Lore.species[key] != nil && (b.view.counts[key] ?? 0) > 0 {

@@ -7,7 +7,8 @@ extension Color { init(rgb: UInt32) { self.init(.sRGB, red: Double(rgb >> 16 & 2
 
 /// Pictures made of numbers, each made once.
 @MainActor enum Pictures {
-    private static var icons: [[String]: CGImage] = [:], figures: [String: CGImage] = [:]
+    private struct FigureKey: Hashable { let model: ModelID, cloth: SIMD2<UInt32>, metal: UInt32 }
+    private static var icons: [[String]: CGImage] = [:], figures: [FigureKey: CGImage] = [:]
     /// Rows of 0xAARRGGBB.
     static func image(_ p: [UInt32], _ w: Int) -> CGImage? { guard w > 0, !p.isEmpty, p.count % w == 0 else { return nil }
         let data = p.withUnsafeBytes { Data($0) } as CFData, info = CGBitmapInfo(rawValue: CGImageAlphaInfo.premultipliedFirst.rawValue | CGBitmapInfo.byteOrder32Little.rawValue)
@@ -99,7 +100,7 @@ extension Color { init(rgb: UInt32) { self.init(.sRGB, red: Double(rgb >> 16 & 2
         let id = build[beat % build.count]
         var cloth = c.cloth.isEmpty ? SIMD2<UInt32>(0x6E7F99, 0x3E4657) : c.cloth[Int(look & 255) % c.cloth.count]
         if coat != 0 { cloth.x = coat & 0xffffff }
-        let key = "\(id).\(cloth.x).\(cloth.y).\(metal)"
+        let key = FigureKey(model: id, cloth: cloth, metal: metal)
         if let i = figures[key] { return i }
         if models[id] == nil, let k = BodyKind(rawValue: c.kind) {
             models.merge(boxes(Ghost.clothes(k, look: look))) { a, _ in a }
@@ -167,7 +168,11 @@ struct FigureView: View { var kind: BodyKind, look: UInt16 = 0, size: CGFloat = 
         if let species, let portrait = Pictures.portrait("hand.spawn." + species) { return portrait }
         return Pictures.figure(kind, look: look, frame: frame, coat: coat, metal: metal)
     }
-    var body: some View { let n = Pictures.frames(kind, look: look); if isWalking, n > 1 { TimelineView(.periodic(from: .now, by: 0.14)) { t in still(Int(t.date.timeIntervalSinceReferenceDate / 0.14) % n) } } else { still(0) } }
+    var body: some View {
+        let n = isWalking ? Pictures.frames(kind, look: look) : 1
+        if n > 1 { TimelineView(.periodic(from: .now, by: 0.14)) { t in still(Int(t.date.timeIntervalSinceReferenceDate / 0.14) % n) } }
+        else { still(0) }
+    }
     @ViewBuilder private func still(_ f: Int) -> some View {
         if let i = image(frame: f) {
             Image(decorative: i, scale: 1).interpolation(.high).resizable().aspectRatio(contentMode: .fit).frame(width: size, height: size)

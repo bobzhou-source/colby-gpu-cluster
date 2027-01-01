@@ -161,7 +161,10 @@ public final class Realm {
     /// Its body is gone: so is the soul. Groups remain, even without anybody.
     func forget(_ id: BodyID) { guard let s = souls.removeValue(forKey: id) else { return }; lostBodies = true
         large.remove(id)
-        if !dead.contains(id) { part(LifeDomain.self).census[s.species, default: 0] -= 1 }
+        if !dead.contains(id) {
+            part(LifeDomain.self).census[s.species, default: 0] -= 1
+            lastResident(s[.village], "its last resident disappeared")
+        }
         for k in GroupKind.allCases where s[k] != 0 { members[s[k]]?.removeAll { $0 == id } }
         for i in s.items.values { guard case .being(id)? = items[i]?.holder else { continue }; if items[i]?.isLasting == true, let t = s.lastTile { if items[i] != nil { items[i]!.holder = .ground(t) } } else { items[i] = nil } }
         rota[Int(id.index) % 30].removeAll { $0 == id }; builds[id] = nil; dead.remove(id); lastBlow[id] = nil; nextWitness[id] = nil; held.remove(id); driven.removeAll { $0 == id } }
@@ -204,7 +207,9 @@ public final class Realm {
         let bare: Set<Wound> = [.sickness, .hunger, .age, .drowning, .hand, .curse], share = amount * (bare.contains(cause) ? 1 : 1 / (1 + max(0, b.stats[.armour]) / 50)) / max(1, b.stats[.health])
         lastBlow[id] = (other, cause); people.hurt(id, share, push: push, cause: cause); var hit = Tiding(.hurt, id, by: other, at: place(id), amount: share, cause: cause); hit.isReaction = isReaction; tell(hit); if let x = people.being(id), x.isDead || x.health <= 0 { died(id) } }
     public func mend(_ id: BodyID, _ amount: Float, by other: BodyID? = nil) { guard amount > 0, let b = build(id) else { return }; heed(.being(id)); let share = amount / max(1, b.stats[.health]); people.heal(id, share); let revived = dead.remove(id) != nil; if revived { part(LifeDomain.self).census[souls[id]!.species, default: 0] += 1 }; if revived || other != nil { tell(Tiding(.healed, id, by: other, at: place(id), amount: share)) } }
-    func died(_ id: BodyID) { guard let s = souls[id], dead.insert(id).inserted else { return }; part(LifeDomain.self).census[s.species, default: 0] -= 1; let blow = lastBlow[id], p = place(id); tell(Tiding(.died, id, by: blow?.by, at: p, cause: blow?.cause)); counts["died", default: 0] += 1; counts["died.\(blow.map { "\($0.cause)" } ?? "age")", default: 0] += 1
+    func died(_ id: BodyID) { guard let s = souls[id], dead.insert(id).inserted else { return }; part(LifeDomain.self).census[s.species, default: 0] -= 1; let blow = lastBlow[id], p = place(id)
+        lastResident(s[.village], finalLoss(id, blow?.by, blow?.cause))
+        tell(Tiding(.died, id, by: blow?.by, at: p, cause: blow?.cause)); counts["died", default: 0] += 1; counts["died.\(blow.map { "\($0.cause)" } ?? "age")", default: 0] += 1
         if let k = blow?.by, souls[k] != nil { souls[k]!.kills += 1; tell(Tiding(.killed, id, by: k, at: p, cause: blow?.cause)) }
         // What was carried through life has its say at the end.
         for t in s.traits.sorted() { if let e = Lore.find(.trait, t), !e.ending.isEmpty { note(e.key); for x in e.ending { act(x, Moment(me: id, other: blow?.by, at: p, key: e.key)) } } } }
@@ -269,7 +274,9 @@ public final class Realm {
     // MARK: Groups, things, buildings
     @discardableResult public func found(_ kind: GroupKind, _ name: String, by id: BodyID? = nil, shape: ((inout Group) -> Void)? = nil) -> Ref { let n = ref(); var g = Group(id: n, kind: kind); g.name = name; g.founded = years; g.leader = id; g.founder = id.flatMap { souls[$0]?.name } ?? ""; if let p = id.flatMap(place) { g.middle = p }; shape?(&g); groups[n] = g; tell(Tiding(.founded, id, at: g.middle, word: "\(kind)", subject: .group(n))); return n }
     /// 0 leaves.
-    public func join(_ id: BodyID, _ kind: GroupKind, _ g: Ref) { guard let was = souls[id]?[kind], was != g else { return }; heed(.being(id)); heed(.group(was)); heed(.group(g)); if was != 0 { members[was]?.removeAll { $0 == id }; if groups[was]?.leader == id { groups[was]!.leader = nil }; tell(Tiding(.left, id, at: place(id), subject: .group(was))) }
+    public func join(_ id: BodyID, _ kind: GroupKind, _ g: Ref) { guard let was = souls[id]?[kind], was != g else { return }; heed(.being(id)); heed(.group(was)); heed(.group(g)); if was != 0 { members[was]?.removeAll { $0 == id }
+            if kind == .village, isAlive(id) { lastResident(was, "its last resident moved away") }
+            if groups[was]?.leader == id { groups[was]!.leader = nil }; tell(Tiding(.left, id, at: place(id), subject: .group(was))) }
         souls[id]!.groups[kind.rawValue] = g; if g != 0 { members[g, default: []].append(id); tell(Tiding(.joined, id, at: place(id), subject: .group(g))) }; renew(id); if kind == .kingdom || kind == .army { people.enlist(id, camp: UInt16(truncatingIfNeeded: souls[id]![.kingdom])) } }
     /// It is over; its name stays in the books.
     public func end(_ g: Ref) { guard groups[g] != nil, groups[g]!.ended == nil else { return }; heed(.group(g)); let k = groups[g]!.kind; for id in members[g] ?? [] { join(id, k, 0) }; groups[g]!.ended = years; tell(Tiding(.ended, at: groups[g]!.middle, word: "\(k)", subject: .group(g))) }
