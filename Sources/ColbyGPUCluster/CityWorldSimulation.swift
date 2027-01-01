@@ -2617,7 +2617,7 @@ final class CityWorldSimulation {
         siteLedger.interrupt()
         (telemetryCache, evidence, disconnected) = (nil, .init(), true) }
     func beat(at date: Date) -> Double { worldState?.clock.beat(at: date) ?? WorldClock.dt + max(0, date.timeIntervalSince(ingress?.date ?? date)) }
-    func cloudTravel(at date: Date) -> Double { drift.map { $0.distance + max(0, date.timeIntervalSince($0.date)) * CityWeatherFX.cloudDriftSpeed(wind: mood.wind) } ?? 0 }
+    func cloudTravel(at date: Date) -> Double { drift.map { $0.distance + max(0, date.timeIntervalSince($0.date)) * CityWeatherFX.cloudDriftSpeed(wind: decree?.speed ?? mood.wind) } ?? 0 }
     private struct WalkKey: Equatable { let layout: UUID, inactive: [CGRect]
         init(_ p: CitySceneStaticPaths, _ c: CityRoadCondition?) { (layout, inactive) = (p.agentLayoutID, c?.inactivePropSurfaces ?? []) } }
     private struct WalkableWorld {
@@ -3207,7 +3207,9 @@ final class CityWorldSimulation {
         let time = beat(at: date), layout = p.agentLayoutID, telemetry = previousObservation?.telemetry ?? .empty
         func makeSky(_ m: ClusterMood) -> Director.Sky {
             worldSky(date: date, beat: time, mood: m, sample: sample ?? CityPalette.frame(date: date, demo: false).sample, showcase: show, reduceMotion: still) }
-        var m = override ?? mood, sky = prepared ?? makeSky(m)
+        var m = override ?? mood
+        if let decree { m.wind = decree.speed }
+        var sky = prepared ?? makeSky(m)
         let cues = telemetryDirectives(scape: scape, telemetry: telemetry, date: date), fresh = telemetry.freshness(at: date), ruins = sky.signals.ruinTiers
         if poseLayout != layout || poseRuins != ruins {
             (sitePoses, poseLayout, poseRuins) = (CanyonTerrain.sitePoses(plots: scape.plots, ruinTiers: ruins, terrain: p.canyon, reclaimed: reclaimed), layout, ruins)
@@ -3244,23 +3246,28 @@ final class CityWorldSimulation {
             if started != 0 { CityFrameProfiler.stop(.world, started) }; started = CityFrameProfiler.start()
             if started != 0 { if state.combatTiming == nil { state.combatTiming = .init() }; state.combatTiming?.reset() }
             if let sample = skySample, tick >= sample.date { skySample = nil; state.sky.queueTarget = sample.queue }
-            if let weather = decree?.weather { state.sky.queueTarget = weather.storm }
+            // The copy has a sky of its own. Its queue is scenery, not a forecast.
             let previous = state.sky.tier
+            if let decree {
+                if decree.weather != commanded { state.sky.command(decree.weather ?? .sun) }
+                commanded = decree.weather
+                state.sky.queueTarget = decree.weather?.storm ?? 0
+            }
             let dread = 0.6 * state.cthulhuRise + 0.4 * state.dread
             state.sky.advance(queue: state.sky.queueTarget, at: tick, dt: state.clock.tickDuration, demo: demo, dayFraction: demo ? sample?.t : nil,
-                stormOverride: override.map { CityAtmosphere.storm(tier: $0.tier) }, airOverride: decree?.weather?.tempC ?? airOverride, dread: dread,
+                stormOverride: decree.map { $0.weather?.storm ?? 0 } ?? override.map { CityAtmosphere.storm(tier: $0.tier) }, airOverride: decree?.weather?.tempC ?? airOverride, dread: dread,
                 fire: state.fireMass, wind: m.wind)
+            if let decree { state.sky.atmosphere.wind = SIMD2<Double>(decree.wind) }
             // He stays with a building while it runs hot.
             if let hot = decree?.godzilla {
                 if tick < hot.until { state.plots[hot.plotID]?.thermal = 1 } else { decree?.godzilla = nil }
             }
-            if let weather = decree?.weather, weather != commanded { state.sky.command(weather) }
-            commanded = decree?.weather
             if state.sky.tier != previous {
                 drift = (tick, cloudTravel(at: tick))
                 mood = mood.withWeatherTier(state.sky.tier)
                 if override == nil {
                     m = mood
+                    if let decree { m.wind = decree.speed }
                     if prepared == nil { sky = makeSky(m) } }
                 _ = apply(CollectionOfOne(ClusterWorldEvent.weatherTierChanged(from: previous, to: state.sky.tier)), scape, tick) }
             if pressureChanged, tick >= stamp || state.plots.isEmpty { for (id, payload) in incoming { state.schedule(id, payload) }
@@ -3300,7 +3307,7 @@ final class CityWorldSimulation {
                 if let arrivals = agentCache?.system.indoors, !arrivals.isEmpty { campground.finish(arrivals) }
                 if state.campers.count != state.camps.count || state.camps.indices.contains(where: { state.campers[$0] != campground.count($0) }) {
                     inputs.campers = state.camps.indices.map(campground.count) } }
-            let wind = simd_normalize(SIMD2<Float>(1, -0.48)) * Float(m.wind.clamped(to: 0...1))
+            let wind = decree?.wind ?? simd_normalize(SIMD2<Float>(1, -0.48)) * Float(m.wind.clamped(to: 0...1))
             if state.wind != wind { inputs.wind = wind }; benchmarkInputs?(&state, &inputs)
             return inputs }, sync: { syncPlans(&$0, scape) })
         if started != 0 { CityFrameProfiler.stop(.world, started); started = 0 }
@@ -3432,16 +3439,23 @@ final class CityWorldSimulation {
             if timer.acc + 1e-7 >= WorldClock.dt { _ = advance(stamp, presenting: false) } } }
         return advance(date, presenting: true)! }
     private func worldSky(date: Date, beat: Double, mood m: ClusterMood, sample: CityPalette.Sample, showcase: CityFantasyShowcase?, reduceMotion: Bool) -> Director.Sky {
-        var s = observedSignals
+        var s: CityMythicSignals
+        if let decree {
+            // Copy the ruins, not the outages, load and job history that summoned their omens.
+            s = CityMythicSignals(ruinTiers: observedSignals.ruinTiers, ruinAprons: observedSignals.ruinAprons)
+            decree.order(&s, at: date)
+        } else {
+            s = observedSignals
+            s.thermal = ingress?.observation.telemetry.freshness(at: date) == .fresh ? lure : nil
+            s.shroud = disconnected || previousObservation.map {
+                $0.snapshot.hasMissingHubSchedulerData || date.timeIntervalSince($0.snapshot.generatedAt) > 150
+            } == true
+            s.cpuLoad = titanLoad
+            if !mythicEvents.isEmpty { s = s.applying(events: mythicEvents, date: date) }
+        }
         s.tier = m.tier
-        s.thermal = ingress?.observation.telemetry.freshness(at: date) == .fresh ? lure : nil
-        s.shroud = disconnected || previousObservation.map {
-            $0.snapshot.hasMissingHubSchedulerData || date.timeIntervalSince($0.snapshot.generatedAt) > 150
-        } == true
-        s.cpuLoad = titanLoad
-        decree?.order(&s, at: date)
         var sky = Director.Sky(policy: .init(sample: sample, weatherTier: m.tier, storm: m.tier == .storm, wind: m.wind),
-              signals: mythicEvents.isEmpty ? s : s.applying(events: mythicEvents, date: date),
+              signals: s,
               date: date, beat: beat, showcase: showcase, reduceMotion: reduceMotion)
         if decree?.cthulhu == true { sky.omens.abyssLevel = CitySkyOmens.phi(9) }
         sky.isGuarded = decree?.golem == true
@@ -4705,7 +4719,9 @@ struct NodeMood: Sendable, Equatable {
     var hasDome: Bool { isHot }
     let hasOwnJob, isDrained: Bool, runningJobs: Int }
 struct ClusterMood: Sendable, Equatable {
-    let load: Double, tier: WeatherTier, wind: Double, nodesByPlotID: [String: NodeMood], cpuLoadByPlotID: [String: Double]
+    let load: Double, tier: WeatherTier
+    var wind: Double
+    let nodesByPlotID: [String: NodeMood], cpuLoadByPlotID: [String: Double]
     let ownJobPlotIDs, activePlotIDs, drainedPlotIDs: [String]
     private static let bands: [(wind: Double, gust: Double, tempo: Double)] = [
         (0.08, 0.16, 1), (0.32, 0.18, 1.5), (0.58, 0.16, 1.8), (0.82, 0.18, 2.4)]
@@ -4938,6 +4954,8 @@ enum CityPower: String, CaseIterable, Sendable {
 }
 /// What the god of a God Box has ordered and still wants. It goes in where measurements do, so everything answers it as it answers them.
 struct CityDecree: Sendable {
+    var wind = SIMD2<Float>.zero
+    var speed: Double { Double(simd_length(wind)) }
     enum Weather: Sendable { case rain, snow, sun, storm
         var storm: Double { switch self { case .sun: 0; case .rain, .snow: CityAtmosphere.storm(tier: .surge); case .storm: CityAtmosphere.storm(tier: .storm) } }
         var tempC: Double { switch self { case .snow: -8; case .sun: 22; case .rain, .storm: 14 } } }

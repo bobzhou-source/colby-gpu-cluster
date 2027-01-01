@@ -215,7 +215,7 @@ public struct AimWorld: Sendable {
         return GroundCells(tile, fresh: false) { dx, dy in
             let x = i % w + dx, y = i / w + dy
             guard x >= 0, y >= 0, x < w, y < d else { return nil }
-            let t = neighbors(y * w + x); return t.water >= 8 || t.soil == .summit || t.cover.isWall ? nil : Int(t.rise)
+            let t = neighbors(y * w + x); return t.hasPool || t.soil == .summit || t.cover.isWall ? nil : Int(t.rise)
         }
     }
     public func heights(_ i: Int) -> SIMD4<Float> {
@@ -318,7 +318,7 @@ public struct AimWorld: Sendable {
     private func accepts(_ id: String, _ t: Tile) -> Bool {
         switch id {
         case "land.fire": return LandDomain.takesSpark(t)
-        case "land.water": return !t.isBuilt && t.frost <= 128 && (t.water < 255 || t.fire > 0 || t.cover == .solder || t.cover == .etchant)
+        case "land.water": return !t.isBuilt && !t.isFrozen && (t.water < 255 || t.fire > 0 || t.cover == .solder || t.cover == .etchant)
         case "land.axe": return !t.isBuilt && t.growth == .tree
         case "land.sickle": return !t.isBuilt && t.growth.isPlant && t.growth != .tree
         case "land.pick": return !t.isBuilt && (t.growth.isOre || [.wallStone, .wallBrass, .wallGrumbling, .slag].contains(t.cover))

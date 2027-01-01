@@ -109,6 +109,40 @@ final class CityReactivityHitTests: XCTestCase {
 
 @MainActor
 final class CityLightingTests: XCTestCase {
+    func testGodBoxHasItsOwnWeatherEvenWhenTheCityIsSnowedInAndQueued() {
+        let scape = SmallCity.scape, paths = SmallCity.paths
+        func sky(_ date: Date, _ weather: CityDecree.Weather?) -> CityAtmosphere {
+            let director = CityWorldSimulation()
+            director.decree = CityDecree(weather: weather)
+            var snapshot = SmallCity.observation.snapshot.stamped(at: date)
+            snapshot.queue10m = 8
+            director.reconcile(scape: scape, date: date, reduceMotion: true, identity: .init(), observation: snapshot.fixtureObservation())
+            director.interruptObservations()
+            let frame = CityScenePublication(director: director, scape: scape, paths: paths, date: date, band: .street,
+                                             reduceMotion: false, preview: .godBox, hour: 13, wind: SIMD2(0.75, -0.25)).frame
+            XCTAssertFalse(frame.directives.shroud)
+            XCTAssertEqual(frame.directives.skyOmens.abyssLevel, 0)
+            XCTAssertEqual(frame.atmosphere.wind, SIMD2(0.75, -0.25))
+            var tracker = CitySoundscape.Tracker()
+            let scene = CitySoundscape.Scene.make(frame: frame, scape: scape, camera: .init(scale: 1, translation: .zero),
+                                                  viewport: CGSize(width: 1600, height: 1200), night: 0, prefs: .init(), tracker: &tracker, wild: true).scene
+            XCTAssertEqual(scene.emitters, 0)
+            XCTAssertEqual(scene.trafficFar + scene.humFar + scene.crowdFar + scene.river, 0)
+            XCTAssertEqual(scene.rain, Float(frame.atmosphere.liquid))
+            return frame.atmosphere
+        }
+        let winter = Date(timeIntervalSince1970: 1_767_268_800)
+        for days in [0, 120, 180, 280] {
+            let a = sky(winter + Double(days * 86400), nil)
+            XCTAssertEqual(a.snowCover, 0)
+            XCTAssertEqual(a.dormant, 0)
+            XCTAssertEqual(a.autumn, 0)
+            XCTAssertEqual(a.storm, 0)
+            XCTAssertEqual(a.sunPeak, CityPalette.sunPeak(dayOfYear: CityPalette.midsummer))
+        }
+        XCTAssertGreaterThan(sky(winter, .rain).liquid, 0)
+        XCTAssertGreaterThan(sky(winter, .snow).frozen, 0)
+    }
     func testFrameTargetAndCampusHourAreIndependentOfHostClockZone() throws {
         let wall = try XCTUnwrap(ISO8601Parsing.date("2026-03-08T06:59:59Z"))
         let frame = FrameTime(target: 201, mediaNow: 200, wallNow: wall)

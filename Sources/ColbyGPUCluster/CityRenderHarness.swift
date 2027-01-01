@@ -114,7 +114,7 @@ private func pinned<T>(_ dayFraction: Double, dayOfYear: Double = CityPalette.mi
         } catch {
             FileHandle.standardError.write(Data("\(command): \(error.localizedDescription)\n".utf8))
             return 1 } }
-    /// --render-god DIR [--seed N --side N --shape islands --years Y --steps N --hour H]
+    /// --render-god DIR [--kept FILE | --seed N --side N --shape islands] [--years Y --steps N --hour H --city-date EPOCH]
     /// [--law id=on|off ...] [--at-step N --radius R --amount N --power id@x,y ...]
     /// [--view whole|x,y[,z]|village|fight|boat ...] [--layer kingdoms] [--inspect Body]
     /// [--frames N --step N --city-size WxH --city-scale N --city-camera-scale N --city-scenario colby]
@@ -162,7 +162,7 @@ private func pinned<T>(_ dayFraction: Double, dayOfYear: Double = CityPalette.mi
                 case "--view":
                     if !["whole", "village", "fight", "boat"].contains(value) { _ = try Self.point(value) }
                     views.append(value)
-                case "--render-god", "--city-size", "--city-scale", "--city-camera-scale", "--city-scenario", "--years", "--steps", "--frames", "--step", "--hour": break
+                case "--render-god", "--kept", "--city-date", "--city-size", "--city-scale", "--city-camera-scale", "--city-scenario", "--years", "--steps", "--frames", "--step", "--hour": break
                 default: throw ArgumentError("Unknown render-god option: \(key)")
                 }
             }
@@ -195,11 +195,16 @@ private func pinned<T>(_ dayFraction: Double, dayOfYear: Double = CityPalette.mi
     private static func renderGod(_ args: [String]) throws {
         let g = try GodOptions(args), o = g.city, dir = URL(fileURLWithPath: o.outputPath, isDirectory: true)
         guard let stage = EngineStage.capture else { throw ArgumentError("Metal renderer unavailable") }
-        let director = CityWorldSimulation(), wild = g.plan.shape != .city
+        let director = CityWorldSimulation(), box: GodBox
         director.decree = CityDecree()
+        if let file = o.values["--kept"] {
+            guard ["--seed", "--shape", "--side", "--city-scenario"].allSatisfy({ o.values[$0] == nil }) else { throw ArgumentError("Choose a kept world or a new world, not both") }
+            let saved = try Shelf.read(URL(fileURLWithPath: file))
+            let header = try JSONDecoder().decode(KeptWorld.self, from: saved.header)
+            box = try GodBox(.kept(header, city: saved.city, world: saved.world))
+        } else { box = try GodBox(g.plan.shape == .city ? .city(g.plan) : .world(g.plan)) }
         var prior: ClusterSnapshot?
-        let copy = wild ? nil : try CityScenario.replay(o.values["--city-scenario"] ?? "colby", at: o.date, prior: &prior, ledger: director.siteLedger)
-        let box = try GodBox(wild ? .world(g.plan) : .city(g.plan))
+        let copy = box.isWild || box.city != nil ? nil : try CityScenario.replay(o.values["--city-scenario"] ?? "colby", at: o.date, prior: &prior, ledger: director.siteLedger)
         let preview = CityScenePreview(.godBox, date: o.date, copying: copy, box: box)
         let observation = preview.observation(at: o.date), snapshot = observation.snapshot
         let scape = CityScape.build(snapshot: snapshot), paths = CitySceneStaticPaths(scape: scape)
@@ -212,7 +217,7 @@ private func pinned<T>(_ dayFraction: Double, dayOfYear: Double = CityPalette.mi
             default: break } }
         }
         guard let ground = box.ground, let session = box.session else { throw ArgumentError("World did not open") }
-        let desk = session.desk
+        let desk = session.desk, wild = ground.isWild
         let feed = box.feeder, size = o.size, scale = o.renderScale
         let whole = CityCamera.fitting(worldScreenBounds: ground.projected, in: size, margin: 16)
         let tracking = g.views.contains("village") || g.views.contains("boat")
@@ -224,7 +229,8 @@ private func pinned<T>(_ dayFraction: Double, dayOfYear: Double = CityPalette.mi
         }
         func publish(_ date: Date) -> CityScenePublication {
             director.watch(feed.life.road)
-            return CityScenePublication(director: director, scape: scape, paths: paths, date: date, band: .street, reduceMotion: false, preview: .godBox, hour: g.hour ?? box.hour)
+            box.updateWeather { director.decree?.weather = $0 }
+            return CityScenePublication(director: director, scape: scape, paths: paths, date: date, band: .street, reduceMotion: false, preview: .godBox, hour: g.hour ?? box.hour, wind: desk.view.wind)
         }
         func send(_ p: CityScenePublication, _ camera: CityCamera) {
             feed.step(.init(scape: scape, paths: paths, frame: p.frame, sample: p.palette.sample, stages: p.densityStages,

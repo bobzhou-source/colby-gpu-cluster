@@ -70,7 +70,7 @@ extension LandDomain {
             for i in s.glider(r.land, seed: r.plan.seed) { r.land.edit(i) { $0.light(c, byHand: true) }; cells.add(i) }
         case "compost": for i in free where r.land[i].isOpen { if r.land[i].growth == .none { if r.dice.roll() < 0.4 { sprout(i, r) } } else if r.land[i].growth.isPlant { r.land.edit(i) { $0.stage = max($0.stage, 200) } }; r.land.edit(i) { $0.char -= min($0.char, 60) } }
         case "treefeed": for i in free where r.land[i].isOpen && r.land[i].soil.isFertile { if r.land[i].growth == .tree { r.land.edit(i) { $0.stage = max($0.stage, 200) } } else if r.land[i].growth == .none, r.land[i].biome != .none, r.dice.roll() < 0.12 { r.land.plant(i, .tree) } }
-        case "water": for i in free where r.land[i].frost <= 128 { if r.land[i].cover == .solder { cool(i, r); continue }; r.land.edit(i) { t in t.water = UInt8(min(255, Int(t.water) + 60)); t.fire = 0; if t.cover == .etchant { t.cover = .etched; t.depth = 0 } }; wake(i, r) }
+        case "water": for i in free where !r.land[i].isFrozen { if r.land[i].cover == .solder { cool(i, r); continue }; r.land.edit(i) { t in t.water = UInt8(min(255, Int(t.water) + 60)); t.fire = 0; if t.cover == .etchant { t.cover = .etched; t.depth = 0 } }; wake(i, r) }
         case "coolant": for i in all { cool(i, r); r.land.edit(i) { t in t.fire = 0; t.heat = min(t.heat, 0); t.char -= min(t.char, 20); if !t.isBuilt, t.water < 24 { t.water = 24 } } }; for id in under(s, r) { r.cure(id, "burning"); r.cure(id, "angry"); r.afflict(id, "wet", for: 8) }
         case "fire":
             var n = 0

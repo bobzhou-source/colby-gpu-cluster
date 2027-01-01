@@ -15,6 +15,7 @@ public final class Desk: Companion, @unchecked Sendable { // `realm` belongs to 
         public var hoverFact: HoverFact?
         public var chosen: [BodyID] = [], driven: [BodyID] = [], canUndo = false
         public var switches: Set<String> = [], chosenPlaces: [SIMD3<Float>] = []
+        public var wind = SIMD2<Float>.zero
         public var reply = 0, error = 0
         public var setups: [String] = []
         /// Colour per tile of the chosen layer, with the map's place, or empty. `statistics`: a sample every ten seconds.
@@ -131,6 +132,7 @@ public final class Desk: Companion, @unchecked Sendable { // `realm` belongs to 
             let marks = r.parts.flatMap { $0.marks(r) }, switches = tales.on
             let places = r.loop.compactMap { people.being($0)?.place }
             let setups = r.part(HandDomain.self).kept.map(\.name)
+            let angle = r.part(SkyDomain.self).kept.wind
             var counts = r.counts; counts["souls"] = r.souls.count - r.dead.count; for (id, s) in r.souls where !r.dead.contains(id) { counts[s.species, default: 0] += 1 }
             mail.withLockUnchecked { b in b.view.year = r.years; b.view.hour = r.hour; b.view.isFullMoon = r.isFullMoon; b.view.isBloodMoon = r.isBloodMoon; b.view.age = r.age; b.view.ages = r.ages; b.view.plan = r.plan; b.view.laws = r.laws; b.view.history = r.history; b.view.driven = r.driven; b.view.canUndo = !r.undone.isEmpty
                 if b.look == r.watched { b.view.page = page }
@@ -139,6 +141,7 @@ public final class Desk: Companion, @unchecked Sendable { // `realm` belongs to 
                 }
                 b.chosen.removeAll { r.souls[$0] == nil }; b.view.chosen = b.chosen; b.view.list = list; b.view.zones = zones; b.view.marks = marks
                 b.view.switches = switches; b.view.chosenPlaces = places; b.view.setups = setups
+                b.view.wind = SIMD2(cos(angle), sin(angle) * 0.6)
                 b.view.origin = r.land.origin; b.view.width = r.land.width; b.view.counts = counts
                 if dt > 0, r.frames % 296 == 0 { for (k, n) in counts { b.view.statistics[k, default: []].append(n); if b.view.statistics[k]!.count > 2400 { b.view.statistics[k]!.removeFirst(300) } } } } }
         if isNew || beats % 60 == 0 || m.wantsSave || (dt == 0 && edited) { let ground = r.land.picture(); mail.withLockUnchecked { $0.view.ground = ground } }; beats += 1
@@ -155,16 +158,23 @@ extension Land {
     public func picture() -> [UInt32] { tiles.map(\.colour) }
 }
 extension Tile {
-    /// What of it one would see from far above: what burns or creeps before what covers it, then water, then the ground.
+    /// The same pool, ice or snow as on the ground, over the underlying tile.
+    var surfaceColour: UInt32? {
+        if hasPool { return isIce ? 0xCFE6EE : soil == .deep ? 0x24466F : soil == .ocean ? 0x2F5E8E : 0x4C8DB4 }
+        if snowDepth > 0 { return GroundLook.mix(dryColour, 0xE4EDF0, Float(snowDepth) / 15) }
+        return nil
+    }
     var colour: UInt32 {
         if fire > 40 { return 0xF08A2E }
+        return surfaceColour ?? dryColour
+    }
+    private var dryColour: UInt32 {
         switch cover { case .solder: return 0xF0A040; case .slag: return 0x4A4346; case .etchant: return 0x9BE05A; case .etched: return 0x7F8A5C; case .bitrot: return 0xC04FB8; case .saltsand: return 0xE6DCC0; case .road: return 0x6E6A66; case .field: return 0xB99B4B
             case .tangle: return 0xB4553C; case .slumber: return 0x5C7F8C; case .vines: return 0xD98A36; case .tracks: return 0x7C8796
             case .none, .parcel, .clock, .squeaker, .bath, .wick, .rockets: break; case .gliderUp: return 0x79D9A0; case .gliderDown: return 0xE58FC0
             case .wallStone, .wallGrumbling: return 0x8D8A86; case .wallPlank: return 0x8A6440; case .wallHedge: return 0x3F7A42; case .wallBrass: return 0xC79A46; case .wallIce: return 0xBFE4F0; case .wallGlass: return 0xA9CFD6; case .wallLight: return 0xF6EFC0 }
-        if soil.isSea || water > 120 { return frost > 120 ? 0xCFE6EE : soil == .deep ? 0x24466F : soil == .ocean ? 0x2F5E8E : 0x4C8DB4 }
         if isBuilt { return 0x9C9488 }
-        if frost > 150 { return 0xE4EDF0 }
+        if soil.isSea { return 0xD9CB9A }
         if char > 120 { return 0x3B3634 }
         if growth == .tree { return 0x3F7444 }
         switch soil { case .summit: return 0xDAD8D4; case .mountain: return 0x8A857F; case .sand: return 0xDCC58C; case .hills: return Tile.mix(ground, 0x8A7A5C); default: return ground } }

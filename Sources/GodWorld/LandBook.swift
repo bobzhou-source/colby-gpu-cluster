@@ -36,10 +36,12 @@ public extension Tile {
     /// Levels of the ground in measures of water: 85 to a step of height, so that 255 fills the deep to the brim of the shore.
     @inline(__always) var floor: Int { max(-3, Int(rise)) * 85 }
     @inline(__always) var surface: Int { floor + Int(water) }
-    /// Frozen over: it bears whoever walks on it.
-    @inline(__always) var isIce: Bool { frost > 128 && water > 0 }
-    /// Open water one can swim in; more than about a hand's breadth.
-    @inline(__always) var isSwum: Bool { water >= 60 && frost <= 128 }
+    /// A damp trace has no surface of its own. A pool need not be deep enough to swim in.
+    internal var hasPool: Bool { water >= 8 }
+    internal var isFrozen: Bool { frost > 128 }
+    internal var snowDepth: Int { hasPool || frost < 8 ? 0 : max(1, Int(frost) >> 4) }
+    var isIce: Bool { hasPool && isFrozen }
+    var isSwum: Bool { water >= 60 && !isFrozen }
     /// Free ground on which something can grow.
     @inline(__always) var isOpen: Bool { !isBuilt && !soil.isSea && water < 40 && !cover.isSealed }
     var isRipe: Bool { growth.isPlant && stage >= Self.ripe }

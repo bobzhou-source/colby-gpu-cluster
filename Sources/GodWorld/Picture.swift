@@ -13,7 +13,7 @@ public final class Picture {
     func redraw() { whole = true; defined.removeAll(keepingCapacity: true) }
     /// What a tile showed when it was last drawn.
     private struct Shown: Equatable { var cells = GroundCells(), plant: UInt32 = 0, loose: UInt32 = 0 }
-    private struct Built { var look: Houses.Look, model: ModelID, id: InstanceID, at: SIMD3<Float>, yaw: UInt8, lit: Bool }
+    private struct Built { var look: Houses.Look, model: ModelID, id: InstanceID, at: SIMD3<Float>, yaw: UInt8, lit: Bool, snow: UInt8 }
     private var shown: [Shown] = [], plants: [InstanceID] = [], looses: [InstanceID] = [], isNew = false
     private var defined: Set<ModelID> = [], users: [ModelID: Int] = [:], built: [Ref: Built] = [:], hot: Set<Int> = []
     private var boatsAfloat: [Ref] = []
@@ -66,7 +66,7 @@ public final class Picture {
     private func ground(_ r: Realm, _ first: [Int], _ blood: ((Int) -> UInt32)?) { let w = r.land.width, d = r.land.depth; var list: [Int] = [], edges: [Int] = []
         let all = first.count == shown.count
         r.land.tiles.withUnsafeBufferPointer { tiles in
-            func rise(_ x: Int, _ y: Int) -> Int? { guard x >= 0, y >= 0, x < w, y < d else { return nil }; let t = tiles[y * w + x]; return t.water >= 8 || t.soil == .summit || t.cover.isWall ? nil : Int(t.rise) }
+            func rise(_ x: Int, _ y: Int) -> Int? { guard x >= 0, y >= 0, x < w, y < d else { return nil }; let t = tiles[y * w + x]; return t.hasPool || t.soil == .summit || t.cover.isWall ? nil : Int(t.rise) }
             func links(_ i: Int, _ c: Cover) -> Int { let x = i % w, y = i / w; func same(_ x: Int, _ y: Int) -> Bool { guard x >= 0, y >= 0, x < w, y < d else { return false }; let o = tiles[y * w + x].cover; return c.isWall ? o.isWall : o == c }; return (same(x + 1, y) ? 1 : 0) | (same(x - 1, y) ? 2 : 0) | (same(x, y + 1) ? 4 : 0) | (same(x, y - 1) ? 8 : 0) }
             func paint(_ i: Int) { let t = tiles[i]; if !isNew, t.isBuilt, !t.isTouched, !t.isMarked, shown[i] == Shown() { return }
                 let x = i % w, y = i / w; var s = Shown()
@@ -269,7 +269,7 @@ public final class Picture {
     static func foot(_ land: Land, _ x: Structure, level: Int? = nil) -> Float {
         // Towns level and drain the whole lot before the painter sees it.
         if boats.contains(x.kind) || x.kind == "dock" {
-            guard level == nil, let i = land.index(x.middle), land[i].water >= 8 else { return -0.02 }
+            guard level == nil, let i = land.index(x.middle), land[i].hasPool else { return -0.02 }
             return Float(land[i].rise) * 0.25 + Float(land[i].water) / 255 * 0.75
         }
         if let level { return Float(level) * 0.25 }
@@ -291,8 +291,10 @@ public final class Picture {
         let gone = built.keys.filter { r.structures[$0]?.picture != 0 }
         for ref in gone.sorted() { let b = built.removeValue(forKey: ref)!; remove(r, b.id); release(r, b.model) }
         for ref in r.structures.keys.sorted() { let x = r.structures[ref]!; guard x.picture == 0 else { continue }; let l = Self.look(x), yaw = Self.yaw(x), at = SIMD3(x.middle, Self.foot(r.land, x)), lit = x.isAwake && x.done >= 0.999 && x.health > 0, old = built[ref]
-            if Self.boats.contains(x.kind) { boatsAfloat.append(ref) }
-            if !whole, let o = old, o.look == l, o.lit == lit { if o.at != at || o.yaw != yaw { move(r, ref, at, yaw) }; continue }
+            let snow: UInt8
+            if Self.boats.contains(x.kind) { boatsAfloat.append(ref); snow = 0 }
+            else { snow = r.land.index(x.middle).map { r.land[$0].frost >> 4 } ?? 0 }
+            if !whole, let o = old, o.look == l, o.lit == lit, o.snow == snow { if o.at != at || o.yaw != yaw { move(r, ref, at, yaw) }; continue }
             let id = "god.house.\(l.kind).\(l.tier).\(l.people).\(l.w)x\(l.d).\(l.stage).\(l.wear).\(l.seed).\(l.extra)"
             if whole || old?.model != id {
                 need(r, id) {
@@ -312,7 +314,7 @@ public final class Picture {
                 }
             }
             if old?.model != id { users[id, default: 0] += 1 }
-            var i = Instance(model: id, position: at, yaw: yaw); i.solid = !Self.boats.contains(x.kind); i.lit = lit ? [2] : [0]; let b = Built(look: l, model: id, id: old?.id ?? r.instance(), at: at, yaw: yaw, lit: lit); built[ref] = b; put(r, b.id, &i, feet[id]); if Self.boats.contains(x.kind) { r.hulls[b.id] = ref; shotCover(r, b.id, id, at, yaw) }; if let o = old, o.model != id { release(r, o.model) } } }
+            var i = Instance(model: id, position: at, yaw: yaw); i.solid = !Self.boats.contains(x.kind); i.lit = lit ? [2] : [0]; i.snow = snow; let b = Built(look: l, model: id, id: old?.id ?? r.instance(), at: at, yaw: yaw, lit: lit, snow: snow); built[ref] = b; put(r, b.id, &i, feet[id]); if Self.boats.contains(x.kind) { r.hulls[b.id] = ref; shotCover(r, b.id, id, at, yaw) }; if let o = old, o.model != id { release(r, o.model) } } }
     private func sail(_ r: Realm) { for ref in boatsAfloat { guard let x = r.structures[ref] else { continue }; let at = SIMD3(x.middle, Self.foot(r.land, x)), yaw = Self.yaw(x); if at != built[ref]!.at || yaw != built[ref]!.yaw { move(r, ref, at, yaw) } } }
     private func move(_ r: Realm, _ ref: Ref, _ at: SIMD3<Float>, _ yaw: UInt8) {
         built[ref]!.at = at; built[ref]!.yaw = yaw; let b = built[ref]!
