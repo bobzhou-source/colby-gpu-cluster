@@ -243,7 +243,7 @@ public struct Group: Sendable, Codable { public var id: Ref, kind: GroupKind, na
     public var make: Make?
     /// A sample a year of people, land, money and kills, for graphs.
     public var years: [String: [Float]] = [:], milestones: [Happening] = []
-    public var isFavourite = false, isTouched = false, isNamedByGod = false
+    public var isFavourite = false, isTouched = false
     public init(id: Ref, kind: GroupKind) { (self.id, self.kind) = (id, kind) } }
 /// A line of descent within a species: its genes, looks and ways. A group of kind `make` carries one.
 public struct Make: Sendable, Codable { public var species: String, line: Ref = 0
@@ -322,6 +322,8 @@ public struct Happening: Sendable, Codable { public enum Section: String, Sendab
     public var year: Double, text: String, colour: UInt32, place: SIMD2<Float>?, section = Section.places, subject: Subject?
     /// Keep the clothes or flag from that day. Older stories have no picture.
     public var portrait: UInt8?, look: UInt16?, coat: UInt32?, metal: UInt32?, banner: Banner?
+    /// Which of your deeds it tells of, so that it goes when you take the deed back.
+    public var deed: Int?
 }
 /// The sky's order of ages.
 public struct AgeClock: Sendable, Codable { public var slots: [Age] = [.morning, .longNoon, .greatRain, .strayMagic, .morning, .deepFreeze, .twinMoons, .smog], now = 0, left = 20.0, isHeld = false; public init() {} }

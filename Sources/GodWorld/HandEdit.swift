@@ -45,7 +45,7 @@ extension HandDomain {
         case "spark": guard let n = v?.number else { return nil }; return all { _, x in x.spark = Float(max(0, min(1, n / 100))) }
         case "need": guard let n = v?.number, let k = Need.allCases.first(where: { "\($0)" == arg }) else { return nil }; return all { _, x in x[k] = Float(n / 100) }
         case "trait": guard let t = v?.pick, let e = Lore.find(.trait, t) else { return nil }; let on = !r.has(id, t); for i in ids { if on { r.gain(i, t) } else { r.lose(i, t) }; touch(i, r); r.tell(Tiding(.touched, i, at: r.place(i), word: "trait")) }; return on ? "\(e.name): plugged in." : "\(e.name): pulled out."
-        case "status": guard let t = v?.pick, let e = Lore.find(.status, t) else { return nil }; let on = !r.has(status: t, id); for i in ids { if on { r.afflict(i, t, for: Realm.year / 2) } else { r.cure(i, t) }; touch(i, r) }; return on ? "\(e.name)." : "\(e.name) is over."
+        case "status": guard let t = v?.pick, let e = Lore.find(.status, t) else { return nil }; let on = !r.has(status: t, id); for i in ids { if on { impose(t, on: i, for: Realm.year / 2, r) } else { r.cure(i, t) }; touch(i, r) }; return on ? "\(e.name)." : "\(e.name) is over."
         case "statusleft": guard let n = v?.number, r.souls[id]!.statuses[arg] != nil else { return nil }; return all { _, x in if x.statuses[arg] != nil { x.statuses[arg] = n <= 0 ? .greatestFiniteMagnitude : r.time + n * Realm.month } }
         case "cleanse": for i in ids { for t in r.souls[i]!.statuses.keys.sorted() { r.cure(i, t) } }; return "Nothing hangs on it any more."
         case "spell": guard let t = v?.pick, let e = Lore.find(.spell, t) else { return nil }; let on = !r.souls[id]!.spells.contains(t); return all("\(e.name): \(on ? "learned" : "forgotten").") { _, x in if on { x.spells.insert(t) } else { x.spells.remove(t) } }
@@ -64,10 +64,10 @@ extension HandDomain {
         case "group": guard let k = GroupKind.allCases.first(where: { "\($0)" == arg }), let g = v?.pick else { return nil }; if g == "new" { return establish(k, ids, r) }; let to = Ref(g) ?? 0; guard to == 0 || r.groups[to]?.kind == k else { return nil }; var said: String?; for i in ids { said = settle(i, k, to, r) ?? said; touch(i, r) }; return said
         case "look": guard let n = whole(0, 255) else { return nil }; for i in ids { if let b = r.people.being(i) { r.people.turn(i, into: b.kind, look: (b.look & 0xff00) | UInt16(n)) }; touch(i, r) }; return nil
         case "favourite": var t = s; t.chosen = ids; return favour(t, r)
-        case "forget": return all("It remembers nothing. It is quite cheerful about it.") { _, x in x.memories = []; x.thoughts = []; x.feelings = [:] }
+        case "forget": return all("It remembers nothing. It is quite cheerful about it.") { _, x in x.memories = []; x.thoughts = []; x.feelings = [:]; x.awe = nil }
         case "heal": for i in ids { heal(i, r) }; return "Good as new."
-        case "kill": for i in ids { r.harm(i, r.stats(i)[.health] * 2, .hand) }; return "Switched off."
-        case "erase": for i in ids { r.erase(i) }; return "Rubbed out."
+        case "kill": let n = ids.filter(r.isAlive); return n.isEmpty ? "It is dead already." : switchOff(n, r)
+        case "erase": rubOut(ids, r); return "Rubbed out."
         case "clone": var n = 0; for i in ids where r.isAlive(i) { if let at = r.place(i), double(i, at: at + [0.8, 0.3], r) != nil { n += 1 } }; return n == 0 ? "There is no room for another." : "One more of the same."
         case "become": return possess(ids, r)
         case "goHome": return ids.reduce(false) { goHome($1, r) || $0 } ? "On the way home." : "It has no home."

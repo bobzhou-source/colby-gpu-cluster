@@ -11,8 +11,10 @@ extension Value { /// One thing chosen, however the window sent it; and several.
 
 extension HandDomain {
     /// What somebody was told to do, until when of `Realm.time`.
-    struct Task: Codable { enum Kind: String, Codable { case walk, attack, follow, court, befriend, home }
-        var kind: Kind, goal = SIMD2<Float>.zero, other: BodyID? = nil, until: Double }
+    struct Task: Codable { enum Kind: String, Codable { case walk, attack, follow, court, befriend, home
+            /// Nobody told it to: what it does about something of yours, see `HandStory`.
+            case kneel, hide, curse, offer }
+        var kind: Kind, goal = SIMD2<Float>.zero, other: BodyID? = nil, until: Double, deed: Int? = nil }
     static let urgesOfHand: [Urge] = [
         Urge("hand.heed", "Following a sudden conviction", "Something nice is over there. It is quite sure.", .now, rest: 0, if: [.status("ordered")]),
         Urge("hand.tag", "Tagging along", "That one talked so well that it has to see how it ends.", .pressing, rest: 1, if: [.status("follower")])]
@@ -31,8 +33,9 @@ extension HandDomain {
         return ids.count == 1 ? "\(name(ids[0], r)) sets off." : "\(ids.count) set off." }
 
     public func pursue(_ urge: UrgeID, _ id: BodyID, _ r: Realm) -> Pursuit { guard let p = r.place(id), var t = tasks[id] else { r.cure(id, urge == "hand.heed" ? "ordered" : "follower"); return .failed }
-        func over(_ p: Pursuit) -> Pursuit { tasks[id] = nil; r.cure(id, "ordered"); r.cure(id, "follower"); r.people.order(id, nil); return p }
+        func over(_ p: Pursuit) -> Pursuit { tasks[id] = nil; r.cure(id, "ordered"); r.cure(id, "follower"); r.people.order(id, nil); if t.kind == .kneel { r.renew(id) }; return p }
         guard t.until > r.time else { return over(.done) }
+        if let way = answer(t, id, at: p, r) { return way == .going ? .going : over(way) }
         if t.kind == .walk || t.kind == .home { if simd_distance(p, t.goal) < 0.7 { return over(.done) }; guard let q = r.people.footing(near: t.goal) else { return over(.failed) }; if simd_distance(SIMD2(q.x, q.y), p) < 0.7 { return over(.done) }; r.people.order(id, .go(q, run: t.kind == .walk)); return .going }
         guard let o = t.other, r.isAlive(o), let q = r.place(o) else { return over(t.kind == .attack ? .done : .failed) }; let d = simd_distance(p, q)
         switch t.kind {
@@ -233,6 +236,8 @@ extension HandDomain {
             let stroke = Stroke("hand.lift", at: p)
             r.beforehand(stroke)
             r.before?.lift = f.lift
+            // Picking up and setting down are one deed.
+            if let deed = r.undone.last(where: { $0.lift === f.lift })?.deed { r.before?.deed = deed }
             let thrown = simd_length_squared(d.velocity) > 4
             for x in d.load { put(x.cargo, at: p + x.offset, thrown: thrown, r) }
             r.afterwards(stroke, landing: f.lift)

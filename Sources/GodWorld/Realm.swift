@@ -124,13 +124,14 @@ public final class Realm {
                 if b.metal != 0 { h.metal = b.metal }
             }
         } else if case let .group(id)? = subject { h.banner = groups[id]?.banner }
+        h.deed = deed
         if before != nil {
             let position = historyBase + history.count
             onUndo { r in let i = position - r.historyBase; if r.history.indices.contains(i) { r.history.remove(at: i) } }
             if let subject, case .group = subject { heed(subject) }
         }
         history.append(h)
-        if section == .disasters || (section == .god && colour == 0xF3CF55 && subject == nil && p == nil) {
+        if section == .disasters || section == .favourites || (section == .god && colour == 0xF3CF55 && subject == nil && p == nil) {
             part(TalesDomain.self).announce(h)
         }
         if case let .group(g)? = subject { groups[g]?.milestones.append(h); if (groups[g]?.milestones.count ?? 0) > 400 { groups[g]?.milestones.removeFirst(100) } }; if history.count > 3000 { history.removeFirst(500); historyBase += 500 } }
@@ -141,6 +142,8 @@ public final class Realm {
     // MARK: Beings
     // Automatic arrivals share one live headcount, including eggs. Deliberate placements are not births.
     private var simulating = false
+    /// You are setting somebody down: it arrives, and no mother had it.
+    var placing = false
     func hasRoom(for species: Species) -> Bool { !simulating || part(LifeDomain.self).census[species.id, default: 0] < species.limit }
     /// Brings a new being to life with its soul; the usual way to make anybody. Nil where nobody can stand or the world is full.
     @discardableResult public func create(_ species: String, at p: SIMD2<Float>, shape: ((inout Soul) -> Void)? = nil) -> BodyID? {
@@ -161,7 +164,7 @@ public final class Realm {
         }
         var soul = Soul(species: species); soul.born = years; soul.traits = Set(s.traits)
         soul.sex = arrival?.sex ?? (s.birth == .live || s.birth == .eggs ? (dice.roll() < 0.5 ? .female : .male) : .none)
-        shape?(&soul); enrol(id, soul); tell(Tiding(.born, id, at: p)); return id }
+        shape?(&soul); enrol(id, soul); tell(Tiding(.born, id, at: p, word: placing || (before != nil && soul.mother == nil) ? "placed" : "")); return id }
     func enrol(_ id: BodyID, _ soul: Soul) { before?.born.append(id); souls[id] = soul; part(LifeDomain.self).census[soul.species, default: 0] += 1
         if GiantPose.usesRig(soul.species) { large.insert(id) }
         // A founder’s constitution belongs to it, not the row assigned on reload or undo.
@@ -250,7 +253,9 @@ public final class Realm {
         if change.cancelled { renew(id) } else if change.new { changeStatus(id, status, adding: true) }
     }
     /// Ends it early, without its ending.
-    public func cure(_ id: BodyID, _ status: StatusID) { guard souls[id]?.statuses[status] != nil else { return }; heed(.being(id)); souls[id]?.statuses[status] = nil; changeStatus(id, status, adding: false) }
+    public func cure(_ id: BodyID, _ status: StatusID) { guard souls[id]?.statuses[status] != nil else { return }; heed(.being(id)); souls[id]?.statuses[status] = nil; changeStatus(id, status, adding: false)
+        // Whoever was healed of it is as safe from it as whoever sat it out.
+        if let i = Illnesses.byStatus[status] { gain(id, i.immunity) } }
     /// Becomes another kind and stays itself: name, traits, family and all.
     public func turn(_ id: BodyID, into species: String, forSeconds s: Double = 0, by other: BodyID? = nil) { guard let k = Lore.species[species], let was = souls[id]?.species, was != species, let b = people.being(id) else { return }; heed(.being(id))
         if GiantPose.usesRig(species) { large.insert(id) } else { large.remove(id) }
@@ -275,9 +280,10 @@ public final class Realm {
     }
     /// It saw or felt something of yours: `amount` -1 terror ... +1 devotion, `word` how it would put it, such as "A hand from the sky healed Ann".
     /// Everybody takes it differently; whoever is already sure is moved less. Writes one memory and moves belief.
-    public func witness(_ id: BodyID, _ amount: Double, _ word: String) { witness(id, amount, word, about: nil, at: place(id)) }
-    func witness(_ id: BodyID, _ amount: Double, _ word: String, about: BodyID?, at p: SIMD2<Float>?) {
-        guard amount != 0, isAlive(id), let s = souls[id], has(id, tag: .person) else { return }
+    /// False if it is nobody's business, or the same thing happened to it a moment ago: rain from a brush is one rain.
+    @discardableResult public func witness(_ id: BodyID, _ amount: Double, _ word: String) -> Bool { witness(id, amount, word, about: nil, at: place(id)) }
+    @discardableResult func witness(_ id: BodyID, _ amount: Double, _ word: String, about: BodyID?, at p: SIMD2<Float>?) -> Bool {
+        guard amount != 0, isAlive(id), let s = souls[id], has(id, tag: .person), !s.memories.contains(where: { $0.isYours && $0.what == word && $0.other == about && years - $0.year < 1.0 / 12 }) else { return false }
         let was = s.awe ?? 0; var x = amount
         if x < 0 { if s.traits.contains("coward") { x *= 1.6 }; if s.traits.contains("brave") { x *= 0.6 } } else if s[.religion] != 0 { x *= 1.3 }
         if s.traits.contains("strongminded") { x *= 0.5 }; if !s.isGrown { x *= 1.3 }
@@ -287,7 +293,7 @@ public final class Realm {
         // Any deed is a proof. Only from those you were good to does cruelty take their faith.
         souls[id]![.belief] += Float(amount > 0 || was <= 0.15 ? abs(moved) * 0.5 : moved)
         var m = Memory(event: .touched, other: about, name: about.flatMap { souls[$0]?.name } ?? "", year: years, weight: Float(min(1, 0.6 + abs(amount) * 0.4)))
-        (m.what, m.at, m.deed, m.awe) = (word, p, deed, moved); keep(id, m)
+        (m.what, m.at, m.deed, m.awe) = (word, p, deed, moved); keep(id, m); return true
     }
     /// What the teller thinks of you, told over a fence. True if there was something to tell and it was news.
     @discardableResult public func retell(_ teller: BodyID, _ listener: BodyID) -> Bool {
@@ -301,6 +307,8 @@ public final class Realm {
     }
     /// What nobody saw after all, because you took it back.
     private func unsee(_ deed: Int) {
+        history.removeAll { $0.deed == deed }; part(HandDomain.self).forget(deed: deed, self)
+        for g in Array(groups.keys) where groups[g]!.milestones.contains(where: { $0.deed == deed }) { groups[g]!.milestones.removeAll { $0.deed == deed } }
         for id in Array(souls.keys) { guard let s = souls[id], s.memories.contains(where: { $0.deed == deed }) else { continue }
             let back = s.memories.reduce(0) { $0 + ($1.deed == deed ? $1.awe ?? 0 : 0) }; souls[id]!.memories.removeAll { $0.deed == deed }
             let now = (s.awe ?? 0) - back; souls[id]!.awe = abs(now) < 0.01 && !souls[id]!.memories.contains(where: \.isYours) ? nil : max(-1, min(1, now)) }
@@ -514,6 +522,8 @@ public final class Realm {
     func afterwards(_ s: Stroke, landing: Before.Lift? = nil) { if lostBodies { clearVacancies() }; guard var b = before else { return }; let owner = b.owner; b.owner = []; before = nil; b.pendingEnd = told.count; b.tidy(); b.tiles = land.before ?? [:]; land.before = nil
         if land.owner != owner { for i in owner.indices where land.owner[i] != owner[i] { b.owners[i] = owner[i] } }
         for id in b.souls.keys { let y = people.being(id); b.souls[id]!.after = y?.health ?? 0; b.souls[id]!.fell = souls[id] == nil || (b.souls[id]!.health > 0 && dead.contains(id)) }
+        // What people make of it is not part of the stroke: taking it back must not put every onlooker back on its spot.
+        inYourName(b.deed) { part(HandDomain.self).noticed(b, s, self) }
         if let landing {
             landing.landed = true
             if let k = undone.lastIndex(where: { $0.lift === landing }) { undone[k].add(b) }
@@ -567,7 +577,7 @@ public final class Realm {
         for n in future.indices { future[n].replace(.being(a), with: .being(b)) }
         if watched == .being(a) { watched = .being(b) }
         for i in loop.indices where loop[i] == a { loop[i] = b }
-        part(GoreDomain.self).remap(a, b); for i in history.indices where history[i].subject == .being(a) { history[i].subject = .being(b) }; for id in souls.keys { souls[id] = swap(souls[id]!, [a: b]) }; for g in groups.keys { groups[g] = swap(groups[g]!, [a: b]) }; for i in items.keys { items[i] = swap(items[i]!, [a: b]) }; for s in structures.keys { if let k = structures[s]!.residents.firstIndex(of: a) { structures[s]!.residents[k] = b } }
+        part(GoreDomain.self).remap(a, b); part(HandDomain.self).remap(a, b); for i in history.indices where history[i].subject == .being(a) { history[i].subject = .being(b) }; for id in souls.keys { souls[id] = swap(souls[id]!, [a: b]) }; for g in groups.keys { groups[g] = swap(groups[g]!, [a: b]) }; for i in items.keys { items[i] = swap(items[i]!, [a: b]) }; for s in structures.keys { if let k = structures[s]!.residents.firstIndex(of: a) { structures[s]!.residents[k] = b } }
         for n in undone.indices { if let x = undone[n].souls.removeValue(forKey: a) { undone[n].souls[b] = x }; undone[n].born = undone[n].born.map { $0 == a ? b : $0 }; undone[n].souls = undone[n].souls.mapValues { var x = $0; x.soul = swap(x.soul, [a: b]); return x }; undone[n].groups = undone[n].groups.mapValues { swap($0, [a: b]) }; undone[n].structures = undone[n].structures.mapValues { var x = $0; if let i = x.residents.firstIndex(of: a) { x.residents[i] = b }; return x }; undone[n].items = undone[n].items.mapValues { swap($0, [a: b]) } } }
     private func swap(_ s: Soul, _ m: [BodyID: BodyID]) -> Soul { guard !m.isEmpty else { return s }; var s = s; func now(_ x: BodyID?) -> BodyID? { x.map { m[$0] ?? $0 } }; (s.mother, s.father, s.lover, s.friend) = (now(s.mother), now(s.father), now(s.lover), now(s.friend)); for (a, b) in m { if let v = s.feelings.removeValue(forKey: a) { s.feelings[b] = v } }; for i in s.memories.indices { s.memories[i].other = now(s.memories[i].other) }; return s }
     private func swap(_ g: Group, _ m: [BodyID: BodyID]) -> Group { guard !m.isEmpty else { return g }; var g = g; g.leader = g.leader.map { m[$0] ?? $0 }; g.heir = g.heir.map { m[$0] ?? $0 }; if case let .being(x)? = g.target { g.target = .being(m[x] ?? x) }; return g }

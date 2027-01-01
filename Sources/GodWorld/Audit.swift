@@ -7,6 +7,7 @@ struct Audit {
     mutating func hear(_ t: Tiding, _ r: Realm) {
         let who = t.who.flatMap { r.souls[$0]?.species } ?? ""
         func add(_ key: String) { events[key, default: 0] += 1 }
+        if t.event == .born, t.word == "placed" { return add("placed.\(who)") }
         add(t.event.rawValue)
         switch t.event {
         case .born, .hatched, .grew, .starved: add("\(t.event).\(who)")

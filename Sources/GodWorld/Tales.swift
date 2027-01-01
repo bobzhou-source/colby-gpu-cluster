@@ -40,16 +40,14 @@ public final class TalesDomain: Domain {
     private func announce(_ t: Tiding, _ r: Realm) {
         let section: Happening.Section, subject: Subject?, text: String
         switch t.event {
-        case .died, .fellInLove:
-            guard let id = t.who, let x = r.souls[id], x.isFavourite || (t.event == .fellInLove && t.other.flatMap({ r.souls[$0] })?.isFavourite == true) else { return }
-            text = t.event == .died ? "\(x.displayName) died." : "\(x.displayName) and \(name(t.other, r)) fell in love."
-            subject = .being(id); section = .favourites
         case .founded, .ended:
             guard case let .group(id)? = t.subject, let group = r.groups[id], group.kind == .village else { return }
             text = group.name + (t.event == .founded ? " was founded." : " is gone.")
             subject = t.subject; section = .places
         case .crowned:
             guard case let .group(id)? = t.subject, let kingdom = r.groups[id] else { return }
+            // A favourite's crown is written down, and told from there.
+            guard t.who.flatMap({ r.souls[$0] })?.isFavourite != true else { return }
             text = "\(name(t.who, r)) now rules \(kingdom.name)."; subject = t.who.map(Subject.being); section = .rulers
         case .warBegan, .warEnded:
             guard case let .group(id)? = t.subject, let group = r.groups[id], group.kind == .war else { return }
@@ -74,16 +72,48 @@ public final class TalesDomain: Domain {
     }
     public func step(_ r: Realm) {
         for t in r.tidings {
-            pending[t.event, default: 0] += 1
+            // Whoever you set down was not born, and what people do to each other leaves no fingerprint of yours.
+            if !(t.event == .born && t.word == "placed"), t.event != .touched || t.isYours { pending[t.event, default: 0] += 1 }
             if t.event == .born || t.event == .turned, let id = t.who, let soul = r.souls[id], r.isAlive(id) {
                 recordSpecies(soul.species, r)
             }
             if !t.word.isEmpty { witness(t, r) }
-            announce(t, r)
+            announce(t, r); follow(t, r)
         }
         if r.steps % 30 == 0 { for (e, n) in pending { r.counts["event.\(e.rawValue)", default: 0] += n }; pending = [:] }
         if let s = r.watched, s != looked || r.steps % 60 == 0 { looked = s; discover(s, r) } else if r.watched == nil { looked = nil }
-        if r.steps % 150 == 75 { award(r) }; if r.tidings.contains(where: { $0.event == .month }) { sample(r) }; if r.tidings.contains(where: { $0.event == .year }) { yearly(r) } }
+        if r.steps % 150 == 75 { award(r) }; if r.tidings.contains(where: { $0.event == .month }) { sample(r); visit(r) }; if r.tidings.contains(where: { $0.event == .year }) { yearly(r) } }
+
+    // MARK: Favourites
+    /// What happens to whoever has a porch light is written down by name, and told at once.
+    private func follow(_ t: Tiding, _ r: Realm) {
+        guard let id = t.who, let x = r.souls[id] else { return }; let who = x.displayName, text: String, colour: UInt32
+        switch t.event {
+        case .died where x.isFavourite: (text, colour) = ("\(who) died.", 0xD1493F)
+        case .fellInLove where x.isFavourite || t.other.flatMap({ r.souls[$0] })?.isFavourite == true: (text, colour) = ("\(who) and \(name(t.other, r)) fell in love.", 0xE889B5)
+        case .crowned where x.isFavourite: guard case let .group(k)? = t.subject, let kingdom = r.groups[k] else { return }; (text, colour) = ("\(who) now rules \(kingdom.name).", 0xF3CF55)
+        case .maimed where x.isFavourite: guard let part = ["leftArm": "an arm", "rightArm": "an arm", "leftLeg": "a leg", "rightLeg": "a leg", "head": "the head"][t.word] else { return }; (text, colour) = ("\(who) has lost \(part).", 0xD1493F)
+        case .turned where x.isFavourite && x.turnsBack == nil && t.word != x.species: let kind = Words.species(x.species).lowercased(); (text, colour) = ("\(who) is \(Self.article(kind)) now.", 0xA35BC9)
+        case .born where t.word != "placed":
+            guard let parent = [x.mother, x.father].compactMap({ $0 }).first(where: { r.souls[$0]?.isFavourite == true }) else { return }
+            (text, colour) = (x.name.isEmpty ? "\(name(parent, r)) has a child." : "\(name(parent, r)) has a child, \(x.name).", 0x6FBF73)
+        default: return
+        }
+        note(text, colour, id, at: t.at, r, deed: t.deed)
+    }
+    private static func article(_ kind: String) -> String { (kind.first.map { "aeiou".contains($0) } == true ? "an " : "a ") + kind }
+    /// Once a year is often enough to hear the same of somebody.
+    private func note(_ text: String, _ colour: UInt32, _ id: BodyID, at p: SIMD2<Float>?, _ r: Realm, deed: Int? = nil) {
+        guard !r.history.suffix(300).contains(where: { $0.section == .favourites && $0.subject == .being(id) && $0.text == text && r.years - $0.year < 1 }) else { return }
+        r.inYourName(deed) { r.record(text, colour, at: p ?? r.place(id), in: .favourites, of: .being(id)) }
+    }
+    /// How the favourites are, once a month.
+    private func visit(_ r: Realm) {
+        for id in r.souls.filter({ $0.value.isFavourite && !$0.value.statuses.isEmpty }).keys.sorted() where r.isAlive(id) {
+            guard let x = r.souls[id], let ill = x.statuses.keys.sorted().first(where: { Illnesses.byStatus[$0] != nil }) else { continue }
+            note("\(x.displayName) is ill: \(Words.name(.status, ill).lowercased()).", 0xE88A3A, id, at: nil, r)
+        }
+    }
     public func wield(_ s: Stroke, _ r: Realm) -> String? { let k = String(s.power.dropFirst(6)); guard let w = Self.shown.first(where: { $0.id == k }) else { return nil }; let was = on; if s.value?.isOn ?? !on.contains(k) { on.insert(k) } else { on.remove(k) }; if k == "unknown" { bearers = [] }; r.onUndo { [weak self] _ in self?.on = was }; return on.contains(k) ? "\(w.name): shown." : "\(w.name): hidden." }
 
     // MARK: Counting

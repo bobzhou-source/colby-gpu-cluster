@@ -445,7 +445,7 @@ public enum BookTab: String, CaseIterable, Sendable {
     private enum Move { case left, right, up, down }
 
     public init(desk: Desk, host: GodHost = .init(), powers: [Power] = Realm.powers, shelf: Shelf = .usual, store: UserDefaults? = .standard, kept: UUID? = nil) {
-        (self.desk, self.host, self.shelf, self.store, self.kept) = (desk, host, shelf, store, kept); usher = Usher(desk: desk); self.powers = powers + host.cityPowers
+        (self.desk, self.host, self.shelf, self.store, self.kept) = (desk, host, shelf, store, kept); usher = Usher(desk: desk); self.powers = Families.single(powers) + host.cityPowers
         recent = store?.stringArray(forKey: "godBox.recent") ?? []
         readings = store?.integer(forKey: "godBox.readings") ?? 0
         autosaveMinutes = store?.object(forKey: "godBox.autosaveMinutes") as? Int ?? 5
@@ -554,7 +554,7 @@ public enum BookTab: String, CaseIterable, Sendable {
             return p.group.localizedStandardContains(q) || p.hint.localizedStandardContains(q) ? 5 : nil
         }
         return powers.enumerated().compactMap { i, p in rank(p).map { ($0, i, p) } }.sorted { ($0.0, $0.1) < ($1.0, $1.1) }.map(\.2) }
-    func power(named id: String) -> Power? { byID[id] }
+    func power(named id: String) -> Power? { byID[id] ?? Families.twins[id].flatMap { byID[$0] } }
 
     func opensChoices(_ family: PowerFamily) -> Bool {
         guard !family.single, variants[family.id] == nil else { return false }
@@ -1072,7 +1072,17 @@ public enum BookTab: String, CaseIterable, Sendable {
             let n = (now.counts[key] ?? 0) - (before.counts[key] ?? 0)
             if n > 0 { changes.append(n == 1 ? one : "\(n.formatted()) \(many)") }
         }
-        if !changes.isEmpty { say("Year \(Int(now.year)). Since last time: " + changes.joined(separator: ", ") + ".") }
+        // Your favourites by name, the last thing each of them went through.
+        var told = Set<Subject>(), fates: [String] = []
+        for h in now.history.reversed() where h.section == .favourites {
+            if h.year <= before.year || fates.count == 3 { break }
+            if let who = h.subject, !told.insert(who).inserted { continue }
+            fates.append(h.text)
+        }
+        var parts: [String] = []
+        if !changes.isEmpty { parts.append("Since last time: " + changes.joined(separator: ", ") + ".") }
+        parts += fates.reversed()
+        if !parts.isEmpty { say("Year \(Int(now.year)). " + parts.joined(separator: " ")) }
     }
     func refreshWorlds() { worlds = shelf.list() }
     private func line() -> KeptWorld {

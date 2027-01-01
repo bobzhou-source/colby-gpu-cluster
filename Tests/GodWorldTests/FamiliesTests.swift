@@ -11,9 +11,10 @@ final class FamiliesTests: XCTestCase {
         let placed = families.flatMap(\.members)
         XCTAssertEqual(placed.count, Set(placed).count, "a power stands in two families")
         XCTAssertEqual(Set(placed).intersection(Families.elsewhere.keys), [])
-        XCTAssertEqual(Set(placed).union(Families.elsewhere.keys), Set(byID.keys))
+        XCTAssertEqual(Set(placed).union(Families.elsewhere.keys).union(Families.twins.keys), Set(byID.keys))
         XCTAssertEqual(families.count, Set(families.map(\.id)).count)
-        for p in powers { XCTAssertEqual(Families.family(of: p.id, in: families) == nil, Families.elsewhere[p.id] != nil, p.id) }
+        for p in Families.single(powers) { XCTAssertEqual(Families.family(of: p.id, in: families) == nil, Families.elsewhere[p.id] != nil, p.id) }
+        for (old, new) in Families.twins { XCTAssertNotNil(byID[old]); XCTAssertNotNil(Families.family(of: new, in: families)); XCTAssertNil(Families.family(of: old, in: families)) }
     }
 
     func testANewPowerGetsItsOwnButtonInItsOwnTab() {

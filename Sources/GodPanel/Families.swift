@@ -21,6 +21,10 @@ enum Families {
         return routes
     }()
 
+    /// The same tool under two names. The first name is gone from the shelves; a shortcut that still has it gets the second.
+    static let twins = ["towns.claim": "states.paint", "towns.cut": "states.scissors"]
+    static func single(_ powers: [Power]) -> [Power] { powers.filter { p in twins[p.id].map { twin in !powers.contains { $0.id == twin } } ?? true } }
+
     static func family(of power: String, in families: [PowerFamily]) -> PowerFamily? {
         families.first { $0.members.contains(power) }
     }
@@ -39,6 +43,7 @@ enum Families {
 
     /// Order is place in the strip. A family's id is that of its first listed power, even if a catalogue lacks that one.
     static func all(_ powers: [Power]) -> [PowerFamily] {
+        let powers = single(powers)
         var remaining = Dictionary(uniqueKeysWithValues: powers.lazy.map { ($0.id, $0) })
         var result: [PowerFamily] = []
         func put(_ tab: PowerTab, _ ids: [String], _ name: String, _ line: String) {
@@ -105,7 +110,7 @@ enum Families {
         one(.peoples, "hand.join")
         put(.peoples, ["house", "hall", "fire", "well", "store", "mill", "bakery", "apiary", "market", "mine", "smithy", "dock", "infirmary", "barracks", "tower", "dummy", "temple", "library", "statue", "graveyard"].map { "towns.raise." + $0 }, "Build", "Pick a building and a spot in the village.")
         put(.peoples, ["towns.improve", "towns.burn", "towns.wake", "ruin.wake", "towns.repair", "towns.raze"], "Buildings", "Click to change one building. Brush to repair or remove a whole street.")
-        put(.peoples, ["states.paint", "states.scissors", "towns.claim", "towns.cut"], "Borders", "Change which land belongs to a village.")
+        put(.peoples, ["states.paint", "states.scissors"], "Borders", "Change which land belongs to a village.")
         one(.peoples, "states.crown")
         put(.peoples, ["states.ally", "states.war"], "Two kingdoms", "Pick two kingdoms to make friends or enemies.")
         put(.peoples, ["states.peace", "states.discord", "states.spite"], "Foreign ties", "Change one kingdom's wars or alliances.")
@@ -180,7 +185,7 @@ enum Families {
         "states.crown": "Make king", "states.war": "Start war", "states.ally": "Ally", "states.peace": "End wars", "states.spite": "Attack all", "states.discord": "End alliance", "states.breakaway": "Break away", "states.scheme": "Start plot",
         "states.hush": "Stop plots", "states.paint": "Paint border", "states.scissors": "Cut border", "states.dust.all": "Forget all", "states.dust.words": "Language", "states.dust.kin": "Family", "states.dust.crown": "Kingdom", "states.dust.ways": "Customs",
         "states.dust.faith": "Faith",
-        "towns.found": "New village", "towns.claim": "To nearest", "towns.cut": "No owner", "towns.wake": "Bring alive", "towns.burn": "Set alight", "towns.raze": "Take down", "towns.raise.fire": "Campfire", "towns.raise.dummy": "Dummy",
+        "towns.found": "New village", "towns.wake": "Bring alive", "towns.burn": "Set alight", "towns.raze": "Take down", "towns.raise.fire": "Campfire", "towns.raise.dummy": "Dummy",
         "life.stock": "Add wildlife", "life.rise": "Make smart", "life.place.cabinet": "Mind cabinet", "life.place.freezer": "Ice tower", "life.place.kiln": "Fire tower", "life.place.sundial": "Sleep tower", "life.place.hummingLamp": "Bug lamp", "life.place.mutteringLamp": "Daze lamp",
         "horror.bite": "Vampire", "horror.moonbite": "Werewolf", "horror.hollow": "Hunger", "horror.cure": "Cure", "horror.reveal": "Unmask",
         "gore.raise": "Raise undead", "gore.mend": "Regrow", "gore.limb": "Remove limb", "gore.wash": "Blood scent",

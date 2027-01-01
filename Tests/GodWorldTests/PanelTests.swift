@@ -427,6 +427,11 @@ import XCTest
         s.desk.mail.withLockUnchecked { $0.view.year = 42; $0.view.counts = ["event.born": 23, "event.warBegan": 1] }
         s.session.cameBack()
         XCTAssertEqual(s.session.said, "Year 42. Since last time: 3 births, a war.")
+        s.session.wentAway()
+        s.desk.mail.withLockUnchecked { $0.view.year = 43
+            $0.view.history = [Happening(year: 41, text: "Bo died.", colour: 0, place: nil, section: .favourites, subject: .group(1)), Happening(year: 42.5, text: "Ann has lost a leg.", colour: 0, place: nil, section: .favourites, subject: .group(2)), Happening(year: 42.6, text: "Ann died.", colour: 0, place: nil, section: .favourites, subject: .group(2))] }
+        s.session.cameBack()
+        XCTAssertEqual(s.session.said, "Year 43. Ann died.")
     }
     func testLawTextAndGroupAndChronicleControl() throws {
         let s = Sitting(); _ = PanelPictures.fill(s)
