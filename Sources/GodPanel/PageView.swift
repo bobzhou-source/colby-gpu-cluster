@@ -204,7 +204,7 @@ struct PageBody: View { let page: Page, tab: String, pick: (String) -> Void, ope
         .popover(item: $entry) { e in
             VStack(alignment: .leading, spacing: 6) {
                 HStack { Text(e.name).font(.head); Spacer(); SignButton("xmark", "Close entry") { entry = nil } }
-                ScrollView { Text(e.explanation).font(.plain).fixedSize(horizontal: false, vertical: true).frame(maxWidth: .infinity, alignment: .leading) }
+                RoomScroll { Text(e.explanation).font(.plain).fixedSize(horizontal: false, vertical: true).frame(maxWidth: .infinity, alignment: .leading) }
                     .frame(maxHeight: 180)
             }.foregroundStyle(god.ink).padding(12).frame(width: 300).background(god.surface)
         }
@@ -241,19 +241,60 @@ private struct EditorLines: View {
     }
 }
 struct BoardView: View { let cells: [Page.Cell], across: Int; let power: String?; let pick: (Int, Page.Cell) -> Void; @Environment(\.god) private var god
-    var body: some View { let isRoomy = across <= 5
-        LazyVGrid(columns: .init(repeating: GridItem(.flexible(minimum: 28, maximum: isRoomy ? 120 : 64), spacing: 4), count: max(1, across)), alignment: .leading, spacing: 4) {
-            ForEach(Array(cells.enumerated()), id: \.offset) { i, c in
-                Button { pick(i, c) } label: { tile(c, isRoomy) }.buttonStyle(.plain).accessibilityLabel(c.name).deskTip(.board(c, power: power))
-            }
-        }.frame(maxWidth: CGFloat(across) * (isRoomy ? 124 : 68), alignment: .leading)
+    @State private var query = ""
+    private func matches(_ c: Page.Cell) -> Bool {
+        query.isEmpty || c.name.localizedStandardContains(query) || c.line.localizedStandardContains(query)
     }
-    private func tile(_ c: Page.Cell, _ isRoomy: Bool) -> some View { VStack(spacing: 3) { if c.icon.isEmpty { if !isRoomy { Monogram(name: c.name, size: 26) } } else { PixelIcon(rows: c.icon, size: 26) }; if isRoomy { Text(c.name).font(.small).foregroundStyle(god.ink).multilineTextAlignment(.center).lineLimit(2).minimumScaleFactor(0.9) } }
-            .padding(4).frame(maxWidth: .infinity, minHeight: isRoomy ? 52 : 40).background(Color(rgb: c.colour).opacity(c.glow < 0 ? 0.08 : 0.26), in: .rect(cornerRadius: 5))
-            .overlay { if c.edges.isEmpty { RoundedRectangle(cornerRadius: 5).strokeBorder(c.glow > 0 ? god.brass : Color(rgb: c.colour).opacity(0.7), lineWidth: c.glow > 0 ? 2 : 1) } else { edges(c) } }
-            .overlay(alignment: .topTrailing) { if c.glow != 0 { Image(systemName: c.glow > 0 ? "sparkle" : "xmark").font(.system(size: 9, weight: .bold)).foregroundStyle(c.glow > 0 ? god.brass : Color(rgb: 0xD1493F)).padding(3) } }.contentShape(.rect) }
-    private func edges(_ c: Page.Cell) -> some View { Canvas { g, s in let r = CGRect(origin: .zero, size: s), t: CGFloat = 4; for (i, e) in c.edges.prefix(4).enumerated() where e != 0 { let m = i % 2 == 0 ? s.width * 0.3 : s.height * 0.3; let q = [CGRect(x: m, y: 0, width: r.width - 2 * m, height: t), CGRect(x: r.width - t, y: m, width: t, height: r.height - 2 * m), CGRect(x: m, y: r.height - t, width: r.width - 2 * m, height: t), CGRect(x: 0, y: m, width: t, height: r.height - 2 * m)][i]; g.fill(Path(roundedRect: q, cornerRadius: 1), with: .color(Color(rgb: e))) }
-            if c.glow > 0 { g.stroke(Path(roundedRect: r.insetBy(dx: 0.75, dy: 0.75), cornerRadius: 5), with: .color(god.brass), lineWidth: 1.5) } }.allowsHitTesting(false) }
+    var body: some View {
+        let genes = cells.contains { !$0.edges.isEmpty } || power == "hand.group.gene"
+        let columns = genes ? across : min(4, across)
+        VStack(alignment: .leading, spacing: 4) {
+            if cells.count > 12 { SearchField(hint: "Find by name or effect", text: $query) }
+            if !query.isEmpty && !cells.contains(where: matches) {
+                HStack { Text("Nothing matches."); Button("Clear search") { query = "" }.buttonStyle(.desk) }
+            } else {
+                LazyVGrid(columns: .init(repeating: GridItem(.flexible(minimum: 12, maximum: 68), spacing: genes ? 0 : 2), count: columns), alignment: .leading, spacing: 2) {
+                    ForEach(cells.indices, id: \.self) { i in
+                        let c = cells[i], found = matches(c)
+                        if found || genes {
+                            Button { pick(i, c) } label: { tile(c, genes: genes) }
+                                .buttonStyle(.plain).accessibilityLabel(c.name).deskTip(.board(c, power: power))
+                                .accessibilityAddTraits(!genes && c.glow > 0 ? .isSelected : [])
+                                .opacity(found ? 1 : 0.35).deskID("cell.\(i).\(c.id)")
+                        }
+                    }
+                }
+            }
+        }
+    }
+    private func tile(_ c: Page.Cell, genes: Bool) -> some View {
+        let size: CGFloat = genes ? 22 : 30
+        return VStack(spacing: 2) {
+            if c.icon.isEmpty { Monogram(name: c.name, size: size) } else { PixelIcon(rows: c.icon, size: size) }
+            Text(c.name).font(.buttonName).fontWidth(.condensed).foregroundStyle(god.ink).multilineTextAlignment(.center)
+                .lineLimit(2).minimumScaleFactor(0.9)
+        }.padding(.horizontal, 2).frame(maxWidth: .infinity, minHeight: 64, maxHeight: 64)
+            .background(c.glow > 0 && !genes ? god.good.opacity(0.22) : god.raised)
+            .overlay {
+                if genes { edges(c) }
+                else if c.glow > 0 { Rectangle().strokeBorder(god.good, lineWidth: 2) }
+            }.contentShape(.rect)
+    }
+    private func edges(_ c: Page.Cell) -> some View {
+        Canvas { g, size in
+            let w = size.width, h = size.height
+            let rects = [CGRect(x: w * 0.3, y: 0, width: w * 0.4, height: 4),
+                         CGRect(x: w - 4, y: h * 0.3, width: 4, height: h * 0.4),
+                         CGRect(x: w * 0.3, y: h - 4, width: w * 0.4, height: 4),
+                         CGRect(x: 0, y: h * 0.3, width: 4, height: h * 0.4)]
+            for (i, colour) in c.edges.prefix(4).enumerated() where colour != 0 {
+                g.fill(Path(rects[i]), with: .color(Color(rgb: colour)))
+            }
+            if c.glow != 0 {
+                g.stroke(Path(CGRect(origin: .zero, size: size).insetBy(dx: 1, dy: 1)), with: .color(c.glow > 0 ? god.good : god.bad), lineWidth: 2)
+            }
+        }.allowsHitTesting(false)
+    }
 }
 /// Twenty-four cloths, and the one it has now.
 struct SwatchRow: View { let now: UInt32, pick: (UInt32) -> Void; @Environment(\.god) private var god

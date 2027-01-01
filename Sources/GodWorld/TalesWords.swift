@@ -17,7 +17,9 @@ extension Realm {
             return Page.Line(role, s.displayName, link: .being(id))
         }
         func group(_ id: Ref, _ role: String) -> Page.Line? {
-            groups[id].map { Page.Line(role, $0.name, link: .group(id)) }
+            guard let g = groups[id] else { return nil }
+            var result = Page.Line(role, g.name, link: .group(id)); result.banner = g.banner
+            return result
         }
         func line(_ label: String) -> Page.Line? {
             for section in page.sections {
@@ -33,11 +35,17 @@ extension Realm {
         }
         switch subject {
         case let .being(id):
-            guard let x = souls[id], let b = people.being(id) else { c.isGone = true; break }
+            guard let x = souls[id] else { c.isGone = true; break }
             c.kind = x.displayKind
             c.age = max(0, Int(years - x.born))
             c.home = group(x[.village], "Home")
             c.links = [person(x.lover, "Loves"), person(x.mother, "Mother"), person(x.father, "Father")].compactMap { $0 }
+            if let family = members[x[.family]] {
+                for member in family where member != id && member != x.lover {
+                    guard let relation = souls[member], relation.mother == id || relation.father == id else { continue }
+                    if let child = person(member, "Child") { c.links.append(child) }
+                }
+            }
             c.isDead = !isAlive(id)
             if c.isDead {
                 if let body = part(GoreDomain.self).remains.first(where: { $0.body == id }) {
@@ -47,6 +55,7 @@ extension Realm {
                 } else { c.now = "Died." }
                 break
             }
+            guard let b = people.being(id) else { c.isGone = true; break }
             let doing = driven.contains(id) ? "under your control" : held.contains(id) ? "in your hand" : x.task
             c.now = sentence(doing)
             let danger = ["burning", "drowning", "bleeding", "starving", "poisoned", "sick", "frozen"]
@@ -85,11 +94,37 @@ extension Realm {
             if let end = x.ended { c.now = "Ended " + Words.date(end) + "." }
             else if x.numbers["famine"] != nil { c.now += " Food is running out." }
             else if let fire = line("Fire") { c.now += " " + sentence(fire.value) }
-            if let project = line("Building") { c.links.append(project) }
+            if x.ended != nil { break }
             if x.kind == .village {
                 if let food = line("Food") { c.meters.append(food) }
-                if let beds = line("Beds") { c.meters.append(beds) }
-            } else if let strength = line("Strength") { c.meters.append(strength) }
+                let wood = x.goods[.wood, default: 0]
+                c.meters.append(.init("Wood", "\(wood)"))
+                if let mood = line("Mood") { c.meters.append(mood) }
+                if let project = line("Building") { c.links.append(project) }
+            } else if x.kind == .kingdom {
+                let politics = part(StatesDomain.self), villages = politics.villages(of: id, self)
+                if !villages.isEmpty {
+                    var total: Float = 0
+                    for v in villages {
+                        for reason in politics.loyalty(v, self) { total += reason.weight }
+                        if v != x.seat, let village = group(v, "Village") { c.links.append(village) }
+                    }
+                    let average = total / Float(villages.count)
+                    c.meters.append(.init("Loyalty", Words.signed(average.rounded()), bar: min(1, max(0, (average + 100) / 200))))
+                }
+                c.meters.append(.init("Strength", String(Int(politics.power(id, self)))))
+                for w in politics.wars(of: id, self) { if let war = group(w, "War") { c.links.append(war) } }
+                if x.parent != 0 {
+                    for k in politics.kingdoms(of: x.parent, self) where k != id {
+                        if let ally = group(k, "Ally") { c.links.append(ally) }
+                    }
+                }
+            } else {
+                if !x.founder.isEmpty { c.now += " Founded by \(x.founder)." }
+                if let job = line("Now") { c.now += " " + sentence(job.value) }
+                if let target = line("Aimed at") { c.links.append(target) }
+                if let mood = line("Mood") { c.meters.append(mood) }
+            }
         case let .structure(id):
             guard let b = structures[id] else { c.isGone = true; break }
             c.home = group(b.group, "Owner")
@@ -100,6 +135,7 @@ extension Realm {
             guard let x = items[id] else { c.isGone = true; break }
             c.kind = Words.name(.material, x.material)
             c.now = [line("Rarity")?.value, Words.name(.item, x.kind)].compactMap { $0 }.joined(separator: " · ")
+            for quality in x.qualities.keys.sorted() { c.now += " · " + Words.name(.quality, quality) }
             c.meters = [.init("Condition", "\(Int(x.wear * 100))%", bar: x.wear)]
             switch x.holder {
             case let .being(b): c.home = person(b, "Owner")
@@ -108,7 +144,7 @@ extension Realm {
             }
         case let .cloud(id):
             guard let cloud = clouds[id] else { c.isGone = true; break }
-            c.now = Lore.find(.weather, cloud.kind)?.line ?? ""
+            c.now = (Lore.find(.weather, cloud.kind)?.line ?? "") + " \(Words.span(Double(cloud.left))) left."
         case .tile: c.now = page.subtitle
         case .world: break
         }

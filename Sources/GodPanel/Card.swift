@@ -74,7 +74,12 @@ private struct CardContent: View {
         case let .being(id) where session.desk.aim.face(id)?.giant == true: return ["follow", "hand.possess", "change", "life.leave"]
         case .being: return ["hand.lift", "follow", "hand.possess", "change"]
         case .structure: return ["towns.repair", "hand.thing.health", "towns.burn", "hand.thing.fire", "hand.thing.raze"]
-        case .group: return ["go", "rename", "change", "borders"]
+        case let .group(id):
+            switch session.desk.aim.groupKind(id) {
+            case .kingdom: return ["states.ally", "states.war", "states.peace", "change"]
+            case .village, nil: return ["go", "rename", "change", "borders"]
+            default: return ["show", "change"]
+            }
         case .item: return ["gifts.edit.give", "gifts.edit.mend", "gifts.edit.remove"]
         default: return []
         }
@@ -168,9 +173,13 @@ private struct CardContent: View {
             HStack(spacing: 4) {
                 ForEach(facts.meters.indices, id: \.self) { i in
                     let line = facts.meters[i], value = line.bar ?? 0
-                    let label = (line.label == "Health" ? "Health " : "") + String(line.value.prefix { $0 != ":" })
+                    let word = line.label == "Mood" || line.label == "Food" && Int(line.value) == nil ? "" : line.label + " "
+                    let label = word + String(line.value.prefix { $0 != ":" })
                     VStack(alignment: .leading, spacing: 2) {
-                        Text(label).font(.small).lineLimit(1).minimumScaleFactor(0.85)
+                        HStack(spacing: 3) {
+                            if let art = meterPicture(line.label), let p = session.power(named: art) { PowerPicture(p, size: 16) }
+                            Text(label).font(.small).fontWidth(.condensed).lineLimit(1).minimumScaleFactor(0.9)
+                        }
                         if line.bar != nil { Meter(value, colour: value < 0.3 ? god.bad : value < 0.6 ? god.warn : god.good) }
                     }.frame(maxWidth: .infinity, alignment: .leading).deskTip(line.label, line.value)
                 }
@@ -184,7 +193,8 @@ private struct CardContent: View {
                     if let target = line.link {
                         Button { session.link(target) } label: {
                             HStack(spacing: 4) {
-                                if case let .being(id) = target {
+                                if let banner = line.banner { BannerView(banner, size: 28) }
+                                else if case let .being(id) = target {
                                     let face = session.desk.aim.face(id)
                                     FigureView(kind: face?.kind ?? .civilian, look: face?.look ?? 0, size: 32).background(god.ground)
                                 }
@@ -200,9 +210,24 @@ private struct CardContent: View {
         if !facts.traits.isEmpty {
             Flow(gap: 4) {
                 ForEach(facts.traits, id: \.id) { trait in
-                    Chip(trait.name) { session.pickTab("Traits") }.deskTip(trait.name, trait.line)
+                    Button { session.pickTab("Traits") } label: {
+                        HStack(spacing: 4) {
+                            if !trait.icon.isEmpty { PixelIcon(rows: trait.icon, size: 16) }
+                            else { Monogram(name: trait.name, size: 16) }
+                            Text(trait.name).font(.small).lineLimit(1)
+                        }
+                    }.buttonStyle(PixelButton(height: 24, inset: 6)).deskTip(trait.name, trait.line)
                 }
             }
+        }
+    }
+    private func meterPicture(_ label: String) -> String? {
+        switch label {
+        case "Health", "Condition": "hand.heal"
+        case "Mood": "hand.favourite"
+        case "Food": "gifts.feed"
+        case "Wood": "land.tree"
+        default: nil
         }
     }
     private var counts: some View {
@@ -243,7 +268,8 @@ private struct CardContent: View {
         case "Traits", "Genes", "Gear": return section.title
         case "Statuses": return "Conditions"
         case "Spells it knows", "Spells and moves": return "Skills"
-        case "Who it is", "Change": return "Name and looks"
+        case "Who it is", "Change", "About it": return "Name and looks"
+        case "Banner": return "Banner"
         case "Its kind": return "Kind"
         case "Belongs to": return "Belongs to"
         default: break
@@ -254,12 +280,28 @@ private struct CardContent: View {
         default: return section.tab
         }
     }
+    private func topics(_ tab: String, _ deeds: [Deed]) -> [String] {
+        let edit = ["Name and looks", "Banner", "Traits", "Conditions", "Gear", "Genes", "Body", "Skills", "Kind", "Belongs to"]
+        var names: [String] = [], editing: [String] = []
+        for section in page.sections {
+            let name = topic(section)
+            if !names.contains(name) { names.append(name) }
+            if !editing.contains(name), section.blocks.contains(where: { block in
+                switch block {
+                case let .board(_, _, power): power != nil
+                case let .lines(lines): lines.contains { $0.control != nil }
+                case .graph: false
+                }
+            }) { editing.append(name) }
+        }
+        let grouped = edit.filter(names.contains)
+        let hasChange = deeds.contains { $0.id == "change" || $0.id == "changeAll" }
+        return tab == "More" ? names.filter { !hasChange || !grouped.contains($0) } : grouped + editing.filter { !grouped.contains($0) }
+    }
     @ViewBuilder private func expanded(_ deeds: [Deed]) -> some View {
         let tab = session.pageTab
         if tab == "Change" || tab == "More" || tab == "Change all" {
-            let edit = ["Name and looks", "Traits", "Conditions", "Gear", "Genes", "Body", "Skills", "Kind", "Belongs to"]
-            let names = page.sections.map(topic)
-            let choices = tab == "More" ? names.reduce(into: [String]()) { if !$0.contains($1) && (!edit.contains($1) || !primary.contains("change")) { $0.append($1) } } : edit.filter(names.contains)
+            let choices = topics(tab, deeds)
             RoomScroll {
                 VStack(alignment: .leading, spacing: 6) {
                     if tab == "More" {
