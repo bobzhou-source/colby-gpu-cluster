@@ -109,7 +109,20 @@ public final class SimDriver: @unchecked Sendable { // `inbox` is behind its loc
     private func post(_ news: CompanionNews) { guard !news.scene.isEmpty || !news.cues.isEmpty || news.plumes != nil || news.lights != nil else { return }
         inbox.withLockUnchecked { b in
             guard b.companion === joined else { return }
-            for c in news.scene { b.guest.note(c); b.drawn.append(c); switch c { case .lights, .sky, .plumes: break; default: b.solid.append(c) } }
+            if !news.scene.isEmpty {
+                // Usually the same batch goes to both readers. Share it until another batch arrives.
+                if b.drawn.isEmpty { b.drawn = news.scene } else { b.drawn += news.scene }
+                var first = 0
+                for (i, c) in news.scene.enumerated() {
+                    b.guest.note(c)
+                    switch c {
+                    case .lights, .sky, .plumes:
+                        b.solid += news.scene[first..<i]; first = i + 1
+                    default: break
+                    }
+                }
+                if first == 0 && b.solid.isEmpty { b.solid = news.scene } else { b.solid += news.scene[first...] }
+            }
             if let l = news.lights, l != b.guest.lights { b.guest.lights = l; b.drawn.append(.lights(b.lights + l)) }
             if let p = news.plumes, p != b.guest.plumes { b.guest.plumes = p; b.drawn.append(.plumes(b.plumes + p)) }
             b.cues += news.cues } }
@@ -244,7 +257,11 @@ public final class SimDriver: @unchecked Sendable { // `inbox` is behind its loc
         for k in 0..<n {
             // Time runs only as fast as it can be worked out: what is left over is let go.
             if k > 0, automatic, hooks.now() - begun > Self.dt * 0.7 { break }
-            if k > 0 { heard += w.events.filter { switch $0 { case .edit, .pane: false; default: true } }
+            if k > 0 {
+                for event in w.events {
+                    if heard.count == 4000 { break } // recount only keeps this prefix
+                    switch event { case .edit, .pane: break; default: heard.append(event) }
+                }
                 // What was built in the last of them stands in the way in this one.
                 let news = inbox.withLockUnchecked { b in defer { b.solid = [] }; return b.solid }; if !news.isEmpty { take(news, atOnce: false) } }
             steps += 1; solids.tick(); w.step(input); input.cues = []; finish(w)
@@ -260,10 +277,15 @@ public final class SimDriver: @unchecked Sendable { // `inbox` is behind its loc
     }
     /// Hand changes to the solids, once the bricks around them are there. `atOnce`: a new city is about to be built on them.
     private func take(_ news: [SceneChange], atOnce: Bool) {
-        held += news; let fight = isFightWaiting; isFightWaiting = false
+        if held.isEmpty { held = news } else { held += news }
+        let fight = isFightWaiting; isFightWaiting = false
         if atOnce { sent = held.count } else if cutting.withLock({ $0 }) { return }
         // What the masons were sent for goes in now, whatever has come since: news without end must not keep everything waiting.
-        if sent > 0 { solids.apply(Array(held.prefix(sent))); held.removeFirst(sent); sent = 0 }
+        if sent > 0 {
+            if sent == held.count { solids.apply(held); held = [] }
+            else { solids.apply(Array(held.prefix(sent))); held.removeFirst(sent) }
+            sent = 0
+        }
         // The masons take turns between news and fights.
         guard !held.isEmpty, !fight else { return }
         if cutFirst({ solids.uncut(about: held) }) { solids.apply(held); held = [] } else { sent = held.count } }
@@ -298,13 +320,15 @@ public final class SimDriver: @unchecked Sendable { // `inbox` is behind its loc
     public func save() { queue.sync { keep() }; Self.disk.sync {} }
     /// The step's own blows go into the list like any other change. The solid world takes them in before the next step.
     private func finish(_ world: any Simulation) {
-        for case let .pane(k, pane, look) in world.events {
+        let events = world.events
+        guard !events.isEmpty else { return }
+        for case let .pane(k, pane, look) in events {
             let id = Self.panes + UInt64(k), art = look == .whole ? nil : hooks.dress(pane, look)
             let turn = pane.out.y > 0.5 ? 0 : pane.out.x < -0.5 ? 4 : pane.out.y < -0.5 ? 8 : 12
             let news: [SceneChange] = art.map { a in var i = Instance(model: a.model, position: pane.at, yaw: UInt8(turn)); (i.solid, i.castsShadow, i.outline) = (false, false, false); return [.define(a.model, a.boxes), .put(id, i)] } ?? []
             inbox.withLockUnchecked { b in let had = b.panes.removeValue(forKey: id) != nil
                 if news.isEmpty { if had { b.drawn.append(.remove(id)) } } else { b.panes[id] = news; b.drawn += news } } }
-        let blows = world.events.compactMap { e -> SceneChange? in if case let .edit(id, e) = e { .edit(id, e) } else { nil } }
+        let blows = events.compactMap { e -> SceneChange? in if case let .edit(id, e) = e { .edit(id, e) } else { nil } }
         guard !blows.isEmpty else { return }
         // Nothing comes down because a wall was made whole.
         solids.expect(blows.filter { if case .edit(_, .restore) = $0 { false } else { true } })

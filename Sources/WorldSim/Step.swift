@@ -446,7 +446,7 @@ public final class CrowdWorld: Simulation {
             if !changed.isEmpty { _ = footing.extend(solids, from: streets) }
         }
         let grounded = clock.now
-        grid = SpatialGrid(low: low, high: high, capacity: capacity); density = DensityField(footing); mood = MoodField(footing); streams = MoodField(footing, MoodField.streams)
+        grid = SpatialGrid(low: low, high: high, capacity: capacity); density = DensityField(footing, capacity: capacity); mood = MoodField(footing); streams = MoodField(footing, MoodField.streams)
         let surface = known?.1 ?? blank()
         if streets.isEmpty { } else if known == nil { surface.rebuildAll(solids) } else { surface.resume(solids, changed) }
         let surfaced = clock.now
@@ -521,9 +521,13 @@ public final class CrowdWorld: Simulation {
         if folk.isOn { folk.step(self) }
         lap(\.fight)
         let f = frame, n = (f.rows + Self.chunk - 1) / Self.chunk
-        workers.run(n) { k in for i in k * Self.chunk..<min(f.rows, (k + 1) * Self.chunk) { f.touch(i) } }
+        // On an island most rows already moved in Folk. Don't wake a helper just to skip them.
+        let serial = isWild && f.rows <= 2048
+        if serial { for i in 0..<f.rows { f.touch(i) } }
+        else { workers.run(n) { k in for i in k * Self.chunk..<min(f.rows, (k + 1) * Self.chunk) { f.touch(i) } } }
         lap(\.touch)
-        workers.run(n) { k in for i in k * Self.chunk..<min(f.rows, (k + 1) * Self.chunk) { f.move(i) } }
+        if serial { for i in 0..<f.rows { f.move(i) } }
+        else { workers.run(n) { k in for i in k * Self.chunk..<min(f.rows, (k + 1) * Self.chunk) { f.move(i) } } }
         lap(\.move)
         life.after(self)
         lap(\.life)
@@ -565,19 +569,22 @@ public final class CrowdWorld: Simulation {
     private func splat() {
         density.slide(footing, keyed.unit(0, 0, stepCount, .side), keyed.unit(1, 0, stepCount, .side))
         let d = density.view, g = grid.view, c = store.columns, traits = traits, mood = mood, given = mood.given, coming = streams.given
-        let binsPerStrip = DensityField.strip / 2, strips = (g.depth + binsPerStrip - 1) / binsPerStrip, feeding = stepCount % 3 == 0
-        workers.run(strips) { s in
-            let a = s * DensityField.strip * d.width, b = min(d.depth, (s + 1) * DensityField.strip) * d.width
-            if a < b { (d.cells + a).update(repeating: .zero, count: b - a) }
-        }
+        let binsPerStrip = DensityField.strip / 2, strips = (g.depth + binsPerStrip - 1) / binsPerStrip
+        let feeding = stepCount % 3 == 0 && mood.hasStreets
+        let count = Int(g.starts[g.depth * g.width])
+        let centres = density.clear(count: count, shadows: !life.giants.isEmpty || movers.count > 0)
         func lay(_ s: Int) {
             for k in Int(g.starts[s * binsPerStrip * g.width])..<Int(g.starts[min(g.depth, (s + 1) * binsPerStrip) * g.width]) {
                 let i = Int(g.order[k]), flags = c.flags[i]
+                centres?[k] = -1
                 if !flags.isDisjoint(with: .airborne | .limp) { continue }
                 let p = c.place[i], v = Frame.bearing(c, i), t = traits[Int(c.kind[i].rawValue)]
                 if t.mass > 100 { continue }
                 // Whoever is up on others presses on nobody beside them.
-                if c.gait[i].raise < 0.3 { d.add(p, SIMD4(1, v.x, v.y, t.infected ? 1 : 0)) }
+                if c.gait[i].raise < 0.3 {
+                    let centre = d.add(p, SIMD4(1, v.x, v.y, t.infected ? 1 : 0))
+                    centres?[k] = Int32(centre)
+                }
                 if feeding {
                     let m = mood.cellOf(p), w = SIMD2(Float(c.wish[i].x), Float(c.wish[i].y)) * (1 / 4096)
                     coming[m] += SIMD4(max(0, w.x), max(0, -w.x), max(0, w.y), max(0, -w.y))
@@ -588,8 +595,13 @@ public final class CrowdWorld: Simulation {
                 }
             }
         }
-        workers.run((strips + 1) / 2) { lay($0 * 2) }
-        workers.run(strips / 2) { lay($0 * 2 + 1) }
+        if count <= 2048 {
+            for s in stride(from: 0, to: strips, by: 2) { lay(s) }
+            for s in stride(from: 1, to: strips, by: 2) { lay(s) }
+        } else {
+            workers.run((strips + 1) / 2) { lay($0 * 2) }
+            workers.run(strips / 2) { lay($0 * 2 + 1) }
+        }
         life.shadow(d, c)
         if movers.count > 0 { movers.shadow(d, footing.view) }
     }

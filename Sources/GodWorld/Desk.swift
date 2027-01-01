@@ -251,12 +251,20 @@ public final class Desk: Companion, @unchecked Sendable { // `realm` belongs to 
         let edited = !m.strokes.isEmpty || !m.history.isEmpty || m.drive?.deeds.isEmpty == false || !m.laws.isEmpty || m.ages != nil || m.age != nil
         let publishing = isNew || edited || (dt > 0 ? r.frames % 8 == 0 : beats % 8 == 0)
         // The first mouse move can precede the first hover message. Keep names current even with the hand away.
-        if publishing || m.hover != nil {
+        // Keep pointer-only snapshots within the display rate. Divisors of eight
+        // include every regular publication; edits and paused input remain immediate.
+        let pointerStride: UInt64 = m.haste <= 2 ? 1 : m.haste <= 4 ? 2 : m.haste <= 8 ? 4 : 8
+        if publishing || m.hover != nil && (dt == 0 || r.frames % pointerStride == 0) {
             let next = AimWorld(r, names: publishing ? nil : picture.withLock { $0?.names })
             picture.withLock { $0 = next }
         }
         if publishing {
-            let all = r.parts.map { $0.plumes(r) }; r.news.plumes = all.flatMap(\.plumes); r.news.lights = all.flatMap(\.lights)
+            var plumes: [Plume] = [], lights: [Light] = []
+            for part in r.parts {
+                let effects = part.plumes(r)
+                plumes += effects.plumes; lights += effects.lights
+            }
+            r.news.plumes = plumes; r.news.lights = lights
             let page = r.watched.map(r.page), listing = m.list ?? .none
             let list = listing == .none ? [] : r.parts.lazy.map { $0.list(listing, r) }.first { !$0.isEmpty } ?? []
             let tales = r.part(TalesDomain.self)
