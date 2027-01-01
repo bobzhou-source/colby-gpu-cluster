@@ -14,10 +14,10 @@ import XCTest
     static let powers: [Power] = [Power("t.paint", .land, "Paint", "Meadow", "Green and full of bees.", .brush), Power("t.click", .life, "Beasts", "Sheep", "It judges you.", .click), Power("t.pair", .ruin, "Between two", "Spark", "From one to the other.", .pair), Power("t.hold", .ruin, "Big", "Growing blast", "The longer, the worse.", .hold), Power("t.sling", .gifts, "Throws", "Bouncing ball", "Pull back and let go.", .sling), Power("t.now", .world, "At once", "Peace", "All of it stops.", .instant), Power("t.switch", .world, "At once", "Rain everywhere", "Until you say so.", .toggle), Power("t.basket", .gifts, "Baskets", "Blessing basket", "Fill it with moods.", .basket)]
     init(opening: Data? = nil, plan: WorldPlan = WorldPlan()) { desk = opening.map { try! Desk(opening: $0) } ?? Desk(map: Land(origin: .zero, width: 64, depth: 64), plan: plan)
         shelf = Shelf(folder: FileManager.default.temporaryDirectory.appending(path: "god-\(UUID().uuidString)")); session = GodSession(desk: desk, powers: Self.powers, shelf: shelf, store: nil)
-        session.host.spot = { [unowned self] p in let g = SIMD2(Float(p.x / 10), Float(p.y / 10)); guard g.x >= 0, g.y >= 0, g.x < 64, g.y < 64 else { return nil }
+        session.host.spot = { [weak self] p in guard let self else { return nil }; let g = SIMD2(Float(p.x / 10), Float(p.y / 10)); guard g.x >= 0, g.y >= 0, g.x < 64, g.y < 64 else { return nil }
             let row = hamlet.bodies.firstIndex { simd_distance(SIMD2($0.b.place.x, $0.b.place.y), g) < 0.3 }; return Spot(ground: g, seat: row.map { .init(row: $0, generation: 1) }) }
-        session.host.pan = { [unowned self] in pans.append($0) }
-        session.host.start = { [unowned self] in starts.append($0) }; session.host.leave = { [unowned self] in left += 1 }; session.host.middle = { [32, 32] } }
+        session.host.pan = { [weak self] in self?.pans.append($0) }
+        session.host.start = { [weak self] in self?.starts.append($0) }; session.host.leave = { [weak self] in self?.left += 1 }; session.host.middle = { [32, 32] } }
     func add(_ x: Float, _ y: Float, _ k: BodyKind = .civilian) -> BodyID { hamlet.spawn(k, at: [x, y, 0], look: 0)! }
     func take(_ id: String) { session.take(session.power(named: id)!) }
     func drag(_ p: [(CGFloat, CGFloat)], shift: Bool = false) { let q = p.map { CGPoint(x: $0.0, y: $0.1) }; session.down(q[0], shift: shift); q.dropFirst().forEach { session.drag($0) }; session.up(q.last!, shift: shift) }
