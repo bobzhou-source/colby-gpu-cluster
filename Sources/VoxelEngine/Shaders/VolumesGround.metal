@@ -6,9 +6,14 @@ struct FxEmber { float4 at; uint4 what; }; // middle in world texels, strength |
 struct FxFlat { float4 at [[position]]; uint one [[flat]]; };
 
 vertex FxFlat fxShadeVertex(uint v [[vertex_id]], uint i [[instance_id]], constant Frame& F [[buffer(0)]], constant FxAir& A [[buffer(5)]], device const FxShade* list [[buffer(6)]]) { float4 b = list[i].box; return { fxClip(fxPixel(float2(v & 1 ? b.z : b.x, v & 2 ? b.w : b.y), F), A), i }; }
-fragment float4 fxShadeFragment(FxFlat in [[stage_in]], constant Frame& F [[buffer(0)]], device const Ray* kept [[buffer(2)]], device const Ray* layer [[buffer(3)]], device const ushort* tiles [[buffer(4)]], device const FxShade* list [[buffer(6)]], device const float4* lumps [[buffer(7)]]) {
+fragment float4 fxShadeFragment(FxFlat in [[stage_in]], constant Frame& F [[buffer(0)]], device const Ray* kept [[buffer(2)]], device const Ray* layer [[buffer(3)]], device const ushort* tiles [[buffer(4)]], constant FxAir& A [[buffer(5)]], device const FxShade* list [[buffer(6)]], device const float4* lumps [[buffer(7)]]) {
   uint2 P = uint2(int2(in.at.xy) * F.origin.z + F.origin.xy); Ray r = seenAt(P, F, kept, layer, tiles); if (r.s < -1e8) discard_fragment(); device const FxShade& C = list[in.one];
   int2 cell = fxCell(in.at.xy, F); float3 p = float3(groundOf(fxPoint(float2(cell) + 0.5, F)), 0) + r.s * float3(1, 1, RISE); float2 q = p.xy + C.body.xy * (C.body.z - p.z); float in_ = -1;
+  if (C.run.z > 0) {
+    float4 bank = lumps[C.run.x]; float2 d = (q - bank.xy) / bank.z;
+    float k = fxBank(float2(d.x - d.y, -d.x - d.y) * float2(0.7333, 0.94), A.clock.x, fxMix(C.run.w), C.run.z, true, 1).x;
+    if (k <= 0) discard_fragment();
+    float a = C.body.w * (k > 0.2 ? 0.82 : 0.4); return float4(float3(22, 26, 58) / 255 * a, a); }
   for (uint i = C.run.x; i < C.run.x + C.run.y; i++) in_ = max(in_, 1 - length(q - lumps[i].xy) / lumps[i].z); float k = in_ * 5 + (fxBayer(cell) - 0.5) * 0.7; if (k <= 0) discard_fragment();
   float a = C.body.w * (k > 0.7 ? 1 : 0.5); return float4(float3(22, 26, 58) / 255 * a, a); }
 
@@ -32,13 +37,18 @@ vertex FxFlat fxEmberVertex(uint v [[vertex_id]], uint i [[instance_id]], consta
   FxEmber e = list[i]; float2 p = projectWorld(e.at.xyz); float high = e.what.x == 1 ? 5 + 6 * e.at.w : 9; float2 q = p + float2(v & 1 ? 6.2 : -6.2, v & 2 ? 4.2 : -3.4 - high); return { fxClip(fxPixel(q, F), A), i }; }
 // Each thing stands or floats at its own place in the tile; the pixel's height above that place is its height in the world.
 fragment float4 fxEmberFragment(FxFlat in [[stage_in]], constant Frame& F [[buffer(0)]], device const Ray* kept [[buffer(2)]], device const Ray* layer [[buffer(3)]], device const ushort* tiles [[buffer(4)]], constant FxAir& A [[buffer(5)]], device const FxEmber* list [[buffer(6)]]) {
-  device const FxEmber& E = list[in.one]; float grain = max(fxPitch(F), 5.5 / 36 * 2); float2 p = (floor(fxPoint(float2(fxCell(in.at.xy, F)) + 0.5, F) / grain) + 0.5) * grain; uint kind = E.what.x, seed = E.what.z; float force = E.at.w, clock = A.clock.x, behind = seenAt(uint2(int2(in.at.xy) * F.origin.z + F.origin.xy), F, kept, layer, tiles).s; float3 tint = fxRGB(E.what.y); float4 out = 0; float best = -1e9;
-  int count = kind == 1 ? 3 + int(force * 4) : kind == 2 ? 3 + int(force * 3) : kind == 3 ? 3 : kind == 9 ? 1 : 1 + int(force * 3);
+  device const FxEmber& E = list[in.one]; float grain = E.what.x == 1 ? fxPitch(F) : max(fxPitch(F), 5.5 / 36 * 2); float2 p = (floor(fxPoint(float2(fxCell(in.at.xy, F)) + 0.5, F) / grain) + 0.5) * grain; uint kind = E.what.x, seed = E.what.z; float force = E.at.w, clock = A.clock.x, behind = seenAt(uint2(int2(in.at.xy) * F.origin.z + F.origin.xy), F, kept, layer, tiles).s; float3 tint = fxRGB(E.what.y); float4 out = 0; float best = -1e9;
+  int count = kind == 1 ? 1 + int(force * 2) : kind == 2 ? 3 + int(force * 3) : kind == 3 ? 3 : kind == 9 ? 1 : 1 + int(force * 3);
   for (int i = 0; i < count; i++) { float4 h = fxUnit(fxHash(int2(int(seed >> 8), i), 501)), g = fxUnit(fxHash(int2(int(seed >> 8), i), 503)); float3 at = E.at.xyz + float3((h.xy - 0.5) * 32, 0); float2 d = (p - projectWorld(at)) * float2(1, -1); float up = d.y; // projected units
-    if (kind == 1) { float beat = floor(clock * 9 + h.z * 9), w = fxUnit(fxHash(int2(int(beat), int(seed >> 20) + i), 505)).x, tall = (2.0 + 4.6 * force) * (0.55 + 0.6 * h.w) * (0.72 + 0.5 * w), u = up / tall; float s = (at.z + max(0.0, up) / 5.5 * 36) / RISE + 4; if (u < -0.12 || u > 1.35 || s < behind || s < best) continue;
-      float bend = 0.55 * sin(clock * 7 + h.z * 6.3 + u * 4) * u, half_ = (0.75 + 0.9 * force) * (0.6 + 0.6 * h.x) * (u < 0.25 ? 0.75 + u : 1.0) * max(0.0, 1 - u * u); float x = abs(d.x - bend * (1 + force));
-      if (x < half_ && u <= 1) { float k = (1 - x / half_) * (1.15 - u); out = float4(k > 0.62 ? float3(1, 0.96, 0.7) : k > 0.36 ? float3(1, 0.76, 0.26) : k > 0.16 ? float3(0.98, 0.45, 0.13) : float3(0.8, 0.2, 0.12), k > 0.16 ? 0.96 : 0.8); best = s; }
-      else if (u > 0.7) { float life = fract(clock * 0.9 + g.x), rise = tall * (0.6 + life * 1.1); if (abs(up - rise) < grain * 0.6 && abs(d.x - (g.y - 0.5) * 4 - sin(life * 9) * 0.5) < grain * 0.6) { out = float4(1, 0.7, 0.3, 1) * (1 - life); best = s; } } continue; }
+    if (kind == 1) {
+      float tall = (1.1 + 4.3 * force) * (0.45 + h.w * 0.82), u = up / tall;
+      float s = (at.z + max(0.0, up) / 5.5 * 36) / RISE + 4, x = d.x / (0.55 + 0.92 * force);
+      if (abs(x) > 1.65 || u < -0.19 || u > 1.35 || s < behind || s < best) continue;
+      float2 flame = fxLick(x, u, clock * (0.7 + h.x), seed + uint(i), clamp((A.weather.x - A.weather.y) * 0.45, -0.66, 0.66), false);
+      if (flame.x <= 0) continue;
+      float3 c = flame.y > 4 ? float3(1, 0.97, 0.72) : flame.y > 2.8 ? float3(1, 0.78, 0.24) :
+        flame.y > 1.5 ? float3(1, 0.39, 0.09) : u < 0.15 ? float3(0.37, 0.48, 0.97) : float3(0.84, 0.16, 0.1);
+      out = float4(c, 1); best = s; continue; }
     if (kind == 2) { float life = fract(clock * 0.45 + h.z), tw = sin(life * 3.14159), rise = life * 4.5 * (0.5 + g.x); float2 r = abs(float2(d.x, up - rise)); float s = (at.z + rise * 6.5) / RISE + 6; if (s < behind) continue; float arm = tw * 1.5 * (0.6 + g.y); float thin = grain * 0.6; bool star = (r.x < thin && r.y < arm) || (r.y < thin && r.x < arm); if (star) { float3 x = 0.62 + 0.38 * cos(6.283 * (float3(0, 0.33, 0.67) + h.w)); out = float4(max(r.x, r.y) < thin ? float3(1) : x, 0.95); } continue; }
     if (kind == 3) { float t = clock * (0.35 + 0.3 * g.x) + h.z, life = fract(t); float4 k = fxUnit(fxHash(int2(int(floor(t)), int(seed >> 8) + i), 507)); at = E.at.xyz + float3((k.xy - 0.5) * 32, 0); d = (p - projectWorld(at)) * float2(1, -1); float size = min(1.0, life * 2.4) * (0.55 + 0.7 * k.z);
       if (life < 0.62) { float r = length(d * float2(1, 1.25) - float2(0, size * 0.4)); if (at.z / RISE + 5 > behind && r < size) out = float4(d.y > size * 0.55 && d.x < 0 ? float3(1, 0.98, 0.8) : r > size * 0.72 ? tint * 0.8 : float3(1, 0.8, 0.36), 1); }

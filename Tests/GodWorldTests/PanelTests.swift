@@ -267,10 +267,15 @@ import XCTest
         s.drag([(300, 300), (320, 300), (330, 310)]); XCTAssertEqual(s.pans.reduce(.zero) { CGSize(width: $0.width + $1.width, height: $0.height + $1.height) }, CGSize(width: 30, height: 10))
         s.drag([(100, 100), (140, 100)]); XCTAssertEqual(s.carried, [.init(row: 0, generation: 1)]); XCTAssertEqual(s.drops, 1)
         s.drag([(100, 100)]); s.settle(); try await Task.sleep(for: .milliseconds(50)); XCTAssertEqual(s.session.subject, .being(who)); XCTAssertEqual(s.session.selected, who); XCTAssertNil(s.session.room); XCTAssertTrue(s.strokes().isEmpty) }
-    func testALineChoosesThoseInsideAndARightClickSendsThem() { let s = Sitting(), a = s.add(10, 10), b = s.add(12, 11); _ = s.add(30, 30)
+    func testALineChoosesThoseInsideAndOnlySendGivesOrders() async { let s = Sitting(), a = s.add(10, 10), b = s.add(12, 11); _ = s.add(30, 30)
         s.session.pick(.loop); s.drag([(80, 80), (150, 80), (150, 140), (80, 140)]); s.settle(); XCTAssertEqual(s.desk.mail.withLockUnchecked { $0.chosen }, [a, b]); XCTAssertEqual(Usher.holds([[8, 8], [15, 8], [15, 14], [8, 14]], [10, 10]), true); XCTAssertEqual(Usher.holds([[8, 8], [15, 8], [15, 14], [8, 14]], [30, 30]), false)
         s.session.drop(); s.session.pick(.hand); s.desk.choose([a, b]); s.desk.mail.withLockUnchecked { $0.view.chosen = [a, b] }; s.session.refresh(); XCTAssertTrue(s.session.isAnybodyChosen)
-        s.session.rightDown(CGPoint(x: 300, y: 300)); s.session.up(CGPoint(x: 300, y: 300)); let all = s.strokes(); XCTAssertEqual(all.map(\.power), ["hand.send"]); XCTAssertEqual(all.first?.chosen, [a, b]) }
+        s.session.rightDown(CGPoint(x: 100, y: 100)); s.session.drag(CGPoint(x: 300, y: 300)); s.session.up(CGPoint(x: 300, y: 300))
+        XCTAssertTrue(s.strokes().isEmpty); XCTAssertTrue(s.pans.isEmpty)
+        await withCheckedContinuation { continuation in DispatchQueue.main.async { continuation.resume() } }
+        XCTAssertEqual(s.session.subject, .being(a))
+        s.session.take(Power("hand.send", .life, "Orders", "Send there", "", .click))
+        s.drag([(300, 300)]); let all = s.strokes(); XCTAssertEqual(all.map(\.power), ["hand.send"]); XCTAssertEqual(all.first?.chosen, [a, b]) }
     func testABasketIsPaintedWithWhatIsInIt() { let s = Sitting(); s.take("t.basket"); XCTAssertEqual(s.session.room, .basket); s.session.use("t.basket", .cell(2, "glad")); s.session.use("t.basket", .cell(5, "calm")); s.session.use("t.basket", .cell(2, "glad")); s.session.use("chance", .number(40)); XCTAssertTrue(s.strokes().isEmpty)
         s.session.shut(); s.drag([(100, 100)]); XCTAssertEqual(s.strokes().first?.value, .fields(["t.basket": .list(["calm"]), "chance": .number(40)])) }
     func testAtOnceAndSwitches() { let s = Sitting(); s.take("t.now"); XCTAssertNil(s.session.power); XCTAssertEqual(s.strokes().map(\.power), ["t.now"]); s.take("t.switch"); s.take("t.switch"); XCTAssertEqual(s.strokes().map(\.value), [.switched(true), .switched(false)]) }

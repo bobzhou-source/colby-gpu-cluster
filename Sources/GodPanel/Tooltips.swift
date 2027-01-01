@@ -172,8 +172,9 @@ private struct TipModifier: ViewModifier {
             .simultaneousGesture(TapGesture().onEnded { acted = true })
             .onKeyPress(keys: [.return, .space, .escape]) { _ in acted = true; return .ignored }
             .accessibilityHint(tip.spoken)
-            .anchorPreference(key: TipKey.self, value: .bounds) { anchor in
-                (over || focused || pointed) && !acted ? TipSource(tip: tip, bounds: anchor, pointer: over) : nil
+            .transformAnchorPreference(key: TipKey.self, value: .bounds) { child, anchor in
+                guard (over || focused || pointed) && !acted else { return }
+                TipKey.reduce(value: &child) { TipSource(tip: tip, bounds: anchor, pointer: over) }
             }
     }
 }

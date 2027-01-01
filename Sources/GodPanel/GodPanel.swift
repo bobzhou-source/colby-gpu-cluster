@@ -207,7 +207,7 @@ struct PowerDesk: View {
                 ForEach(session.tabs, id: \.self) { t in
                     tab(t == .chosen ? "Hand" : t.rawValue, Art.tab(t), isOn: session.tab == t && !session.isSearching) { session.browse(t) }
                 }
-                tab("Search", ["..GGG...", ".GcccG..", "GcwcccG.", "GcccccG.", "GcccccG.", ".GcccG..", "..GGGnn.", ".....nnn"], isOn: session.isSearching) {
+                tab("Search", Art.search, isOn: session.isSearching) {
                     if session.isSearching { session.isSearching = false } else { session.search() }
                 }
             }.padding(.horizontal, 8).padding(.vertical, 2)

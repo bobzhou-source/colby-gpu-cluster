@@ -69,6 +69,23 @@ public final class CrowdSteps: @unchecked Sendable {
     func finished(_ a: Step?, _ b: Step) { lock.withLock { a?.readers -= 1; b.readers -= 1 } }
     /// The newest step on screen, for questions. It is not written again before `finished`.
     func held() -> Step? { lock.withLock { to?.readers += 1; return to } }
+    /// Borrow the two buffers of a drawn frame without advancing the simulation or holding the lock while visiting rows.
+    public func visitPicture(at time: Double, _ visit: (Int, CrowdBody, SIMD3<Float>) -> Void) {
+        guard let (a, b) = lock.withLock({ () -> (Step?, Step)? in
+            guard let to else { return nil }; from?.readers += 1; to.readers += 1; return (from, to)
+        }) else { return }
+        defer { finished(a, b) }
+        let u = b.duration > 0 ? Float(min(1, max(0, (time - b.start) / b.duration))) : 1
+        let previous = u < 1 ? a?.rows : nil
+        for (i, row) in b.rows.enumerated() where row.generation != 0 {
+            var p = SIMD3(Float(row.x), Float(row.y), Float(row.z))
+            if let previous, i < previous.count, previous[i].generation == row.generation {
+                let old = previous[i], q = SIMD3(Float(old.x), Float(old.y), Float(old.z))
+                p = q + (p - q) * u
+            }
+            visit(i, row, p / 64)
+        }
+    }
     var isEmpty: Bool { lock.withLock { waiting.isEmpty && to == nil } }
     func isMoving(_ time: Double) -> Bool { lock.withLock { !waiting.isEmpty || to.map { time < $0.start + $0.duration } ?? false } }
     /// Buffers the GPU still reads live on in its own references.

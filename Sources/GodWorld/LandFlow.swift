@@ -38,7 +38,8 @@ extension LandDomain {
 
     // MARK: Fire
     /// How readily this tile burns now, 0...1.
-    func tinder(_ t: Tile, _ r: Realm) -> Float { guard t.water <= 20, t.frost <= 64, !t.soil.isSea || t.cover.burns > 0 else { return 0 }; if t.cover.isSealed { return t.cover.burns }
+    func tinder(_ t: Tile, _ r: Realm) -> Float { Self.fuel(t) }
+    static func fuel(_ t: Tile) -> Float { guard t.water <= 20, t.frost <= 64, !t.soil.isSea || t.cover.burns > 0 else { return 0 }; if t.cover.isSealed { return t.cover.burns }
         return max(t.cover.burns, t.growth.burns * (t.biome.burnt == 0 ? 0.3 : 1), t.biome.burnt) * max(0, 1 - Float(t.char) / 170) }
     /// Sets light to it, if it will burn.
     @discardableResult public func ignite(_ i: Int, _ r: Realm) -> Bool { let t = r.land[i]; guard t.fire == 0, t.cover != .solder, tinder(t, r) > 0.02 else { return false }; r.land.edit(i) { $0.fire = 90; $0.isTouched = true }; fires.add(i); tell(.burnt, i, r); return true }
