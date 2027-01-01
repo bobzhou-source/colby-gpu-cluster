@@ -99,12 +99,14 @@ public final class Picture {
         lastDraw = r.steps; whole = false }
 
     // MARK: Ground
-    private func ground(_ r: Realm, _ first: [Int], _ blood: ((Int) -> UInt32)?) { let w = r.land.width, d = r.land.depth; var list: [Int] = [], edges: [Int] = []
+    private var list: [Int] = [], edges: [Int] = [], seen: [Bool] = []
+    private func ground(_ r: Realm, _ first: [Int], _ blood: ((Int) -> UInt32)?) { let w = r.land.width, d = r.land.depth
+        list.removeAll(keepingCapacity: true); edges.removeAll(keepingCapacity: true)
         let all = first.count == shown.count, gore = r.part(GoreDomain.self)
         r.land.tiles.withUnsafeBufferPointer { tiles in
             func rise(_ x: Int, _ y: Int) -> Int? { guard x >= 0, y >= 0, x < w, y < d else { return nil }; let t = tiles[y * w + x]; return t.hasPool || t.soil == .summit || t.cover.isWall ? nil : Int(t.rise) }
             func links(_ i: Int, _ c: Cover) -> Int { let x = i % w, y = i / w; func same(_ x: Int, _ y: Int) -> Bool { guard x >= 0, y >= 0, x < w, y < d else { return false }; let o = tiles[y * w + x].cover; return c.isWall ? o.isWall : o == c }; return (same(x + 1, y) ? 1 : 0) | (same(x - 1, y) ? 2 : 0) | (same(x, y + 1) ? 4 : 0) | (same(x, y - 1) ? 8 : 0) }
-            func paint(_ i: Int) { let t = tiles[i]; if !isNew, t.isBuilt, !t.isTouched, !t.isMarked, shown[i] == Shown() { return }
+            func paint(_ i: Int, propagate: Bool) { let t = tiles[i]; if !isNew, t.isBuilt, !t.isTouched, !t.isMarked, shown[i] == Shown() { return }
                 let x = i % w, y = i / w; var s = Shown()
                 // A city survey starts at zero. A first frame (especially after load) already includes generated hills and player edits.
                 let original = !isNew && t.rise == 0 && !t.hasPool
@@ -129,23 +131,45 @@ public final class Picture {
                 guard whole || s != shown[i] else { return }
                 if whole || s.cells != shown[i].cells { list.append(i) }
                 let z = s.cells.heights.x.isNaN ? Float(t.rise) * 0.25 : s.cells.heights.sum() / 4, moved = !s.cells.sameHeight(as: shown[i].cells)
-                if !all, moved || s.cells.water != shown[i].cells.water || s.loose != shown[i].loose { edges.append(i) }
+                if propagate, moved || s.cells.water != shown[i].cells.water || s.loose != shown[i].loose { edges.append(i) }
                 if s.plant != shown[i].plant || (moved || whole) && s.plant != 0 { plant(r, i, s.plant, z) }
                 if s.loose != shown[i].loose || (moved || whole) && s.loose != 0 { loose(r, i, s.loose, z) }
                 shown[i] = s }
-            for i in first { paint(i) }
+            for i in first { paint(i, propagate: !all) }
             guard !edges.isEmpty else { return }
             // Only the original changes propagate; repainting a neighbour cannot move its own soil.
-            var seen = Set(first)
-            for n in edges.indices { let i = edges[n], x = i % w, y = i / w
-                for yy in max(0, y - 1)...min(d - 1, y + 1) { for xx in max(0, x - 1)...min(w - 1, x + 1) { let k = yy * w + xx; if isNew || tiles[k].isTouched || tiles[k].isMarked, seen.insert(k).inserted { paint(k) } } } } }
-        tell(r, list.sorted(), w) }
+            if seen.count != tiles.count { seen = .init(repeating: false, count: tiles.count) }
+            for i in first { seen[i] = true }
+            let original = edges.count
+            for n in 0..<original { let i = edges[n], x = i % w, y = i / w
+                for yy in max(0, y - 1)...min(d - 1, y + 1) { for xx in max(0, x - 1)...min(w - 1, x + 1) {
+                    let k = yy * w + xx
+                    if !seen[k], isNew || tiles[k].isTouched || tiles[k].isMarked {
+                        seen[k] = true; edges.append(k); paint(k, propagate: false)
+                    }
+                } }
+            }
+            for i in first { seen[i] = false }
+            for i in edges[original...] { seen[i] = false }
+        }
+        list.sort()
+        tell(r, list, w) }
+    private struct Run { var x, y, n, rows: Int }
+    private var runs: [Run] = [], lastRun: [Int] = []
     /// Neighbours in a row, and equal rows under one another, go as one patch.
-    private func tell(_ r: Realm, _ list: [Int], _ w: Int) { struct Run { var x, y, n, rows: Int }; var runs: [Run] = [], open: [Int: Int] = [:], next: [Int: Int] = [:], row = -1, k = 0
+    private func tell(_ r: Realm, _ list: [Int], _ w: Int) {
+        guard !list.isEmpty else { return }
+        runs.removeAll(keepingCapacity: true)
+        if lastRun.count != w { lastRun = .init(repeating: -1, count: w) }
+        var k = 0
         while k < list.count { let i = list[k]; var n = 1; while k + n < list.count, list[k + n] == i + n, (i + n) % w != 0 { n += 1 }; let x = i % w, y = i / w
-            if y != row { open = y == row + 1 ? next : [:]; next = [:]; row = y }
-            if let j = open[x], runs[j].n == n, runs[j].rows < 64 { runs[j].rows += 1; next[x] = j } else { next[x] = runs.count; runs.append(Run(x: x, y: y, n: n, rows: 1)) }; k += n }
+            let j = lastRun[x]
+            if j >= 0, runs[j].y + runs[j].rows == y, runs[j].n == n, runs[j].rows < 64 { runs[j].rows += 1 }
+            else { lastRun[x] = runs.count; runs.append(Run(x: x, y: y, n: n, rows: 1)) }
+            k += n
+        }
         for u in runs { let cw = u.n * 2, count = cw * u.rows * 2; var h = [Float](repeating: 0, count: count), p = [UInt32](repeating: 0, count: count), v = [Float](repeating: 0, count: count), s = [GroundSkin](repeating: GroundSkin(), count: count)
+            lastRun[u.x] = -1
             for y in 0..<u.rows { for x in 0..<u.n { let c = shown[(u.y + y) * w + u.x + x].cells; for q in 0..<4 { let at = (y * 2 + q / 2) * cw + x * 2 + q % 2; h[at] = c.heights[q]; p[at] = c.paint; v[at] = c.water; s[at] = c.skin } } }
             patches += 1; r.news.scene.append(.patch(low: SIMD2(Int32(u.x * 2), Int32(u.y * 2)), size: SIMD2(Int32(cw), Int32(u.rows * 2)), heights: h, paint: p, water: v, skin: s)) } }
     private static func hasThing(_ c: Cover, _ i: Int) -> Bool { switch c { case .none, .solder, .slag, .etchant, .etched, .bitrot, .saltsand, .road, .field: false; case .vines, .tangle: Dice.hash(UInt64(i), 5) % 2 == 0; case .slumber: Dice.hash(UInt64(i), 5) % 3 == 0; default: true } }
