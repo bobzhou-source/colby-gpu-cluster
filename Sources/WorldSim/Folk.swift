@@ -367,7 +367,7 @@ final class Folk {
         case .walking, .running, .wading, .crawling:
             if hopping { return }
             let running = c.posture[i] == .running && tuning.manner != .carrying
-            let distance = (running ? tuning.travel.y : tuning.travel.x) * Nature.scale(c.kind[i], tuning.size) / 36
+            let distance = (running ? tuning.travel.y : tuning.travel.x) * Nature.scale(tuning.size) / 36
             if distance > 0 {
                 let facing = f.facing(i)
                 // Project the completed (wall-clipped) move onto the heading.
@@ -408,7 +408,7 @@ final class Folk {
         if gore == 0 { body.flags = 0 }
         guard isKnown(i, c) else { return }; let t = errants[i].tuning
         if t.tinted > 0 { body.tint = UInt32(min(1, t.tinted) * 255) << 24 | t.tint & 0xFFFFFF }; body.coat = t.coat; body.metal = t.metal
-        let scale = Nature.scale(c.kind[i], t.size)
+        let scale = Nature.scale(t.size)
         if scale != 1 { body.size = UInt8(scale * 32) }; if t.glow > 0 { body.glow = UInt8(min(1, t.glow) * 255) }
         guard let m = t.manner else { return }
         switch (c.posture[i], m) { case (.standing, .carrying), (.walking, .carrying), (.running, .carrying), (.standing, .working), (.standing, .seated), (.standing, .sleeping), (.standing, .feeding): body.posture = m.rawValue; default: break } }

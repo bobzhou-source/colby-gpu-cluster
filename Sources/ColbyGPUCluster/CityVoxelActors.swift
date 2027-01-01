@@ -1141,16 +1141,19 @@ private struct KaijuSculpt {
       if open { s.stack.box(39, 7 * side - 1, 62, 2, 2, 3, bone) } } } }
 }
 extension CityRenderer {
-  func gatherKaijuLights(into field: CityVoxelFrame, pose: KaijuPose) { let rig = KaijuRig(pose, still: reduceMotion, night: field.sample.night), cyan: UInt32 = 0x39E6FF
+  func gatherKaijuLights(into field: CityVoxelFrame, pose: KaijuPose) {
+    KaijuRig(pose, still: reduceMotion, night: field.sample.night).lights { field.add($0) } } }
+extension KaijuRig {
+  func lights(_ add: (CityPixelLight) -> Void) { let rig = self, cyan: UInt32 = 0x39E6FF
     let overload = Curve.ss(0.48, 0.86, pose.dorsalCharge)
     if pose.dorsalCharge > 0 { rig.forEachSpine { point, strength, i in
       if strength > 0.04 && i.isMultiple(of: 2) {
         let glow = CityVoxelCivic.mix(cyan, 0xEFFDFF, overload)
-        field.add(.world(point, glow, 7 + 4 * Float(overload), strength * (rig.power + Float(overload) * 2)))
-        if overload > 0.03 { field.add(.world(point - SIMD3(0, 0, 1.5), 0xFF3B2B, 6, strength * Float(overload * 2.7))) }
+        add(.world(point, glow, 7 + 4 * Float(overload), strength * (rig.power + Float(overload) * 2)))
+        if overload > 0.03 { add(.world(point - SIMD3(0, 0, 1.5), 0xFF3B2B, 6, strength * Float(overload * 2.7))) }
       } } }
-    if rig.open, pose.target != nil { field.add(.world(rig.mouth, cyan, 5, 2.5 * rig.power)) }
-    if rig.beam > 0 { VolumetricPlume.illuminate(field, rig.mouth, to: rig.beamTip, color: cyan, power: rig.power * Float(rig.beam)) } } }
+    if rig.open, pose.target != nil { add(.world(rig.mouth, cyan, 5, 2.5 * rig.power)) }
+    if rig.beam > 0 { VolumetricPlume.illuminate(rig.mouth, to: rig.beamTip, color: cyan, power: rig.power * Float(rig.beam), add) } } }
 // MARK: - Golem & meadow
 struct CityVoxelTitan {
   enum Gait: UInt8, Sendable { case rest, stride, kneel }
@@ -1345,8 +1348,10 @@ enum CityVoxelAerial {
   static func beaconPulse(_ index: Int, frame: Int) -> UInt8 { beaconPulses[(index + frame) % beaconPulses.count] }
   static func beaconColor(_ index: Int) -> UInt32 { index % 2 == 0 ? cyan : amber }
   static func ufoBeaconLight(for event: CityWorldDirector.UFOEvent, frame: Int) -> CityPixelLight {
+    ufoBeaconLight(at: SIMD3(Float(event.x), Float(event.y), Float(event.altitude)), frame: frame) }
+  static func ufoBeaconLight(at point: XYZ, frame: Int) -> CityPixelLight {
     let density = Float(Scale.groundTexelsPerWorldUnit), pulse = Float(beaconPulse(0, frame: frame)) / 255
-    return .init(position: SIMD3(Float(event.x), Float(event.y), Float(event.altitude)) * density, color: beaconColor(frame), radius: 23 * density, intensity: 1.12 + 0.46 * pulse) }
+    return .init(position: point * density, color: beaconColor(frame), radius: 23 * density, intensity: 1.12 + 0.46 * pulse) }
   static func ufoHull() -> Voxels { hullModel.stack }
   static func ufoCanopy() -> Voxels { canopyModel.stack }
   static func balloon(frame: Int) -> Voxels { balloonModel(frame).stack }

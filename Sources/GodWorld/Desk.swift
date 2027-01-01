@@ -29,6 +29,8 @@ public final class Desk: Companion, @unchecked Sendable { // `realm` belongs to 
     /// A world that was kept, on its own land. The app shows `land` before the first step.
     public init(opening d: Data) throws { let (s, l) = try Realm.read(d); (map, plan, start) = (l, s.plan, s) }
     public var land: Land { map }
+    /// Installed before the desk joins the simulation lane.
+    public var giantArt: (any GiantArt)?
     public var haste: Double { mail.withLockUnchecked { $0.haste } }
     public func setHaste(_ x: Double) { mail.withLockUnchecked { $0.haste = min(10, max(0, x)) } }
     public func wield(_ s: Stroke, singular: Bool = false) { mail.withLockUnchecked { m in
@@ -75,6 +77,7 @@ public final class Desk: Companion, @unchecked Sendable { // `realm` belongs to 
         let m = mail.withLockUnchecked { m in defer { m.redraw = false; m.queuedDeeds = []; (m.strokes, m.laws, m.age, m.ages, m.wantsSave, m.undos, m.drive) = ([], [], nil, nil, false, 0, nil) }; return m }
         let isNew = realm == nil, r = realm ?? Realm(land: map, people: people, plan: plan); realm = r; r.people = people; r.truth = truth; r.events = events; r.news = CompanionNews(); r.watched = m.look; r.loop = m.chosen
         var said: String?, failure: String?, saved: Data?
+        if isNew { r.giantArt = giantArt }
         if isNew { if let s = start { start = nil; do { try r.open(s, map); if let statistics = s.statistics { mail.withLockUnchecked { $0.view.statistics = statistics } } } catch { failure = "This world could not be opened: \(error.localizedDescription)" } } else { r.begin() } }
         if !m.laws.isEmpty || m.ages != nil || m.age != nil {
             let edit = Stroke("world", hit: .world); r.beforehand(edit)
@@ -94,7 +97,10 @@ public final class Desk: Companion, @unchecked Sendable { // `realm` belongs to 
         }
         if var d = m.drive { if !m.queuedDeeds.isEmpty { d.deeds = m.queuedDeeds + d.deeds }; r.drive = d }
         if dt > 0 { r.advance(dt) }
-        else if !r.drive.deeds.isEmpty { r.part(HandDomain.self).steer(r) }
+        else if !r.drive.deeds.isEmpty {
+            if r.laws["hand.run.life"] != false { r.part(LifeDomain.self).command(r) }
+            r.part(HandDomain.self).steer(r)
+        }
         r.drive.deeds = []
         let whole = m.redraw && !isNew
         if whole {
@@ -139,6 +145,7 @@ public final class Desk: Companion, @unchecked Sendable { // `realm` belongs to 
             if let said { b.view.said = said; b.view.reply += 1 }
             if let failure, !m.wantsSave || b.saveID == m.saveID { b.view.failure = failure; b.view.error += 1 }
             if let saved, b.saveID == m.saveID { b.saved = saved } } }
+        r.part(LifeDomain.self).drawGiants(r, whole: whole)
         return r.news }
 }
 

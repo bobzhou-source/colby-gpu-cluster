@@ -59,6 +59,7 @@ public final class Realm {
     /// Those who hang from the god's hand or sit in his basket: they neither think nor hunger. And what his window shows, and his loop.
     public var held: Set<BodyID> = []; public internal(set) var watched: Subject?, loop: [BodyID] = []
     public var news = CompanionNews()
+    var giantArt: (any GiantArt)?, large: Set<BodyID> = []
     /// Outfits whose figures were made already, see `Figures.dress`.
     var worn: Set<UInt32> = []
     /// How often each entry's rules came true: links that exist only on paper stay at nothing.
@@ -131,11 +132,13 @@ public final class Realm {
         soul.sex = arrival?.sex ?? (s.birth == .live || s.birth == .eggs ? (dice.roll() < 0.5 ? .female : .male) : .none)
         shape?(&soul); enrol(id, soul); tell(Tiding(.born, id, at: p)); return id }
     func enrol(_ id: BodyID, _ soul: Soul) { before?.born.append(id); souls[id] = soul; part(LifeDomain.self).census[soul.species, default: 0] += 1
+        if GiantPose.usesRig(soul.species) { large.insert(id) }
         // A founder’s constitution belongs to it, not the row assigned on reload or undo.
         if soul.immunityGene == nil { let gene = immunityGene(id); souls[id]!.immunityGene = gene }
         rota[Int(id.index) % 30].append(id); builds[id] = nil; for k in GroupKind.allCases where soul[k] != 0 { members[soul[k], default: []].append(id) } }
     /// Its body is gone: so is the soul. Groups remain, even without anybody.
     func forget(_ id: BodyID) { guard let s = souls.removeValue(forKey: id) else { return }; lostBodies = true
+        large.remove(id)
         if !dead.contains(id) { part(LifeDomain.self).census[s.species, default: 0] -= 1 }
         for k in GroupKind.allCases where s[k] != 0 { members[s[k]]?.removeAll { $0 == id } }
         for i in s.items.values { guard case .being(id)? = items[i]?.holder else { continue }; if items[i]?.isLasting == true, let t = s.lastTile { if items[i] != nil { items[i]!.holder = .ground(t) } } else { items[i] = nil } }
@@ -209,6 +212,7 @@ public final class Realm {
     public func cure(_ id: BodyID, _ status: StatusID) { guard souls[id]?.statuses[status] != nil else { return }; heed(.being(id)); souls[id]?.statuses[status] = nil; changeStatus(id, status, adding: false) }
     /// Becomes another kind and stays itself: name, traits, family and all.
     public func turn(_ id: BodyID, into species: String, forSeconds s: Double = 0, by other: BodyID? = nil) { guard let k = Lore.species[species], let was = souls[id]?.species, was != species, let b = people.being(id) else { return }; heed(.being(id))
+        if GiantPose.usesRig(species) { large.insert(id) } else { large.remove(id) }
         if !dead.contains(id) { let life = part(LifeDomain.self); life.census[was, default: 0] -= 1; life.census[species, default: 0] += 1 }
         people.turn(id, into: k.kind, look: b.look); souls[id]!.was = souls[id]!.was ?? was; souls[id]!.turnsBack = s > 0 ? time + s : nil; if souls[id]!.was == species { souls[id]!.was = nil }
         for t in Lore.species[was]?.traits ?? [] where !k.traits.contains(t) { souls[id]!.traits.remove(t) }; souls[id]!.traits.formUnion(k.traits); souls[id]!.species = species; renew(id); tell(Tiding(.turned, id, by: other, at: place(id), word: was)) }
@@ -266,7 +270,7 @@ public final class Realm {
         resolveShots(); hear()
         if laws["hand.run.land"] != false { part(LandDomain.self).physics(self) }
         if laws["hand.run.gifts"] != false { part(GiftsDomain.self).physics(self) }
-        if laws["hand.run.life"] != false { part(LifeDomain.self).command(self) }
+        if laws["hand.run.life"] != false { let life = part(LifeDomain.self); life.command(self); life.advanceGiants(self) }
         if laws["hand.run.ruin"] != false { part(RuinDomain.self).physics(self) }
         if laws["hand.run.hand"] != false { part(HandDomain.self).physics(self) }
         clearVacancies()
@@ -380,6 +384,7 @@ public final class Realm {
             if people.being(id)!.kind != x.kind || people.being(id)!.look != x.look { people.turn(id, into: x.kind, look: x.look) }
             for p in Part.allCases { if people.lost(id) & p.mark != 0, s.lost & p.mark == 0 { people.restore(id, p) } else if people.lost(id) & p.mark == 0, s.lost & p.mark != 0 { people.sever(id, p, velocity: .zero) } }
             if !x.fell { if x.after < x.health { people.heal(id, x.health - x.after) } else if x.after > x.health { people.hurt(id, x.after - x.health, push: .zero, cause: .hand); if x.health <= 0 { dead.insert(id) } } }
+            if GiantPose.usesRig(s.species) { large.insert(id) }
             var t = s; if !renamed.isEmpty { t = swap(t, renamed) }; souls[id] = t; people.place(id, at: x.place); renew(id) }
         if !b.souls.isEmpty { part(LifeDomain.self).count(self) }
         // Leaving and joining moved crowns about.
@@ -423,7 +428,12 @@ public final class Realm {
         sunrise = s.clock?.sunrise ?? (8 - time / Self.day * 12).truncatingRemainder(dividingBy: 24) + 24
         steps = s.clock?.steps ?? 0; wasNight = s.clock?.night ?? isNight; wasFull = s.clock?.full ?? isFullMoon; isBloodMoon = s.clock?.blood ?? false
         land = l; for i in l.tiles.indices where l[i] != Tile() { land.redraw(i) }
-        for b in s.beings { guard reborn[b.id] == nil, let kind = BodyKind(rawValue: b.kind), let id = people.reopen(kind, at: b.at, look: b.look, health: b.health) else { throw CocoaError(.fileReadCorruptFile) }; reborn[b.id] = id }
+        for b in s.beings {
+            // Older worlds put the Deep One and the King in their followers' bodies.
+            let kind = GiantPose.usesRig(b.soul.species) ? Lore.species[b.soul.species]?.kind : BodyKind(rawValue: b.kind)
+            guard reborn[b.id] == nil, let kind, let id = people.reopen(kind, at: b.at, look: b.look, health: b.health) else { throw CocoaError(.fileReadCorruptFile) }
+            reborn[b.id] = id
+        }
         func now(_ x: BodyID?) -> BodyID? { x.flatMap { reborn[$0] } }
         // Rebuild marks without replaying amputations or emitting fresh debris.
         people.setGore(0)

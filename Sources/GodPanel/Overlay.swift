@@ -113,7 +113,14 @@ import WorldSim
             let q = CGPoint(x: CGFloat(pixel.x)*pitch, y: CGFloat(pixel.y)*pitch)
             votes[winner.0] += bounds.contains(q) && polygon.contains(q) ? 1 : -1
         }
-        return seats.indices.compactMap { votes[$0] > 0 ? seats[$0] : nil }
+        seats = seats.indices.compactMap { votes[$0] > 0 ? seats[$0] : nil }
+        if let rigs = host.rigs {
+            seats += rigs { point in
+                guard let q = host.project(point) else { return false }
+                return bounds.contains(q) && polygon.contains(q)
+            }
+        }
+        return seats
     }
     static func sprite(_ parcel: AimWorld.Parcel) -> Sprite? {
         let key = parcel.key
@@ -121,6 +128,12 @@ import WorldSim
     }
     static func sprite(_ g: Ghost) -> Sprite? {
         let way = Int((g.yaw * 8 / .pi).rounded()) & 15
+        if let giant = g.giant {
+            let key = g.key + ":\(way)"
+            if let image = cache[key] { return image }
+            guard let boxes = Pictures.giant?(giant) else { return nil }
+            return sprite(Pose(key: key, boxes: boxes, way: way))
+        }
         if let k = g.kind { return pose(CrowdBody(yaw: UInt8(way * 16), kind: k.rawValue, look: g.look)).flatMap { sprite($0) } }
         let key = g.key + ":\(way)"
         if let image = cache[key] { return image }
@@ -185,6 +198,8 @@ extension GodSession {
         if power == nil || (power?.requiresPerson(second: first != nil) == true && pull == nil) {
             if let seat = spot.seat, let b = spot.body, let pose = Silhouette.pose(b) {
                 frame.target = Silhouette.sprite(pose)
+                frame.label = world.name(row: seat.row, generation: seat.generation) ?? BodyKind(rawValue: b.kind).map { String(describing: $0).capitalized }
+            } else if let seat = spot.seat {
                 frame.label = world.name(row: seat.row, generation: seat.generation)
             } else if power != nil { frame.label = "Point at somebody" }
         }

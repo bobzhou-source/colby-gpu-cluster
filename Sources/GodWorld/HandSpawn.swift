@@ -137,7 +137,8 @@ public struct SpawnPlan: Sendable, Equatable {
         for trait in Set(k.traits + (s.value?["traits"]?.picks ?? [])).sorted() {
             let e = Lore.find(.trait, trait); add += e?.add[.size] ?? 0; times *= e?.times[.size] ?? 1
         }
-        let size = max(0, (Stats.plain[.size] + add) * times), adult = BodyRoom(k.kind, size: size)
+        let rig = GiantPose.usesRig(species), size: Float = rig ? 1 : max(0, (Stats.plain[.size] + add) * times)
+        let adult = BodyRoom(k.kind, size: size)
         let age = s.value?["age"]?.number ?? -1
         let young = age >= 0 && age < lifespan(species) * 0.18 && k.birth != .made && k.birth != .none
         let egg = s.value?["egg"]?.isOn == true
@@ -149,7 +150,7 @@ public struct SpawnPlan: Sendable, Equatable {
             let bits = Dice.hash(key, UInt64(j)), yaw = Float(bits & 65535) * (.pi / 32768)
             let child = young || s.power == "hand.family" && j >= 2 && k.birth != .made && k.birth != .none
             let stage: Figures.Stage = egg ? .egg : child ? .young : .grown
-            let scale: Float = stage == .grown || Figures.hasYoung(k.kind) ? size : size * 0.55
+            let scale: Float = rig || stage == .grown || Figures.hasYoung(k.kind) ? size : size * 0.55
             let room = scale == size ? adult : BodyRoom(k.kind, size: scale)
             var look = Figures.look(UInt16(truncatingIfNeeded: bits >> 16), k.kind, stage)
             if let x = s.value?["look"]?.number, x >= 0 { look = look & 0xff00 | UInt16(x.rounded().truncatingRemainder(dividingBy: 256)) }
@@ -175,8 +176,8 @@ public struct SpawnPlan: Sendable, Equatable {
                 }
                 p += u * r
             }
-            let place = ground.spot(p, k, room, avoiding: out), modelScale: Float = k.kind == .kaiju || k.kind == .golem ? 4 : 1
-            out.append(Self(place: place ?? SIMD3(p, 0), look: look, yaw: yaw, size: modelScale * scale, sex: sex,
+            let place = ground.spot(p, k, room, avoiding: out)
+            out.append(Self(place: place ?? SIMD3(p, 0), look: look, yaw: yaw, size: scale, sex: sex,
                             failure: place != nil ? nil : k.habitat == .water ? "No water nearby." : "No room nearby."))
         }
         return out

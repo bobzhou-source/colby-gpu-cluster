@@ -27,7 +27,7 @@ public struct GodPicture: Sendable {
         return CGPoint(x: (250 + CGFloat(p.x - p.y) * 5.5) * c.scale + c.translation.width,
                        y: (30 + CGFloat(p.x + p.y) * 3.4 - CGFloat(p.z) * 5.5) * c.scale + c.translation.height)
     }
-    public func spot(_ location: CGPoint, query: any WorldQuery, land: Land) -> Spot? {
+    public func spot(_ location: CGPoint, query: any WorldQuery, land: Land, rig: (UInt32) -> Spot? = { _ in nil }) -> Spot? {
         guard let c = camera else { return nil }
         // AppKit and the lens speak points. Only the depth lookup converts them to device pixels.
         let x = ((location.x - c.translation.width) / c.scale - 250) / 5.5
@@ -36,7 +36,9 @@ public struct GodPicture: Sendable {
             let sum = (y + CGFloat(z) * 5.5) / 3.4
             return [Float((sum + x) / 2), Float((sum - x) / 2)]
         }
-        let depth = query.pick(location, camera: c)?.position.z
+        let hit = query.pick(location, camera: c), actor = hit.flatMap { rig($0.tag) }
+        // A wing identifies its owner but does not change where a brush lands.
+        let depth = actor == nil ? hit?.position.z : nil
         var z = depth ?? 0
         // During motion the published depth buffer may already belong to the next frame.
         // Water isn't a solid: do not stop at the lake bed.
@@ -51,7 +53,10 @@ public struct GodPicture: Sendable {
             z = height
         }
         let p = ground(z)
-        return land.index(p) == nil ? nil : Spot(ground: p, height: z)
+        guard land.index(p) != nil || actor != nil else { return nil }
+        var spot = Spot(ground: p, seat: actor?.seat, height: z)
+        if let actor { spot.feet = SIMD3(actor.ground, actor.height) }
+        return spot
     }
 }
 
@@ -69,6 +74,8 @@ public enum GodStart: Sendable { case city(WorldPlan), world(WorldPlan), kept(Ke
     /// The middle of what is on screen.
     public var middle: () -> SIMD2<Float>? = { nil }
     public var crowd: (((Int, CrowdBody, SIMD3<Float>) -> Void) -> Void)?
+    /// Full-sized actors don't have crowd costumes. Test their visible parts on loop release.
+    public var rigs: ((_ contains: (SIMD3<Float>) -> Bool) -> [Usher.Seat])?
     /// The city's own powers, which act on buildings and never pass the desk.
     public var cityPowers: [Power] = [], cityDeed: (String, CGPoint?) -> Void = { _, _ in }, cityState: () -> String? = { nil }
     /// What a saved world needs to put up the same city again.
@@ -477,7 +484,7 @@ public struct Key: Equatable, Sendable { public enum Code: Equatable, Sendable {
         guard var spot = host.spot(at) else { return nil }
         let loose = inspecting || power == nil || power?.id == "hand.magnet" || power?.id == "hand.pack"
         if let crowd = host.crowd, grip == nil, loose || power?.aim == .person || power?.use == .pair || power?.id == "hand.flick" {
-            if let hit = Silhouette.pick(spot, crowd), loose || hit.body.kind != BodyKind.limb.rawValue {
+            if spot.seat == nil, let hit = Silhouette.pick(spot, crowd), loose || hit.body.kind != BodyKind.limb.rawValue {
                 spot.seat = hit.seat; spot.feet = hit.feet; spot.body = hit.body
             }
         }

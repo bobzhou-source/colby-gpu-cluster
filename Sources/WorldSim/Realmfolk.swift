@@ -89,6 +89,11 @@ extension CrowdWorld: Populace {
         var b = Being(id: store.id(i), kind: c.kind[i], place: SIMD3(c.place[i].x, c.place[i].y, c.height[i]), velocity: SIMD3(c.velocity[i].x, c.velocity[i].y, c.lift[i]), health: Float(c.health[i]) / 255, posture: c.posture[i], look: c.look[i], home: c.home[i] == Store.none ? nil : Int(c.home[i]))
         b.isIndoors = c.posture[i] == .working; if b.isIndoors, folk.isOn, folk.isOwn(i, c) { b.posture = c.health[i] == 0 ? .dead : .standing }; return b }
     public func being(_ id: BodyID) -> Being? { store.contains(id) ? being(Int(id.index)) : nil }
+    /// The same wall-clipped step that moves a crowd costume, before quantising for the GPU.
+    public func gait(of id: BodyID) -> (yaw: Float, phase: Float)? {
+        guard store.contains(id) else { return nil }; let i = Int(id.index)
+        return (Float(c.yaw[i]) * (2 * .pi / 65536), Float(c.stride[i]) / 65536)
+    }
     public func striker(of id: BodyID) -> BodyID? { guard folk.isOn, let i = row(id), folk.isKnown(i, c), let s = folk.errants[i].striker, store.contains(s) else { return nil }; return s }
 
     public func near(_ p: SIMD2<Float>, _ r: Float, _ visit: (Being) -> Bool) { var on = true

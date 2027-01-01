@@ -785,8 +785,10 @@ enum CityFantasyFX {
     context.paint(bright, color(0xFFFCEB).opacity(fade)) } }
 enum VolumetricPlume {
   static func illuminate(_ field: CityVoxelFrame, _ p: SIMD3<Float>, to q: SIMD3<Float>? = nil, color: UInt32, power: Float) {
-    field.add(.world(p, color, 8, power))
-    if let q { field.add(.world((p + q) / 2, color, 5, power * 0.48)); field.add(.world(q, color, 3, power * 0.48)) } } }
+    illuminate(p, to: q, color: color, power: power) { field.add($0) } }
+  static func illuminate(_ p: SIMD3<Float>, to q: SIMD3<Float>?, color: UInt32, power: Float, _ add: (CityPixelLight) -> Void) {
+    add(.world(p, color, 8, power))
+    if let q { add(.world((p + q) / 2, color, 5, power * 0.48)); add(.world(q, color, 3, power * 0.48)) } } }
 extension CityRenderer {
   func gatherFantasyLights(into field: CityVoxelFrame, frame f: CityFantasyFrame, visible: CGRect) {
     func seen(_ x: CGFloat, _ y: CGFloat, _ z: CGFloat = 0) -> Bool { visible.cityInset(-30).contains(Iso.project(x, y, z)) }

@@ -11,16 +11,14 @@ struct Nature {
     /// Has blood to lose. Upright bodies tumble as dolls; the others are thrown in one piece.
     var bleeds = true, isUpright = true
     var isGiant: Bool { mass >= 20 }
-    /// The same bit of fixed-point scale the renderer gets. Golem and kaiju
-    /// models are carved at quarter size to fit the atlas.
-    static func scale(_ kind: BodyKind, _ size: Float) -> Float {
-        let enlargement: Float = kind == .golem || kind == .kaiju ? 4 : 1
-        return max(1, min(255, (size * enlargement * 32).rounded())) / 32
+    /// The same fixed-point scale the renderer gets.
+    static func scale(_ size: Float) -> Float {
+        return max(1, min(255, (size * 32).rounded())) / 32
     }
     func speed(_ kind: BodyKind, _ t: Tuning, run fast: Bool) -> Float {
         // A longer leg covers more ground, but swings more slowly. Cap the
         // cadence of very short legs, not the reach of their drawn steps.
-        let cycle = (fast ? t.travel.y : t.travel.x) * Self.scale(kind, t.size) / 36
+        let cycle = (fast ? t.travel.y : t.travel.x) * Self.scale(t.size) / 36
         let usual = (fast ? run : pace) * 0.625 * max(0.6, t.size.squareRoot())
         let limit: Float = fast ? 4.5 : 2.5
         return (cycle > 0 ? min(usual, limit * min(cycle, 0.6 * cycle.squareRoot())) : usual) * t.pace
@@ -44,9 +42,9 @@ struct Nature {
         case .zombie: return folk(0.75, 1.35, 1, .bite)
         case .runner: return folk(1.2, 2.5, 1, .bite)
         case .dog: return beast(1.2, 3, 0.4, tall: 0.35)
-        case .golem: return giant(2, 2.6, 60, tall: 5, radius: 1.3, bleeds: false)
-        case .kaiju: return giant(2.2, 3, 90, tall: 7, radius: 1.5, shot: .fireball)
-        case .saucer: return giant(1.6, 3.4, 40, tall: 1, radius: 1.2, .shock, .air, hover: 3.4, shot: .beam, bleeds: false)
+        case .golem: return giant(2, 2.6, 60, tall: 30.23, radius: 7.42, bleeds: false)
+        case .kaiju: return giant(2.2, 3, 90, tall: 17.72, radius: 4.8, shot: .beam)
+        case .saucer: return giant(1.6, 3.4, 40, tall: 4.6, radius: 3.75, .shock, .air, hover: 6, shot: .beam, bleeds: false)
         case .car, .truck, .helicopter, .limb, .debris, .round: return Nature(bleeds: false, isUpright: false)
         case .boat, .fishingBoat: return Nature(pace: 1.4, run: 2, radius: 0.5, mass: 14, tall: 0.6, element: .water, cause: .crush, bleeds: false, isUpright: false)
         case .tradeBoat, .ferryBoat: return Nature(pace: 1.2, run: 1.7, radius: 0.8, mass: 24, tall: 1, element: .water, cause: .crush, bleeds: false, isUpright: false)
@@ -125,7 +123,7 @@ struct Nature {
         case .manyeyes: var n = folk(0.7, 1.6, 2, .curse, shot: .beam, hover: 0.7, beat: 40); n.isUpright = false; return n
         case .pumpkinling: return folk(0.8, 2.2, 0.7, .bite, bleeds: false)
         case .assembler: return folk(0.6, 1.5, 3, .crush, shot: .cog, bleeds: false, beat: 33)
-        case .wyrm: return giant(2.2, 3.8, 45, tall: 1.8, radius: 0.9, .bite, .air, hover: 2.6, shot: .fireball)
+        case .wyrm: return giant(2.2, 3.8, 45, tall: 14.5, radius: 3, .bite, .air, hover: 2.6, shot: .fireball)
         case .fairy: return folk(1, 2.4, 0.1, .hand, shot: .spark, hover: 0.8, beat: 33)
         case .unicorn: return beast(1.1, 3.8, 3, tall: 0.8, radius: 0.24, .claw)
         case .rudeSkull: return folk(1.2, 2.6, 0.4, .bite, bleeds: false, hover: 0.6)
@@ -149,6 +147,9 @@ struct Nature {
         case .siren: var n = folk(0.6, 1.5, 1, .drained); n.element = .both; return n
         // The city's own.
         case .mossling, .paperling: return folk(0.7, 1.8, 0.4, .crush, bleeds: false)
+        // Twelve storeys to the crest, allowing the coils to reach beyond the trunk.
+        case .deepOne: return giant(0.7, 1.9, 90, tall: 19.33, radius: 12, .drowning, .both)
+        case .yellowKing: return giant(0.7, 1.9, 40, tall: 8.33, radius: 0.94)
         case .tidespawn: return beast(0.7, 1.9, 1, tall: 0.5, .drowning, .both)
         case .courtier: return folk(0.7, 1.9, 1)
         case .spark: return folk(1.4, 3.2, 0.05, .shock, shot: .spark, bleeds: false, hover: 0.5, beat: 33)
@@ -173,7 +174,7 @@ struct Nature {
         case .fleshGolem: return giant(0.8, 1.6, 22, tall: 1.4, radius: 0.4)
         case .scarecrow: return folk(0.7, 2, 0.5, bleeds: false)
         case .yeti: return folk(0.8, 2.3, 5, .crush, shot: .snowball, beat: 33)
-        case .kraken: return giant(1, 2.2, 90, tall: 2.6, radius: 1.4, .crush, .water)
+        case .kraken: return giant(1, 2.2, 90, tall: 8.6, radius: 2, .crush, .water)
         case .gorgon: return folk(0.7, 1.9, 1.1, .curse, shot: .orb, beat: 45)
         case .krampus: return folk(0.9, 2.4, 2.2, .crush)
         case .leech: return beast(0.4, 1, 0.1, tall: 0.1, .drained, .both)
