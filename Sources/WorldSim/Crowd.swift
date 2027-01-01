@@ -364,12 +364,13 @@ final class DensityField {
             let whole = simd_int(q)
             return (Int(whole.y) &* width &+ Int(whole.x), q - simd_float(whole) - 0.5)
         }
-        @inline(__always) func add(_ p: SIMD2<Float>, _ value: SIMD4<Float>) {
+        @discardableResult @inline(__always) func add(_ p: SIMD2<Float>, _ value: SIMD4<Float>) -> Int {
             let (c, f) = locate(p), wx = Self.weights(f.x), wy = Self.weights(f.y), v = value * (1 / (Footing.cell * Footing.cell))
             for j in 0..<3 {
                 let row = cells + (c + (j - 1) * width - 1), a = v * wy[j]
                 row[0] += a * wx.x; row[1] += a * wx.y; row[2] += a * wx.z
             }
+            return c
         }
         /// The field and its density gradient at a body, without the body's own share.
         @inline(__always) func around(_ p: SIMD2<Float>, without own: SIMD4<Float>) -> (value: SIMD4<Float>, slope: SIMD2<Float>) {
@@ -396,15 +397,36 @@ final class DensityField {
         }
     }
 
-    init(_ footing: Footing) {
+    // On a sparse map, remember each kernel by grid-order slot. Clear them serially
+    // (they may overlap) before the next splat. Giants and movers require a full clear.
+    private let centres: UnsafeMutablePointer<Int32>, limit: Int
+    private var used = 0
+    init(_ footing: Footing, capacity: Int) {
+        limit = min(capacity, footing.base / 64)
+        centres = .allocate(capacity: limit); centres.initialize(repeating: -1, count: limit)
         view = View(low: footing.low, width: footing.width, depth: footing.depth, cells: .allocate(capacity: footing.base))
         view.cells.initialize(repeating: .zero, count: footing.base)
     }
-    deinit { view.cells.deallocate() }
+    deinit { view.cells.deallocate(); centres.deallocate() }
+    func clear(count: Int, shadows: Bool) -> UnsafeMutablePointer<Int32>? {
+        let d = view
+        if used < 0 { d.cells.update(repeating: .zero, count: d.width * d.depth) }
+        else {
+            for k in 0..<used where centres[k] >= 0 {
+                let c = Int(centres[k])
+                for y in -1...1 {
+                    let row = d.cells + (c + y * d.width)
+                    row[-1] = .zero; row[0] = .zero; row[1] = .zero
+                }
+            }
+        }
+        used = shadows || count > limit ? -1 : count
+        return used < 0 ? nil : centres
+    }
     func slide(_ footing: Footing, _ x: Float, _ y: Float) {
         view = View(low: footing.low - SIMD2(x, y) * Footing.cell, width: view.width, depth: view.depth, cells: view.cells)
     }
-    var bytes: Int { view.width * view.depth * 16 }
+    var bytes: Int { view.width * view.depth * 16 + limit * 4 }
 }
 
 /// Moods that spread through streets and fade, on two-unit cells: (fear, noise, infection, scent of the living).
@@ -418,6 +440,7 @@ final class MoodField {
     let given: UnsafeMutablePointer<SIMD4<Float>>
     /// How open a cell is, 0...1. Moods pass between cells as freely as the narrower of the two.
     private let open: UnsafeMutablePointer<Float>
+    private(set) var hasStreets = false
     /// Share handed to neighbours and share lost, each spread (ten a second).
     private let spread: SIMD4<Float>, fade: SIMD4<Float>
     static let moods = (spread: SIMD4<Float>(0.17, 0.22, 0.03, 0.22), fade: SIMD4<Float>(0.05, 0.10, 0.006, 0.012))
@@ -445,6 +468,7 @@ final class MoodField {
             var n: Float = 0
             for v in y * 4..<min(footing.depth, y * 4 + 4) { for u in x * 4..<min(footing.width, x * 4 + 4) where z[v * footing.width + u] > -.infinity && !footing.view.high[v * footing.width + u] { n += 1 / 16 } }
             open[y * width + x] = n
+            if n > 0 { hasStreets = true }
         } }
     }
 
@@ -454,6 +478,8 @@ final class MoodField {
     }
 
     func spread(_ workers: Workers) {
+        // Without any surveyed street every output is zero, including after an alarm.
+        guard hasStreets else { given.update(repeating: .zero, count: width * depth); return }
         let now = now, then = then, given = given, open = open, width = width, depth = depth, spread = spread, keep = 1 - fade
         workers.run((depth + 15) / 16) { part in
             for y in part * 16..<min(depth, part * 16 + 16) { for x in 0..<width {

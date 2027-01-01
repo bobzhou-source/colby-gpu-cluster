@@ -198,8 +198,13 @@ final class Folk {
             let into = reach - l + closing
             if into > 0.0005 { push += u * (into * share) }
         }
+        // Only the small bodies use the grid. Reject far bins' occupants before
+        // looking up their shape; keep the exact same visit order and radius sum.
+        let furthest = mine.radius + 0.56 + 0.24
         f.grid.near(p, mine.radius + 0.8) { j in
-            if j != i { let b = shape(j, c); if b.radius <= 0.56 { meet(j, b) } }
+            if j != i, simd_length_squared(p - c.place[j]) < furthest * furthest {
+                let b = shape(j, c); if b.radius <= 0.56 { meet(j, b) }
+            }
             return true
         }
         for k in 0..<bigCount where Int(big[k]) != i { let j = Int(big[k]); meet(j, shape(j, c)) }

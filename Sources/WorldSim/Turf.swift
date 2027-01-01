@@ -96,6 +96,7 @@ final class Turf {
     }
     let view: View, across, down: Int
     private var stale: [Bool], left = 0, at = 0
+    private var todo: [Int] = []
     private(set) var revision: UInt64
     private(set) var isBaked = false
 
@@ -107,11 +108,16 @@ final class Turf {
 
     /// `street`: the crowd's own ground, which knows what lies under bridges and awnings.
     private func look(_ block: Int, _ solids: any Solids, _ street: Footing.View?) { let bx = block % across * 8, by = block / across * 8, v = view
+        let world = solids as? SolidWorld
         for y in by..<min(v.depth, by + 8) { for x in bx..<min(v.width, bx + 8) { let k = y * v.width + x, p = v.middle(k); var z = -Float.infinity, built = false
             if let street { let c = street.cellOf(p); z = Float(street.z[c]) }
+            if z == -.infinity, let ground = world?.exposedGround(at: p, inset: 0.14, below: Self.top, ignoring: CompanionNews.numbers) {
+                v.z[k] = ground.z; v.built[k] = false; v.wet[k] = max(0, (ground.water ?? -.infinity) - ground.z)
+                continue
+            }
             if z == -.infinity { for d: Float in [0, -0.14, 0.14] {
                 let s = solids.support([p.x + d, p.y + d, Self.top]); guard s.z > z else { continue }
-                if let id = s.instance, CompanionNews.numbers.contains(id), let floor = (solids as? SolidWorld)?.groundHeight(at: p) {
+                if let id = s.instance, CompanionNews.numbers.contains(id), let floor = world?.groundHeight(at: p) {
                     z = max(z, floor)
                 } else { z = s.z; built = s.instance != nil }
             } }
@@ -128,9 +134,13 @@ final class Turf {
         guard left > 0 else { return }
         // Another land altogether: at once, rather than let people walk about on the old one.
         if left > stale.count / 3 { return bake(solids, street, workers) }
-        var todo: [Int] = []; todo.reserveCapacity(Self.work); var seen = 0
+        todo.removeAll(keepingCapacity: true); todo.reserveCapacity(Self.work); var seen = 0
         while todo.count < min(Self.work, left), seen < stale.count { if stale[at] { todo.append(at); stale[at] = false }; at = (at + 1) % stale.count; seen += 1 }
-        left -= todo.count; workers.run((todo.count + 7) / 8) { p in for k in p * 8..<min(todo.count, p * 8 + 8) { look(todo[k], solids, street) } } }
+        left -= todo.count
+        todo.withUnsafeBufferPointer { rows in
+            workers.run((rows.count + 7) / 8) { p in for k in p * 8..<min(rows.count, p * 8 + 8) { look(rows[k], solids, street) } }
+        }
+    }
 }
 
 /// Ways round walls and water for one body at a time. A search gives up after `most` cells and leads to the nearest it found.
