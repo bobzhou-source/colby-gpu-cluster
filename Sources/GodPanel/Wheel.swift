@@ -146,15 +146,169 @@ struct Deed: Identifiable {
 struct ActionWheel {
     enum Press { case secondary, pick, reading }
     var subject: Subject, origin: CGPoint, anchor: CGPoint, press: Press
-    var branch: String?, slot: Int?, leftCentre = false
+    var branch: String?, slot: Int?, leftCentre = false, dead = false
     let opened = ProcessInfo.processInfo.systemUptime
+
+    static let margin = CGSize(width: 194, height: 118)
+    static func centre(_ p: CGPoint, in size: CGSize) -> CGPoint {
+        let x = min(margin.width, size.width / 2), y = min(margin.height, size.height / 2)
+        return CGPoint(x: min(size.width - x, max(x, p.x)).rounded(),
+                       y: min(size.height - y, max(y, p.y)).rounded())
+    }
+    static func direction(_ p: CGPoint, from centre: CGPoint, deadZone: CGFloat = 40) -> Int? {
+        let x = p.x - centre.x, y = p.y - centre.y
+        guard hypot(x, y) >= deadZone else { return nil }
+        return Int(floor(atan2(x, -y) * 4 / .pi + 0.5)) & 7
+    }
+    static func location(_ i: Int, label: Bool = false) -> CGPoint {
+        let theta = CGFloat(i) * .pi / 4
+        if label {
+            let x: CGFloat = i.isMultiple(of: 2) ? 94 : 66
+            let y: CGFloat = i.isMultiple(of: 2) ? 104 : 66
+            return CGPoint(x: i == 0 || i == 4 ? 0 : i < 4 ? x : -x,
+                           y: i == 2 || i == 6 ? 0 : i > 2 && i < 6 ? y : -y)
+        }
+        return CGPoint(x: (sin(theta) * 62).rounded(), y: (-cos(theta) * 62).rounded())
+    }
+    func hit(_ p: CGPoint, in size: CGSize) -> Int? {
+        if press == .secondary { return Self.direction(p, from: origin) }
+        let c = Self.centre(anchor, in: size)
+        for i in 0..<8 {
+            if Self.labelArea(i, centre: c).contains(p) { return i }
+        }
+        return Self.direction(p, from: c)
+    }
+    func contains(_ p: CGPoint, in size: CGSize) -> Bool {
+        let c = Self.centre(anchor, in: size)
+        if hypot(p.x - c.x, p.y - c.y) <= 88 { return true }
+        guard let i = hit(p, in: size) else { return false }
+        return Self.labelArea(i, centre: c).contains(p)
+    }
+    private static func labelArea(_ i: Int, centre: CGPoint) -> CGRect {
+        let q = location(i, label: true)
+        return CGRect(x: centre.x + q.x - (q.x < 0 ? 96 : q.x == 0 ? 48 : 0), y: centre.y + q.y - 14, width: 96, height: 28)
+    }
 }
 
 extension GodSession {
+    func wheelSubject(_ at: CGPoint, _ spot: Spot?) -> Subject? {
+        let aim = desk.aim
+        if let seat = spot?.seat { return aim.face(row: seat.row, generation: seat.generation).map { .being($0.id) } }
+        if let loose = spot?.loose { return loose }
+        if let spot, let site = aim.site(at: spot.ground) { return .structure(site.id) }
+        if let label = labelHits.first(where: { $0.0.contains(at) }), aim.village(label.1) != nil { return .group(label.1) }
+        guard let spot, let i = aim.land.index(spot.ground) else { return nil }
+        let owner = aim.land.owner[i]
+        if layer != .none, owner != 0, aim.village(owner) != nil { return .group(owner) }
+        return .tile(i)
+    }
+    func isBody(_ subject: Subject) -> Bool {
+        guard case let .being(id) = subject else { return false }
+        return desk.aim.face(id)?.dead == true
+    }
+    func wheelRows(_ w: ActionWheel) -> [Deed] {
+        let rows = Deeds.of(w.subject, in: self)
+        if let id = w.branch { return rows.first { $0.id == id }?.children ?? [] }
+        return rows
+    }
+    func wheelTitle(_ w: ActionWheel) -> String {
+        let aim = desk.aim
+        switch w.subject {
+        case let .being(id):
+            if view.chosen.count > 1 && view.chosen.contains(id) { return "\(view.chosen.count) chosen" }
+            return aim.face(id)?.name ?? "Gone"
+        case let .group(g): return aim.village(g)?.name ?? "Village"
+        case let .structure(g): return aim.site(g)?.name ?? "Building"
+        case let .item(g): return aim.item(g)?.name ?? "Item"
+        case let .tile(i):
+            if view.chosen.count > 1 { return "\(view.chosen.count) chosen" }
+            let t = aim.land[i]
+            return t.biome == .none || t.soil.isSea ? "\(t.soil)".capitalized : Lore.find(.biome, "\(t.biome)")?.name ?? "Land"
+        default: return "Actions"
+        }
+    }
+    func trackWheel() {
+        guard let w = wheel else { return }
+        let aim = desk.aim
+        var point: CGPoint?
+        switch w.subject {
+        case let .being(id):
+            guard let face = aim.face(id) else { wheel = nil; say("They are gone."); return }
+            let b = usher.tracked
+            if face.dead != w.dead || b?.isDead == true && !w.dead {
+                wheel = nil; open(w.subject, tab: "Story"); return
+            }
+            point = host.project(b?.place ?? face.place)
+        case .item, .structure, .group:
+            guard let p = place(of: w.subject) else { wheel = nil; say("It is gone."); return }
+            point = host.project(aim.point(p))
+        default: break
+        }
+        if let point, w.anchor != point { wheel?.anchor = point }
+    }
+    func pointWheel(_ at: CGPoint) {
+        guard let w = wheel else { return }
+        let slot = w.hit(at, in: playSize)
+        if w.branch != nil, slot == nil, w.leftCentre {
+            wheel?.branch = nil; wheel?.leftCentre = false
+        } else if slot != nil && !w.leftCentre { wheel?.leftCentre = true }
+        if slot != w.slot { wheel?.slot = slot }
+    }
+    func pressWheel(_ at: CGPoint) {
+        guard let w = wheel, w.contains(at, in: playSize) else { wheel = nil; return }
+        wheel?.press = .pick
+        pointWheel(at)
+    }
+    func releaseWheel(_ at: CGPoint) {
+        guard let w = wheel, w.press != .reading else { return }
+        if w.press == .secondary, !w.leftCentre, w.hit(at, in: playSize) == nil,
+           ProcessInfo.processInfo.systemUptime - w.opened < 0.24 {
+            wheel?.press = .reading; return
+        }
+        if w.press == .pick, !w.contains(at, in: playSize) { wheel = nil; return }
+        pickWheel(w.hit(at, in: playSize))
+    }
+    func pickWheel(_ slot: Int?) {
+        trackWheel()
+        guard let w = wheel else { return }
+        if let slot {
+            guard let deed = wheelRows(w).first(where: { $0.slot == slot }) else { wheel = nil; return }
+            if deed.whyNot != nil { wheel?.slot = slot; wheel?.press = .reading; return }
+            if deed.children.isEmpty { wheel = nil }
+            deed.perform()
+        } else if w.branch != nil {
+            wheel?.branch = nil; wheel?.slot = nil; wheel?.leftCentre = false; wheel?.press = .reading
+        } else {
+            wheel = nil; open(w.subject); inspect()
+        }
+    }
+    func wheelKey(_ key: Key) -> Bool {
+        guard let w = wheel else { return false }
+        let slots = wheelRows(w).map(\.slot)
+        switch key.code {
+        case .escape: wheel = nil
+        case .enter, .space: pickWheel(w.slot)
+        case .delete: if w.branch != nil { pickWheel(nil) } else { wheel = nil }
+        case .char(let c):
+            if let i = c.wholeNumberValue, slots.contains(i - 1) { wheel?.slot = i - 1 }
+            else if c == "/" || (key.command && c == "k") { wheel = nil; search() }
+            else if key.command { return false }
+        case .left, .up, .right, .down, .tab:
+            let back = key.code == .left || key.code == .up || key.code == .tab && key.shift
+            if let current = w.slot, let i = slots.firstIndex(of: current) {
+                let n = i + (back ? -1 : 1)
+                wheel?.slot = slots.indices.contains(n) ? slots[n] : nil
+            } else {
+                let start = key.code == .left ? 6 : key.code == .right ? 2 : key.code == .down ? 4 : 0
+                wheel?.slot = slots.contains(start) ? start : back ? slots.last : slots.first
+            }
+        }
+        return true
+    }
     func openChoices(_ id: String, on subject: Subject) {
         if wheel?.subject != subject {
             let p = place(of: subject).flatMap { host.project(desk.aim.point($0)) } ?? pointerAt ?? .zero
-            wheel = ActionWheel(subject: subject, origin: p, anchor: p, press: .reading)
+            wheel = ActionWheel(subject: subject, origin: p, anchor: p, press: .reading, dead: isBody(subject))
         }
         wheel?.branch = id; wheel?.slot = nil; wheel?.leftCentre = false; wheel?.press = .reading
     }
@@ -181,4 +335,108 @@ extension GodSession {
         stroke.chosen = chosen; stroke.isLast = true; desk.wield(stroke, inheriting: false); life.used += 1
     }
     func give(_ item: Subject, to subject: Subject, at p: SIMD2<Float>) { apply("gifts.edit.give", to: item, at: p, from: subject) }
+}
+
+/// Rasterise once, not once per pointer move. Each run is an integral number of two-point dots.
+private struct Rim {
+    var edge = Path(), seam = Path(), face = Path(), light = Path(), marker = Path()
+    var gold = Array(repeating: Path(), count: 8), high = Array(repeating: Path(), count: 8), low = Array(repeating: Path(), count: 8)
+    init() {
+        for j in -42..<42 {
+            for i in -42..<42 {
+                let x = CGFloat(i) + 0.5, y = CGFloat(j) + 0.5, d = hypot(x, y)
+                let dot = CGRect(x: 84 + i * 2, y: 84 + j * 2, width: 2, height: 2)
+                if hypot(x, 2 * y) >= 6.8 && hypot(x, 2 * y) < 8.2 { marker.addRect(dot.offsetBy(dx: 0, dy: 18)) }
+                guard d >= 20, d < 42 else { continue }
+                if d < 21 || d >= 41 { edge.addRect(dot); continue }
+                let a = atan2(x, -y) * 4 / .pi + 0.5, slot = Int(floor(a)) & 7
+                if abs(a - a.rounded()) * .pi / 4 * d < 0.55 { seam.addRect(dot); continue }
+                if d >= 40 { light.addRect(dot); high[slot].addRect(dot) }
+                else {
+                    face.addRect(dot)
+                    if d < 22 { low[slot].addRect(dot) } else { gold[slot].addRect(dot) }
+                }
+            }
+        }
+    }
+}
+
+/// Mouse events stay with the pad which got the press. VoiceOver invokes the same slot by name.
+public struct GodWheel: View {
+    let session: GodSession, god: GodTheme
+    @Environment(\.accessibilityReduceMotion) private var reduced
+    @State private var opened = false
+    private static let rim = Rim()
+    public init(_ session: GodSession, theme: GodTheme) { self.session = session; god = theme }
+    public var body: some View {
+        GeometryReader { g in
+            if let w = session.wheel {
+                let rows = session.wheelRows(w), title = session.wheelTitle(w)
+                let c = ActionWheel.centre(w.anchor, in: g.size)
+                let active = rows.first { $0.slot == w.slot }
+                let dx = w.anchor.x - c.x, dy = w.anchor.y - c.y
+                ZStack {
+                    Canvas { context, _ in
+                        let r = Self.rim
+                        if abs(dx) > 30 || abs(dy) > 30 {
+                            var line = Path(); line.move(to: CGPoint(x: 84, y: 84)); line.addLine(to: CGPoint(x: 84 + dx, y: 84 + dy))
+                            context.stroke(line, with: .color(god.brassHi), style: StrokeStyle(lineWidth: 2, dash: [4, 4]))
+                        }
+                        context.fill(r.edge, with: .color(god.edge)); context.fill(r.seam, with: .color(god.line))
+                        context.fill(r.face, with: .color(god.surface)); context.fill(r.light, with: .color(god.light))
+                        if let a = active, a.whyNot == nil {
+                            context.fill(r.gold[a.slot], with: .color(god.brass)); context.fill(r.high[a.slot], with: .color(god.brassHi)); context.fill(r.low[a.slot], with: .color(god.brassLo))
+                        }
+                        context.translateBy(x: dx, y: dy)
+                        context.fill(r.marker, with: .color(god.brassHi))
+                    }.frame(width: 168, height: 168)
+                    Color.clear.frame(width: 72, height: 72).accessibilityElement()
+                        .accessibilityLabel(w.branch == nil ? "Open \(title)" : "Back to \(title)")
+                        .accessibilityAddTraits(.isButton).accessibilityAction { session.pickWheel(nil) }
+                    ForEach(rows) { row in
+                        let q = ActionWheel.location(row.slot)
+                        let label = ActionWheel.location(row.slot, label: true)
+                        let on = w.slot == row.slot && row.whyNot == nil
+                        if let power = session.power(named: row.picture) {
+                            PowerPicture(power, size: 48).frame(width: 48, height: 48).opacity(row.whyNot == nil ? 1 : 0.35)
+                                .offset(x: q.x, y: q.y).accessibilityHidden(true)
+                        }
+                        Text(row.name).font(.system(size: 12)).lineLimit(1).minimumScaleFactor(0.85)
+                            .foregroundStyle(on ? god.onInk : row.whyNot == nil ? god.ink : god.dim)
+                            .padding(.horizontal, 7).frame(height: 20)
+                            .background {
+                                ZStack {
+                                    Rectangle().fill(god.edge).padding(.vertical, 2)
+                                    Rectangle().fill(god.edge).padding(.horizontal, 2)
+                                    Rectangle().fill(on ? god.brass : god.surface).padding(2)
+                                }
+                            }
+                            .frame(width: 96, alignment: label.x < 0 ? .trailing : label.x > 0 ? .leading : .center)
+                            .offset(x: label.x + (label.x == 0 ? 0 : label.x < 0 ? -48 : 48), y: label.y)
+                            .accessibilityLabel("\(row.slot + 1). \(row.name)")
+                            .accessibilityHint(row.whyNot ?? row.hint).accessibilityAddTraits(.isButton)
+                            .accessibilityAction { session.pickWheel(row.slot) }
+                    }
+                    VStack(spacing: 3) {
+                        PixelTitle(active?.name ?? title)
+                        Text(effect(active, title: title, wheel: w, empty: rows.isEmpty))
+                            .font(.system(size: 12)).foregroundStyle(active?.whyNot == nil ? god.soft : god.warn)
+                    }
+                    .lineLimit(1).padding(.horizontal, 14).frame(maxWidth: 336).fixedSize(horizontal: true, vertical: false)
+                    .frame(height: 48).background(PixelPanel(corners: false))
+                    .offset(y: c.y + 174 <= g.size.height ? 144 : -144).accessibilityHidden(true)
+                }
+                .frame(width: 168, height: 168).position(c).foregroundStyle(god.ink)
+                .opacity(reduced || opened ? 1 : 0).offset(y: reduced || opened ? 0 : 4)
+                .onAppear { withAnimation(reduced ? nil : .easeOut(duration: 0.12)) { opened = true } }
+                .animation(reduced ? nil : .easeOut(duration: 0.08), value: w.branch)
+                .accessibilityElement(children: .contain).accessibilityLabel("Actions for \(title)")
+            }
+        }.environment(\.god, god).allowsHitTesting(false)
+    }
+    private func effect(_ deed: Deed?, title: String, wheel: ActionWheel, empty: Bool) -> String {
+        if let deed { return "\(title) · \(deed.whyNot ?? deed.hint)" }
+        if wheel.branch != nil { return "Choose an effect or return to the middle" }
+        return empty ? "Pin or use tools to keep them here" : "Click the middle for details"
+    }
 }

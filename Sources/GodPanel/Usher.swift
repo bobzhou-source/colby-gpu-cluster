@@ -15,6 +15,7 @@ public final class Usher: Companion, @unchecked Sendable { // everything that ch
     struct Loop { var corners: [SIMD2<Float>], seats: [Seat]?, answer: @Sendable ([BodyID]) -> Void }
     private struct Box { var touches: [Touch] = [], looks: [Look] = [], loops: [Loop] = [], first: Subject?, watched: BodyID?, place: SIMD3<Float>?
         var hover: (Stroke, Seat?)?
+        var tracking: BodyID?, tracked: Being?
     }
     private let box = OSAllocatedUnfairLock(uncheckedState: Box())
     public let desk: Desk, land: Land
@@ -35,6 +36,9 @@ public final class Usher: Companion, @unchecked Sendable { // everything that ch
     func watch(_ id: BodyID?) { box.withLockUnchecked { if $0.watched != id { ($0.watched, $0.place) = (id, nil) } } }
     /// Where the one that is watched is now. Nil once it is gone.
     public var place: SIMD3<Float>? { box.withLockUnchecked { $0.place } }
+    /// Separate from camera following: a wheel can open on somebody else.
+    func track(_ id: BodyID?) { box.withLockUnchecked { $0.tracking = id; $0.tracked = nil } }
+    var tracked: Being? { box.withLockUnchecked { $0.tracked } }
 
     public var haste: Double { desk.haste }
     /// Finds out who was meant and hands every stroke on.
@@ -62,9 +66,13 @@ public final class Usher: Companion, @unchecked Sendable { // everything that ch
         box.withLockUnchecked { b in if first != before { b.first = first } }
         (touches, looks, loops) = ([], [], []) }
     public func step(_ people: any Populace, truth: Truth, events: [SimEvent], dt: Double) -> CompanionNews { sort(people)
-        let watched = box.withLockUnchecked { $0.watched }
+        let (watched, tracking) = box.withLockUnchecked { ($0.watched, $0.tracking) }
         let news = desk.step(people, truth: truth, events: events, dt: dt), place = watched.flatMap { people.being($0) }?.place
-        box.withLockUnchecked { b in if b.watched == watched { b.place = place } }
+        let tracked = tracking.flatMap { people.being($0) }
+        box.withLockUnchecked { b in
+            if b.tracking == tracking { b.tracked = tracked }
+            if b.watched == watched { b.place = place }
+        }
         return news }
     private func meet(_ people: any Populace, _ p: SIMD2<Float>, _ seat: Seat?, _ reach: Float) -> BodyID? {
         if let seat {

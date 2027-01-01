@@ -325,7 +325,7 @@ public struct GodOverlay: View { let session: GodSession, theme: GodTheme
     private var isNeeded: Bool { !session.view.marks.isEmpty || session.pointerAt != nil || !session.trace.isEmpty || !session.view.chosen.isEmpty || !session.desk.aim.flying.isEmpty }
     public var body: some View {
         TimelineView(.animation(paused: !isNeeded)) { _ in
-            let frame = session.aimFrame()
+            let frame = session.hasWheel ? nil : session.aimFrame()
             Canvas { c, size in draw(&c, size, frame) }
         }.transaction { $0.disablesAnimations = true; $0.animation = nil }
             .allowsHitTesting(false).accessibilityHidden(true) }
