@@ -5,8 +5,8 @@ import WorldSim
 extension Figures {
     static let weapons: [String: FiguresPeoples.Weapon] = ["sword": .sword, "axe": .axe, "hammer": .hammer, "spear": .spear, "bow": .bow, "stick": .staff, "solderingiron": .sword, "soldermaul": .hammer, "frostmallet": .hammer, "umbrella": .staff, "lanternstaff": .staff, "mosscrook": .staff, "boilerstaff": .staff, "bonerattle": .staff, "loudhorn": .horn, "saucertorch": .horn]
     private static let trades: [String: FiguresPeoples.Tool] = ["builder": .hammer, "smith": .hammer, "cook": .hammer, "farmer": .hoe, "gatherer": .hoe, "herbalist": .hoe, "beekeeper": .hoe, "miner": .pick, "digger": .pick, "mason": .pick, "roadmaker": .pick, "woodcutter": .axe, "fisher": .rod, "cleaner": .broom, "mucker": .broom, "firefighter": .broom]
-    static let forged: [String: UInt32] = ["twig": 0xB8864A, "bone": 0xEBDFC0, "leather": 0x8A5636, "slag": 0x6E6A78, "copper": 0xD07A45, "brass": 0xD9A441, "silicon": 0x7A86A8, "cobalt": 0x3F6FD8, "gold": 0xF6C343, "moonstone": 0xBFD8FF, "starmetal": 0xC08AF7]
-    static let steel: UInt32 = 0xAEB8C4
+    static let forged = Things.rank.mapValues { CrowdCostume.smith[$0] }
+    static let steel = CrowdCostume.smith[0]
 
     static func plainWear(_ sex: Sex, _ grown: Bool, _ look: UInt16) -> FiguresPeoples.Wear {
         let own = Int(look & 0xFF) &* 7 >> 3 & 1
@@ -33,7 +33,9 @@ extension Figures {
             sail(id, b, r); return }
         let w = wear(s, b.look, r), look = UInt16(w.byte) << 8 | b.look & 0xFF
         t.travel = travel(b.kind, look)
-        let made = s.items[w.dress == .armour && w.weapon == .none ? (s.items[.armour] == nil ? .helmet : .armour) : .weapon].flatMap { r.items[$0]?.material }; if t.metal == 0 { t.metal = made.flatMap { forged[$0] } ?? steel }
+        func swatch(_ slot: Item.Slot) -> UInt32 { UInt32(s.items[slot].flatMap { r.items[$0] }.flatMap { Things.rank[$0.material] } ?? 0) }
+        if t.metal == 0 { t.metal = CrowdCostume.smith[Int(swatch(.weapon))] }
+        if w.dress == .armour { t.metal |= swatch(.armour) << 24 | swatch(.helmet) << 28 }
         if r.worn.insert(UInt32(b.kind.rawValue) << 8 | UInt32(w.byte)).inserted { r.news.scene += FiguresPeoples.define(b.kind, look: look) }
         if look != b.look { r.people.turn(id, into: b.kind, look: look) } }
     /// A boat is built the way of the people who sail it.

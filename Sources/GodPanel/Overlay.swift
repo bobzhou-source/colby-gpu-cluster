@@ -112,7 +112,7 @@ import WorldSim
             switch rgb {
             case CrowdCostume.coat: rgb = pose.cloth.x
             case CrowdCostume.trousers: rgb = pose.cloth.y
-            case CrowdCostume.metal: rgb = pose.metal == 0 ? 0x9ca8b8 : pose.metal
+            case CrowdCostume.metal, CrowdCostume.plate, CrowdCostume.helm: rgb = CrowdCostume.forged(rgb, pose.metal)
             default: break
             }
             let top = rgb | 0xff000000, light = top - ((rgb >> 3) & 0x1f1f1f), dark = top - ((rgb >> 2) & 0x3f3f3f)

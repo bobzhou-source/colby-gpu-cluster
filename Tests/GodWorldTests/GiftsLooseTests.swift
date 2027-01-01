@@ -84,6 +84,20 @@ final class GiftsLooseTests: XCTestCase {
         }
     }
 
+    func testSwordCannotRecolourTheHelmetOrBreastplate() throws {
+        let t = Trial(), r = t.r, g = r.part(GiftsDomain.self)
+        let id = try XCTUnwrap(r.create("human", at: [20, 20]) { $0.isGrown = true })
+        g.forge("helmet", of: "gold", for: .being(id), r)
+        g.forge("armour", of: "copper", for: .being(id), r)
+        g.forge("sword", of: "cobalt", for: .being(id), r)
+        var tuning = Tuning(); Figures.dress(id, &tuning, r)
+        let look = try XCTUnwrap(r.people.being(id)?.look)
+        let frames = FiguresPeoples.define(.civilian, look: look)
+        for (key, colour) in [(CrowdCostume.plate, UInt32(0xD07A45)), (CrowdCostume.helm, 0xF6C343), (CrowdCostume.metal, 0x3F6FD8)] {
+            XCTAssertTrue(frames.contains { if case let .define(_, boxes) = $0 { return boxes.contains { $0.color == key } }; return false })
+            XCTAssertEqual(CrowdCostume.forged(key, tuning.metal), colour)
+        }
+    }
     func testEveryKindOnFourSurfaces() throws {
         let t = Trial(), r = t.r, g = r.part(GiftsDomain.self)
         var samples: [(Entry, Ref, UInt32)] = []
