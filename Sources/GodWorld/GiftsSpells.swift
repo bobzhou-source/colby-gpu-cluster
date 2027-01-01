@@ -76,7 +76,7 @@ extension GiftsDomain {
 
     /// Somebody who can be asked back: had bones, and has not been back before. Whoever was asked back does not ask others.
     private func late(for id: BodyID, near p: SIMD2<Float>, _ far: Float, _ r: Realm) -> Being? {
-        let dead = r.part(HorrorDomain.self); guard dead.risen[id] == nil, dead.band(of: id) < 5 else { return nil }; var found: Being?
+        guard let me = r.souls[id], !HorrorDomain.lesser.contains(me.species), r.part(HorrorDomain.self).band(of: id) < 5 else { return nil }; var found: Being?
         r.people.near(p, far) { b in
             guard b.isDead, !r.held.contains(b.id), let s = r.souls[b.id], let tags = Lore.find(.species, s.species)?.tags,
                   tags.contains(.living), !tags.meets([.undead, .spirit, .plant, .machine, .mechanical, .stone, .tiny]) else { return true }

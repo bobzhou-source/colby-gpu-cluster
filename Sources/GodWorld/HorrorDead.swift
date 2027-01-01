@@ -31,6 +31,11 @@ extension HorrorDomain {
     }
     /// How many stand by this voice, wherever they are.
     func band(of lord: BodyID) -> Int { risen.values.reduce(0) { $0 + ($1.master == lord ? 1 : 0) } }
+    /// Somebody the chronicle has a line for: with a name, or one you touched or marked, or at the head of something.
+    private func isSomebody(_ id: BodyID, _ r: Realm) -> Bool {
+        guard let s = r.souls[id] else { return false }
+        return !s.name.isEmpty || s.isFavourite || s.isTouched || GroupKind.allCases.contains { r.groups[s[$0]]?.leader == id }
+    }
     func tidyDead(_ r: Realm) {
         for id in risen.keys.sorted() where !r.isAlive(id) || !Self.lesser.contains(r.souls[id]!.species) { risen[id] = nil }
         for id in alarms.keys.sorted() where !r.isAlive(id) || !r.has(status: "nightwatch", id) { alarms[id] = nil }
@@ -44,7 +49,7 @@ extension HorrorDomain {
                 risen[x]?.master = nil; risen[x]?.foe = nil; if risen[x] != nil { risen[x]!.post = r.place(x) ?? .zero }; count += 1
                 r.cheer(x, 0.3, "The voice has stopped. Where shall I go?")
             }
-            if count > 0 { r.record("With \(r.say(id)) gone, \(count) of the dead are free.", 0xBFD8FF, at: t.at, in: .horrors) }
+            if count > 0, isSomebody(id, r) { r.record("With \(r.say(id)) gone, \(count) of the dead are free.", 0xBFD8FF, at: t.at, in: .horrors) }
         case .hurt:
             guard let id = t.who, t.amount > 0, r.isAlive(id) else { return }
             if var d = risen[id] {
@@ -110,7 +115,7 @@ extension HorrorDomain {
         let lessons = sqrt(years) + sqrt(Double(kills) * 2) + practice + Double(r.stats(id)[.wits] - 5) / 5
         let stage = s.traits.contains("dim") ? 0 : years >= 5 && kills >= 6 && lessons >= 8 ? 3 : years >= 2 && kills >= 2 && lessons >= 5 ? 2 : lessons >= 2.8 && (years >= 1 || kills > 0) ? 1 : 0
         if stage > d.stage {
-            r.record("\(r.say(id)) is \(Self.stages[stage].lowercased()). \(Self.lessons[stage])", 0x9BD45A, at: p, in: .horrors, of: .being(id))
+            if isSomebody(id, r) { r.record("\(r.say(id)) is \(Self.stages[stage].lowercased()). \(Self.lessons[stage])", 0x9BD45A, at: p, in: .horrors, of: .being(id)) }
             r.tell(Tiding(.learned, id, at: p, word: Self.stages[stage])); r.cheer(id, 0.2, Self.lessons[stage])
             if stage == 3, s.items[.weapon] == nil, let i = r.land.index(p), let tool = r.items.keys.sorted().first(where: { k in
                 guard let item = r.items[k], item.slot == .weapon, case let .ground(tile) = item.holder else { return false }; return tile == i
@@ -300,7 +305,8 @@ extension HorrorDomain {
         }
         if !eater {
             let home = r.structures[s.home]?.middle ?? d.post
-            if let x = r.around(home, 4).first(where: { v, _ in v != id && r.isAlive(v) && (r.souls[v]?.species == "ghoul" || risen[v] == nil && r.has(v, tag: .thief)) }) { return fight(id, p, x.id, "Guarding the tomb", r) }
+            // By what it is, not by its entry in `risen`: whoever has only just got up has none yet, and one blow is enough for a feud.
+            if let x = r.around(home, 4).first(where: { v, _ in v != id && r.isAlive(v) && (r.souls[v]?.species == "ghoul" || !r.has(v, tag: .undead) && r.has(v, tag: .thief)) }) { return fight(id, p, x.id, "Guarding the tomb", r) }
             if r.souls[id] != nil { r.souls[id]!.task = s.job.isEmpty ? "Keeping watch" : "Back on duty: \(s.job)" }
             if simd_distance(p, home) > 1.5 { walkDead(id, p, to: home, run: false, r) } else { r.people.order(id, .stay) }; return .going
         }

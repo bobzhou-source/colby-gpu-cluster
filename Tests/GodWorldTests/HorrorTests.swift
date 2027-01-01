@@ -218,6 +218,12 @@ final class NightFolkTests: XCTestCase {
         let guardID = r.create("skeleton", at: [50, 50])!, other = r.create("skeleton", at: [51, 50]) { $0.traits.insert("greedy") }!; r.renew(other); XCTAssertTrue(r.has(other, tag: .thief)); t.run(5)
         XCTAssertEqual(r.people.being(guardID)!.health, 1, accuracy: 0.01); XCTAssertEqual(r.people.being(other)!.health, 1, accuracy: 0.01)
     }
+    func testTheChronicleKnowsOnlyTheDeadWithANameOrAFriend() {
+        let t = quiet(), r = t.r, nobody = r.create("skeleton", at: [10, 10])!, bram = r.create("skeleton", at: [30, 30]) { $0.name = "Bram" }!, pet = r.create("skeleton", at: [50, 50]) { $0.isFavourite = true }!
+        for x in [nobody, bram, pet] { r.souls[x]!.kills = 50; r.souls[x]!.traits.remove("dim") }; t.run(1.5)
+        for x in [nobody, bram, pet] { XCTAssertEqual(horror(t).risen[x]?.stage, 1) }
+        XCTAssertEqual(r.history.filter { $0.text.contains("Has learnt about fire") }.map(\.subject), [.being(bram), .being(pet)])
+    }
     func testTheRidersVictimDoesNotBecomeTheNextRider() {
         let t = quiet(visitors: true), r = t.r, a = person(t, 15, 15, "Ada"); for k in 0..<9 { _ = person(t, 50 + Float(k % 3), 50 + Float(k / 3), "P\(k)") }
         let x = r.create("headlessRider", at: [16, 15])!; r.harm(a, 9999, .claw, by: x); gore(t).cut(a, .head, by: x, r); r.erase(x)
