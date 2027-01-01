@@ -5,6 +5,17 @@ import WorldSim
 
 /// What somebody can do besides hitting. A learned move is a trait of the same name; things and kinds lend theirs by naming "move.x".
 enum Moves {
+    /// These pursuits deliver blows, rather than simply ordering a journey.
+    static func inCombat(_ urge: UrgeID, _ id: BodyID, _ r: Realm) -> Bool {
+        switch urge {
+        case "body.hitback", "body.fight", "body.tantrum", "states.fight", "towns.hunter",
+             "life.defend", "life.guard", "life.hunt", "life.mad", "life.feud", "life.raid",
+             "horror.moon", "horror.prowl", "horror.hunt", "horror.frenzy", "horror.stalk": true
+        case "hand.heed": r.part(HandDomain.self).tasks[id]?.kind == .attack
+        default: false
+        }
+    }
+
     private static func move(_ id: String, _ name: String, _ line: String, _ after: [Rule.Then], _ shape: (inout Entry) -> Void = { _ in }) -> Entry { Entry(.move, id, name, line) { $0.ending = after; shape(&$0); $0.affectedBy += ["status.winded", "status.slowed", "status.stunned"] } }
     static let trained = ["backstep", "block", "dash", "deflect", "dodge"]
     static let all: [Entry] = [
@@ -44,11 +55,11 @@ extension GiftsDomain {
         guard r.dice.roll() < a[.critical] else { return amount }; r.counts["critical", default: 0] += 1; return amount * max(1, a[.criticalHit]) }
     /// Blows the crowd strikes by itself are only heard of afterwards. Then the move undoes the harm.
     func react(_ t: Tiding, _ r: Realm) { guard let id = t.who, let foe = t.other, r.isAlive(id), r.isAlive(foe), id != foe, let c = t.cause, Moves.hostileBlows.contains(c) else { return }; engage(id, foe, r); engage(foe, id, r)
-        if r.time - (judged[id] ?? -9) < 0.2 { return }; if t.amount > 0, let m = evades(id, c, from: foe, r) { r.people.heal(id, t.amount); did(m, id, foe, at: nil, r) } }
+        if r.time - (judged[id] ?? -9) < Realm.duration(0.2) { return }; if t.amount > 0, let m = evades(id, c, from: foe, r) { r.people.heal(id, t.amount); did(m, id, foe, at: nil, r) } }
     func engage(_ id: BodyID, _ foe: BodyID, _ r: Realm) { if !r.has(status: "fighting", id) { r.afflict(id, "fighting", for: 6) }; fights[id] = (foe, r.time + 5) }
 
     /// While two are at each other, each looks for an opening three times a second. The hitting itself is the crowd's.
-    func brawl(_ r: Realm) { guard r.steps % 10 == 0 else { return }; for id in fights.keys.sorted() { guard let (foe, until) = fights[id], until > r.time, r.isAlive(id), r.isAlive(foe), let p = r.place(id), let q = r.place(foe) else { fights[id] = nil; continue }
+    func brawl(_ r: Realm) { guard r.frames % 10 == 0 else { return }; for id in fights.keys.sorted() { guard let (foe, until) = fights[id], until > r.time, r.isAlive(id), r.isAlive(foe), let p = r.place(id), let q = r.place(foe) else { fights[id] = nil; continue }
         if (r.souls[id]?.statuses["fighting"] ?? 0) < r.time + 1 { r.afflict(id, "fighting", for: 2) }; let d = simd_distance(p, q); guard d < 10, let arts = r.build(id)?.arts, !arts.isEmpty else { continue }
         if r.dice.roll() < 0.12, castInAnger(id, foe, d, arts, r) { continue }
         guard canMove(id, r), r.dice.roll() < skill(id, r) * 1.5 else { continue }; let w = apart(id, foe, r); let onSnow = r.land.index(p).map { r.land[$0].frost > 60 } ?? false
@@ -63,7 +74,7 @@ extension GiftsDomain {
             self.arrive(Flight(due: r.time, art: art, by: id, target: target, at: at), hit, r)
         }
     }
-    func land(_ art: String, _ id: BodyID, _ target: BodyID?, _ at: SIMD2<Float>, _ after: Double, _ r: Realm) { flying.append(Flight(due: r.time + after, art: art, by: id, target: target, at: at)) }
+    func land(_ art: String, _ id: BodyID, _ target: BodyID?, _ at: SIMD2<Float>, _ after: Double, _ r: Realm) { flying.append(Flight(due: r.time + Realm.duration(after), art: art, by: id, target: target, at: at)) }
     func arrivals(_ r: Realm) { guard !flying.isEmpty else { return }; let due = flying.filter { $0.due <= r.time }; guard !due.isEmpty else { return }; flying.removeAll { $0.due <= r.time }
         for f in due { let hit = f.target.flatMap { t in r.isAlive(t) && r.place(t).map { simd_distance($0, f.at) < 1.4 } == true ? t : nil }; arrive(f, hit, r) } }
     private func arrive(_ f: Flight, _ hit: BodyID?, _ r: Realm) { let strength = r.stats(f.by)[.damage]

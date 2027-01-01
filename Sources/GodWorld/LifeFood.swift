@@ -53,7 +53,7 @@ extension LifeDomain {
     @discardableResult func strike(_ v: Life, _ prey: BodyID, _ r: Realm, _ times: Float = 1, _ w: Wound? = nil) -> Bool { guard (ready[v.id] ?? 0) <= r.time, let a = r.people.being(v.id), let b = r.people.being(prey) else { return false }; let d = simd_distance(SIMD2(a.place.x, a.place.y), SIMD2(b.place.x, b.place.y)), x = r.stats(v.id), size = max(1, x[.size]); let isNear = d < 1.1 * size
         let start = a.place + [0, 0, 0.6 * size], end = b.place + [0, 0, 0.4]
         guard isNear ? (r.people as? CrowdWorld)?.clearShot(from: start, to: end) != false : (v.c.shot != nil && d < 8 + x[.reach]) else { return false }
-        ready[v.id] = r.time + 0.8 / Double(max(0.3, 1 + x[.haste]))
+        ready[v.id] = r.time + Realm.duration(0.8) / Double(max(0.3, 1 + x[.haste]))
         let how = w ?? (isNear ? v.c.e.tags.contains(.beast) || v.c.e.tags.contains(.undead) ? .bite : v.c.e.tags.contains(.blunt) ? .crush : .claw : v.c.shot == .fireball ? .burn : v.c.shot == .acid ? .etch : v.c.shot == .ice || v.c.shot == .snowball ? .frost : .bullet)
         if !isNear, let shot = v.c.shot {
             let id = v.id, damage = x[.damage] * times * 0.6

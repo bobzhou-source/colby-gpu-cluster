@@ -51,9 +51,9 @@ extension TownsDomain {
         for id in occupants[s]?.sorted() ?? [] { serve(id, e, x, isIn: true, r) }; let reach = (x.high.x - x.low.x) / 2 + (x.kind == "tower" ? 6 : 1.8); for id in near(x.middle, reach, r) where inside[id] == nil { serve(id, e, x, isIn: false, r) } }
     private func serve(_ id: BodyID, _ e: Entry, _ x: Structure, isIn: Bool, _ r: Realm) { let m = Moment(me: id, other: nil, at: x.middle, key: e.key); for rule in e.rules where rule.when == .always { if isIn { let rest = rule.ifs.filter { if case .indoors = $0 { false } else { true } }; var q = rule; q.ifs = rest; r.follow(q, m) } else { r.follow(rule, m) } } }
 
-    // MARK: Seconds
+    // MARK: Calendar ticks
     func tick(_ t: Town, _ r: Realm) { let v = t.id; guard r.groups[v]?.ended == nil, r.groups[v] != nil else { return }; t.beat += 1; if r.members[v]?.contains(where: r.isAlive) != true { fade(t, r); return }
-        burn(t, r); if t.beat % 2 == 0 { watch(t, r) }; if t.beat % 4 == 0 { survey(t, r) }; if t.beat % 5 == 0 { month(t, r) }
+        burn(t, r); watch(t, r); if t.beat % 4 == 0 { survey(t, r) }; if t.beat % 5 == 0 { month(t, r) }
         // Eight steps from seed to ripe, about three quarters of a year; twice as fast on muck.
         if t.beat % 6 == 0 { for i in t.fields { let g = r.land[i]; guard g.cover == .field, g.growth == .wheat, g.stage < 200, !g.isIced, g.fire == 0, g.heat > -50 else { continue }; let add: UInt8 = t.rich.contains(i) ? 50 : 25; r.land.edit(i) { $0.stage = min(200, $0.stage + add) } } } }
     /// An empty village: the land goes tile by tile, then the name.
@@ -110,7 +110,7 @@ extension TownsDomain {
         hire(t, r)
     }
     func ignite(_ s: Ref, _ by: BodyID?, _ r: Realm) { guard r.isLaw("towns.fires"), let x = r.structures[s], x.health > 0, x.fire == 0, isBurnable(x), !protectedRoof(x, r) else { return }; r.heed(.structure(s)); r.structures[s]!.fire = 0.2; r.tell(Tiding(.burnt, by, at: x.middle, word: x.kind, subject: .structure(s))); for id in occupants[s]?.sorted() ?? [] { leave(id, r); r.cheer(id, -0.1, "Woke up in smoke.") } }
-    private func burn(_ t: Town, _ r: Realm) { var alarm = false; for s in t.builds + t.boats { guard let x = r.structures[s], x.health > 0 else { continue }; let tiles = covers(x, r)
+    func burn(_ t: Town, _ r: Realm) { var alarm = false; for s in t.builds + t.boats { guard let x = r.structures[s], x.health > 0 else { continue }; let tiles = covers(x, r)
             if protectedRoof(x, r) { if x.fire > 0 { r.structures[s]?.fire = 0 }; continue }
             if x.fire == 0 { guard isBurnable(x) else { continue }; var hot: UInt8 = 0; for i in tiles { hot = max(hot, r.land[i].fire); if boats[s] == nil { r.land.around(i) { hot = max(hot, r.land[$0].fire) } } }; if hot > 50, r.dice.roll() < 0.35 { ignite(s, nil, r); alarm = alarm || (r.structures[s]?.fire ?? 0) > 0 }; continue }
             alarm = true; let wet = tiles.reduce(0) { $0 + Float(r.land[$1].water) } / Float(max(1, tiles.count)) / 255; r.structures[s]!.fire = min(1, max(0, x.fire + 0.035 - wet * 0.5)); if boats[s] == nil { for i in tiles { r.land.edit(i) { $0.char = UInt8(min(255, Int($0.char) + 8)); $0.heat = max($0.heat, Int8(x.fire * 100)) } } }

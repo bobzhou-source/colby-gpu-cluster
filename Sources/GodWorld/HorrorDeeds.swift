@@ -2,7 +2,7 @@ import simd
 import VoxelEngine
 import WorldSim
 
-/// What each of them does about it, about three times a second while the urge lasts.
+/// Combat runs three times a second; other pursuits keep calendar time.
 extension HorrorDomain {
     public func pursue(_ urge: UrgeID, _ id: BodyID, _ r: Realm) -> Pursuit { guard let p = r.place(id), r.souls[id] != nil else { return .failed }; switch urge {
         case "horror.stalk": return stalk(id, p, isWild: false, r)
@@ -27,7 +27,7 @@ extension HorrorDomain {
     func chase(_ id: BodyID, _ p: SIMD2<Float>, _ r: Realm, sight: Float, reach: Float = 1.1, patience: Int = 75, run: Bool = true, score: (BodyID) -> Float?, touch: (BodyID) -> Pursuit) -> Pursuit {
         if let v = aim[id], !r.isAlive(v) || r.people.being(v)?.isIndoors == true || r.far(id, v) > sight * 1.6 || score(v) == nil { aim[id] = nil }
         if aim[id] == nil { var best: (Float, BodyID)?; for (o, d) in r.around(p, sight) where o != id && r.isAlive(o) { if let n = score(o), best == nil || (n + d, o) < best! { best = (n + d, o) } }; aim[id] = best?.1; spot[id] = nil; tries[id] = 0 }
-        guard let v = aim[id] else { return .failed }; if r.far(id, v) > reach { tries[id, default: 0] += 1; if tries[id]! > patience { aim[id] = nil; return .failed }; if let q = r.place(v) { go(id, q, run: run, r) }; return .going }; return touch(v) }
+        guard let v = aim[id] else { return .failed }; if r.far(id, v) > reach { tries[id, default: 0] += 1; if tries[id]! > patience * Int(Realm.framesPerTick) { aim[id] = nil; return .failed }; if let q = r.place(v) { go(id, q, run: run, r) }; return .going }; return touch(v) }
     /// One blow a second. A second, independent attack order used to kill the prey
     /// between blows, so the hunter never ate or knew the hunt was over.
     @discardableResult func strike(_ id: BodyID, _ v: BodyID, _ times: Float, _ cause: Wound, _ r: Realm) -> Bool { r.people.order(id, .stay); beats[id, default: 0] += 1; guard beats[id]! % 3 == 1 else { return false }; r.harm(v, r.stats(id)[.damage] * times, cause, by: id); if cause == .bite, r.isAlive(v) { r.tell(Tiding(.bitten, v, by: id, at: r.place(v), amount: 0.05, cause: .bite)) }; return !r.isAlive(v) }

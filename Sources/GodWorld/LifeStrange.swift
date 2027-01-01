@@ -79,7 +79,8 @@ extension LifeDomain {
     public func populate(_ r: Realm, _ much: Double) { guard much > 0 else { return }; survey(r); var tiles: [String: Int] = [:]; for (b, all) in Creature.wild { let n = (grounds[b]?.count ?? 0) * max(1, r.land.tiles.count / 8000); if n > 0 { for k in all { tiles[k, default: 0] += n } } }
         for k in tiles.keys.sorted() { guard let c = Creature.of[k], c.s.birth != .made else { continue }; let want = min(Int(Double(room(c.s, r)) * much), max(4, tiles[k]! / (c.s.rank >= 5 ? 220 : 70))); var n = 0, tries = 0; while n < want, tries < 40 { tries += 1; n += arrive(c, r, min(want - n, c.s.isHerd ? 5 : 2)) } }
         for b in [Biome.blossom, .luckyfield, .clockOrchard] { for _ in 0..<min(4, (grounds[b]?.count ?? 0) / 60) { if let i = r.dice.pick(grounds[b] ?? []) { set("beehive", at: r.land.middle(i), r) } } }; for _ in 0..<min(3, (grounds[.mosswood]?.count ?? 0) / 150) { if let i = r.dice.pick(grounds[.mosswood] ?? []) { set("anthill", at: r.land.middle(i), r) } }; count(r) }
-    func fits(_ habitat: Habitat, _ tile: Tile) -> Bool { switch habitat {
+    func fits(_ habitat: Habitat, _ tile: Tile) -> Bool { Self.fits(habitat, tile) }
+    static func fits(_ habitat: Habitat, _ tile: Tile) -> Bool { switch habitat {
         case .land: !isWet(tile) && !tile.isBarred
         case .water: isWet(tile)
         case .both: isWet(tile) || !tile.isBarred
@@ -124,15 +125,17 @@ extension LifeDomain {
     public func wield(_ s: Stroke, _ r: Realm) -> String? { switch s.power {
         case _ where s.power.hasPrefix("life.place."): return set(String(s.power.dropFirst(11)), at: s.at, r, byGod: true) == nil ? "It needs dry, empty ground." : nil
         case "life.rise": var all = s.beings; if all.isEmpty { r.people.near(s.at, Float(s.brush.radius) + 0.7) { if !$0.isDead { all.append($0.id) }; return true } }; let some = all.sorted().filter { r.souls[$0].map(isBeast) ?? false && beasts[$0] == nil && walks[$0] == nil }; for id in some { ascend(id, r) }; return some.isEmpty ? (s.isFirst ? "Nobody here is an animal, or not any more." : nil) : nil
-        case "life.stock": guard let i = r.land.index(s.at), let all = Creature.wild[r.land[i].biome] else { return "Nothing wild belongs to this ground." }
-            guard let c = r.dice.pick(all.compactMap { Creature.of[$0] }.filter { fits($0.s.habitat, r.land[i]) }) else { return "Nothing wild belongs to this ground." }
+        // The same seeded choice the pointer showed, so what was pictured is what arrives.
+        case "life.stock":
+            guard let (c, plans) = s.stocking(on: SpawnGround(r)) else { return "Nothing wild belongs to this ground." }
             var n = 0
-            for k in 0..<(c.s.isHerd ? 5 : 2) {
-                let q = about(s.at, 1.5, r), at = r.land.index(q).map { fits(c.s.habitat, r.land[$0]) } == true ? q : s.at
-                if r.create(c.s.id, at: at, shape: { $0.sex = $0.sex == .none ? .none : k % 2 == 0 ? .female : .male }) != nil { n += 1 }
+            for (k, plan) in plans.enumerated() where plan.failure == nil {
+                let p = SIMD2(plan.place.x, plan.place.y)
+                if r.create(c.s.id, at: p, arrival: plan, shape: { $0.sex = $0.sex == .none ? .none : k % 2 == 0 ? .female : .male }) != nil { n += 1 }
             }
+            r.counts["stocked", default: 0] += n
             return n == 0 ? "No room to stand." : "\(c.e.name), \(n) of them."
-        case "life.coral": var n = 0; for i in r.land.under(s.at, s.brush, salt: r.steps) where (r.land[i].soil == .shallows || r.land[i].soil == .ocean) && !r.land[i].isBuilt && r.land[i].growth != .coral { r.land.edit(i) { $0.growth = .coral; $0.stage = 40 }; n += 1 }; return n == 0 && s.isFirst ? "Coral wants shallow water." : nil
+        case "life.coral": var n = 0; for i in r.land.under(s.at, s.brush, salt: s.salt) where (r.land[i].soil == .shallows || r.land[i].soil == .ocean) && !r.land[i].isBuilt && r.land[i].growth != .coral { r.land.edit(i) { $0.growth = .coral; $0.stage = 40 }; n += 1 }; return n == 0 && s.isFirst ? "Coral wants shallow water." : nil
         default: return nil } }
     public func foretell(_ s: Stroke, _ r: Realm) -> String? { guard let i = r.land.index(s.at) else { return nil }; if s.power.hasPrefix("life.place."), isWet(r.land[i]) || r.land[i].isBarred { return "no room here" }; if s.power == "life.stock" { return Creature.wild[r.land[i].biome].map { "\($0.count) kinds belong here" } ?? "nothing wild belongs here" }; if s.power == "life.rise", let id = s.beings.first, let k = r.souls[id] { return Lore.species[k.species]?.uplifted.flatMap { Creature.of[$0]?.e.name }.map { "may join the \($0)" } ?? "a strange body" }; return nil }
 

@@ -19,9 +19,11 @@ public final class RuinDomain: Domain {
     public init() {}
 
     public func step(_ r: Realm) {
-        now = r.time; listen(r); fall(r); fuses(r); blow(r); shake(r); fly(r); scan(r); grow(r); tempt(r); remember(r)
+        now = r.seconds; listen(r); physics(r); scan(r); grow(r); tempt(r); remember(r)
         if r.years >= kept.next { draw(r) }; if r.steps % 30 == 7 { silent(r) }
-        flashes.removeAll { r.time - $0.born > $0.lasts } }
+    }
+    func physics(_ r: Realm) { now = r.seconds; fall(r); fuses(r); blow(r); shake(r); fly(r)
+        flashes.removeAll { now - $0.born > $0.lasts } }
 
     /// What others told.
     private func listen(_ r: Realm) { for t in r.tidings { switch t.event {
