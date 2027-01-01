@@ -1,12 +1,17 @@
 import AppKit
 import GodWorld
+import ImageIO
 import Observation
 import SwiftUI
 import UniformTypeIdentifiers
 import WorldSim
 
 @MainActor @Observable final class QuickHands {
-    var newsTarget: SIMD2<Float>?, openNews: (() -> Void)?
+    var newsTarget: SIMD2<Float>? { didSet { if oldValue != newsTarget { stop = nil } } }
+    var openNews: (() -> Void)?, stop: Int?
+    var adds = false, toggle: BodyID?
+    var erasing = false, restoreOnRelease = false, previous: Power?
+    var takingPicture = false
     var power: Power?, subject: Subject?
     private var released = false
     func begin(_ p: Power?, _ thing: Subject?) -> NSItemProvider {
@@ -61,12 +66,16 @@ extension GodSession {
             return true
         }
         guard let power = quick.power else { return false }
+        if ["city.crash", "ruin.bigbutton", "gifts.coin"].contains(power.id) {
+            say("Hold to use this power."); return false
+        }
         if power.id.hasPrefix("city.") { host.cityDeed(power.id, at); return true }
         switch power.use {
         case .instant, .toggle: say("Click \(power.name) to use it everywhere."); return false
-        case .pair, .hold, .sling:
-            if self.power != power { take(power) }
-            down(at); up(at); return true
+        case .pair:
+            choose(power); down(at); up(at); return true
+        case .hold, .sling:
+            choose(power); say(power.use == .hold ? "Hold to use this power." : "Drag and release to throw."); return true
         case .brush, .click, .basket:
             var stroke = self.stroke(power, spot, last: true)
             stroke.amount = 1; stroke.brush.radius = 0
@@ -75,5 +84,142 @@ extension GodSession {
             desk.wield(stroke, singular: power.aim == .person, inheriting: false); life.used += 1
             return true
         }
+    }
+}
+
+extension GodSession {
+    func person(_ spot: Spot?) -> AimWorld.Face? {
+        guard let seat = spot?.seat else { return nil }
+        return desk.aim.face(row: seat.row, generation: seat.generation)
+    }
+    func toggleChoice(_ id: BodyID) {
+        var chosen = desk.view.chosen
+        if chosen.isEmpty, let old = chosenBeing { chosen = [old] }
+        if let i = chosen.firstIndex(of: id) { chosen.remove(at: i) } else { chosen.append(id) }
+        letGo(); shut(); desk.choose(chosen); refresh()
+    }
+    func chooseKind(_ at: CGPoint) -> Bool {
+        guard let face = person(pointed(at, inspecting: true)), !face.dead else { return false }
+        let bounds = CGRect(origin: .zero, size: playSize)
+        let ids = desk.aim.companions(of: face.id) { p in host.project(p).map { bounds.contains($0) } ?? false }
+        guard !ids.isEmpty else { return false }
+        letGo(); shut(); desk.choose(ids); refresh(); return true
+    }
+    func sample(_ at: CGPoint) {
+        guard let spot = pointed(at, inspecting: true) else { return }
+        let aim = desk.aim
+        func takeFirst(_ ids: String...) {
+            guard let p = ids.lazy.compactMap({ self.power(named: $0) }).first else { say("There is no tool for that."); return }
+            shut(); choose(p); say(p.name)
+        }
+        if let who = person(spot) { takeFirst("hand.spawn." + who.species) }
+        else if let x = aim.site(at: spot.ground) { takeFirst("towns.raise." + x.kind, "life.place." + x.kind, "ruin." + x.kind) }
+        else if let i = aim.land.index(spot.ground) {
+            let t = aim.land[i]
+            if t.cover != .none, let p = power(named: "land.\(t.cover)") ?? power(named: "ruin.\(t.cover)") { takeFirst(p.id) }
+            else if t.growth != .none, let p = power(named: "land.plant.\(t.growth)") { takeFirst(p.id) }
+            else if t.biome != .none, t.soil.isFertile { takeFirst("land.seed.\(t.biome)", "land.\(t.soil)") }
+            else { takeFirst("land.\(t.soil)") }
+        }
+    }
+    func jump(back: Bool) {
+        let stars = desk.aim.favourites, news = quick.newsTarget == nil ? 0 : 1, n = stars.count + news
+        guard n > 0 else { say("No recent news or favourites yet."); return }
+        let i = ((quick.stop ?? (back ? 0 : -1)) + (back ? -1 : 1) + n) % n
+        quick.stop = i
+        if i < news { go(to: quick.newsTarget); quick.openNews?() }
+        else { let thing = stars[i - news]; go(to: place(of: thing)); link(thing) }
+    }
+    func picture(copy: Bool = false) {
+        guard !quick.takingPicture else { return }
+        quick.takingPicture = true
+        host.photograph { [weak self] image in
+            guard let self else { return }
+            guard let image else { quick.takingPicture = false; say("The view isn't ready yet."); return }
+            if copy {
+                quick.takingPicture = false
+                let board = NSPasteboard.general; board.clearContents()
+                say(board.writeObjects([NSImage(cgImage: image, size: .zero)]) ? "Picture copied." : "Could not copy the picture.")
+                return
+            }
+            Task {
+                let message = await Task.detached(priority: .utility) {
+                    do {
+                        let dir = try FileManager.default.url(for: .picturesDirectory, in: .userDomainMask, appropriateFor: nil, create: true).appending(path: "God Box", directoryHint: .isDirectory)
+                        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+                        let file = dir.appending(path: "God Box \(Date.now.ISO8601Format().replacingOccurrences(of: ":", with: "-")) \(UUID().uuidString.prefix(4)).png")
+                        guard let writer = CGImageDestinationCreateWithURL(file as CFURL, UTType.png.identifier as CFString, 1, nil) else { return "Cannot write to Pictures." }
+                        CGImageDestinationAddImage(writer, image, nil)
+                        return CGImageDestinationFinalize(writer) ? "Picture saved in Pictures › God Box." : "Could not save the picture."
+                    } catch { return error.localizedDescription }
+                }.value
+                self.quick.takingPicture = false; self.say(message)
+            }
+        }
+    }
+}
+
+/// Camera-relative notices. Keep the world clickable everywhere but on a visible portrait.
+public struct GodDirections: View {
+    let session: GodSession, god: GodTheme
+    public init(_ session: GodSession, theme: GodTheme) { self.session = session; god = theme }
+    private struct Way: Identifiable {
+        var id: Subject, title: String, kind: BodyKind?, at: CGPoint, angle: Angle, place: SIMD2<Float>, danger: Bool
+    }
+    public var body: some View {
+        GeometryReader { g in
+            if !session.hasWheel, !session.acting, !session.isHidden, session.room == nil, session.view.driven.isEmpty {
+                TimelineView(.periodic(from: .now, by: 0.1)) { _ in
+                    ForEach(ways(g.size)) { way in
+                        Button {
+                            if way.id == .world { session.go(to: way.place); session.quick.openNews?() }
+                            else {
+                                let keep = session.following && session.subject == way.id
+                                session.go(to: way.place); session.open(way.id)
+                                if keep { session.follow() }
+                            }
+                        } label: {
+                            ZStack {
+                                if let kind = way.kind { FigureView(kind: kind, size: 28) }
+                                else if let p = session.power(named: "hand.kept") { PowerPicture(p, size: 48) }
+                                Path { p in
+                                    for j in 0...2 { p.addRect(CGRect(x: 24 + 2 * j, y: 5 - 2 * j, width: 2, height: 2 + 4 * j)) }
+                                }.fill(way.danger ? god.bad : god.brassHi).frame(width: 44, height: 12).offset(x: 12).rotationEffect(way.angle)
+                            }.frame(width: 40, height: 40).background(PixelPanel(corners: false))
+                        }.buttonStyle(.plain).accessibilityLabel("Go to \(way.title)").help(way.title).position(way.at)
+                    }
+                }
+            }
+        }.environment(\.god, god)
+    }
+    private func ways(_ size: CGSize) -> [Way] {
+        let aim = session.desk.aim, screen = CGRect(origin: .zero, size: size)
+        let left: CGFloat = 30, right = size.width - 30, top: CGFloat = session.showsMap ? 166 : 76
+        let bottom = size.height - (session.power == nil ? 112 : 148)
+        guard right > left, bottom > top else { return [] }
+        let c = CGPoint(x: (right + left) / 2, y: (top + bottom) / 2)
+        var result: [Way] = []
+        func add(_ subject: Subject, _ p: SIMD3<Float>, _ name: String, _ kind: BodyKind?, _ danger: Bool) {
+            guard let point = session.host.project(p), !screen.contains(point) else { return }
+            let dx = point.x - c.x, dy = point.y - c.y
+            let scale = max(abs(dx) / (right - c.x), abs(dy) / (bottom - c.y))
+            let edge = CGPoint(x: c.x + dx / scale, y: c.y + dy / scale)
+            let horizontal = abs(dx / scale) < right - c.x - 1
+            for i in 0...max(1, Int(max(size.width, size.height) / 22)) {
+                let delta = CGFloat((i + 1) / 2 * (i.isMultiple(of: 2) ? 44 : -44))
+                let x = edge.x + (horizontal ? delta : 0), y = edge.y + (horizontal ? 0 : delta)
+                guard x >= left - 0.1 && x <= right + 0.1 && y >= top - 0.1 && y <= bottom + 0.1,
+                      !(size.width >= 600 && x > right - 50 && y < 186),
+                      !result.contains(where: { abs(x - $0.at.x) < 43 && abs(y - $0.at.y) < 43 }) else { continue }
+                result.append(Way(id: subject, title: name, kind: kind, at: CGPoint(x: x.rounded(), y: y.rounded()), angle: .radians(atan2(dy, dx)), place: [p.x, p.y], danger: danger)); return
+            }
+        }
+        let watch = session.following ? session.chosenBeing ?? session.view.chosen.first : nil
+        if let watch, let f = aim.face(watch) { add(.being(watch), session.followed ?? f.place, f.name, Lore.species[f.species]?.kind, f.danger) }
+        if let at = session.quick.newsTarget { add(.world, aim.point(at), "Latest news", nil, false) }
+        for case let .being(id) in aim.favourites where id != watch {
+            if let f = aim.face(id), f.danger { add(.being(id), f.place, f.name + " is in danger", Lore.species[f.species]?.kind, true) }
+        }
+        return result
     }
 }
