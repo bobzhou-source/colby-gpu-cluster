@@ -72,18 +72,40 @@ import WorldSim
         let bounds = polygon.boundingBox.insetBy(dx: -2, dy: -2)
         guard let a = host.project(.zero), let b = host.project([1,0,0]) else { return [] }
         let unit = abs(a.x-b.x) / 36
-        var seats: [Usher.Seat] = []
+        guard unit > 0 else { return [] }
+        // A coarse depth buffer counts visible area, not boxes: a glove or an
+        // obscured foot just inside the line should not select its owner.
+        let pitch = unit * 3
+        var front: [SIMD2<Int>: (Int, Float)] = [:], seats: [Usher.Seat] = []
         crowd { row, body, feet in
+            guard body.kind != BodyKind.limb.rawValue else { return }
             let scale = unit * CGFloat(Self.scale(body))
             guard let p = host.project(feet), bounds.insetBy(dx: -180*scale, dy: -288*scale).contains(p), let model = pose(body) else { return }
-            let ray = Ray(model.way)
+            let ray = Ray(model.way), index = seats.count
+            seats.append(.init(row: row, generation: body.generation))
+            let origin = SIMD2(Float(p.x / pitch), Float(p.y / pitch)), step = Float(scale / pitch)
             for box in model.boxes {
-                let d = ray.project((box.low + box.high) * 0.5)
-                let q = CGPoint(x: p.x + CGFloat(d.x)*scale, y: p.y + CGFloat(d.y)*scale)
-                if bounds.contains(q), polygon.contains(q) { seats.append(.init(row: row, generation: body.generation)); break }
+                let mid = origin + ray.project((box.low + box.high) * 0.5) * step
+                let h = (box.high - box.low) * (0.5 * step)
+                let a = abs(ray.co - ray.si), b = abs(ray.co + ray.si)
+                let half = SIMD2(a*h.x + b*h.y, (b*h.x + a*h.y)*Ray.slope + h.z)
+                let lo = mid - half, hi = mid + half
+                for y in Int(ceil(lo.y))..<(Int(floor(hi.y))+1) {
+                    for x in Int(ceil(lo.x))..<(Int(floor(hi.x))+1) {
+                        let key = SIMD2(x,y), d = (SIMD2<Float>(key) - origin) / step
+                        guard let hit = ray.hit(box, ray.origin(d.x,d.y)) else { continue }
+                        let z = feet.z + hit.min() * Self.scale(body) / 36
+                        if z > (front[key]?.1 ?? -.infinity) { front[key] = (index,z) }
+                    }
+                }
             }
         }
-        return seats
+        var votes = Array(repeating: 0, count: seats.count)
+        for (pixel, winner) in front {
+            let q = CGPoint(x: CGFloat(pixel.x)*pitch, y: CGFloat(pixel.y)*pitch)
+            votes[winner.0] += bounds.contains(q) && polygon.contains(q) ? 1 : -1
+        }
+        return seats.indices.compactMap { votes[$0] > 0 ? seats[$0] : nil }
     }
     static func sprite(_ g: Ghost) -> Sprite? {
         let way = Int((g.yaw * 8 / .pi).rounded()) & 15
