@@ -77,8 +77,13 @@ public final class StatesDomain: Domain {
     public func way(_ w: Way, _ g: Ref, _ r: Realm) -> Double { w == .loyalty || w == .tax || w == .tribute ? Customs.way(w, .kingdom, r.groups[r.groups[g]?.kind == .village ? r.groups[g]!.parent : g]?.traits ?? []) : way(w, .culture, of: g, r) }
     public func ways(_ g: Ref, _ r: Realm) -> Set<String> { r.groups[official(.culture, of: g, r)]?.traits ?? [] }
     /// Shares of what somebody has earned: from the villager to the village leader, and from him to the king.
-    public func tax(_ k: Ref, _ r: Realm) -> Double { min(1, max(0, (r.groups[k]?.numbers["taxed"] ?? 0.5 + num(k, "levy", r)) + way(.tax, k, r))) }
-    public func tribute(_ k: Ref, _ r: Realm) -> Double { min(1, max(0, (r.groups[k]?.numbers["tributed"] ?? 0.5 + num(k, "levy", r)) + way(.tribute, k, r))) }
+    public func tax(_ k: Ref, _ r: Realm) -> Double { share(k, r.groups[k]?.numbers["taxed"], way(.tax, k, r), r) }
+    public func tribute(_ k: Ref, _ r: Realm) -> Double { share(k, r.groups[k]?.numbers["tributed"], way(.tribute, k, r), r) }
+    /// What was ordered, or the king's whim, and the custom. A whim that has become the custom does not count twice: the stronger of the two does.
+    private func share(_ k: Ref, _ fixed: Double?, _ custom: Double, _ r: Realm) -> Double {
+        let whim = num(k, "levy", r), pull = whim * custom > 0 ? (abs(whim) > abs(custom) ? whim : custom) : whim + custom
+        return min(1, max(0, fixed.map { $0 + custom } ?? 0.5 + pull))
+    }
     public func smithing(in v: Ref, _ r: Realm) -> (ways: Set<String>, extra: Int) { let w = ways(v, r); return (w.filter { $0.hasPrefix("forge.") }, Int(way(.smithing, v, r))) }
     public func arts(of id: BodyID, _ r: Realm) -> [String] { [] }
     func title(_ g: Ref, _ r: Realm) -> String { r.groups[g]?.name ?? "nobody" }
@@ -180,6 +185,7 @@ public final class StatesDomain: Domain {
         case .levelled: if let id = t.who, t.word != "extra", has(id, .culture, "extralesson", r) { r.souls[id]!.level += 1; r.renew(id); r.tell(Tiding(.levelled, id, at: t.at, word: "extra")) }
         case .hurt: if let id = t.who, let by = t.other { offer(id, by, r) }
         case .disaster: if let p = t.at { omen(at: p, isYours: t.isYours, r) }
+        case .blast: if t.word == "meteor" || t.word == "pebble", let p = t.at { for v in all(.village) where simd_distance(r.groups[v]!.middle, p) < 16 { set(v, "star", r.years, r) } }
         case .spell: if let id = t.other, let f = r.souls[id]?[.religion], r.groups[f]?.traits.contains("bloodbond") == true, r.souls[id]![.clan] == 0 { r.afflict(id, "stunned", for: 4); r.cheer(id, -0.2, "The words asked for my surname."); r.harm(id, 8, .curse) }
         case .ruined: lostHouse(t, r); if case let .structure(s)? = t.subject { for b in all(.book) where r.groups[b]?.seat == s { lose(b, "burnt with the shelf it stood on", r) } }
         case .warEnded, .crowned, .captured: break
@@ -284,11 +290,17 @@ public final class StatesDomain: Domain {
         let leaders = vs.compactMap { ruler($0, r) }
         if vs.count == 1 || ways.contains("unbroken") || !mayBreak { if let id = merit(leaders, r) ?? merit(adults(k, r).filter { thinks($0, r) }, r) { crown(id, k, r, "was chosen as king") }; return }
         // Nobody of the old house is left and nobody agrees who comes next: every village for itself.
-        r.record("\(title(k, r)) has no king and no heir. It comes apart like wet bread.", 0xD1493F, at: middle(k, r), in: .places, of: .group(k)); let seat = r.groups[k]!.seat; for v in vs where v != seat { breakAway([v], from: k, by: nil, r) }; if let id = ruler(seat, r) ?? merit(adults(seat, r).filter { thinks($0, r) }, r) { crown(id, k, r, "keeps the empty throne company") } }
+        r.record("\(title(k, r)) has no king and no heir. It comes apart like wet bread.", 0xD1493F, at: middle(k, r), in: .places, of: .group(k)); let seat = r.groups[k]!.seat, pieces = [k] + vs.filter { $0 != seat }.map { breakAway([$0], from: k, by: nil, r) }; divided(pieces, r); if let id = ruler(seat, r) ?? merit(adults(seat, r).filter { thinks($0, r) }, r) { crown(id, k, r, "keeps the empty throne company") } }
     /// The heirs share it out: a village each, the old crown keeps at least as many as any of them.
     private func shatter(_ k: Ref, _ heirs: [BodyID], _ r: Realm) { let seat = r.groups[k]!.seat; var free = villages(of: k, r).filter { $0 != seat }, shares: [(BodyID, [Ref])] = []; r.record("The heirs of \(house(Ref(num(k, "clan", r)), r)) divided the kingdom of \(title(k, r)).", 0xE88A3A, at: middle(k, r), in: .places, of: .group(k))
         for h in heirs.prefix(4) where !free.isEmpty { let own = free.firstIndex { r.groups[$0]?.leader == h || r.souls[h]?[.village] == $0 } ?? 0; shares.append((h, [free.remove(at: own)])) }
-        var n = 0, kept = 1; while !free.isEmpty, !shares.isEmpty { if kept <= (shares.map(\.1.count).max() ?? 0) { kept += 1; free.removeFirst(); continue }; shares[n % shares.count].1.append(free.removeFirst()); n += 1 }; for (h, vs) in shares { breakAway(vs, from: k, by: h, r) } }
+        var n = 0, kept = 1; while !free.isEmpty, !shares.isEmpty { if kept <= (shares.map(\.1.count).max() ?? 0) { kept += 1; free.removeFirst(); continue }; shares[n % shares.count].1.append(free.removeFirst()); n += 1 }
+        divided([k] + shares.map { breakAway($0.1, from: k, by: $0.0, r) }, r) }
+    /// A crown in pieces is no revolt, but whoever was brought up on split crowns knows the feeling.
+    private func divided(_ pieces: [Ref], _ r: Realm) {
+        let rules = (lore("culture.splitbrain")?.rules ?? []).filter { $0.when == .to(.rebelled) }
+        for g in pieces where g != 0 { for id in folk(g, r) where has(id, .culture, "splitbrain", r) { for rule in rules { r.follow(rule, Moment(me: id, other: nil, at: r.place(id), key: "culture.splitbrain")) } } }
+    }
     /// These villages leave as one new kingdom.
     @discardableResult func breakAway(_ vs: [Ref], from k: Ref, by id: BodyID?, _ r: Realm) -> Ref { guard let seat = vs.first, let who = id ?? ruler(seat, r) ?? merit(adults(seat, r).filter { thinks($0, r) }, r) ?? folk(seat, r).first else { return 0 }
         let n = r.found(.kingdom, name(.kingdom, by: who, r), by: who) { $0.seat = seat }; isListed = false; list(r); complete(n, r); for x in [GroupKind.culture, .language, .religion] { set(n, "\(x)", Double(official(x, of: seat, r)), r) }; set(n, "mother", Double(k), r)
@@ -311,7 +323,7 @@ public final class StatesDomain: Domain {
         if let id = r.dice.pick(grown.filter { r.souls[$0]![.clan] != 0 }), r.dice.roll() < 0.12 { scheme(by: id, r) }
         let why = loyalty(v, r), sum = why.reduce(0) { $0 + $1.weight }; set(v, "loyalty", Double(sum), r); hire(v, grown, r); steal(v, r); if (Int(r.time / Realm.month) + Int(v)) % 12 == 0 { taxDay(v, r); reward(v, r) }
         // Unhappy for a decade and nobody dared a plot: one day the letters simply go unanswered.
-        if sum < -25, v != r.groups[k]!.seat { set(v, "sulk", num(v, "sulk", r) + 1 / 12, r); if num(v, "sulk", r) > 10, r.isLaw("states.rebellions"), !isTaken { let n = breakAway([v], from: k, by: nil, r); if n != 0 { partBadly(n, from: k, r); r.record("\(title(v, r)) has stopped answering letters from \(title(k, r)). It is a kingdom now, apparently.", 0xE88A3A, at: middle(v, r), in: .places, of: .group(n)) } } } else { set(v, "sulk", nil, r) } }
+        if sum < -25, v != r.groups[k]!.seat { set(v, "sulk", num(v, "sulk", r) + 1 / 12, r); if num(v, "sulk", r) > 10, r.isLaw("states.rebellions"), !isTaken { let n = breakAway([v], from: k, by: nil, r); if n != 0 { partBadly(n, from: k, r); r.tell(Tiding(.rebelled, ruler(n, r), by: ruler(k, r), at: middle(v, r), subject: .group(n))); spread(.rebelled, to: [k], by: false, r); spread(.rebelled, to: [n], by: true, r); r.record("\(title(v, r)) has stopped answering letters from \(title(k, r)). It is a kingdom now, apparently.", 0xE88A3A, at: middle(v, r), in: .places, of: .group(n)) } } } else { set(v, "sulk", nil, r) } }
     private func reward(_ v: Ref, _ r: Realm) { if let id = ruler(v, r) { r.souls[id]!.experience += 3; r.souls[id]!.renown += 1 } }
     private func choose(_ v: Ref, _ grown: [BodyID], _ r: Realm) { let k = r.groups[v]!.parent, c = Ref(num(k, "clan", r)), free = grown.filter { r.souls[$0]!.office != "king" && r.souls[$0]!.office != "priest" && thinks($0, r) && !isDisgraced($0, in: k, r) }, culture = official(.culture, of: v, r)
         let royal = c == 0 ? [] : (r.members[c] ?? []).filter { isAdult($0, r) && r.souls[$0]?[.kingdom] == k && ["", "heir"].contains(r.souls[$0]!.office) && !isDisgraced($0, in: k, r) }; let own = royal.filter { r.souls[$0]?[.village] == v }

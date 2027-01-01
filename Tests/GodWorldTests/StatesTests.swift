@@ -261,6 +261,52 @@ final class StatesTests: XCTestCase {
         XCTAssertEqual(r.souls[id]![.village], b); XCTAssertTrue(w.said("The sky stays up there"))
     }
 
+    func testWhatAKingAlwaysDoesBecomesTheCustom() throws {
+        let (w, a, a2, _, _, ka, _) = stage(), r = w.r, king = try XCTUnwrap(w.s.boss(ka, r))
+        func years(of temper: String) { r.souls[king]!.traits = [temper]; r.renew(king); w.s.reign(ka, [a, a2], r); r.groups[ka]!.numbers["habit"] = r.years - 5; w.s.reign(ka, [a, a2], r) }
+        years(of: "greedy"); XCTAssertEqual(r.groups[ka]!.traits, ["hightribute"]); years(of: "greedy"); XCTAssertEqual(r.groups[ka]!.traits, ["hightribute", "hightax"])
+        XCTAssertEqual(w.s.tax(ka, r), 0.8, accuracy: 0.001, "the whim and the custom are the same coin")
+        years(of: "generous"); XCTAssertEqual(r.groups[ka]!.traits, ["hightax"]); XCTAssertTrue(w.said("out of an old custom"))
+        years(of: "generous"); years(of: "generous"); XCTAssertEqual(r.groups[ka]!.traits, ["lowtribute"])
+        r.groups[ka]!.traits = ["hightax"]; years(of: "generous"); XCTAssertEqual(r.groups[ka]!.traits, ["hightax"], "a king undid what you ordered")
+    }
+    func testALanguageReadBackToLifeIsWrittenByNobody() throws {
+        let w = Vale(), v = w.village(12, 30, 30), r = w.r; w.t.run(2); let m = w.s.folk(v, r), l = r.souls[m[1]]![.language]; XCTAssertNotEqual(l, 0)
+        w.s.write(m[1], v, r); for id in r.members[l] ?? [] { r.join(id, .language, 0) }
+        w.s.believe(l, r); XCTAssertTrue(w.said("survives only in books")); XCTAssertFalse(r.groups[l]!.traits.contains("ghostwords"))
+        r.join(m[2], .language, l); w.s.believe(l, r); XCTAssertTrue(r.groups[l]!.traits.contains("ghostwords")); XCTAssertTrue(w.said("New chapters keep arriving"))
+    }
+    func testACopyOfACopyOfACopyInfectsTheLanguage() throws {
+        let (w, a, _, _, _, _, _) = stage(), r = w.r, author = w.s.folk(a, r)[1], l = r.souls[author]![.language]; var b = w.s.write(author, a, r)
+        for n in 2...4 {
+            XCTAssertFalse(r.groups[l]!.traits.contains("copywords")); let had = Set(w.s.all(.book))
+            for _ in 0..<200 where w.s.all(.book).count == had.count { r.groups[b]!.numbers["readers"] = 5; w.s.gatherDust(b, r) }
+            b = try XCTUnwrap(w.s.all(.book).first { !had.contains($0) }); XCTAssertEqual(w.s.num(b, "copies", r), Double(n))
+        }
+        XCTAssertTrue(r.groups[l]!.traits.contains("copywords")); XCTAssertTrue(w.said("is a copy of a copy of a copy"))
+    }
+    func testWordsFoundUnderAFallenStarComeDownHard() {
+        let w = Vale(), near = w.village(12, 25, 25), far = w.village(12, 70, 70), r = w.r; w.t.run(2)
+        r.tell(Tiding(.blast, at: [26, 25], word: "meteor")); w.t.run(1)
+        let hit = w.s.think(up: .language, by: w.s.folk(near, r)[1], r), calm = w.s.think(up: .language, by: w.s.folk(far, r)[1], r)
+        XCTAssertTrue(r.groups[hit]!.traits.contains("skyfall")); XCTAssertFalse(r.groups[calm]!.traits.contains("skyfall")); XCTAssertTrue(w.said("the full stop arrives from above"))
+    }
+    func testAHouseTakesAfterItsOwnPeople() {
+        let w = Vale(), v = w.village(12, 30, 30), r = w.r; w.t.run(2); let m = w.s.folk(v, r).filter { r.souls[$0]!.office.isEmpty }, head = m[0], other = m[1]
+        for id in m { r.join(id, .clan, 0) }
+        r.souls[head]!.traits = ["shortcircuit"]; r.renew(head); w.s.newClan(head, r); let c = r.souls[head]![.clan]; XCTAssertTrue(r.groups[c]!.traits.contains("starblood"))
+        r.groups[c]!.traits = []; r.souls[head]!.traits = ["spellbreaker"]; r.souls[other]!.traits = []; r.join(other, .clan, c); w.s.gather(c, r); XCTAssertEqual(r.groups[c]!.traits, [], "one wizard-breaker is no family trait")
+        r.souls[other]!.traits = ["spellbreaker", "longlived"]; r.souls[other]!.children = 1; w.s.gather(c, r); XCTAssertEqual(r.groups[c]!.traits, ["nospark"])
+        r.souls[other]!.born = r.years - r.lifespan("human") - 1; w.s.gather(c, r); XCTAssertEqual(r.groups[c]!.traits, ["nospark", "longlived"])
+        r.setTrait(c, "longlived", false); w.s.gather(c, r); XCTAssertEqual(r.groups[c]!.traits, ["nospark"], "it came back after you took it away")
+    }
+    func testWhoeverIsUsedToSplitCrownsShrugsWhenTheHeirsDivideOne() throws {
+        let (w, a, _, _, _, ka, _) = stage(), r = w.r, king = try XCTUnwrap(w.s.ruler(ka, r)), c = w.s.official(.culture, of: ka, r); r.setTrait(c, "splitbrain", true)
+        for i in 0..<2 { r.create("human", at: w.s.middle(a, r)) { $0.mother = king; $0.born = w.r.years - 20 - Double(i) } }
+        w.t.run(1); r.harm(king, 99_999, .age); w.t.run(25); XCTAssertTrue(w.said("divided the kingdom"))
+        XCTAssertTrue(w.s.folk(a, r).contains { id in r.souls[id]!.thoughts.contains { $0.text == "Well, that is how we got ours." } })
+    }
+
     func testNamesReadLikeNames() { var d = Dice(seed: 4), seen = Set<String>(); for species in Naming.peoples.keys.sorted() { let r = Naming.recipes(for: species, &d); for k in [GroupKind.make, .village, .kingdom, .clan] { let n = Naming.make(r[k.rawValue]!, Sounds.sets[Naming.people(species).sounds], &d); XCTAssertTrue((2...40).contains(n.count), "\(species) \(k): \(n)"); seen.insert(n) }; }; XCTAssertGreaterThan(seen.count, 120); print("NAMES", seen.sorted().enumerated().filter { $0.offset % 6 == 0 }.map(\.element).joined(separator: ", ")) }
     func testTies() { let own = StatesDomain.entries; let l = Set(Lore.loners(Lore.entries).map { String($0.prefix { $0 != ":" }) }); print("LONERS", Lore.loners(Lore.entries).filter { x in own.contains { x.hasPrefix($0.key + ":") } }); XCTAssertTrue(l.isDisjoint(with: own.map(\.key))); XCTAssertEqual(own.filter { $0.kind == .culture }.count, 78); XCTAssertEqual(own.filter { $0.kind == .clan }.count, 29); XCTAssertEqual(own.filter { $0.kind == .language }.count, 26); XCTAssertEqual(own.filter { $0.kind == .religion }.count, 40); XCTAssertEqual(own.filter { $0.kind == .kingdom }.count, 5)
         for e in own { for x in e.against { XCTAssertNotNil(Lore.find(e.kind, x), "\(e.key) against \(x)") } } }

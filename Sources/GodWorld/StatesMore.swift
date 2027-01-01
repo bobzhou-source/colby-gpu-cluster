@@ -557,6 +557,7 @@ extension StatesDomain {
     }
     /// A greedy hand asks for more, a kind one for less, and in a hungry year most can be talked to.
     private func levy(_ k: Ref, _ id: BodyID, isHard: Bool, _ r: Realm) {
+        habit(k, id, r)
         let was = num(k, "levy", r), want = isGreedy(id, r) ? 0.25 : isKind(id, r) ? (isHard ? -0.35 : -0.15) : isHard ? -0.1 : 0
         guard abs(want - was) > 0.01 else { return }
         set(k, "levy", want == 0 ? nil : want, r)
@@ -564,6 +565,27 @@ extension StatesDomain {
         set(k, "levied", r.years, r)
         let what: String? = want > was && want > 0 ? "has raised the taxes of \(title(k, r)). The new rate is “yes”." : want < was ? (isHard ? "told the collectors of \(title(k, r)) to stay at home while people are hungry." : "has lowered the taxes of \(title(k, r)). People are biting the coins.") : nil
         if let what { r.record("\(voice(id, r)) \(what)", want > 0 ? 0xE88A3A : 0x9FD8CB, at: middle(k, r), in: .rulers, of: .group(k), as: .first(want > 0 ? "taxes.up" : "taxes.down")) }
+    }
+
+    /// Five years under the same kind of hand, whoever's it is, and nobody remembers it otherwise: it is the custom of the realm, and stays when the hand is gone. The opposite kind of hand takes as long to talk it away. What you ordered stands.
+    private func habit(_ k: Ref, _ id: BodyID, _ r: Realm) {
+        let isHeavy = isGreedy(id, r), bent: Double = isHeavy ? 1 : isKind(id, r) ? -1 : 0, old = r.groups[k]!
+        guard bent != 0, old.numbers["taxed"] == nil, old.numbers["tributed"] == nil else { set(k, "bent", nil, r); return }
+        guard old.numbers["bent"] == bent else { set(k, "bent", bent, r); set(k, "habit", r.years, r); return }
+        guard r.years - num(k, "habit", r) >= 5 else { return }
+        set(k, "habit", r.years, r)
+        if let past = (isHeavy ? ["lowtribute", "lowtax"] : ["hightribute", "hightax"]).first(where: { old.traits.contains($0) }) {
+            guard old.numbers["custom." + past] != nil else { return }
+            set(k, "custom." + past, nil, r); r.setTrait(k, past, false)
+            r.record("\(voice(id, r)) has talked \(title(k, r)) out of an old custom: \(lore("kingdom." + past)!.name).", isHeavy ? 0xE88A3A : 0x9FD8CB, at: middle(k, r), in: .rulers, of: .group(k))
+            return
+        }
+        // From the provinces first, if there are any.
+        let tribute = isHeavy ? "hightribute" : "lowtribute", tax = isHeavy ? "hightax" : "lowtax"
+        let new = villages(of: k, r).count > 1 && !old.traits.contains(tribute) ? tribute : tax
+        guard !old.traits.contains(new), let custom = lore("kingdom." + new) else { return }
+        set(k, "custom." + new, 1, r); r.setTrait(k, new, true)
+        r.record(isHeavy ? "Nobody in \(title(k, r)) can remember paying less, so it is a custom now: \(custom.name). \(custom.line)" : "\(title(k, r)) has been let off lightly for so long that it is a custom now: \(custom.name). \(custom.line)", isHeavy ? 0xE88A3A : 0x9FD8CB, at: middle(k, r), in: .rulers, of: .group(k))
     }
 
     /// What a village can give away to another without going short itself. Of what its own people eat it keeps a supper for everybody; what only the others eat can all go.
