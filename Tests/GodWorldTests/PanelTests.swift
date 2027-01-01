@@ -337,10 +337,23 @@ import XCTest
     func testSearchPutsNamesFirst() { let s = Sitting(); XCTAssertEqual(s.session.found("s").map(\.name).prefix(2), ["Sheep", "Spark"]); XCTAssertEqual(s.session.found("bees").map(\.name), ["Meadow"]); XCTAssertTrue(s.session.found("teapot").isEmpty); s.take("t.hold"); XCTAssertEqual(s.session.found("").map(\.name), ["Growing blast"]) }
     func testEscapeRestoresDeskThenStepsThroughPages() {
         let s = Sitting(), g = s.session
-        g.open(.world); g.open(.group(7)); g.isHidden = true
+        g.open(.group(6)); g.open(.group(7)); g.isHidden = true
         XCTAssertTrue(g.key(Key(.escape))); XCTAssertFalse(g.isHidden); XCTAssertEqual(g.subject, .group(7))
-        XCTAssertTrue(g.key(Key(.escape))); XCTAssertEqual(g.subject, .world); XCTAssertEqual(g.room, .page)
+        XCTAssertTrue(g.key(Key(.escape))); XCTAssertEqual(g.subject, .group(6)); XCTAssertEqual(g.room, .page)
         XCTAssertTrue(g.key(Key(.escape))); XCTAssertNil(g.room); XCTAssertNil(g.subject)
+    }
+
+    func testBookShortcutsGoBackOneLevelAndRememberTab() {
+        let s = Sitting(), g = s.session
+        g.open(.world)
+        XCTAssertEqual(g.book, .worlds)
+        XCTAssertTrue(g.key(Key(.char("`")))); XCTAssertEqual(g.book, .rules)
+        XCTAssertTrue(g.back()); XCTAssertEqual(g.room, .laws)
+        XCTAssertTrue(g.back()); XCTAssertNil(g.book)
+        g.openBook(); XCTAssertEqual(g.book, .rules)
+        g.list(.villages); g.bookDetail = "Compare"
+        XCTAssertTrue(g.back()); XCTAssertNil(g.bookDetail); XCTAssertEqual(g.book, .who)
+        g.open(.group(4)); XCTAssertNil(g.book); XCTAssertEqual(g.subject, .group(4))
     }
 
     // MARK: Pages

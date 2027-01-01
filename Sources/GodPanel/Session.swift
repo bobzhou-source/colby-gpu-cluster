@@ -91,9 +91,37 @@ public struct Key: Equatable, Sendable { public enum Code: Equatable, Sendable {
     public var code: Code, shift = false, control = false, option = false, command = false
     public init(_ code: Code, shift: Bool = false, control: Bool = false, option: Bool = false, command: Bool = false) { (self.code, self.shift, self.control, self.option, self.command) = (code, shift, control, option, command) } }
 
+public enum BookTab: String, CaseIterable, Sendable {
+    case story = "Story", who = "Who and what", numbers = "Numbers", rules = "Rules"
+    case ages = "Ages", album = "Album", worlds = "Worlds", newWorld = "New world"
+
+    var room: GodSession.Room {
+        switch self {
+        case .story: .chronicle
+        case .who: .list
+        case .numbers: .graphs
+        case .rules: .laws
+        case .ages: .ages
+        case .album: .album
+        case .worlds: .shelf
+        case .newWorld: .maker
+        }
+    }
+}
+
 /// One god at one desk: what is in the hand, what is being looked at, and what the windows show of it. A new world has a new one.
 @MainActor @Observable public final class GodSession {
-    public enum Room: Hashable, Sendable { case page, list, chronicle, graphs, laws, ages, shelf, maker, hatch, basket, keys, start }
+    public enum Room: Hashable, Sendable {
+        case page, list, chronicle, graphs, laws, ages, album, shelf, maker, hatch, basket, keys, start
+        var bookTab: BookTab? {
+            switch self {
+            case .keys: .worlds
+            case .hatch: .rules
+            case .page, .basket, .start: nil
+            default: BookTab.allCases.first { $0.room == self }
+            }
+        }
+    }
     public enum Tool: Sendable, Equatable { case hand, loop }
 
     public let desk: Desk, usher: Usher, powers: [Power], shelf: Shelf
@@ -238,6 +266,14 @@ public struct Key: Equatable, Sendable { public enum Code: Equatable, Sendable {
         candidate = choices[(i + by + choices.count) % choices.count]; isHidden = false
     }
     public private(set) var room: Room?
+    private(set) var lastBook: BookTab = .story
+    var bookDetail: String?
+    var bookQuery = ""
+    public var book: BookTab? {
+        get { room?.bookTab }
+        set { if let newValue { visit(newValue.room) } else if book != nil { close() } }
+    }
+    func openBook() { book = lastBook }
     private(set) var trail: [Subject] = []
     private(set) var pageTab = ""
     public var isHidden = false
@@ -719,6 +755,8 @@ public struct Key: Equatable, Sendable { public enum Code: Equatable, Sendable {
     /// The page of what is looked at, as soon as the world has written it.
     var page: Page? { view.page.flatMap { $0.subject == subject ? $0 : nil } }
     public func open(_ s: Subject, tab: String = "") {
+        if s == .world { book = .worlds; return }
+        if book != nil { close() }
         self.tab = nil; isSearching = false; choosing = nil
         if trail.last != s { trail.append(s); if trail.count > 40 { trail.removeFirst() } }
         if case let .being(id) = s, !view.chosen.isEmpty, !view.chosen.contains(id) { desk.choose([]) }
@@ -733,9 +771,23 @@ public struct Key: Equatable, Sendable { public enum Code: Equatable, Sendable {
     }
     /// Lets go of the being whose strip is open.
     func letGo() { trail = []; following = false; desk.look(at: nil); desk.choose([]) }
-    func link(_ s: Subject) { flight = s; open(s) }
-    func goBack() { guard room == .page, trail.count > 1 else { close(); return }; trail.removeLast(); pageTab = ""; desk.look(at: trail.last) }
-    public func close() { if room == .page || room == .list { trail = []; desk.look(at: nil); desk.list(nil); flight = nil }; if room == .basket { power = nil }; room = nil; comparing = []; compared = [:] }
+    func link(_ s: Subject) { open(s); if s != .world { flight = s } }
+    func goBack() {
+        if bookDetail != nil {
+            bookDetail = nil; comparing = []; compared = [:]
+            if book == .who { desk.look(at: nil) }
+            return
+        }
+        if room == .keys || room == .maker { book = .worlds; return }
+        if room == .hatch { book = .rules; return }
+        guard room == .page, trail.count > 1 else { close(); return }
+        trail.removeLast(); pageTab = ""; desk.look(at: trail.last)
+    }
+    public func close() {
+        if room == .page || book != nil { trail = []; desk.look(at: nil); desk.list(nil); flight = nil }
+        if room == .basket { power = nil }
+        room = nil; comparing = []; compared = [:]; bookDetail = nil; bookQuery = ""
+    }
     /// Return to the strip without losing the selected being or the prepared basket.
     func shut() {
         let basket = room == .basket
@@ -743,8 +795,18 @@ public struct Key: Equatable, Sendable { public enum Code: Equatable, Sendable {
         if basket, let power { tab = family(of: power)?.tab ?? power.tab }
     }
     func toggle(_ r: Room) { if room == r { close() } else { visit(r) } }
-    public func visit(_ r: Room) { if room != r, room == .page || room == .list { close() }; tab = nil; isSearching = false; room = r; if r == .shelf || r == .start { refreshWorlds() }; if r == .list { desk.list(listed) } }
-    func list(_ l: Layer) { listed = l; desk.list(l); desk.look(at: nil); comparing = []; compared = [:]; room = .list }
+    public func visit(_ r: Room) {
+        if room != r, room != nil { close() }
+        tab = nil; isSearching = false; choosing = nil; showsMap = false; isHidden = false
+        room = r
+        if let t = r.bookTab {
+            lastBook = t
+            if t == .album || t == .ages || t == .numbers || t == .worlds { desk.look(at: .world) }
+        }
+        if r == .shelf || r == .start { refreshWorlds() }
+        if r == .list { desk.list(listed) }
+    }
+    func list(_ l: Layer) { listed = l; visit(.list); desk.look(at: nil); comparing = []; compared = [:] }
     static let colours = Layer.allCases.filter { ![.books, .items].contains($0) }
     func toggleMap() {
         if room != nil || tab != nil || isSearching { close(); tab = nil; isSearching = false; showsMap = true }
