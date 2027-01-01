@@ -1046,11 +1046,13 @@ public enum BookTab: String, CaseIterable, Sendable {
     func setLaw(_ id: String, _ on: Bool) { changed = true; desk.setLaw(id, on); view.laws[id] = on }
     func setAges(_ c: AgeClock) { changed = true; desk.setAges(c); view.ages = c }
     func beginAge(_ c: AgeClock, at i: Int) { var c = c; c.now = i; c.left = 20; setAges(c); desk.setAge(c.slots[i]) }
+    /// Signs switched here that the world has not confirmed yet.
+    @ObservationIgnored private var askedMarks: [String: Bool] = [:]
     func setMark(_ k: Mark.Kind, _ on: Bool) {
         if on { marksShown.insert(k) } else { marksShown.remove(k) }
         store?.set(marksShown.map(\.rawValue), forKey: "godBox.marks")
         if let key = Self.markPowers[k], on != view.switches.contains(key), on || key != "threads" {
-            desk.wield(Stroke("tales." + key, value: .switched(on)))
+            askedMarks[key] = on; desk.wield(Stroke("tales." + key, value: .switched(on)))
             if on { view.switches.insert(key) } else { view.switches.remove(key) }
         }
     }
@@ -1238,6 +1240,7 @@ public enum BookTab: String, CaseIterable, Sendable {
         }
         if v.reply != view.reply, let s = v.said { say(s) }
         if v.error != view.error, let f = v.failure {
+            askedMarks.removeAll()
             if v.failedToOpen { couldNotOpen(openedWorld, reason: f) } else { trouble(f) }
         }
         if v.driven.isEmpty != view.driven.isEmpty {
@@ -1246,6 +1249,9 @@ public enum BookTab: String, CaseIterable, Sendable {
         }
         if view.switches != v.switches {
             for (kind, key) in Self.markPowers where v.switches.contains(key) != view.switches.contains(key) {
+                // A picture of the world from before the click does not undo the click.
+                if let wanted = askedMarks[key], v.switches.contains(key) != wanted { continue }
+                askedMarks[key] = nil
                 if v.switches.contains(key) { marksShown.insert(kind) } else { marksShown.remove(kind) }
             }
         }
