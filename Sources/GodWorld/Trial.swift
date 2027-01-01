@@ -10,7 +10,7 @@ struct Trial {
     var dice: Dice, deck: [Power] = [], next = 0
     /// Deeds per year: none at all, a light hand, a busy one, a restless one.
     let rate: Double
-    var looks = 0, due = 0.0, uses: [String: Use] = [:], seen: [String: Int] = [:], faults: [String: Double] = [:], times: [String: Double] = [:]
+    var heard: [String: Int] = [:], looks = 0, due = 0.0, uses: [String: Use] = [:], seen: [String: Int] = [:], faults: [String: Double] = [:], times: [String: Double] = [:]
     /// These switch whole parts of the world off, or tell the screen what to show.
     static func isBarred(_ id: String) -> Bool { id.hasPrefix("hand.run") || id == "hand.unhurt" || ["gore.off", "gore.some", "gore.full"].contains(id) || id.hasPrefix("tales.") }
     static let laws = Realm.lawBook.filter { !isBarred($0.id) }, powers = Realm.powers.filter { !isBarred($0.id) }
@@ -50,7 +50,7 @@ extension Desk {
         all["trial"] = ["seed": "\(r.plan.seed)", "shape": "\(r.plan.shape)", "side": r.plan.side, "amounts": r.plan.amounts, "switches": r.plan.switches, "rate": t.rate, "years": r.years,
                         "laws": r.laws, "ages": r.ages.slots.map(\.rawValue)] as [String: Any]
         all["uses"] = t.uses.mapValues { ["tries": $0.tries, "changed": $0.changed, "said": $0.said] as [String: Any] }
-        all["seen"] = t.seen; all["faults"] = t.faults
+        all["seen"] = t.seen; all["heard"] = t.heard; all["whens"] = Dictionary(grouping: Lore.entries.flatMap { e in e.rules.map { ("\($0.when)", e.key) } }, by: \.0).mapValues { Set($0.map(\.1)).sorted() }; all["faults"] = t.faults
         all["book"] = ["entries": Lore.entries.map(\.key).sorted(), "urges": Lore.urges.map(\.id).sorted(), "events": Event.allCases.map(\.rawValue), "powers": Trial.powers.map(\.id),
                        "laws": Trial.laws.map(\.id), "ruled": Lore.entries.filter { !$0.rules.isEmpty }.map(\.key).sorted(), "names": Dictionary(Lore.entries.map { ($0.key, $0.name) }) { a, _ in a }] as [String: Any]
         return try JSONSerialization.data(withJSONObject: all, options: [.prettyPrinted, .sortedKeys])

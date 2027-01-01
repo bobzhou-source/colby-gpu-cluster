@@ -9,6 +9,8 @@ extension TalesDomain {
     typealias L = Page.Line
     typealias S = Page.Section
     /// Boards are the same four times a second but for what shines: their words are written once.
+    private static func home(_ h: Habitat) -> String { switch h { case .land: "on land"; case .water: "in water"; case .both: "on land and in water"; case .air: "in the air" } }
+    private static func way(_ b: Species.Birth) -> String { switch b { case .live: "bears young"; case .eggs: "lays eggs"; case .spores: "by spores"; case .budding: "by budding"; case .division: "by splitting in two"; case .made: "is built"; case .none: "not at all"; case .pattern: "by leaving its own shape of light in the grass" } }
     private static let cells: [Entry.Kind: [Page.Cell]] = Dictionary(uniqueKeysWithValues: Entry.Kind.allCases.map { k in (k, Lore.all(k).sorted { ($0.group, $0.name) < ($1.group, $1.name) }.map { Page.Cell($0.id, $0.name, Words.all($0), colour: colour($0.rarity), icon: $0.icon) }) })
     static func colour(_ r: Entry.Rarity) -> UInt32 { switch r { case .common: 0xF4F1E6; case .rare: 0x5FC9D6; case .epic: 0xA35BC9; case .legendary: 0xF3CF55 } }
     func board(_ k: Entry.Kind, _ on: Set<String>, _ power: String, across: Int = 8) -> Page.Block { .board((Self.cells[k] ?? []).map { var c = $0; c.glow = on.contains(c.id) ? 1 : 0; return c }, across: across, power: power) }
@@ -40,7 +42,7 @@ extension TalesDomain {
             number("Money", "hand.be.money", Double(x.money), 0...1_000_000), number("Loot", "hand.be.loot", Double(x.loot), 0...1_000_000), number("Renown", "hand.be.renown", Double(x.renown), 0...1_000_000), number("Kills", "hand.be.kills", Double(x.kills), 0...1_000_000), number("Generation", "hand.be.generation", Double(x.generation), 0...9999), L("Children", "\(x.children)"),
             pick("Favourite food", "hand.be.food", [("", "None")] + Good.allCases.filter(\.isFood).map { ($0.rawValue, Words.title($0.rawValue)) }, x.favouriteFood?.rawValue ?? "")]))
         if let w = x.was { out.append(S("Not itself", tab: who, [L("Really", Words.species(w)), L("Turns back in", x.turnsBack.map { Words.span($0 - r.time) } ?? "never")])) }
-        let diet = r.groups[x[.make]]?.make?.diet ?? k.diet; var kind = [L(e.line), L("Lives", ["on land", "in water", "on land and in water", "in the air"][Int(k.habitat.rawValue)]), L("Eats", diet.isEmpty ? "nothing" : Words.list(diet.words)), L("Multiplies", ["bears young", "lays eggs", "by spores", "by budding", "by splitting in two", "is built", "not at all"][Int(k.birth.rawValue)])]
+        let diet = r.groups[x[.make]]?.make?.diet ?? k.diet; var kind = [L(e.line), L("Lives", Self.home(k.habitat)), L("Eats", diet.isEmpty ? "nothing" : Words.list(diet.words)), L("Multiplies", Self.way(k.birth))]
         let tags = Tag.allCases.filter { r.has(id, tag: $0) }; if !tags.isEmpty { kind.append(L("Counts as", Words.list(tags.map { Words.plain("\($0)") }))) }; kind += e.rules.map { L(Words.text($0)) }; out.append(S("Its kind", tab: who, kind))
 
         // What it does, and what else it might have done.

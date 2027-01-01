@@ -568,6 +568,10 @@ public final class Realm {
             undone[undone.count - 1].add(b)
         } else { undone.append(b); if undone.count > 30 { undone.removeFirst() } }
     }
+    /// Goes as if it had never stood: whoever has moved in, was made there or was on the way to it since knows nothing of it any more.
+    private func vacate(_ n: Ref) { guard let x = structures[n] else { return }; part(TownsDomain.self).clear(n, self); if x.picture != 0 { news.scene.append(.remove(x.picture)) }
+        for (id, s) in souls where s.maker == n { souls[id]!.maker = 0 }
+        for (g, x) in groups where x.target == .structure(n) { groups[g]!.target = nil } }
     func undo() -> String { renamed = [:]; guard let b = undone.popLast() else { return "There is nothing to take back." }
         if let lift = b.lift, !lift.reversible(self, b) {
             isDragged = false
@@ -578,11 +582,12 @@ public final class Realm {
         if b.lift == nil || replay.dabs.last?.stroke.isLast == true { future.append(replay) }
         changes.cancel()
         isDragged = false; if b.pendingStep == steps, b.pendingStart < b.pendingEnd, b.pendingEnd <= told.count { told.removeSubrange(b.pendingStart..<b.pendingEnd) }; for f in b.also.reversed() { f(self) }; unsee(b.deed); if b.skipped != 0 { skip(-b.skipped) }
+        for n in b.made { vacate(n) }
         for (i, t) in b.tiles.sorted(by: { $0.key < $1.key }) { land.edit(i) { $0 = t } }; for (i, o) in b.owners { land.owner[i] = o }
         let new = Set(b.born); for id in b.born { erase(id) }
         for n in b.made { if groups[n] != nil { end(n); groups[n] = nil; members[n] = nil; history.removeAll { $0.subject == .group(n) } }
             if let i = items.removeValue(forKey: n), case let .being(id) = i.holder, souls[id]?.items[i.slot] == n { souls[id]?.items[i.slot] = nil; renew(id) }
-            if let x = structures.removeValue(forKey: n), x.picture != 0 { news.scene.append(.remove(x.picture)) }; clouds[n] = nil }
+            clouds[n] = nil }
         groups.merge(b.groups) { $1 }; items.merge(b.items) { $1 }
         // Whatever fell or was razed has no picture any more: whoever built it draws those without one.
         for (n, original) in b.structures.sorted(by: { $0.key < $1.key }) { var x = original; if let now = structures[n], now.health > 0 { x.picture = now.picture } else { if x.picture != 0 { news.scene.append(.remove(x.picture)) }; x.picture = 0; tell(Tiding(.built, at: x.middle, word: x.kind, subject: .structure(n))) }; structures[n] = x }

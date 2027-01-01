@@ -7,6 +7,22 @@ import WorldSim
 final class TalesTests: XCTestCase {
     /// Two small kingdoms with one of everything a window can be about.
     struct Rich { let t: Trial, folk: [BodyID], subjects: [(String, Subject)] }
+    /// Whatever can stand in the world can be clicked.
+    func testEveryCreatureHasACardThatOpens() {
+        let t = Trial(side: 96), r = t.r
+        for k in Lore.species.keys.sorted() {
+            for p in [SIMD2<Float>(48, 48), SIMD2(2, 2)] { guard let id = r.create(k, at: p) else { continue }
+                XCTAssertFalse(r.page(.being(id)).sections.isEmpty, k); r.erase(id); break }
+        }
+    }
+    /// A house taken back after somebody has moved in leaves nobody living nowhere.
+    func testTakingBackAHouseTurnsOutWhoeverMovedIn() throws {
+        let t = Trial(side: 96), r = t.r, ids = (0..<4).compactMap { r.create("human", at: [48 + Float($0), 48]) }
+        _ = try XCTUnwrap(r.part(TownsDomain.self).settle(nil, at: [48, 48], r)); let had = Set(r.structures.keys)
+        for q in [SIMD2<Float>(54, 48), SIMD2(48, 54), SIMD2(42, 48), SIMD2(54, 54)] where Set(r.structures.keys) == had { var s = Stroke("towns.raise.house", at: q); s.isLast = true; _ = r.wield(s) }
+        let house = try XCTUnwrap(r.structures.keys.first { !had.contains($0) }); r.souls[ids[0]]!.home = house; r.souls[ids[1]]!.maker = house; r.structures[house]!.residents = [ids[0]]
+        _ = r.undo(); XCTAssertNil(r.structures[house]); XCTAssertEqual(r.souls[ids[0]]?.home, 0); XCTAssertEqual(r.souls[ids[1]]?.maker, 0); XCTAssertEqual(r.faults(), [])
+    }
     func rich() throws -> Rich { let t = Trial(side: 96), r = t.r; var folk: [BodyID] = []; for i in 0..<24 { let a = i < 12, p = SIMD2<Float>(a ? 20 : 70, a ? 20 : 70) + SIMD2(Float(i % 4), Float(i % 12 / 4)); folk.append(r.create("human", at: p) { $0.name = "Person \(i)"; $0.born = -25; $0.isGrown = true; $0.sex = i % 2 == 0 ? .female : .male }!) }
         let st = r.part(StatesDomain.self), hand = r.part(HandDomain.self); func own(_ v: Ref, _ p: SIMD2<Float>) { for i in r.land.under(p, Brush(radius: 6)) { r.land.owner[i] = v } }
         var towns: [Ref] = []; for (n, a) in [folk.prefix(6), folk[6..<12], folk.suffix(12)].enumerated() { let v = r.found(.village, "Town \(n)", by: a.first!); for id in a { r.join(id, .village, v) }; r.groups[v]!.leader = a.first!; r.souls[a.first!]!.office = "leader"; own(v, n == 0 ? [20, 20] : n == 1 ? [34, 20] : [70, 70]); towns.append(v) }

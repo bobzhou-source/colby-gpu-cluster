@@ -245,7 +245,8 @@ extension Realm {
             var m = Memory(event: t.event, other: o, name: souls[o]?.name ?? "", year: years, weight: 0.5 + abs(regard(id, t.who ?? o)))
             if t.event == .killed, let killer { m.other = killer; m.name = souls[killer]?.name ?? ""; m.what = "Saw \(say(killer)) kill \(say(o))"; m.at = p }
             remember(id, m) } } }
-    private func run(_ e: Event, _ way: Rule.When, _ id: BodyID, _ other: BodyID?, _ t: Tiding) { guard souls[id] != nil, let rules = build(id)?.on[e] else { return }; for (key, r) in rules where r.when == way { follow(r, Moment(me: id, other: other, at: t.at ?? place(id), key: key, reactingToHurt: e == .hurt)) } }
+    private func run(_ e: Event, _ way: Rule.When, _ id: BodyID, _ other: BodyID?, _ t: Tiding) { guard souls[id] != nil else { return }; if trial != nil { trial!.heard["\(way)", default: 0] += 1 }
+        guard let rules = build(id)?.on[e] else { return }; for (key, r) in rules where r.when == way { follow(r, Moment(me: id, other: other, at: t.at ?? place(id), key: key, reactingToHurt: e == .hurt)) } }
     func follow(_ r: Rule, _ m: Moment) { let start = profileMind == nil ? 0 : DispatchTime.now().uptimeNanoseconds
         defer { profileMind?("rule." + m.key, DispatchTime.now().uptimeNanoseconds - start) }
         for c in r.ifs where !holds(c, m) { return }; note(m.key); for t in r.thens { act(t, m) } }
