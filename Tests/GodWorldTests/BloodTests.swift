@@ -135,7 +135,7 @@ final class BloodTests: XCTestCase {
             let t = Trial(side: 16), r = t.r, g = r.part(GoreDomain.self)
             var scent = Data(repeating: 0, count: 256); scent[80] = 125
             r.land.edit(80) { $0.blood = law == .some ? 62 : 0 }
-            let old = GoreDomain.Kept(stains: nil, soles: nil, scent: scent, juice: Data(repeating: 0, count: 256), remains: [], graves: [:], stirs: [], next: 1, digs: nil, noses: nil, bites: nil, haunts: nil, shown: law.rawValue)
+            let old = GoreDomain.Kept(stains: nil, soles: nil, scent: scent, juice: Data(repeating: 0, count: 256), remains: [], graves: [:], stirs: [], next: 1, digs: nil, noses: nil, bites: nil, shown: law.rawValue, haunts: nil)
             try g.load(PropertyListEncoder.binary.encode(old), r)
             XCTAssertEqual(r.land[80].blood, 125); weather(r, 100); XCTAssertEqual(g.smell(80), 0)
         }
