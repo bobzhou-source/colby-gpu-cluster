@@ -69,6 +69,14 @@ extension BodyDomain {
     /// The nearest tile that will do, looking outward in rings.
     private func spot(_ p: SIMD2<Float>, _ radius: Int, _ r: Realm, _ fits: (Tile, Int) -> Bool) -> Int? { guard let c = r.land.index(p) else { return nil }; let x = c % r.land.width, y = c / r.land.width
         for d in 0...radius { for dy in -d...d { let yy = y + dy; guard yy >= 0, yy < r.land.depth else { continue }; for dx in stride(from: -d, through: d, by: abs(dy) == d || d == 0 ? 1 : 2 * d) { let xx = x + dx; guard xx >= 0, xx < r.land.width else { continue }; let i = yy * r.land.width + xx; if r.land[i].fire == 0, fits(r.land[i], i) { return i } } } }; return nil }
+    /// Where somebody in deep water gets out: the first bank reached by swimming that is low enough to climb. Without one, somewhere to stand.
+    private func bank(_ p: SIMD2<Float>, _ id: BodyID, _ r: Realm) -> Int? { guard let c = r.land.index(p) else { return nil }
+        // A level is 0.25 units high and 85 parts of water deep.
+        let climb = Int(0.65 * max(0.5, r.stats(id)[.size]) * 340); var seen: Set<Int> = [c], line = [c], k = 0, shallow: Int?
+        while k < line.count, k < 700 { let i = line[k], t = r.land[i]; k += 1
+            if t.water < 100, !t.soil.isSea { return i }; if shallow == nil, t.water <= 150 { shallow = i }
+            r.land.around(i) { j in let n = r.land[j]; if !n.isBarred, n.fire == 0, n.floor < t.surface + climb, seen.insert(j).inserted { line.append(j) } } }
+        return shallow }
     /// Somebody near, the best by a score; nil scores do not count.
     private func who(_ id: BodyID, _ radius: Float, _ r: Realm, _ score: (BodyID, Soul) -> Float?) -> BodyID? { guard let p = r.place(id) else { return nil }; return withUnsafeTemporaryAllocation(of: BodyID.self, capacity: 40) { seen in
         var best: (BodyID, Float)?, n = 0
@@ -144,8 +152,10 @@ extension BodyDomain {
                 return food != avoid && (food != "fish" || r.part(TownsDomain.self).hasFish(at: r.land.middle(i)))
             }
         }
+        // Whoever is going under has one thing to do.
+        if s.statuses["drowning"] != nil, u != "body.landfall", Lore.urge[u]?.layer == .now { return false }
         switch u {
-        case "body.landfall": return tile(12, run: true) { t, _ in t.water < 100 && !t.soil.isSea && !t.isBarred }
+        case "body.landfall": guard let i = bank(p, id, r) else { return false }; a.tile = i; a.goal = r.land.middle(i); head(id, a.goal, run: true, r); return true
         case "body.flee": guard let m = more[id], let foe = m.foe, r.isAlive(foe), let q = r.place(foe), simd_distance(p, q) < 10, !dares(id, foe, r) else { return false }; a.who = foe; r.people.order(id, .flee(SIMD3(q.x, q.y, 0))); return true
         case "body.hitback": guard let m = more[id], let foe = m.foe, r.isAlive(foe), let q = r.place(foe), simd_distance(p, q) < 7, dares(id, foe, r) else { return false }; return to(foe, run: true)
         case "body.provisions": return true
@@ -208,13 +218,14 @@ extension BodyDomain {
         func isNear(_ o: BodyID, _ d: Float) -> Bool { r.place(o).map { simd_distance($0, p) <= d } ?? false }
         if a.isGuest { guard let o = a.who, let host = acts[o], host.urge == u, host.who == id, now - host.left < 2, r.isAlive(o), isNear(o, 2.5), now - a.began < 12 else { return .done }; return .going }
         if let show = Self.shows[u] { if a.stage == 0 { a.stage = 1; r.afflict(id, show.status, for: show.seconds) }; guard stay(show.seconds) else { return .going }; muse(id, show.mine, r); if let t = show.theirs { r.people.near(p, 4) { if $0.id != id { muse($0.id, t, r) }; return true } }; return .done }
+        if s.statuses["drowning"] != nil, u != "body.landfall", Lore.urge[u]?.layer == .now { return .done }
         switch u {
         case "body.landfall": return isAt(id, a.goal, 0.7, r) ? .done : .going
         case "body.flee": guard let f = a.who, r.isAlive(f), let q = r.place(f) else { r.souls[id]![.safety] += 0.3; return .done }; if simd_distance(p, q) > 11 || now - a.began > 7 { r.souls[id]![.safety] += 0.4; return .done }; r.people.order(id, .flee(SIMD3(q.x, q.y, 0))); return .going
         case "body.hitback", "body.fight", "body.tantrum": guard let f = a.who else { if stay(3) { muse(id, "tantrum", r); return .done }; return .going }
             guard r.isAlive(f), let x = r.souls[f], isNear(f, 16) else { if u == "body.fight" { muse(id, "wongrudge", r) }; return .done }
             // Neighbours stop before it is murder, unless one is cruel or the hatred is complete.
-            let isMercy = (u != "body.hitback" || x.species == s.species) && !r.has(id, tag: .cruel) && !r.has(f, tag: .cruel) && r.regard(id, f) > -0.95, health = r.people.being(f)?.health ?? 0, mine = r.people.being(id)?.health ?? 0
+            let isMercy = (u != "body.hitback" || x.species == s.species) && r.part(GiftsDomain.self).isMild(id, f, r), health = r.people.being(f)?.health ?? 0, mine = r.people.being(id)?.health ?? 0
             if u == "body.tantrum", a.stage >= 2 { muse(id, "tantrum", r); r.people.near(p, 5) { if $0.id != id { muse($0.id, "sawtantrum", r) }; return true }; return .done }
             if isMercy, health < 0.45 { r.people.order(id, .stay); r.souls[id]!.feelings[f] = -0.3; muse(id, "wongrudge", r); muse(f, "lostgrudge", r); r.feel(f, for: id, -0.2); return .done }; if mine < (r.has(id, "brave") ? 0.12 : 0.28) { r.souls[id]![.safety] = 0.1; return .done }
             if a.since != 0, now - a.since < Realm.duration(1) / Double(max(0.3, r.stats(id)[.haste])) { return .going }
@@ -326,7 +337,8 @@ extension BodyDomain {
         if m.feeding == nil, m.ration == nil {
             guard let g = r.groups[v], g.ended == nil, towns.meal(for: id, s, v, r) != nil else {
                 if s[.food] < 0.2, !s.hushed.contains("body.forage"), (s.rests["body.forage"] ?? 0) <= r.time,
-                   s.urge != "body.forage", s.statuses["asleep"] == nil, Lore.urge[s.urge]?.layer != .now {
+                   s.urge != "body.forage", canRise(s) {
+                    if s.statuses["asleep"] != nil { r.cure(id, "asleep"); towns.leave(id, r) }
                     r.souls[id]?.urge = "body.forage"; r.souls[id]?.task = "Looking for food"
                 }
                 return
@@ -350,11 +362,13 @@ extension BodyDomain {
             }
         }
         else if let other = m.feeding, more[other]?.waitingFor != id || !r.isAlive(other) { m.feeding = nil; return }
-        guard s.urge != "towns.eat", Lore.urge[s.urge]?.layer != .now else { return }
-        if s.statuses["asleep"] != nil { guard s[.food] < 0.15 else { return }; r.cure(id, "asleep") }
+        guard s.urge != "towns.eat", canRise(s) else { return }
+        if s.statuses["asleep"] != nil { r.cure(id, "asleep") }
         towns.leave(id, r)
         r.souls[id]?.urge = "body.provisions"; r.souls[id]?.task = "Fetching a meal"
     }
+    /// An empty stomach wakes a sleeper who has had some rest. Lying asleep is an urge of the most pressing kind, but nothing that food has to wait for.
+    private func canRise(_ s: Soul) -> Bool { s.statuses["asleep"] != nil ? s[.food] < 0.15 && s[.sleep] > 0.1 && s.statuses["frozen"] == nil : Lore.urge[s.urge]?.layer != .now }
     private func fetch(_ id: BodyID, _ s: Soul, _ p: SIMD2<Float>, _ a: inout BodyMind.Act, _ r: Realm) -> Pursuit {
         let towns = r.part(TownsDomain.self), v = s[.village]
         let target = more[id]?.feeding ?? id

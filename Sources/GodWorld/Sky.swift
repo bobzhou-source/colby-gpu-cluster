@@ -98,6 +98,8 @@ public final class SkyDomain: Domain {
         if let s = r.dice.pick(can) { r.create(s.id, at: r.land.middle(i)) } }
 
     // MARK: Lightning
+    /// A thundercloud is overhead, or nearly.
+    func isThundering(over p: SIMD2<Float>, _ r: Realm) -> Bool { r.clouds.values.contains { $0.kind == "thundercloud" && simd_distance(SIMD2($0.at.x, $0.at.y), p) < $0.size + 2 } }
     /// `strength` 1: a storm's; 2: the god's; 3: a great one. Wakes and stills vents, lights what is dry, runs along water and brass.
     public func strike(_ p: SIMD2<Float>, _ strength: Float, _ r: Realm) { guard let i = r.land.index(p) else { return }; let land = r.part(LandDomain.self)
         let tile = r.land[i], ground = Float(tile.rise) * 0.25 + Float(tile.water) / 255 * 0.75
