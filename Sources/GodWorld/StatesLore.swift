@@ -75,7 +75,7 @@ enum Offices {
         Entry(.trait, "sparkgift", "The family spark", "Runs on one side of the family only.") { $0.times = [.spark: 2.2]; $0.tags = [.magic]; $0.affectedBy = ["clan.sparkfathers", "clan.sparkmothers"]; $0.group = "Gifts"; $0.rules = [Rule(.by(.spell), .need(.belief, 0.02))] }]
     static let urges: [Urge] = [
         Urge("states.fight", "Fighting", "For king, country and the last word.", .now, rest: 1, common: false), Urge("states.march", "Marching", "Follows the captain, who follows the map.", .pressing, rest: 1, common: false),
-        Urge("states.scheme", "Plotting", "Would rather you came back later.", .wish, weight: 2, rest: 12, common: false, if: [.belongs(.plot)]), Urge("states.pray", "Praying", "Listens to the hum behind things.", .daily, rest: 30, if: [.need(.belief, below: 0.4)]),
+        Urge("states.scheme", "Plotting", "Would rather you came back later.", .wish, weight: 2, rest: 12, common: false, if: [.belongs(.plot)]), Urge("states.pray", "Praying", "Listens to the hum behind things.", .daily, rest: 30, if: [.belongs(.religion), .need(.belief, below: 0.4)]),
         Urge("states.preach", "Spreading the word", "Has a minute, and would like yours.", .idle, weight: 1, rest: 25, common: false), Urge("states.read", "Reading", "One more page.", .idle, weight: 0.5, rest: 60), Urge("states.guard", "On watch", "Halt! Oh, it is you.", .idle, rest: 10, common: false), Urge("states.drill", "Drilling", "The dummy is winning.", .idle, rest: 40, common: false)]
     static let activities: [Entry] = urges.map { u in
         Entry(.urge, u.id, u.name, u.line) { e in
