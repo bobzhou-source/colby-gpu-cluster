@@ -203,6 +203,7 @@ final class HandTests: XCTestCase {
             h.pad.wheel(at: q, delta: CGSize(width: 15,height: -12), precise: true, shift: false, phase: phase, momentum: momentum)
         }
         try h.take("land.water")
+        s.brush = Brush(radius: 0)
         let before = s.desk.aim.land.tiles
         h.pad.pinch(at: p, magnification: 0.1, phase: .began)
         wheel(.began); h.send(.leftMouseDown, q); h.send(.leftMouseUp, q); wheel(.ended)
@@ -219,6 +220,7 @@ final class HandTests: XCTestCase {
         XCTAssertEqual(pan, CGSize(width: 30, height: -24))
         let after = pan
         try h.take("hand.spawn.sheep")
+        s.brush = Brush(radius: 0)
         h.send(.leftMouseDown, p); wheel([], momentum: .changed); h.send(.leftMouseUp, p); h.step()
         XCTAssertEqual(pan, after); XCTAssertEqual(s.pointerAt, p)
         let animal = try XCTUnwrap(h.people.bodies.last?.b)
