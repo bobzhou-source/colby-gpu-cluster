@@ -51,6 +51,25 @@ final class CityPlaceArtTests: XCTestCase {
         XCTAssertGreaterThan(ruin, 0)
     }
 
+    func testThunderTracksBothStrikePointsOnce() {
+        var tracker = CitySoundscape.Tracker(), slot = CitySoundscape.Slot()
+        slot.scene.simTime = 5
+        slot.scene.center = [250, 30]
+        slot.scene.halfW = 100
+        slot.scene.radius = 500
+        let hits = [LightningStrike(id: 1, at: [2, 4, 1], since: 4.9, age: 0.1, pulse: 0.3),
+                    LightningStrike(id: 2, at: [4, 2, 0], since: 4.9, age: 0.1, pulse: 0.3)]
+        tracker.thunder(hits, in: slot.scene)
+        tracker.thunder(hits, in: slot.scene)
+        let result = tracker.finish(&slot)
+        XCTAssertEqual(result.scene.events, 2)
+        let a = result.events.0, b = result.events.1
+        XCTAssertEqual(a.simTime, 4.9, accuracy: 0.0001)
+        XCTAssertLessThan(a.pan * b.pan, 0)
+        let p = IsoProjection.project(2, 4, 1)
+        XCTAssertTrue([a.source, b.source].contains(SIMD2(Float(p.x), Float(p.y))))
+    }
+
     func testCityStrikeAndDecay() {
         for time in [0.0, 0.12, 0.16, 0.27, 0.41] {
             XCTAssertEqual(art.lightning(age: time), Float(CityWeatherFX.lightningPulse(time)))

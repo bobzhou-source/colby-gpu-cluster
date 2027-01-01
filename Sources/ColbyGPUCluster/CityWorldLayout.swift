@@ -5047,6 +5047,12 @@ extension CityEngineFeed {
     (out.overcast, out.wet, out.snow, out.chill, out.dread) = (Float(g.overcast), Float(g.wet), Float(g.snow), Float(g.chill), Float(g.dread))
     (out.season, out.mist) = (.init(Float(c.x), Float(c.y), Float(c.z)) / 15, .init(Float(sky.mist.r), Float(sky.mist.g), Float(sky.mist.b)))
     (out.flash, out.pools, out.shroud) = (Float(f.flash) / 2, q(f.poolGain), s.frame.directives.shroud)
+    if out.flash > 0, let strikes = s.frame.strikes {
+      for hit in strikes {
+        let level = CityVoxelFrame.flashLevel(Double(hit.pulse))
+        if level > 0 { out.bolts.append(SIMD4(hit.at, Float(level) / 2)) }
+      }
+    }
     (out.wind, out.rain, out.snowfall, out.ash) = (.init(q(a.wind.x), q(a.wind.y)), q(a.liquid), q(a.frozen), q(a.ash))
     return out }
 

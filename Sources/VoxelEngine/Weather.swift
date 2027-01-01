@@ -41,5 +41,14 @@ final class WeatherPass: EnginePass {
             var d = Drops(kind, frame: c.frame, viewport: c.viewport); encoder.setVertexBytes(&d, length: MemoryLayout<Drops>.stride, index: 6)
             encoder.setRenderPipelineState(fall); encoder.drawPrimitives(type: .triangleStrip, vertexStart: 0, vertexCount: 4, instanceCount: d.total)
             if kind == .rain { encoder.setRenderPipelineState(splash); encoder.drawPrimitives(type: .triangleStrip, vertexStart: 0, vertexCount: 4, instanceCount: d.total * 2) } }
-        if s.flash > 0.02 { encoder.setRenderPipelineState(bolt); encoder.drawPrimitives(type: .triangleStrip, vertexStart: 0, vertexCount: 4, instanceCount: 26) } }
+        if s.flash > 0.02 {
+            encoder.setRenderPipelineState(bolt)
+            func draw(_ target: SIMD4<Float>) {
+                var point = target
+                encoder.setVertexBytes(&point, length: 16, index: 6)
+                encoder.drawPrimitives(type: .triangleStrip, vertexStart: 0, vertexCount: 4, instanceCount: 26)
+            }
+            if s.bolts.isEmpty { draw(.zero) } else { for point in s.bolts { draw(point) } }
+        }
+    }
 }

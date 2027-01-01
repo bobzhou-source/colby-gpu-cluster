@@ -1215,9 +1215,6 @@ struct CityPlaceArt: PlaceArt {
   func meteorTrail(id: UInt64, at: XYZ, path: XYZ, grand: Bool, fall: Double) -> Plume {
     CityEngineFeed.meteorTrail(id, at: at, path: path, size: CityVoxelFantasy.fallSize(grand), fall: fall)
   }
-  func bolt(id: UInt64, at: XYZ, strength: Float) -> Plume? {
-    CityEngineFeed.effect(id, .glow, at, [0.1, 0.1, 9], 0.16, 0.3, strength: Double(strength), rate: 0, color: 0xE8F0FF)
-  }
   func lightning(age: Double) -> Float { Float(CityWeatherFX.lightningPulse(age)) }
   func meteorScale(grand: Bool) -> Float { Float(CityVoxelFantasy.fallSize(grand) * Scale.meteorScale) }
 }

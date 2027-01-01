@@ -51,11 +51,18 @@ fragment float4 fxMarkFragment(FxMark in [[stage_in]], constant Frame& F [[buffe
   float open = fxOpen(fxDepths(in.at.xy, F, kept, layer, tiles), in.s); if (open == 0) discard_fragment(); return in.ink * open; }
 
 // Lightning: one jagged stroke from the top of the view to the ground, two forks, and a pale wash. The sky says when; the slot of the clock says where.
-vertex FxMark fxBoltVertex(uint v [[vertex_id]], uint i [[instance_id]], constant Frame& F [[buffer(0)]], constant FxAir& A [[buffer(5)]]) {
+vertex FxMark fxBoltVertex(uint v [[vertex_id]], uint i [[instance_id]], constant Frame& F [[buffer(0)]], constant FxAir& A [[buffer(5)]], constant float4& target [[buffer(6)]]) {
   uint pass = i / 13, k = i % 13; int slot = int(floor(A.clock.x * 2)); float2 low = fxCellAt(fxPoint(0, F) * 0 + F.cam.xy + (float2(F.origin.xy)) * F.cam.z, F), size = A.view.xy / A.view.w; float4 h = fxUnit(fxHash(int2(slot, 0), 5)); FxMark m; m.kind = 0; m.s = 1e7;
-  float x = (0.12 + 0.76 * h.x) * size.x, tall = (0.55 + 0.25 * h.y) * size.y; auto knee = [&](int n) { float t = float(n) / 9; return float2(x + (fxUnit(fxHash(int2(slot, n), 9)).x - 0.5) * 0.09 * size.x * (n == 0 ? 0 : 1 - t * t * 0.6), tall * t); };
+  float x = (0.12 + 0.76 * h.x) * size.x, tall = (0.55 + 0.25 * h.y) * size.y;
+  bool aimed = target.w > 0; float2 end = 0;
+  if (aimed) {
+    float2 p = projectWorld(target.xyz * TEXELS);
+    if (!fxInside(fxPixel(p, F), A)) return fxNothing();
+    end = fxCellAt(p, F); x = end.x - low.x; tall = end.y - low.y;
+  }
+  auto knee = [&](int n) { float t = float(n) / 9; return float2(x + (fxUnit(fxHash(int2(slot, n), 9)).x - 0.5) * 0.09 * size.x * (n == 0 ? 0 : 1 - t * t * 0.6), tall * t); };
   float2 a, b; if (k < 9) { a = knee(k); b = knee(k + 1); } else { uint n = (k - 9) / 2 ? 5 : 3; float way = n == 3 ? 1 : -1; float2 root = knee(n), bend = root + float2(way * 0.03, 0.035) * size.x; bool tip = (k - 9) & 1; a = tip ? bend : root; b = tip ? bend + float2(way * 0.035, 0.045) * size.x : bend; }
-  float unit = max(1.0, round(2 / A.view.w)); m.size = (pass == 0 ? (k < 9 ? 4 : 2) : (k < 9 ? 2 : 1)) * unit; m.from = floor(low + a) + 0.5; m.to = floor(low + b) + 0.5; float alpha = min(1.0, A.clock.y) * (pass == 0 ? 0.45 : 0.95); m.ink = float4(fxRGB(pass == 0 ? 0x8FC4E6 : 0xF2F8FF) * alpha, alpha);
+  float unit = max(1.0, round(2 / A.view.w)); m.size = (pass == 0 ? (k < 9 ? 4 : 2) : (k < 9 ? 2 : 1)) * unit; m.from = floor(low + a) + 0.5; m.to = floor(aimed && k == 8 ? end : low + b) + 0.5; float alpha = min(1.0, aimed ? target.w : A.clock.y) * (pass == 0 ? 0.45 : 0.95); m.ink = float4(fxRGB(pass == 0 ? 0x8FC4E6 : 0xF2F8FF) * alpha, alpha);
   return fxBounds(v, m, floor(min(m.from, m.to)) - m.size - 1, floor(max(m.from, m.to)) + m.size + 1, F, A); }
 
 struct FxHaze { float4 at [[position]]; };

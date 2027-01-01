@@ -17,7 +17,6 @@ public protocol PlaceArt {
     func lightning(age: Double) -> Float
     func meteorScale(grand: Bool) -> Float
     func meteorTrail(id: UInt64, at: SIMD3<Float>, path: SIMD3<Float>, grand: Bool, fall: Double) -> Plume
-    func bolt(id: UInt64, at: SIMD3<Float>, strength: Float) -> Plume?
     func hearth(at: SIMD3<Float>, id: UInt64, plumes: inout [Plume], lights: inout [Light])
     func blast(at: SIMD3<Float>, id: UInt64, age: Float, energy: Float) -> Plume?
 }

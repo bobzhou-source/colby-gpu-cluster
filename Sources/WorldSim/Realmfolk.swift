@@ -57,6 +57,22 @@ extension CrowdWorld {
             if q != p { put(i, at: SIMD3(q, c.height[i])); folk.arrived(i) }
         }
     }
+    /// Same column queried by Turf, including the roof rather than the nearest walkable street.
+    public func strikeHeight(_ p: SIMD2<Float>, ground: Float) -> Float {
+        let support = solids.support(SIMD3(p, Turf.top)).z
+        var z = max(ground, support, solids.water(at: p) ?? -.infinity)
+        if folk.isOn {
+            z = max(z, folk.turf.view.walls.top(p, p, 0))
+            near(p, 3) { b in
+                let i = Int(b.id.index), radius = bodyRoom(b).radius
+                if simd_distance_squared(p, self.c.place[i]) <= radius * radius {
+                    z = max(z, b.place.z + self.folk.tall(i, self.c))
+                }
+                return true
+            }
+        }
+        return z
+    }
     public func clearShot(from a: SIMD3<Float>, to b: SIMD3<Float>) -> Bool {
         solids.trace(from: a, to: b) == nil
     }

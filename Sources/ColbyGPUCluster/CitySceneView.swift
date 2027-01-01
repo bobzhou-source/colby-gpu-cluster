@@ -131,7 +131,7 @@ final class CityScenePublication: Sendable {
     let nextWorldBoundary: Date?
     let date: Date, palette: CityPaletteFrame, skySample: CityPalette.Sample, frame: CityFrameState, densityStages: [String: Int]
     init(director: CityWorldSimulation, scape: CityScape, paths: CitySceneStaticPaths,
-         date: Date, band: ZoomBand, reduceMotion: Bool, preview: CitySceneChoice?, hour: Double? = nil, lightning: Double? = nil) {
+         date: Date, band: ZoomBand, reduceMotion: Bool, preview: CitySceneChoice?, hour: Double? = nil, lightning: [LightningStrike]? = nil) {
         self.date = date
         let day = hour.map { $0 / 24 } ?? preview?.dayFraction, showcase = preview?.showcase, demo = preview == .demoCycle
         palette = CityPalette.frame(date: date, demo: demo, beat: director.beat(at: date), dayFraction: day)

@@ -1,6 +1,7 @@
 import AVFoundation
 import CoreGraphics
 import CryptoKit
+import struct GodWorld.LightningStrike
 import SwiftUI
 import Synchronization
 
@@ -700,6 +701,7 @@ enum CitySoundscape {
         private var history: Slot.Events = Slot().events
         private var head = 0, count = 0, next: UInt32 = 0
         private var lastBeat: Double?, lastFlash = false, lastRoar = false
+        private var lastStrike: UInt64 = 0
         private var kaijuPhase: CGFloat?, golemStep: Int?, horn: Date?
         private var lastRifleTime = -Double.infinity, lastHonk = -Double.infinity
         private var activeShuttleSlots = Set<Int>()
@@ -721,14 +723,26 @@ enum CitySoundscape {
             head = (head + 1) & 15
             count = min(16, count + 1)
         }
+        /// Each real strike sounds once, including simultaneous hits and the second light pulse.
+        mutating func thunder(_ strikes: [LightningStrike]?, in scene: Scene) {
+            guard let strikes else { lastStrike = 0; return }
+            for hit in strikes where hit.id > lastStrike {
+                let p = IsoProjection.project(CGFloat(hit.at.x), CGFloat(hit.at.y), CGFloat(hit.at.z))
+                record(Event(kind: .thunder, level: max(0.4, scene.storm), simTime: scene.simTime - hit.age,
+                             source: SIMD2(Float(p.x), Float(p.y))))
+                lastStrike = hit.id
+            }
+        }
         fileprivate mutating func update(_ build: inout Builder, frame: CityFrameState) {
             let time = frame.beat
-            guard time != lastBeat else { return }
             if let lastBeat, time < lastBeat {
                 count = 0; kaijuPhase = nil; golemStep = nil; lastFlash = false; lastRoar = false; horn = nil
                 lastRifleTime = -.infinity; lastHonk = -.infinity; brakeIDs.removeAll(keepingCapacity: true)
                 activeShuttleSlots.removeAll(keepingCapacity: true)
+                lastStrike = 0
             }
+            thunder(frame.strikes, in: build.slot.scene)
+            guard time != lastBeat else { return }
             let near = IsoProjection.project(frame.kaiju.x, frame.kaiju.y)
             let moving = frame.kaiju.state == .heatPatrol
             if moving, let old = kaijuPhase, frame.kaiju.step < old - 0.25 { record(build.event(.kaijuStep, at: near, level: 1)) }
@@ -741,7 +755,7 @@ enum CitySoundscape {
                 record(build.event(.golem, at: IsoProjection.project(p.x, p.y), level: 1))
             }
             golemStep = golem.location == nil ? nil : golem.strideStep
-            let flash = frame.lightningFlash(reduceMotion: false) > 0.05
+            let flash = frame.strikes == nil && frame.lightningFlash(reduceMotion: false) > 0.05
             if flash && !lastFlash { record(build.event(.thunder, at: near, level: max(0.4, build.slot.scene.storm))) }
             lastFlash = flash
             if let change = frame.ferryHorn, change != horn {

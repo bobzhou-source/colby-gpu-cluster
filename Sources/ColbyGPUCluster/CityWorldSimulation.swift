@@ -4,6 +4,7 @@ import os
 import simd
 import SwiftUI
 import WorldSim
+import struct GodWorld.LightningStrike
 struct Breach: Equatable, Sendable { let texel: SIMD3<Int16>; var radius: UInt8, burn: UInt8 }
 extension SiteState {
     static func thermalHistory(_ node: ClusterNode) -> Double? { node.trend?.thermal30m }
@@ -3201,7 +3202,7 @@ final class CityWorldSimulation {
             } }
         return result }
     func frame(scape: CityScape, staticPaths p: CitySceneStaticPaths, date: Date, band: ZoomBand, lod: CrowdLOD? = nil, reduceMotion still: Bool,
-        moodOverride override: ClusterMood? = nil, lightningFlashOverride flash: Double? = nil, gameFlash: Double? = nil,
+        moodOverride override: ClusterMood? = nil, lightningFlashOverride flash: Double? = nil, gameFlash: [LightningStrike]? = nil,
         sample: CityPalette.Sample? = nil, fantasyShowcase show: CityFantasyShowcase? = nil, sky prepared: Director.Sky? = nil, demo: Bool = false) -> CityFrameState {
         prune(date)
         let time = beat(at: date), layout = p.agentLayoutID, telemetry = previousObservation?.telemetry ?? .empty
@@ -3425,7 +3426,7 @@ final class CityWorldSimulation {
             titanWake: wake, titanLoad: titanLoad,
             titanReasonText: f.golem.ward > 0 ? f.golem.reasonText ?? titanReason : titanReason, directives: d, titanWinkUntil: titanWinkUntil,
             gentlePuffsByPlot: exits, hazardSighsByPlot: hazards,
-            arrivalsByPlot: arrivals, lightningFlashOverride: gameFlash ?? flash, festivalLights: festivalPlots) }
+            arrivalsByPlot: arrivals, lightningFlashOverride: flash, strikes: gameFlash, festivalLights: festivalPlots) }
         if displaying { worldState.clock.coalesceDisplayGap(to: date) }
         var ticks = worldState.clock
         if !ticks.isWake(at: date) { ticks.advance(to: date, paused: false) { timer, stamp in
@@ -3521,7 +3522,7 @@ struct CityFrameState { let vitals: ClusterVitals, mood: ClusterMood, policy: Ci
   var balloon: CityWorldDirector.Balloon { directives.balloon }
   var kaijuReasonText: String { kaiju.reasonText }
   let titanWinkUntil: Date?, gentlePuffsByPlot, hazardSighsByPlot, arrivalsByPlot: [String: Date]
-  let lightningFlashOverride: Double?, festivalLights: [String: Double]
+  let lightningFlashOverride: Double?, strikes: [LightningStrike]?, festivalLights: [String: Double]
   var fantasy: CityFantasyFrame { directives.fantasy }
   var riverAvoidance: WorldSpace.Hazards.Current? { directives.hazards.current }
   func runtimeEra(plotID: String) -> SiteState.Era { directives.sites[plotID]?.era ?? .idle }
@@ -3533,7 +3534,11 @@ struct CityFrameState { let vitals: ClusterVitals, mood: ClusterMood, policy: Ci
       let duration = DurationText.compact(Int(r.end.timeIntervalSince(r.start)))
       text += " · \(r.title): \(r.name) · \(r.start.formatted(date: .abbreviated, time: .shortened)) · \(duration)" }
     return text }
-  func lightningFlash(reduceMotion: Bool) -> Double { reduceMotion ? 0 : lightningFlashOverride ?? CityWeatherFX.lightningFlash(time: beat, rate: atmosphere.strikeRate, reduceMotion: false) } }
+  func lightningFlash(reduceMotion: Bool) -> Double {
+    if reduceMotion { return 0 }
+    if let strikes { return strikes.reduce(0.0) { max($0, Double($1.pulse)) } }
+    return lightningFlashOverride ?? CityWeatherFX.lightningFlash(time: beat, rate: atmosphere.strikeRate, reduceMotion: false)
+  } }
 struct ClusterVitals: Equatable, Sendable {
   var riverTempo: Double { 1 + 1.2 * allocationFraction }
   var pendingJobs = 0, totalGPUs = 0, usedGPUs = 0, allocationFraction = 0.0
