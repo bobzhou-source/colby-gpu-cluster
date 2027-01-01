@@ -328,6 +328,12 @@ public struct Happening: Sendable, Codable { public enum Section: String, Sendab
     public var portrait: UInt8?, look: UInt16?, coat: UInt32?, metal: UInt32?, banner: Banner?
     /// Which of your deeds it tells of, so that it goes when you take the deed back.
     public var deed: Int?
+    /// Written down with whoever it concerns, and not told to the whole world.
+    public var isAside: Bool?
+    public var isNews: Bool { isAside != true }
+    /// Who hears of it. `.own`: only the page of whoever it concerns, unless that is a favourite of yours.
+    /// `.first`: the whole world the first time anything of this kind happens in it, and after that like `.own`.
+    public enum Reach: Sendable { case world, own, first(String) }
 }
 /// The sky's order of ages.
 public struct AgeClock: Sendable, Codable { public var slots: [Age] = [.morning, .longNoon, .greatRain, .strayMagic, .morning, .deepFreeze, .twinMoons, .smog], now = 0, left = 20.0, isHeld = false; public init() {} }

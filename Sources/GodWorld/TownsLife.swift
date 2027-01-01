@@ -15,8 +15,7 @@ extension Realm {
     }
     func finalLoss(_ victim: BodyID, _ killer: BodyID?, _ wound: Wound?) -> String {
         if let killer, killer != victim, let s = souls[killer] {
-            let name = s.name.isEmpty ? Words.species(s.species) : s.name
-            return "\(name) killed its last resident"
+            return "\(s.called) killed its last resident"
         }
         switch wound {
         case .burn: return "its last resident died in a fire"
@@ -178,11 +177,17 @@ extension TownsDomain {
         t.isAlarmed = on
         if on {
             // The same fire flaring up again is no news.
-            if r.years - t.cried > 0.5 { r.record("Fire in \(g.name)! The cry goes up for buckets.", 0xE8632B, at: g.middle, in: .disasters, of: .group(t.id)) }; t.cried = r.years
+            if r.years - t.cried > 0.5 { r.record("Fire in \(g.name)! The cry goes up for buckets.", 0xE8632B, at: g.middle, in: .disasters, of: .group(t.id), as: .own) }; t.cried = r.years
+            r.groups[t.id]!.numbers["standing"] = Double(houses(t, r))
             if let i = t.flames.first { warnBystanders(at: r.land.middle(i), r) }
+        } else if let was = r.groups[t.id]!.numbers.removeValue(forKey: "standing") {
+            // A cry for buckets is soon forgotten. What the fire took is not.
+            let gone = Int(was) - houses(t, r)
+            if gone > 1 { r.record("The fire in \(g.name) is out. \(gone) houses are gone.", 0xD1493F, at: g.middle, in: .disasters, of: .group(t.id)) }
         }
         hire(t, r)
     }
+    private func houses(_ t: Town, _ r: Realm) -> Int { t.builds.reduce(0) { n, s in r.structures[s].map { $0.kind == "house" && $0.health > 0 } == true ? n + 1 : n } }
     func ignite(_ s: Ref, _ by: BodyID?, _ r: Realm) { guard r.isLaw("towns.fires"), let x = r.structures[s], x.health > 0, x.fire == 0, isBurnable(x), !protectedRoof(x, r) else { return }; r.heed(.structure(s)); r.structures[s]!.fire = 0.2; r.tell(Tiding(.burnt, by, at: x.middle, word: x.kind, subject: .structure(s))); for id in occupants[s]?.sorted() ?? [] { leave(id, r); r.cheer(id, -0.1, "Woke up in smoke.") } }
     func burn(_ t: Town, _ r: Realm) { var alarm = false; for s in t.builds + t.boats { guard let x = r.structures[s], x.health > 0 else { continue }; let tiles = covers(x, r)
             if protectedRoof(x, r) { if x.fire > 0 { r.structures[s]?.fire = 0 }; continue }
@@ -257,10 +262,10 @@ extension TownsDomain {
     /// What people make of their shelves: a worry, a feast, or a field nobody sows.
     private func table(_ t: Town, _ folk: [BodyID], _ r: Realm) { let v = t.id, name = r.groups[v]!.name, years = lasts(v, eaters(folk, r), r), isSown = sows(r)
         if r.groups[v]!.numbers["famine"] == nil, years < 0.4 { for id in folk where r.souls[id]!.isGrown && r.dice.roll() < 0.1 { r.cheer(id, -0.05, "Counted the sacks. Counted them again. Same number.") } }
-        if !isSown, r.groups[v]!.numbers["fallow"] == nil, !t.fields.isEmpty { r.groups[v]!.numbers["fallow"] = r.years; r.record("Nobody in \(name) sows any more. It would not be ripe before the sower is.", at: r.groups[v]!.middle, in: .places, of: .group(v)) }
-        else if isSown, r.groups[v]!.numbers["fallow"] != nil { r.groups[v]!.numbers["fallow"] = nil; r.record("They are sowing in \(name) again.", 0x6FBF73, at: r.groups[v]!.middle, in: .places, of: .group(v)) }
+        if !isSown, r.groups[v]!.numbers["fallow"] == nil, !t.fields.isEmpty { r.groups[v]!.numbers["fallow"] = r.years; r.record("Nobody in \(name) sows any more. It would not be ripe before the sower is.", at: r.groups[v]!.middle, in: .places, of: .group(v), as: .first("fallow")) }
+        else if isSown, r.groups[v]!.numbers["fallow"] != nil { r.groups[v]!.numbers["fallow"] = nil; r.record("They are sowing in \(name) again.", 0x6FBF73, at: r.groups[v]!.middle, in: .places, of: .group(v), as: .own) }
         guard t.sheaves >= 20, years.isFinite, years >= putBy(v, r) - 0.5, folk.count > 4, !t.isAlarmed, !t.hasFoes, !r.isNight, r.years - (r.groups[v]!.numbers["feast"] ?? -9) >= 1 else { return }
-        if r.groups[v]!.numbers["feast"] == nil { r.record("The harvest is in, and \(name) held its first feast. There were speeches. There was also food.", 0xF3CF55, at: r.groups[v]!.middle, in: .places, of: .group(v)) }
+        if r.groups[v]!.numbers["feast"] == nil { r.record("The harvest is in, and \(name) held its first feast. There were speeches. There was also food.", 0xF3CF55, at: r.groups[v]!.middle, in: .places, of: .group(v), as: .first("feast")) }
         feast(t, folk, "The shelves are full. I looked twice, for pleasure.", r) }
     /// Whoever is free comes to the fire and eats as if there were no tomorrow.
     private func feast(_ t: Town, _ folk: [BodyID], _ thought: String, _ r: Realm) { r.groups[t.id]!.numbers["feast"] = r.years; t.sheaves = 0
@@ -476,7 +481,7 @@ extension TownsDomain {
         if !guests.isEmpty { for (id, _) in guests { asked[id] = v; r.cheer(id, 0.1, "They say there is a free bed in \(r.groups[v]!.name).") }; return }
         guard let from = r.dice.pick(t.edge.isEmpty ? t.zone.filter { r.land[$0].isFirm && !r.land[$0].isBuilt } : t.edge) else { return }
         let n = min(room, 1 + r.dice.below(3)); var last: BodyID?; for _ in 0..<n { guard let id = r.create(kin, at: r.land.middle(from)) else { continue }; r.join(id, .village, v); r.cheer(id, 0.15, "They made room at the fire."); last = id }
-        if let last { r.record("\(n == 1 ? "A stranger" : "\(n) strangers") came to \(r.groups[v]!.name) and stayed.", at: r.land.middle(from), in: .places, of: .being(last)) } }
+        if let last { r.record("\(n == 1 ? "A stranger" : "\(n) strangers") came to \(r.groups[v]!.name) and stayed.", at: r.land.middle(from), in: .places, of: .being(last), as: .first("strangers"), also: v) } }
     /// Grown people without a village who could live in one.
     private func roadside(_ r: Realm) -> [BodyID] { if r.time >= road.made, r.time - road.made < 5 { return road.ids }; road = (r.time, r.isLaw("towns.found") ? r.souls.keys.filter { id in let s = r.souls[id]!; return s[.village] == 0 && s.isGrown && r.isAlive(id) && r.has(id, tag: .person) && !s.hushed.contains("towns.found") && isThinker(id, r) && r.people.being(id)?.home == nil }.sorted() : []); return road.ids }
     /// Villages of one kingdom give homes to each other's homeless.

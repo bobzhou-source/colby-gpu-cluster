@@ -111,7 +111,7 @@ extension HandDomain {
             }
         }
         func name(_ r: Realm) -> String {
-            switch self { case let .body(id): r.say(id); case .part: "A severed limb"; case let .gear(i): i.name; case .bones: "A pile of bones" }
+            switch self { case let .body(id): r.say(id).capitalizedFirst; case .part: "A severed limb"; case let .gear(i): i.name; case .bones: "A pile of bones" }
         }
     }
     struct Load: Codable { var cargo: Cargo, offset: SIMD2<Float>, scale: Float? }

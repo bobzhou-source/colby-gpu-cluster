@@ -82,7 +82,10 @@ public final class StatesDomain: Domain {
     public func smithing(in v: Ref, _ r: Realm) -> (ways: Set<String>, extra: Int) { let w = ways(v, r); return (w.filter { $0.hasPrefix("forge.") }, Int(way(.smithing, v, r))) }
     public func arts(of id: BodyID, _ r: Realm) -> [String] { [] }
     func title(_ g: Ref, _ r: Realm) -> String { r.groups[g]?.name ?? "nobody" }
-    func called(_ id: BodyID?, _ r: Realm) -> String { id.flatMap { r.souls[$0]?.name }.flatMap { $0.isEmpty ? nil : $0 } ?? "somebody" }
+    func called(_ id: BodyID?, _ r: Realm) -> String { id.map(r.say) ?? "somebody" }
+    /// A house in a sentence. Older ones, and those you named, may carry the word already.
+    func house(_ g: Ref, _ r: Realm) -> String { let n = title(g, r), l = n.lowercased()
+        return l.hasPrefix("house ") || l.hasPrefix("the house ") ? n : l.hasPrefix("of the ") ? "the House of the " + n.dropFirst(7) : "House " + n }
     func middle(_ g: Ref, _ r: Realm) -> SIMD2<Float> { guard let x = r.groups[g] else { return .zero }; return x.kind == .village ? x.middle : r.groups[x.seat]?.middle ?? x.middle }
     func isNear(_ v: Ref, _ u: Ref, _ r: Realm) -> Bool { touching.contains(pair(v, u)) || simd_distance(middle(v, r), middle(u, r)) < 26 }
     func areNeighbours(_ a: Ref, _ b: Ref, _ r: Realm) -> Bool { let x = villages(of: a, r), y = villages(of: b, r); return x.contains { v in y.contains { isNear(v, $0, r) } } }
@@ -202,7 +205,7 @@ public final class StatesDomain: Domain {
             for k in [GroupKind.kingdom, .clan, .village, .religion, .culture] where o[k] != 0 { r.groups[o[k]]?.numbers["kills", default: 0] += 1 }
             // A family does not forget.
             if s[.family] != 0 { for x in (r.members[s[.family]] ?? []).prefix(12) where x != by { r.feel(x, for: by, -0.5) } } }
-        switch s.office { case "king": let k = s[.kingdom]; if r.groups[k]?.leader == id || r.groups[k]?.leader == nil { if r.groups[k]?.leader == id { nameHeir(k, r) }; r.groups[k]?.leader = nil; office(id, "", r); r.record(by.map { "\(called($0, r)) killed \(s.name), king of \(title(k, r))." } ?? "King \(s.name) of \(title(k, r)) is dead.", 0xD1493F, at: p, in: .rulers, of: .group(k)); close(k, by == nil ? "died" : "was slain by \(called(by, r))", r); set(k, "vacant", r.years, r); r.tell(Tiding(.dethroned, id, by: by, at: p, subject: .group(k)))
+        switch s.office { case "king": let k = s[.kingdom]; if r.groups[k]?.leader == id || r.groups[k]?.leader == nil { if r.groups[k]?.leader == id { nameHeir(k, r) }; r.groups[k]?.leader = nil; office(id, "", r); let killer = by.flatMap { r.souls[$0] }?.called; r.record(killer.map { "\($0) killed \(s.name), king of \(title(k, r))." } ?? "King \(s.name) of \(title(k, r)) is dead.", 0xD1493F, at: p, in: .rulers, of: .group(k)); close(k, killer.map { "was slain by \($0)" } ?? "died", r); set(k, "vacant", r.years, r); r.tell(Tiding(.dethroned, id, by: by, at: p, subject: .group(k)))
                 if let by, let o = r.souls[by]?[.kingdom], o != 0, o != k { r.souls[by]?.renown += 60; grudge(k, against: o, "killed our king", r) } }
             case "leader": if let v = Optional(s[.village]), r.groups[v]?.leader == id { r.groups[v]!.leader = nil }
             case "captain": r.groups[s[.army]]?.leader = nil
@@ -219,9 +222,9 @@ public final class StatesDomain: Domain {
         if let v = r.souls[id]?[.village], r.groups[v]?.leader == id { r.groups[v]!.leader = nil }
         r.join(id, .kingdom, k); let seat = r.groups[k]!.seat; if seat != 0, r.souls[id]![.village] != seat { r.join(id, .village, seat) }
         r.groups[k]!.leader = id; if r.groups[k]!.heir == id { r.groups[k]!.heir = nil; set(k, "heirByGod", nil, r) }; office(id, "king", r); set(k, "crowned", r.years, r); set(k, "vacant", nil, r); set(k, mark(id), nil, r); christen(id, r)
-        if r.souls[id]![.clan] == 0 { newClan(id, r) }; let c = r.souls[id]![.clan], was = Ref(num(k, "clan", r)); if c != was { set(k, "clan", Double(c), r); if was != 0 { r.record("House \(title(c, r)) took the throne of \(title(k, r)) from House \(title(was, r)).", 0xF3CF55, at: middle(k, r), in: .houses, of: .group(k)) } }
+        if r.souls[id]![.clan] == 0 { newClan(id, r) }; let c = r.souls[id]![.clan], was = Ref(num(k, "clan", r)); var over = ""; if c != was { set(k, "clan", Double(c), r); set(c, "throned", 1, r); if was != 0 { over = " The throne goes from \(house(was, r)) to \(house(c, r))." } }
         rulers[k, default: []].append("\(r.souls[id]!.name), year \(Int(r.years))"); r.tell(Tiding(.crowned, id, at: r.place(id), word: r.souls[id]!.name, subject: .group(k)))
-        r.record(r.dice.pick(["\(r.souls[id]!.name) \(how) in \(title(k, r)). The hat fits.", "\(title(k, r)) has a new king: \(r.souls[id]!.name).", "\(r.souls[id]!.name) \(how). \(title(k, r)) claps."])!, 0xF3CF55, at: middle(k, r), in: .rulers, of: .group(k)) }
+        r.record(r.dice.pick(["\(r.souls[id]!.name) \(how) in \(title(k, r)). The hat fits.", "\(title(k, r)) has a new king: \(r.souls[id]!.name).", "\(r.souls[id]!.name) \(how). \(title(k, r)) claps."])! + over, 0xF3CF55, at: middle(k, r), in: .rulers, of: .group(k)) }
     func isHere(_ id: BodyID, _ r: Realm) -> Bool { r.isAlive(id) }
     func abdicate(_ k: Ref, _ how: String, _ r: Realm) { guard let id = r.groups[k]?.leader else { return }; nameHeir(k, r); office(id, "", r); r.groups[k]!.leader = nil; close(k, how, r); set(k, "vacant", r.years, r); r.tell(Tiding(.dethroned, id, at: r.place(id), subject: .group(k))); r.record("King \(called(id, r)) of \(title(k, r)) \(how).", 0xE8C79A, at: middle(k, r), in: .rulers, of: .group(k)) }
     func appoint(_ id: BodyID, _ v: Ref, _ r: Realm) { if let old = r.groups[v]?.leader, old != id { office(old, "", r) }; r.join(id, .village, v); if r.groups[v]!.parent != 0 { r.join(id, .kingdom, r.groups[v]!.parent) }; r.groups[v]!.leader = id; office(id, "leader", r); set(v, "led", r.years, r); if r.souls[id]![.clan] == 0 { newClan(id, r) } }
@@ -283,7 +286,7 @@ public final class StatesDomain: Domain {
         // Nobody of the old house is left and nobody agrees who comes next: every village for itself.
         r.record("\(title(k, r)) has no king and no heir. It comes apart like wet bread.", 0xD1493F, at: middle(k, r), in: .places, of: .group(k)); let seat = r.groups[k]!.seat; for v in vs where v != seat { breakAway([v], from: k, by: nil, r) }; if let id = ruler(seat, r) ?? merit(adults(seat, r).filter { thinks($0, r) }, r) { crown(id, k, r, "keeps the empty throne company") } }
     /// The heirs share it out: a village each, the old crown keeps at least as many as any of them.
-    private func shatter(_ k: Ref, _ heirs: [BodyID], _ r: Realm) { let seat = r.groups[k]!.seat; var free = villages(of: k, r).filter { $0 != seat }, shares: [(BodyID, [Ref])] = []; r.record("The heirs of House \(title(Ref(num(k, "clan", r)), r)) divided the kingdom of \(title(k, r)).", 0xE88A3A, at: middle(k, r), in: .places, of: .group(k))
+    private func shatter(_ k: Ref, _ heirs: [BodyID], _ r: Realm) { let seat = r.groups[k]!.seat; var free = villages(of: k, r).filter { $0 != seat }, shares: [(BodyID, [Ref])] = []; r.record("The heirs of \(house(Ref(num(k, "clan", r)), r)) divided the kingdom of \(title(k, r)).", 0xE88A3A, at: middle(k, r), in: .places, of: .group(k))
         for h in heirs.prefix(4) where !free.isEmpty { let own = free.firstIndex { r.groups[$0]?.leader == h || r.souls[h]?[.village] == $0 } ?? 0; shares.append((h, [free.remove(at: own)])) }
         var n = 0, kept = 1; while !free.isEmpty, !shares.isEmpty { if kept <= (shares.map(\.1.count).max() ?? 0) { kept += 1; free.removeFirst(); continue }; shares[n % shares.count].1.append(free.removeFirst()); n += 1 }; for (h, vs) in shares { breakAway(vs, from: k, by: h, r) } }
     /// These villages leave as one new kingdom.

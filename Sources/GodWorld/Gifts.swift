@@ -236,7 +236,7 @@ public final class GiftsDomain: Domain {
     }
     /// A bucket over it and over the ground it has lit.
     private func splash(_ foe: BodyID, _ q: SIMD2<Float>, by id: BodyID, _ r: Realm) {
-        if !r.has(status: "wet", foe), let name = r.souls[foe].flatMap({ Lore.find(.species, $0.species)?.name }) { r.record("\(r.say(id)) threw a bucket of water over the \(name).", 0x5AA0E0, at: q, in: .disasters, of: .being(foe)) }
+        if !r.has(status: "wet", foe), let name = r.souls[foe].flatMap({ Lore.find(.species, $0.species)?.name }) { r.record("\(r.say(id)) threw a bucket of water over the \(name).", 0x5AA0E0, at: q, in: .places, of: .being(id), as: .first("bucket")) }
         r.afflict(foe, "wet", for: 6)
         for i in r.land.under(q, Brush(radius: 1)) where !r.land[i].soil.isSea { r.land.edit(i) { $0.fire = 0; $0.water = max($0.water, 30) } }
     }
@@ -281,7 +281,7 @@ public final class GiftsDomain: Domain {
                 return .going
             }
             r.cure(v, "burning"); r.feel(v, for: id, 0.3); r.people.order(id, .stay)
-            r.record("\(r.say(id)) beat out the flames on \(r.say(v)).", 0xE88A3A, at: p, in: .disasters, of: .being(v)); return end(id, .done)
+            r.record("\(r.say(id)) beat out the flames on \(r.say(v)).", 0xE88A3A, at: p, in: .places, of: .being(v), as: .own); return end(id, .done)
         }
         if let j = job, j.who == nil, r.time < j.until, simd_distance(j.goal, p) > 1.25 { return .going }
         let water = waterside(near: p, for: id, r)
@@ -350,6 +350,6 @@ public final class GiftsDomain: Domain {
     func pinch(_ id: BodyID, _ from: BodyID, _ r: Realm) { guard let o = r.souls[from] else { return }; let quiet = 0.5 + r.stats(id)[.stealth] * 0.04 - r.stats(from)[.sight] * 0.01
         guard r.dice.roll() < quiet else { r.afflict(from, "angry", for: 12); r.feel(from, for: id, -0.5); r.afflict(id, "afraid", for: 6); r.lastBlow[id] = r.lastBlow[id] ?? (from, .hand); r.counts["caught thieves", default: 0] += 1; return }
         let k = o.items.values.sorted().filter { r.items[$0].map { !$0.isClingy && canHold(id, $0, r) && value($0.id, r) > value(r.souls[id]!.items[$0.slot], r) } ?? false }.max { value($0, r) < value($1, r) }
-        if let k { let i = r.items[k]!; swap(id, k, r); if i.rarity.rawValue >= Entry.Rarity.epic.rawValue { r.record("\(r.say(id)) stole \(i.name) from \(o.displayName).", 0xD1493F, at: r.place(id), of: .item(k)) } } else if o.money > 0 { let n = min(o.money, 5 + o.money / 4); r.souls[from]!.money -= n; r.souls[id]!.money += n } else { return }
+        if let k { let i = r.items[k]!; swap(id, k, r); if i.rarity.rawValue >= Entry.Rarity.epic.rawValue { r.record("\(r.say(id)) stole \(i.name) from \(o.called).", 0xD1493F, at: r.place(id), of: .item(k)) } } else if o.money > 0 { let n = min(o.money, 5 + o.money / 4); r.souls[from]!.money -= n; r.souls[id]!.money += n } else { return }
         r.afflict(from, "stunned", for: 1); r.afflict(id, "sneaking", for: 30); r.feel(from, for: id, -0.4); r.cheer(from, -0.2, "My pocket is lighter than it was."); r.tell(Tiding(.stole, from, by: id, at: r.place(from))); r.counts["thefts", default: 0] += 1 }
 }

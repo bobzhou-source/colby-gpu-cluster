@@ -67,7 +67,7 @@ extension LifeDomain {
     /// Up on two feet, or into some other body that thinks.
     func ascend(_ id: BodyID, _ r: Realm) { guard r.isAlive(id), let s = r.souls[id], isBeast(s), beasts[id] == nil, walks[id] == nil else { return }; r.heed(.being(id)); if let k = Lore.species[s.species]?.uplifted, let to = Lore.species[k], r.hasRoom(for: to), r.dice.roll() < 0.6 { r.turn(id, into: k) } else { r.gain(id, r.dice.pick(Self.strange)!.id); r.gain(id, "awake"); mind(id, r); if r.souls[id]!.name.isEmpty { r.souls[id]!.name = "Subject \(r.dice.below(900) + 100)" } }
         // A herd is no place for somebody with questions.
-        if s[.family] != 0 { r.join(id, .family, 0) }; r.cheer(id, 0.6, "I should like to discuss the rent."); r.tell(Tiding(.evolved, id, at: r.place(id))); r.record("\(s.displayName) learned to think and asked who was in charge.", 0x5FC9D6, at: r.place(id), in: .places, of: .being(id)) }
+        if s[.family] != 0 { r.join(id, .family, 0) }; r.cheer(id, 0.6, "I should like to discuss the rent."); r.tell(Tiding(.evolved, id, at: r.place(id))); r.record("\(s.called) learned to think and asked who was in charge.", 0x5FC9D6, at: r.place(id), in: .places, of: .being(id)) }
     /// A beast's make has no reason in it, and without that nobody asks for a place at a fire. All who wake among one kind share a make that has.
     private func mind(_ id: BodyID, _ r: Realm) { guard let s = r.souls[id], let p = r.place(id), !r.can(id, .reason) else { return }
         let old = r.groups.values.filter { $0.kind == .make && $0.ended == nil && $0.make?.species == s.species && $0.traits.contains("uplifted") }.map(\.id).min()
@@ -134,7 +134,7 @@ extension LifeDomain {
         guard let killer = t.other, let o = r.souls[killer] else { quiet[k] = Quiet(text: "The last \(name) died" + (t.cause.map { " " + GoreDomain.word($0.rawValue) } ?? "") + ". Nobody noticed for a year.", at: t.at); return }
         guard r.has(killer, tag: .person) else { quiet[k] = Quiet(text: "Nobody has seen \(TalesDomain.article(name)) for a year. The last one was eaten, or near enough. \(Creature.of[o.species]?.e.name ?? "Something") did it and was hungry again by supper.", at: t.at); return }
         quiet[k] = nil
-        r.record("\(o.displayName)" + (r.groups[o[.village]].map { " of \($0.name)" } ?? "") + " killed the last \(name). Supper was eaten in silence.", 0xB98B45, at: t.at, in: .places, of: .being(killer)); r.remember(killer, "Killed the last \(name)", about: nil, at: t.at, weight: 0.9)
+        r.record("\(o.called)" + (r.groups[o[.village]].map { " of \($0.name)" } ?? "") + " killed the last \(name). Supper was eaten in silence.", 0xB98B45, at: t.at, in: .places, of: .being(killer)); r.remember(killer, "Killed the last \(name)", about: nil, at: t.at, weight: 0.9)
         if o[.village] != 0 { for x in (r.members[o[.village]] ?? []).sorted() where r.isAlive(x) { r.cheer(x, -0.08, "That was the last \(name). It is quiet out there.") } } }
     /// Once a month: most kinds that are gone walk back in before anybody has missed them. One that stays away for a year is missed.
     func missed(_ r: Realm) { for k in quiet.keys.sorted() {

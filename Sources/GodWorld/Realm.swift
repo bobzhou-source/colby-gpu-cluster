@@ -56,7 +56,6 @@ public final class Realm {
     /// What was told in the step before, and what is told now.
     public internal(set) var tidings: [Tiding] = []; var told: [Tiding] = []
     public internal(set) var history: [Happening] = []
-    private var historyBase = 0
     /// Whom the god steers, and how, see `Desk.drive`.
     public var driven: [BodyID] = []; public internal(set) var drive = Drive()
     /// Those who hang from the god's hand or sit in his basket: they neither think nor hunger. And what his window shows, and his loop.
@@ -112,8 +111,20 @@ public final class Realm {
     /// Runs something that goes on after your stroke as part of it: what is told, harmed and remembered is yours. Nil: as if the world did it.
     public func inYourName<T>(_ deed: Int?, _ f: () -> T) -> T { let was = continued; continued = deed; defer { continued = was }; return f() }
     public func tell(_ t: Tiding) { var t = t; if t.deed == nil { t.deed = deed }; told.append(t); audit?.hear(t, self); if changes.enabled { changes.hear(t, self) } }
-    public func record(_ text: String, _ colour: UInt32 = 0xF4F1E6, at p: SIMD2<Float>? = nil, in section: Happening.Section = .places, of subject: Subject? = nil) {
-        var h = Happening(year: years, text: text, colour: colour, place: p, section: section, subject: subject)
+    /// Writes something down: in the story of the world, or only with whoever it concerns, see `Happening.Reach`. `also`: a second group that keeps it.
+    public func record(_ text: String, _ colour: UInt32 = 0xF4F1E6, at p: SIMD2<Float>? = nil, in section: Happening.Section = .places, of subject: Subject? = nil, as reach: Happening.Reach = .world, also other: Ref = 0) {
+        var section = section, isAside = false
+        switch reach {
+        case .world: break
+        case .own: isAside = true
+        case let .first(kind):
+            let key = "told." + kind; isAside = counts[key] != nil
+            if !isAside { counts[key] = 1; onUndo { $0.counts[key] = nil } }
+        }
+        if isAside, case let .being(id)? = subject, souls[id]?.isFavourite == true { isAside = false; section = .favourites }
+        if isAside, case let .group(g)? = subject, groups[g]?.isFavourite == true { isAside = false }
+        var h = Happening(year: years, text: text.first?.isLowercase == true ? text.capitalizedFirst : text, colour: colour, place: p, section: section, subject: subject)
+        if isAside { h.isAside = true }
         if case let .being(id)? = subject {
             if let b = people.being(id) {
                 h.portrait = b.kind.rawValue
@@ -126,15 +137,25 @@ public final class Realm {
         } else if case let .group(id)? = subject { h.banner = groups[id]?.banner }
         h.deed = deed
         if before != nil {
-            let position = historyBase + history.count
-            onUndo { r in let i = position - r.historyBase; if r.history.indices.contains(i) { r.history.remove(at: i) } }
+            let (year, text, deed) = (h.year, h.text, h.deed)
+            onUndo { r in if let i = r.history.lastIndex(where: { $0.year == year && $0.text == text && $0.deed == deed && $0.subject == subject }) { r.history.remove(at: i) } }
             if let subject, case .group = subject { heed(subject) }
+            if other != 0 { heed(.group(other)) }
         }
         history.append(h)
+        // An alarm is called out even when nobody will talk of it next year.
         if section == .disasters || section == .favourites || (section == .god && colour == 0xF3CF55 && subject == nil && p == nil) {
             part(TalesDomain.self).announce(h)
         }
-        if case let .group(g)? = subject { groups[g]?.milestones.append(h); if (groups[g]?.milestones.count ?? 0) > 400 { groups[g]?.milestones.removeFirst(100) } }; if history.count > 3000 { history.removeFirst(500); historyBase += 500 } }
+        var keepers: [Ref] = other == 0 ? [] : [other]
+        if case let .group(g)? = subject, g != other { keepers.append(g) }
+        for g in keepers { groups[g]?.milestones.append(h); if (groups[g]?.milestones.count ?? 0) > 400 { groups[g]?.milestones.removeFirst(100) } }
+        guard history.count > 3000 else { return }
+        // What only concerned somebody long ago makes way before the story of the world does.
+        var spare = 500
+        history.removeAll { old in guard spare > 0, !old.isNews else { return false }; spare -= 1; return true }
+        if spare > 0 { history.removeFirst(spare) }
+    }
     /// Numbers for new instances, and for new groups, items and everything else a `Ref` names.
     public func instance() -> InstanceID { defer { nextInstance += 1 }; return nextInstance }
     public func ref() -> Ref { defer { nextRef += 1 }; before?.made.append(nextRef); return nextRef }
@@ -615,7 +636,7 @@ public final class Realm {
     /// Into a realm just made with the same land, see `Desk.open`.
     func open(_ s: Saved, _ l: Land) throws { for row in 0..<people.rows { if let b = people.being(row) { people.remove(b.id) } }; for id in Array(souls.keys) { forget(id) }
         future.removeAll()
-        (plan, time, nights, dice, age, ages, history, nextRef, counts) = (s.plan, s.time, s.nights, s.dice, s.age, s.ages, s.history, s.nextRef, s.counts); historyBase = 0; renamed = [:]; laws.merge(s.laws) { $1 }; (members, told, tidings, undone, reborn) = ([:], [], [], [], [:])
+        (plan, time, nights, dice, age, ages, history, nextRef, counts) = (s.plan, s.time, s.nights, s.dice, s.age, s.ages, s.history, s.nextRef, s.counts); renamed = [:]; laws.merge(s.laws) { $1 }; (members, told, tidings, undone, reborn) = ([:], [], [], [], [:])
         subframe = s.clock?.subframe ?? 0
         // The old sun took two years. Keep its hour, not its speed.
         sunrise = s.clock?.sunrise ?? (8 - time / Self.day * 12).truncatingRemainder(dividingBy: 24) + 24

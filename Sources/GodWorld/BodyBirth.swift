@@ -157,7 +157,7 @@ extension BodyDomain {
                 if !(r.souls[id]?.office ?? "").isEmpty { _ = r.part(HandDomain.self).abdicate(id, r) }
                 r.part(TownsDomain.self).leave(id, r); r.souls[id]!.job = ""; r.souls[id]!.urge = ""
             }
-            if !into.isEmpty { r.turn(id, into: into); r.souls[id]!.born = r.years - 1; r.gain(id, "changed") }; r.renew(id); r.mend(id, 1e4); r.record("\(s.displayName) was reborn instead of dying of old age.", 0x9BD45A, at: r.place(id), in: .horrors, of: .being(id)); return }
+            if !into.isEmpty { r.turn(id, into: into); r.souls[id]!.born = r.years - 1; r.gain(id, "changed") }; r.renew(id); r.mend(id, 1e4); r.record("\(s.called) was reborn instead of dying of old age.", 0x9BD45A, at: r.place(id), in: .horrors, of: .being(id), as: .own); return }
         if s.level >= 3 || s.renown > 20 { r.counts["elders", default: 0] += 1 }; r.harm(id, max(1, r.stats(id)[.health]) * 1000, .age) }
 
     /// Close family, who do not court each other.

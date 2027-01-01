@@ -49,7 +49,7 @@ extension HorrorDomain {
                 risen[x]?.master = nil; risen[x]?.foe = nil; if risen[x] != nil { risen[x]!.post = r.place(x) ?? .zero }; count += 1
                 r.cheer(x, 0.3, "The voice has stopped. Where shall I go?")
             }
-            if count > 0, isSomebody(id, r) { r.record("With \(r.say(id)) gone, \(count) of the dead are free.", 0xBFD8FF, at: t.at, in: .horrors) }
+            if count > 0, isSomebody(id, r) { r.record("With \(r.say(id)) gone, \(count == 1 ? "one of the dead is" : "\(count) of the dead are") free.", 0xBFD8FF, at: t.at, in: .horrors) }
         case .hurt:
             guard let id = t.who, t.amount > 0, r.isAlive(id) else { return }
             if var d = risen[id] {
@@ -115,7 +115,7 @@ extension HorrorDomain {
         let lessons = sqrt(years) + sqrt(Double(kills) * 2) + practice + Double(r.stats(id)[.wits] - 5) / 5
         let stage = s.traits.contains("dim") ? 0 : years >= 5 && kills >= 6 && lessons >= 8 ? 3 : years >= 2 && kills >= 2 && lessons >= 5 ? 2 : lessons >= 2.8 && (years >= 1 || kills > 0) ? 1 : 0
         if stage > d.stage {
-            if isSomebody(id, r) { r.record("\(r.say(id)) is \(Self.stages[stage].lowercased()). \(Self.lessons[stage])", 0x9BD45A, at: p, in: .horrors, of: .being(id)) }
+            if isSomebody(id, r) { r.record("\(r.say(id)) is \(Self.stages[stage].lowercased()). \(Self.lessons[stage])", 0x9BD45A, at: p, in: .horrors, of: .being(id), as: .first("dead.\(stage)")) }
             r.tell(Tiding(.learned, id, at: p, word: Self.stages[stage])); r.cheer(id, 0.2, Self.lessons[stage])
             if stage == 3, s.items[.weapon] == nil, let i = r.land.index(p), let tool = r.items.keys.sorted().first(where: { k in
                 guard let item = r.items[k], item.slot == .weapon, case let .ground(tile) = item.holder else { return false }; return tile == i
@@ -279,7 +279,7 @@ extension HorrorDomain {
                   guard let s = r.souls[other], r.isAlive(other) else { return false }
                   return ghoul ? Self.eaters.contains(s.species) && (risen[other]?.stage == 0 || s[.food] < 0.65) : s.species == "ghoul"
               })?.id else { return nil }
-        if (r.souls[id]?.feelings[rival] ?? 0) >= 0 { r.feel(id, for: rival, -1); r.feel(rival, for: id, -1); r.record("\(r.say(id)) and \(r.souls[rival]?.displayName ?? "another ghoul") became enemies over a meal.", 0x9BD45A, at: p, in: .horrors) }
+        if (r.souls[id]?.feelings[rival] ?? 0) >= 0 { r.feel(id, for: rival, -1); r.feel(rival, for: id, -1); r.record("\(r.say(id)) and \(r.souls[rival]?.called ?? "another ghoul") became enemies over a meal.", 0x9BD45A, at: p, in: .horrors) }
         return fight(id, p, rival, "Quarrelling over supper", r)
     }
     private func fight(_ id: BodyID, _ p: SIMD2<Float>, _ foe: BodyID, _ task: String, _ r: Realm) -> Pursuit {

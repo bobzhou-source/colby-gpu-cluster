@@ -381,5 +381,3 @@ extension HandDomain {
         case "ruin.fate": return "disaster"; case "ruin.dragon": return "dragon"; case "ruin.wake": return "walking trees"; case "ruin.sleigh": return "sleigh"; default: return Realm.powers.first { $0.id == power }?.name.lowercased().replacingOccurrences(of: "the ", with: "") }
     }
 }
-
-private extension String { var capitalizedFirst: String { prefix(1).uppercased() + dropFirst() } }

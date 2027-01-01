@@ -114,7 +114,7 @@ public final class TalesDomain: Domain {
         }
         note(text, colour, id, at: t.at, r, deed: t.deed)
     }
-    static func article(_ kind: String) -> String { (kind.first.map { "aeiou".contains($0) } == true ? "an " : "a ") + kind }
+    static func article(_ kind: String) -> String { (kind.first.map { "aeiou".contains($0) } == true && !kind.hasPrefix("uni") ? "an " : "a ") + kind }
     /// Once a year is often enough to hear the same of somebody.
     private func note(_ text: String, _ colour: UInt32, _ id: BodyID, at p: SIMD2<Float>?, _ r: Realm, deed: Int? = nil) {
         guard !r.history.suffix(300).contains(where: { $0.section == .favourites && $0.subject == .being(id) && $0.text == text && r.years - $0.year < 1 }) else { return }

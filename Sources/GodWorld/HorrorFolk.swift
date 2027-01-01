@@ -81,7 +81,7 @@ extension HorrorDomain {
             for id in watch { r.afflict(id, "sentry", for: morning) }
             for id in all where !watch.contains(id) { r.afflict(id, "shuttered", for: morning) }
             if let first = watch.first {
-                if town.numbers["night.watch"] == nil { r.groups[v]!.numbers["night.watch"] = r.years; r.record("\(town.name) posted a watch. Everybody else was home before dark, some for the first time.", 0xF3CF55, at: town.middle, in: .horrors, of: .group(v)) }
+                if town.numbers["night.watch"] == nil { r.groups[v]!.numbers["night.watch"] = r.years; r.record("\(town.name) posted a watch. Everybody else was home before dark, some for the first time.", 0xF3CF55, at: town.middle, in: .horrors, of: .group(v), as: .first("watch")) }
                 if let q = folk.robbed[v] { folk.posts[first] = q
                     if town.numbers["night.graves"] == nil { r.groups[v]!.numbers["night.graves"] = r.years; r.record("\(r.say(first)) sat down between the graves of \(town.name) with a lantern and a large spade.", 0xF3CF55, at: q, in: .horrors, of: .being(first)) } }
             }
@@ -125,9 +125,9 @@ extension HorrorDomain {
             let out = plain(town.id, r).filter { r.has(status: "onthehunt", $0) && r.far(id, $0) < 40 }; for h in out { aim[h] = m; tries[h] = 0 }
             // Alone against something that will win: the whistle was the job. The rest can wait for daylight and company.
             if out.isEmpty, !isMatch(id, for: m, r) {
-                r.record("\(r.say(id)) was on watch in \(town.name), saw \(r.souls[m]!.displayName), blew the whistle and did the rest of the watch from under the bed.", 0xF3CF55, at: at, in: .horrors, of: .being(id))
+                r.record("\(r.say(id)) was on watch in \(town.name), saw \(r.say(m)), blew the whistle and did the rest of the watch from under the bed.", 0xF3CF55, at: at, in: .horrors, of: .being(id), as: .first("whistle.bed"))
                 r.cure(id, "sentry"); r.afflict(id, "shuttered", for: untilMorning(r)); aim[id] = nil; return stop(id, .done) }
-            if out.isEmpty, r.isLaw("horror.hunters") { r.record("\(r.say(id)) was on watch in \(town.name), saw \(r.souls[m]!.displayName) and blew the whistle.", 0xF3CF55, at: at, in: .horrors, of: .being(id)); send(id, town.id, r); aim[id] = m; return stop(id, .done) } }
+            if out.isEmpty, r.isLaw("horror.hunters") { r.record("\(r.say(id)) was on watch in \(town.name), saw \(r.say(m)) and blew the whistle.", 0xF3CF55, at: at, in: .horrors, of: .being(id), as: .first("whistle")); send(id, town.id, r); aim[id] = m; return stop(id, .done) } }
         // Keeps the light on it and the distance.
         if r.far(id, m) < 5 { _ = walk(id, town.middle, run: true, r) } else { r.people.order(id, .stay) }; return .going
     }

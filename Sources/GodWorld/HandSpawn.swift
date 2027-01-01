@@ -245,7 +245,7 @@ extension HandDomain {
         if let t = v?["traits"]?.picks { for x in t { r.lose(id, x); r.gain(id, x) } }
         if let x = v?["look"]?.number, x >= 0, let b = r.people.being(id) { r.people.turn(id, into: k.kind, look: (b.look & 0xff00) | UInt16(x.rounded().truncatingRemainder(dividingBy: 256))) }
         if r.souls[id]![.make] == 0, k.birth != .none { let m = kin ?? r.found(.make, "\(Words.species(species)) of \(r.christen(.make, by: id))", by: nil) { $0.make = Make(species: species, diet: k.diet); $0.middle = p }; r.join(id, .make, m) }
-        if r.souls[id]!.name.isEmpty { r.souls[id]!.name = k.isSapient ? r.christen(.family, by: id) : "" }
+        if r.souls[id]!.name.isEmpty { r.souls[id]!.name = k.isSapient ? r.christen(.make, by: id) : "" }
         for x in v?["statuses"]?.picks ?? [] { r.afflict(id, x, for: 0) }; let stuff = v?["material"]?.pick ?? ""; for x in v?["items"]?.picks ?? [] { equip(id, x, stuff, r) }
         if let n = v?["village"]?.text, !n.isEmpty, let g = r.groups.values.filter({ $0.kind == .village && $0.ended == nil && $0.name.caseInsensitiveCompare(n) == .orderedSame }).min(by: { $0.id < $1.id }) { settle(id, .village, g.id, r) }
         // Without a place to rule, the land it stands on may have one.

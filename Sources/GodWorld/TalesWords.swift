@@ -2,7 +2,17 @@ import Foundation
 import simd
 import WorldSim
 
+extension String { var capitalizedFirst: String { prefix(1).uppercased() + dropFirst() } }
+
 extension Soul {
+    /// In the middle of a sentence: by name, or "a zombie". Nobody is ever "somebody" while you can still see who it was.
+    var called: String {
+        guard name.isEmpty else { return name }
+        let kind = Words.species(species)
+        if species == "krampus" { return kind }
+        if kind.hasPrefix("The ") { return "the " + kind.dropFirst(4) }
+        return Lore.species[species]?.limit == 1 ? "the " + kind.lowercased() : TalesDomain.article(kind.lowercased())
+    }
     /// Unnamed beings use the same species label on lists, pages and in the world.
     var displayName: String { name.isEmpty ? Words.species(species) : name }
     var displayKind: String { name.isEmpty ? "" : Words.species(species) }
