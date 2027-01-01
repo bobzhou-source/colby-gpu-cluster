@@ -101,7 +101,7 @@ static inline float3 faceNormal(uint face, float2 r) { if (face == 3) return flo
 static inline uint towardSun(Ray h, uint2 P, constant Frame& F, device const Scene& S, thread float3& p) {
   if (F.sunRay.w == 0 || h.s < -1e8) return 1;
   float3 at = float3(groundOf(projectedOf(P, F)), 0) + h.s * float3(1, 1, RISE);
-  if (!isVoxel(h)) { p = at + float3(0, 0, 2); return 2; }
+  if (!isVoxel(h)) { p = at + float3(0, 0, F.sunRay.w > 1 ? 0.25 : 2); return 2; }
   device const Slot& I = S.slots[slotOf(h)]; float3 n = faceNormal(h.info & 7, I.rot.xy); if (dot(n, F.sunRay.xyz) <= 0) return 0;
   p = at + n * max(1.5, 0.6 * I.pivot.w * S.models[uint(I.high.w)].origin.w); return 2; }
 

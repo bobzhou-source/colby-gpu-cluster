@@ -238,7 +238,7 @@ public final class Picture {
         let id = "god.plant.\(g).\(b).\(v)\(g == .wheat ? ".\(stage)" : "")" + (condition == .healthy ? "" : ".\(condition)")
         need(r, id) { let kit = plant.model(); if g == .tree { shotShape(id, kit, tree: true) }; return kit }
         let off = Self.plantOffset(g, i), scale = Self.plantScale(g, stage)
-        var x = Instance(model: id, position: SIMD3(r.land.middle(i) + off, z), yaw: plant.yaw, scale: scale); x.solid = false; x.castsShadow = g != .grass && g != .wheat
+        var x = Instance(model: id, position: SIMD3(r.land.middle(i) + off, z), yaw: plant.yaw, scale: scale); x.solid = false
         x.snow = UInt8(key >> 4 & 15)
         if g == .bones {
             let boxes = LooseShape.bones[(v % 2) * 4 + Int(x.yaw / 4)]

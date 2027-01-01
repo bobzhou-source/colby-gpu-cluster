@@ -185,12 +185,12 @@ final class World {
             case let .edit(id, e): edit(id, e)
             case let .lights(l): relamp(l)
             case let .sky(s): guard s != sky else { continue }; sky = s; let t = SkyTable(s), was = drawn
-                let body = t.besidesFlash(from: table) || abs(s.shadowOpacity - was.shadowOpacity) > 1 / 256 || (s.shadowOpacity > 0) != (was.shadowOpacity > 0) || s.shadowsOnBuildings != was.shadowsOnBuildings
+                let body = t.besidesFlash(from: table) || abs(s.shadowOpacity - was.shadowOpacity) > 1 / 256 || (s.shadowOpacity > 0) != (was.shadowOpacity > 0) || s.shadowsOnBuildings != was.shadowsOnBuildings || s.contactShadows != was.contactShadows
                 if body || t.values[SkyTable.flashField].x != table.values[SkyTable.flashField].x { table = t; drawn = s; drawn.shadow = was.shadow }
                 if body { changes.light = true } // a bolt alone is applied when the picture is shown
                 // A sun ray's far end moves by less than two texels on the tallest tower.
                 if simd_reduce_max(simd_abs(s.shadow - was.shadow)) > 0.004 { drawn.shadow = s.shadow }
-                if (drawn.shadowOpacity > 0) != (was.shadowOpacity > 0) { changes.sun = true }
+                if (drawn.shadowOpacity > 0) != (was.shadowOpacity > 0) || drawn.contactShadows != was.contactShadows { changes.sun = true }
             case let .plumes(p): plumes = p; plumesAt = time; hasClouds = p.contains { $0.kind == .cloud }
             case let .terrain(origin, cell, columns, heights, paint, water): terrain = Terrain(origin: origin, cell: cell, columns: columns, heights: heights, paint: paint, water: water); changes.ground = true; changes.everything = true; changes.rows = nil; embers.clear()
             case let .patch(low, size, heights, paint, water, skin): patch(low, size, heights, paint, water, skin) } } }

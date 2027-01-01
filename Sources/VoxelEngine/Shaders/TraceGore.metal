@@ -188,7 +188,7 @@ fragment float4 goreBlood(Screen in [[stage_in]], constant Frame& F [[buffer(0)]
   if (when.y < 2e4) rgb *= mix(float3(1), float3(0.68, 0.7, 0.66), ramp(1, 20, V.time.x - V.span.y - when.x) * (1 - ft)); // it dries fast, so only fresh blood catches the eye
   int2 cell = cellOf(P, F); bool sunny = h.info & LIT, onBuildings = F.look.x > 0, flat = !voxel || ((S.slots[slotOf(h)].wear.x >> 8) & 8); uint2 run = crowdLamps(pp, F, S);
   Surface m = {rgb, 0, n, 0, 0, 0, false}; float3 c = shade(m, sky, 0, 1, cell, p, S.lamps, run, voxel && onBuildings && !sunny ? 0 : 1, false);
-  if (flat) { c = lampPool(c, p, S.lamps, run, sky.weather.w); if (!sunny && !(voxel && onBuildings)) c = mix(c, F.ink.xyz, F.ink.w); }
+  if (flat) { c = lampPool(c, p, S.lamps, run, sky.weather.w); if (!sunny && !(voxel && onBuildings)) c = inShade(c, F.ink.w, F, sky); }
   // After dark a lamp makes blood brighter, never tan: only how bright it is comes from the light, the red stays its own.
   if (sky.air.x > 0) { float3 grey = float3(0.3, 0.59, 0.11); float top = min(1.9, 205 / max(1.0, max(rgb.x, max(rgb.y, rgb.z)))), k = dot(c, grey) / max(1.0, dot(rgb, grey)); c = mix(c, rgb * top * (1 - exp(-k / top)), sky.air.x); }
   return float4(haze(c, p.z, cell, sky) / 255 * alpha, alpha); }

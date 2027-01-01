@@ -60,6 +60,8 @@ public struct Sky: Sendable, Equatable {
     public var sun = SIMD3<Float>(0, 0, 1)
     /// How far a shadow reaches across the ground per unit of height. Drawn shadows are longer than `sun` alone would give.
     public var shadow = SIMD2<Float>.zero, shadowOpacity: Float = 0.3
+    /// Keep contact at the feet of models and cast the crowd from its posed voxels.
+    public var contactShadows = false
     /// Strengths from the app's CityLighting.Sample; `local` scales every lamp.
     public var ambient: Float = 0.54, direct: Float = 1, local: Float = 0.12
     /// The horizon's colour, 0...255, how strongly it tints the scene, and the colour of haze and empty reflections.
