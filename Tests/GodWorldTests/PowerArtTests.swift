@@ -55,7 +55,7 @@ import GodWorld
             let image = try XCTUnwrap(Pictures.raster([box], .zero, metal: metal))
             return try XCTUnwrap(image.dataProvider?.data) as Data
         }
-        XCTAssertEqual(try pixels(CrowdCostume.metal), try pixels(0x9ca8b8))
+        XCTAssertEqual(try pixels(CrowdCostume.metal), try pixels(CrowdCostume.smith[0]))
         XCTAssertEqual(try pixels(CrowdCostume.metal, metal: 0xd07a45), try pixels(0xd07a45))
     }
 

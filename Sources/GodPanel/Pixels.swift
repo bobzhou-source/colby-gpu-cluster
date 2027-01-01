@@ -55,7 +55,7 @@ extension Font { static let small = Font.system(size: 11), plain = Font.system(s
         switch key {
         case CrowdCostume.coat: cloth.x
         case CrowdCostume.trousers: cloth.y
-        case CrowdCostume.metal: metal == 0 ? 0x9ca8b8 : metal
+        case CrowdCostume.metal, CrowdCostume.plate, CrowdCostume.helm: CrowdCostume.forged(key, metal)
         default: key
         }
     }
