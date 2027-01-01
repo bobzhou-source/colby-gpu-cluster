@@ -195,10 +195,10 @@ public final class Picture {
         let centre = (base + d.z) / 2; d.z -= centre
         coverShapes[model] = (d / 36, centre / 36)
     }
-    private func shotCover(_ r: Realm, _ id: InstanceID, _ model: ModelID, _ at: SIMD3<Float>, _ yaw: UInt8, scale: Float = 1, tree: Int? = nil, duration: Double = 0) {
+    private func shotCover(_ r: Realm, _ id: InstanceID, _ model: ModelID, _ at: SIMD3<Float>, _ yaw: UInt8, scale: Float = 1, tree: Int? = nil, duration: Float = 0) {
         guard let w = r.people as? CrowdWorld else { return }
         guard let d = coverShapes[model] else { w.shotCover(id); return }
-        w.shotCover(id, centre: at + SIMD3(0, 0, d.centre * scale), half: d.half * scale, yaw: yaw, tree: tree, duration: Float(duration))
+        w.shotCover(id, centre: at + SIMD3(0, 0, d.centre * scale), half: d.half * scale, yaw: yaw, tree: tree, duration: duration)
     }
     private func remove(_ r: Realm, _ id: InstanceID) {
         (r.people as? CrowdWorld)?.shotCover(id); r.hulls[id] = nil
@@ -266,7 +266,7 @@ public final class Picture {
     private func sail(_ r: Realm) { for ref in boatsAfloat { guard let x = r.structures[ref] else { continue }; let at = SIMD3(x.middle, foot(r, x)), yaw = Self.yaw(x); if at != built[ref]!.at || yaw != built[ref]!.yaw { move(r, ref, at, yaw) } } }
     private func move(_ r: Realm, _ ref: Ref, _ at: SIMD3<Float>, _ yaw: UInt8) {
         built[ref]!.at = at; built[ref]!.yaw = yaw; let b = built[ref]!
-        let duration = Self.boats.contains(b.look.kind) ? 0.15 : 0.4
+        let duration: Float = Self.boats.contains(b.look.kind) ? 0.15 : 0.4
         if Self.boats.contains(b.look.kind) { shotCover(r, b.id, b.model, at, yaw, duration: duration) }
         if let d = feet[b.model] { (r.people as? CrowdWorld)?.obstacle(b.id, at: at, size: Self.orient(d, yaw)); changedFeet = true }
         r.news.scene.append(.move(b.id, to: at, yaw: yaw, duration: duration))
