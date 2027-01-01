@@ -39,6 +39,9 @@ import XCTest
         session.isHidden = true
         XCTAssertTrue(home.escape()); XCTAssertFalse(session.isHidden); XCTAssertNotNil(session.room)
         XCTAssertTrue(home.escape()); XCTAssertNil(session.room); XCTAssertFalse(home.escape())
+        session.open(.world); session.open(.tile(1))
+        XCTAssertTrue(home.escape()); XCTAssertEqual(session.subject, .world)
+        XCTAssertTrue(home.escape()); XCTAssertNil(session.room)
         session.setSpeed(2)
         home.windowWillClose(Notification(name: NSWindow.willCloseNotification))
         let reopened = try XCTUnwrap(home.take())

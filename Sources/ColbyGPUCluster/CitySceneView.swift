@@ -461,7 +461,7 @@ extension CityPower {
         guard let w = window else { return }
         if w.isMiniaturized { w.deminiaturize(nil) }
         w.makeKeyAndOrderFront(nil); NSApp.activate(ignoringOtherApps: true)
-        if !transitioning, w.styleMask.contains(.fullScreen) != (choice == .full) { w.toggleFullScreen(nil) }
+        if !transitioning, w.styleMask.contains(.fullScreen) != (choice == .full) { saveFrame(); w.toggleFullScreen(nil) }
     }
     /// A handoff is not a departure: the same world goes on in the other view.
     func take() -> CityScenePreview? {
@@ -482,7 +482,7 @@ extension CityPower {
     }
     func escape() -> Bool {
         if let s = preview?.box?.session {
-            if s.isHidden { s.isHidden = false; return true }
+            if s.isHidden { return s.back() }
             if s.key(Key(.escape)) { return true }
         }
         guard place == .full else { return false }
@@ -571,25 +571,29 @@ private struct GameMenu: View {
                 Toggle("Keep on top", isOn: $home.onTop).disabled(home.place == .full)
             }
             Divider()
-            Button("Hide panel    H") { session.isHidden = true }
-            Picker("Picture resolution", selection: $home.pixels) {
-                ForEach([50, 75, 100], id: \.self) { Text("\($0)%").tag($0) }
-            }.pickerStyle(.menu)
-            Picker("Panel text", selection: $home.text) {
-                ForEach([90, 100, 110, 120], id: \.self) { Text("\($0)%").tag($0) }
-            }.pickerStyle(.menu)
-            Divider()
-            Toggle("Mute game sounds", isOn: $muted)
-            Toggle("Pause when hidden or minimized", isOn: $home.pauseHidden)
-            Picker("Speed", selection: Binding(get: { session.speed }, set: { session.setSpeed($0) })) {
-                Text("Paused").tag(0.0)
-                ForEach(GodSession.speeds, id: \.self) { Text("\($0.formatted())×").tag($0) }
-            }.pickerStyle(.menu)
-            Picker("Autosave", selection: $session.autosaveMinutes) {
-                Text("On close only").tag(0)
-                ForEach([1, 5, 10, 15], id: \.self) { Text("Every \($0) min").tag($0) }
-            }.pickerStyle(.menu)
-            Button("Save now") { session.saveNow() }.disabled(session.isSaving)
+            Button("Hide panel (H)") { session.isHidden = true }
+            Menu("Picture and text") {
+                Picker("Picture resolution", selection: $home.pixels) {
+                    ForEach([50, 75, 100], id: \.self) { Text("\($0)%").tag($0) }
+                }.pickerStyle(.menu)
+                Divider()
+                Picker("Panel text", selection: $home.text) {
+                    ForEach([90, 100, 110, 120], id: \.self) { Text("\($0)%").tag($0) }
+                }.pickerStyle(.menu)
+            }
+            Menu("Game settings") {
+                Toggle("Mute game sounds", isOn: $muted)
+                Toggle("Pause when hidden or minimized", isOn: $home.pauseHidden)
+                Picker("Speed", selection: Binding(get: { session.speed }, set: { session.setSpeed($0) })) {
+                    Text("Paused").tag(0.0)
+                    ForEach(GodSession.speeds, id: \.self) { Text("\($0.formatted())×").tag($0) }
+                }.pickerStyle(.menu)
+                Picker("Autosave", selection: $session.autosaveMinutes) {
+                    Text("On close only").tag(0)
+                    ForEach([1, 5, 10, 15], id: \.self) { Text("Every \($0) min").tag($0) }
+                }.pickerStyle(.menu)
+                Button("Save now") { session.saveNow() }.disabled(session.isSaving)
+            }
         } label: { Text("View").font(.system(size: 12, weight: .medium)).padding(.horizontal, 6).frame(height: 28) }
         .menuStyle(.button).buttonStyle(.plain).fixedSize().help("Window, picture, panel, sound and time")
     }
