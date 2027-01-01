@@ -75,7 +75,7 @@ final class LandSurveyTests: XCTestCase {
             for k in r.land.drain() {
                 let i = Int(k), t = r.land[i], u = last[i]
                 if t.rise != u.rise {
-                    let by = u.cover == .gliderUp ? "lights" : u.growth == .coral ? "reef" : t.cover == .slag ? "slag" : part
+                    let by = u.cover == .gliderUp ? "lights" : t.cover == .slag ? "slag" : u.growth == .coral ? "reef" : part
                     changes[by,default:0] += Int(t.rise) - Int(u.rise)
                 }
                 if t.fire > 0 && u.fire == 0 { starts["\(part).\(t.fire)",default:0] += 1 }
