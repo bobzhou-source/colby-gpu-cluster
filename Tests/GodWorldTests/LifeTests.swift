@@ -1,6 +1,7 @@
 import VoxelEngine
 import WorldSim
 import XCTest
+import simd
 @testable import GodWorld
 
 final class LifeTests: XCTestCase {
@@ -71,7 +72,7 @@ final class LifeTests: XCTestCase {
         let t = field { _, tile in tile.growth = .grass; tile.stage = 60 }, cow = t.r.create("cow", at: [32, 32])!; t.r.souls[cow]![.food] = 0.3; XCTAssertTrue(wait(t, 60) { t.r.souls[cow].map { $0[.food] > 0.4 } ?? false })
         // One cow takes more than one tile's worth, and nothing by the root.
         XCTAssertGreaterThan(t.r.land.tiles.filter { $0.growth == .grass && $0.stage < 20 }.count, 1); XCTAssertFalse(t.r.land.tiles.contains { $0.growth == .none }) }
-    func testBrothersAndSistersAreNoPair() { let t = field(), r = t.r, life = r.part(LifeDomain.self), mother = r.create("hen", at: [20, 20])! { $0.sex = .female }
+    func testBrothersAndSistersAreNoPair() { let t = field(), r = t.r, life = r.part(LifeDomain.self), mother = r.create("hen", at: [20, 20], shape: { $0.sex = .female })!
         for k in 0..<2 { r.create("hen", at: [21, 20]) { $0.sex = k == 0 ? .female : .male; $0.mother = mother } }; life.count(r); life.pairs(r); XCTAssertFalse(life.paired.contains("hen")); XCTAssertTrue(life.isScarce("hen"))
         r.create("hen", at: [50, 50]) { $0.sex = .male }; life.count(r); life.pairs(r); XCTAssertTrue(life.paired.contains("hen")) }
     func testNewcomersWalkInFromTheEdge() throws { let c = try XCTUnwrap(Creature.of["wolf"]), home = try XCTUnwrap(c.s.biomes.first), t = Trial(), r = t.r, life = r.part(LifeDomain.self); r.setLaw("sky.weather", false)

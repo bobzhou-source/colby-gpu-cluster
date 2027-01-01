@@ -1,5 +1,7 @@
 import XCTest
 import simd
+import VoxelEngine
+import WorldSim
 @testable import GodWorld
 
 /// What you do is felt, remembered, answered and, when you take it back, forgotten.

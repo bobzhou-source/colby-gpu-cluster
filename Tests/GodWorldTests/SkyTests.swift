@@ -41,7 +41,7 @@ final class SkyTests: XCTestCase {
     func testRainEndsADroughtAndIsNoticed() {
         let t = Trial(side: 32), r = t.r, land = r.part(LandDomain.self); r.setLaw("sky.weather", false)
         for i in r.land.tiles.indices { r.land.edit(i) { $0.biome = .meadow }; land.moist[i] = 10 }
-        let all = (0..<12).map { r.create("human", at: [Float(12 + $0 % 4 * 2), Float(13 + $0 / 4 * 2)])! }; for a in all { r.souls[a]!.hushed = Set(Lore.urges.map(\.id)) }; let i = 16 * 32 + 16, dry = land.yield(i, r)
+        let all: [BodyID] = (0..<12).map { (k: Int) -> BodyID in let x = Float(12 + k % 4 * 2), y = Float(13 + k / 4 * 2); return r.create("human", at: SIMD2<Float>(x, y))! }; for a in all { r.souls[a]!.hushed = Set(Lore.urges.map(\.id)) }; let i = 16 * 32 + 16, dry = land.yield(i, r)
         r.part(SkyDomain.self).send("raincloud", at: [14, 16], r, seconds: 15, size: 6); var felt = false
         for _ in 0..<15 { t.run(1); felt = felt || all.contains { a in (r.souls[a]?.thoughts ?? []).contains { $0.text.hasPrefix("Rain. Actual rain.") } } }
         XCTAssertTrue(felt); XCTAssertGreaterThan(land.yield(i, r), dry * 1.2)
