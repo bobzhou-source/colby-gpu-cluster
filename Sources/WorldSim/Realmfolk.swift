@@ -326,7 +326,6 @@ extension CrowdWorld: Populace {
         let (position, low) = landing(i, at: p), q = SIMD2(position.x, position.y), e = folk.errants + i
         c.place[i] = q; c.height[i] = position.z; e.pointee.level = low; e.pointee.home = q; e.pointee.turns = 0; e.pointee.held = 0; e.pointee.patience = 0; if c.gait[i].raise > 0 { c.gait[i].level() } }
 
-    public func shotHeight(_ id: BodyID) -> Float? { row(id).map { folk.tall($0, c) } }
     public func airborne(_ id: BodyID) -> UInt8? {
         guard let i = row(id), c.flags[i].contains(.airborne) else { return nil }
         return c.posture[i].rawValue

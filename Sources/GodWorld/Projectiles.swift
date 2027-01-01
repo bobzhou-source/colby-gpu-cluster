@@ -133,9 +133,8 @@ extension Realm: ShotWatch {
     }
     /// The crowd finishes its step before spells, wounds or building changes can
     /// spawn new bodies. Never keep the old realm alive across a world switch.
-    func shotHeight(_ body: Being) -> Float {
-        if let crowd = people as? CrowdWorld, let height = crowd.shotHeight(body.id) { return height }
-        return BodyRoom(body.kind, size: stats(body.id)[.size]).height
+    func shotRoom(_ body: Being) -> BodyRoom {
+        (people as? CrowdWorld)?.bodyRoom(body) ?? BodyRoom(body.kind, size: build(body.id)?.stature ?? 1, posture: body.posture)
     }
     func resolveShots() {
         guard !landings.isEmpty else { return }; let impacts = landings; landings = []
@@ -144,8 +143,8 @@ extension Realm: ShotWatch {
     @discardableResult func send(_ shot: Shot, by id: BodyID?, at target: BodyID?, from origin: SIMD3<Float>? = nil, to point: SIMD3<Float>? = nil, camp: Ref = 0, radius: Float = 0, effect: Impact.Effect) -> Bool {
         func centre(_ id: BodyID?, _ fraction: Float) -> SIMD3<Float>? {
             guard let id, let b = people.being(id), !b.isIndoors, !b.isDead else { return nil }
-            let height = shotHeight(b)
-            return b.place + SIMD3(0, 0, height * fraction)
+            let room = shotRoom(b)
+            return b.place + SIMD3(0, 0, room.offset + room.height * fraction)
         }
         guard let start = origin ?? centre(id, 0.78), let end = point ?? centre(target, 0.55) else { return false }
         let payload = Impact(effect: effect, shot: shot, by: id, target: target)

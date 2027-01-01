@@ -47,7 +47,12 @@ extension Folk {
     /// Intersection of a segment with a standing cylinder. Taking only the nearest
     /// point in plan misses falling shafts and lets fast rounds skip the near edge.
     private func entry(_ a: SIMD3<Float>, _ b: SIMD3<Float>, _ j: Int, _ c: Columns, _ extra: Float = 0) -> Float? {
-        Self.contact(a, b, at: at(j, c), radius: radius(j, c) + extra, height: tall(j, c))
+        let room = shape(j, c)
+        return Self.contact(a, b, at: at(j, c) + SIMD3(0, 0, room.offset), radius: room.radius + extra, height: room.height)
+    }
+    private func aimPoint(_ i: Int, _ c: Columns, _ fraction: Float) -> SIMD3<Float> {
+        let room = shape(i, c)
+        return at(i, c) + SIMD3(0, 0, room.offset + room.height * fraction)
     }
     static func contact(_ a: SIMD3<Float>, _ b: SIMD3<Float>, at pos: SIMD3<Float>, radius: Float, height: Float) -> Float? {
         let d = b - a, p = SIMD2(a.x - pos.x, a.y - pos.y), u = SIMD2(d.x, d.y)
@@ -85,8 +90,9 @@ extension Folk {
             let fraction = min(1, max(0, simd_dot(c.place[j] - start, d) / dd))
             let future = c.velocity[j] * (time * fraction), predicted = c.place[j] + future
             let margin = spread * fraction + 0.025
-            if blast > 0, min(simd_distance(aim, predicted), simd_distance(aim, c.place[j])) < blast + radius(j, c) + margin { risk = j; return false }
-            let s = min(1, max(0, simd_dot(predicted - start, d) / dd)), r = radius(j, c) + margin + 0.02
+            let body = shape(j, c).radius
+            if blast > 0, min(simd_distance(aim, predicted), simd_distance(aim, c.place[j])) < blast + body + margin { risk = j; return false }
+            let s = min(1, max(0, simd_dot(predicted - start, d) / dd)), r = body + margin + 0.02
             if min(simd_distance(predicted, start + d * s), simd_distance(c.place[j], start + d * fraction)) > r { return true }
             // Over the body's width the chord is just below the parabola.
             let low = max(0, min(s, fraction) - r / max(0.01, far)), high = min(1, max(s, fraction) + r / max(0.01, far))
@@ -166,7 +172,7 @@ extension Folk {
     func loose(_ w: CrowdWorld, _ f: Frame, _ i: Int, _ j: Int) {
         let c = f.c, e = errants + i, n = nature(i, c).pointee
         guard let s = e.pointee.tuning.weapon(for: c.kind[i]) else { return }
-        let a = at(i, c) + SIMD3(0, 0, tall(i, c) * 0.78), b = at(j, c) + SIMD3(0, 0, tall(j, c) * 0.55)
+        let a = aimPoint(i, c, 0.78), b = aimPoint(j, c, 0.55)
         if fire(w, s, from: a, to: b, by: f.id(i), harm: 0.1 * e.pointee.tuning.strength, target: f.id(j), judge: true) {
             e.pointee.cooldown = max(n.beat, 30); e.pointee.blocked = 0; e.pointee.screened = nil
         } else if let foe = e.pointee.foe { e.pointee.screened = foe; e.pointee.foe = nil }
@@ -242,7 +248,7 @@ extension Folk {
             if kind.blast > 0, m.harm > 0 {
                 f.grid.near([m.at.x, m.at.y], kind.blast) { j in
                     if j != met, c.flags[j].contains(.alive), isThere(j, c), simd_distance(c.place[j], [m.at.x, m.at.y]) < kind.blast, abs(c.height[j] - m.at.z) < 1,
-                       f.solids.trace(from: m.at - way * 0.01, to: at(j, c) + SIMD3(0, 0, tall(j, c) / 2)) == nil { hit(j, 0.5) }; return true
+                       f.solids.trace(from: m.at - way * 0.01, to: aimPoint(j, c, 0.5)) == nil { hit(j, 0.5) }; return true
                 }
             }
         }
