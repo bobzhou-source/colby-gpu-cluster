@@ -25,9 +25,12 @@ enum Families {
         families.first { $0.members.contains(power) }
     }
 
+    static let cityCrew = ["hand.spawn.human": "Villager", "hand.spawn.worker": "Tech", "hand.spawn.rifle": "Soldier",
+                           "hand.spawn.heavy": "Heavy", "hand.spawn.hazmat": "Hazmat", "hand.spawn.firefighter": "Firefighter", "hand.spawn.medic": "Medic"]
     static func short(_ power: Power) -> String {
-        if let label = labels[power.id] { return label }
+        if let label = cityCrew[power.id] ?? labels[power.id] { return label }
         let name = power.name
+        if power.group == "Peoples", name.hasSuffix("folk") { return String(name.dropLast(4)) }
         if name.count <= 12 { return name }
         let start = name.prefix(13)
         if let space = start.lastIndex(of: " ") { return String(start[..<space]) }
@@ -161,8 +164,9 @@ enum Families {
         "hand.made": "Custom spawn", "hand.kept": "Saved setup", "hand.magnet": "Magnet", "hand.pack": "Pack", "hand.unpack": "Unpack", "hand.clone": "Clone", "hand.flick": "Sling", "hand.kill": "Kill",
         "hand.erase": "Erase", "hand.heal": "Everything", "hand.revive": "Revive", "hand.favourite": "Favourite", "hand.traits": "Traits", "hand.statuses": "Statuses", "hand.items": "Gear", "hand.groups": "Membership",
         "hand.turn": "Change kind", "hand.befriend": "Friends", "hand.love": "Love", "hand.fight": "Fight", "hand.follow": "Follow", "hand.join": "Join village", "hand.send": "Selection", "hand.gather": "Favourites",
-        "hand.copy": "Copy brush", "hand.stamp": "Stamp brush", "hand.spawn.headlessRider": "Night rider", "hand.spawn.hoppingVampire": "Hop vampire", "hand.spawn.mosquito": "Mosquito", "hand.spawn.plagueDoctor": "Plague doc", "hand.spawn.heavy": "Heavy guard", "hand.spawn.hazmat": "Hazmat crew",
-        "hand.spawn.armadillofolk": "Dillofolk", "hand.spawn.crocodilefolk": "Crocfolk", "hand.spawn.mycel": "Mushroom man", "hand.spawn.fireElemental": "Fire spirit", "hand.spawn.drone": "Drone", "hand.spawn.walkingHouse": "Living house", "hand.spawn.walkingTree": "Living tree", "hand.spawn.antBlue": "Blue ant",
+        "hand.copy": "Copy brush", "hand.stamp": "Stamp brush", "hand.spawn.headlessRider": "Night rider", "hand.spawn.hoppingVampire": "Hop vampire", "hand.spawn.mosquito": "Mosquito", "hand.spawn.plagueDoctor": "Plague doc",
+        "hand.spawn.orc": "Orc", "hand.spawn.elf": "Elf", "hand.spawn.dwarf": "Dwarf",
+        "hand.spawn.mycel": "Mushroom man", "hand.spawn.fireElemental": "Fire spirit", "hand.spawn.drone": "Drone", "hand.spawn.walkingHouse": "Living house", "hand.spawn.walkingTree": "Living tree", "hand.spawn.antBlue": "Blue ant",
         "hand.spawn.antGreen": "Green ant", "hand.spawn.antBlack": "Black ant", "hand.spawn.antRed": "Red ant", "hand.spawn.handOfGod": "God's finger", "hand.spawn.yellowKing": "Yellow King", "hand.spawn.deepOne": "Deep One",
         "land.lower": "Dig", "land.sponge": "Stains", "land.bucket": "Liquids", "land.sickle": "Plants", "land.axe": "Trees", "land.pick": "Rocks", "land.spade": "Biome", "land.wreck": "Structures",
         "land.copy": "Copy square", "land.stamp": "Stamp square", "land.gliderUp": "Make hills", "land.gliderDown": "Make holes", "land.wallStone": "Stone", "land.wallPlank": "Planks", "land.wallHedge": "Hedge", "land.wallBrass": "Brass",

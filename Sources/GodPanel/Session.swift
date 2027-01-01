@@ -188,32 +188,30 @@ public enum BookTab: String, CaseIterable, Sendable {
     private(set) var candidate: Power?
     private(set) var variants: [String: String] = [:]
     private(set) var choosing: PowerFamily? { didSet { typed = ""; gridChoice = choosing.map(variant) } }
-    /// Five at the normal size. Only packs that cannot keep a 28-point target at
-    /// the minimum window use the denser layout, shared by keys and pointer.
-    static func gridColumns(_ family: PowerFamily) -> Int {
-        let crew = family.members.contains("hand.spawn.hazmat") ? cityCrew.count : 0
-        let count = family.members.count - crew
-        let rows = crew == 0 ? 8 : 6
-        return min(family.members.count, max(5, (count + rows - 1) / rows))
-    }
-    /// These are the people of the live city, rather than the other peoples of a realm.
-    static let cityCrew = ["hand.spawn.human": "Townsfolk", "hand.spawn.worker": "Tech", "hand.spawn.rifle": "Soldier",
-                           "hand.spawn.heavy": "Heavy", "hand.spawn.hazmat": "Hazmat", "hand.spawn.firefighter": "Firefighter", "hand.spawn.medic": "Medic"]
+    // The picker sets the stride when it lays out, so arrows follow the displayed rows.
+    @ObservationIgnored var gridColumns = 5
     static func gridOrder(_ f: PowerFamily) -> [String] {
         guard f.members.contains("hand.spawn.hazmat") else { return f.members }
-        return f.members.filter { cityCrew[$0] != nil } + f.members.filter { cityCrew[$0] == nil }
+        return f.members.filter { Families.cityCrew[$0] != nil } + f.members.filter { Families.cityCrew[$0] == nil }
     }
-    private static let aliases = ["hand.spawn.human": "townsfolk civilian human citizens", "hand.spawn.worker": "technician worker mechanic",
-                                  "hand.spawn.rifle": "soldiers rifle guards", "hand.spawn.heavy": "heavy soldiers",
-                                  "hand.spawn.hazmat": "hazmat crew hazmat workers", "hand.spawn.medic": "medics doctors", "hand.spawn.firefighter": "firefighters fire crew"]
+    private static let aliases = [
+        "hand.spawn.human": "townsfolk civilian human citizens villager", "hand.spawn.worker": "technician worker mechanic",
+        "hand.spawn.rifle": "soldiers rifle guards squad", "hand.spawn.heavy": "heavy soldiers",
+        "hand.spawn.hazmat": "hazmat crew hazmat workers", "hand.spawn.medic": "medics doctors ambulance paramedic",
+        "hand.spawn.firefighter": "firefighters fire crew", "hand.spawn.zombie": "zombies outbreak horde",
+        "hand.spawn.kaiju": "godzilla", "hand.spawn.saucer": "flying saucer ufo", "hand.spawn.deepOne": "cthulhu",
+        "hand.heal": "heal ambulance rescue", "hand.revive": "revive ambulance rescue", "towns.repair": "rebuild repair",
+        "states.peace": "peace", "sky.clear": "sun sunshine", "sky.thundercloud": "storm thunderstorm",
+        "land.fire": "fire", "ruin.meteor": "meteor", "sky.rain": "rain", "sky.snow": "snow"
+    ]
+    private static let keywords = aliases.mapValues { $0.split(separator: " ") }
     private static func matches(_ p: Power, _ text: String) -> Bool {
-        if p.name.localizedStandardContains(text) { return true }
-        guard p.id.hasPrefix("hand.spawn.") else { return false }
-        return aliases[p.id]?.localizedStandardContains(text) == true || p.id.dropFirst(11).localizedStandardContains(text)
+        if p.name.localizedStandardContains(text) || aliases[p.id]?.localizedStandardContains(text) == true { return true }
+        return p.id.hasPrefix("hand.spawn.") && p.id.dropFirst(11).localizedStandardContains(text)
     }
     private(set) var gridChoice: Power?
     private(set) var typed = ""
-    var gridName: String { gridChoice?.name ?? "No match" }
+    var gridName: String { gridChoice.map(Families.short) ?? "No match" }
     func showGrid(_ f: PowerFamily) { choosing = choosing?.id == f.id ? nil : f }
     /// Resolve either caption actually shown on the tray, including narrow windows.
     public func openDrawer(named name: String) -> Bool {
@@ -233,15 +231,12 @@ public enum BookTab: String, CaseIterable, Sendable {
         let order = Self.gridOrder(f), total = order.count, current = gridChoice.flatMap { order.firstIndex(of: $0.id) } ?? 0
         switch k {
         case .left, .right, .up, .down:
-            let crew = order.prefix { Self.cityCrew[$0] != nil }.count
-            let columns = Self.gridColumns(f)
             let by: Int
             switch k {
             case .left: by = -1
             case .right: by = 1
-            case .up where current >= crew && current < crew + columns && crew > 0: by = min(crew - 1, current - crew) - current
-            case .up: by = -columns
-            default: by = current < crew ? crew + min(columns - 1, current) - current : columns
+            case .up: by = -gridColumns
+            default: by = gridColumns
             }
             let i = (current + by % total + total) % total
             if let p = power(named: order[i]) { pointTo(p) }
@@ -298,7 +293,7 @@ public enum BookTab: String, CaseIterable, Sendable {
     }
     func showCatalogue() { query = ""; searchTab = nil; catalogue = true; candidate = nil }
     private func selectPower(_ by: Int) {
-        if !browsing { tab = power?.tab ?? .land }
+        if !browsing { tab = power.flatMap(family(of:))?.tab ?? .land }
         let choices = isSearching ? results : strip(tab!).map(variant)
         guard !choices.isEmpty else { return }
         let i = (candidate ?? power).flatMap(choices.firstIndex(of:)) ?? (by < 0 ? 0 : -1)
@@ -476,7 +471,7 @@ public enum BookTab: String, CaseIterable, Sendable {
     }()
     func destination(_ power: Power) -> String { destinations[power.id] ?? power.tab.trayName }
     @ObservationIgnored private lazy var byID = Dictionary(uniqueKeysWithValues: powers.map { ($0.id, $0) })
-    var tabs: [PowerTab] { [.land, .nature, .life, .peoples, .ruin, .gifts, .chosen, .world].filter { t in t == .chosen || t == .world || families.contains { $0.tab == t } } }
+    var tabs: [PowerTab] { [.land, .nature, .life, .peoples, .ruin, .gifts, .chosen, .world].filter { t in t == .chosen || families.contains { $0.tab == t } } }
     var isAnybodyChosen: Bool { !view.chosen.isEmpty || chosenBeing != nil }
     /// The being whose strip or page is open.
     var chosenBeing: BodyID? { if case let .being(id)? = subject { id } else { nil } }
@@ -520,13 +515,27 @@ public enum BookTab: String, CaseIterable, Sendable {
         let matches = hits.filter { destination($0) == searchTab }
         return matches.isEmpty ? hits : matches
     }
-    /// By name first, then by what the hint says.
-    func found(_ q: String) -> [Power] { let q = q.trimmingCharacters(in: .whitespaces); guard !q.isEmpty else { return recent.lazy.compactMap { self.power(named: $0) }.prefix(8).map { $0 } }
+    private static let starters = ["land.soil", "sky.rain", "hand.spawn.human", "towns.found", "ruin.thumper", "hand.heal", "hand.magnet", "city.heal"]
+    private func startingPowers() -> [Power] {
+        var result = Array(recent.lazy.compactMap { self.power(named: $0) }.prefix(8))
+        var seen = Set(result.map(destination))
+        for id in Self.starters where result.count < 8 {
+            if let p = byID[id], seen.insert(destination(p)).inserted { result.append(p) }
+        }
+        return result
+    }
+    /// Exact names win, then city vocabulary, partial names and finally the hints.
+    func found(_ q: String) -> [Power] {
+        let q = q.trimmingCharacters(in: .whitespaces)
+        guard !q.isEmpty else { return startingPowers() }
+        let word = Substring(q.lowercased())
         func rank(_ p: Power) -> Int? {
             let rank = Find.rank(p.name, q)
-            if rank < 3 { return rank }
-            if Self.matches(p, q) { return 3 }
-            return p.group.localizedStandardContains(q) || p.hint.localizedStandardContains(q) ? 4 : nil
+            if rank == 0 { return 0 }
+            if Self.keywords[p.id]?.contains(word) == true { return 1 }
+            if rank < 3 { return rank + 1 }
+            if Self.matches(p, q) { return 4 }
+            return p.group.localizedStandardContains(q) || p.hint.localizedStandardContains(q) ? 5 : nil
         }
         return powers.enumerated().compactMap { i, p in rank(p).map { ($0, i, p) } }.sorted { ($0.0, $0.1) < ($1.0, $1.1) }.map(\.2) }
     func power(named id: String) -> Power? { byID[id] }

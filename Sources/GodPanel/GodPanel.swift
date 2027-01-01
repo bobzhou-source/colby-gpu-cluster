@@ -101,7 +101,7 @@ public struct GodPanel: View { @Bindable var session: GodSession; let theme: God
                 let dragging = session.draggedPower != nil
                 VStack(spacing: 0) {
                     if dragging { QuickTools(session: session, over: $over).background(theme.surface) }
-                    FamilyPicker(session: session, family: family, available: CGSize(width: size.width, height: size.height - keep - (dragging ? 34 : 0)))
+                    FamilyPicker(session: session, family: family, available: CGSize(width: size.width, height: size.height - keep - 56 - (dragging ? 34 : 0)))
                 }.reservesMapSpace().padding(.bottom, keep).id(family.id)
                     .transition(reducedMotion ? .identity : .opacity.combined(with: .offset(y: 4)))
             }
@@ -398,12 +398,7 @@ struct PowerDesk: View {
                 }
                 if session.choosing == nil, session.isSearching { search }
                 else if session.choosing == nil, let t = session.tab {
-                    if t == .world && session.strip(t).isEmpty {
-                        HStack(spacing: 8) {
-                            Text("City powers work in a city world.")
-                            Button("New world") { session.book = .newWorld }.buttonStyle(.desk)
-                        }.padding(10)
-                    } else { powerGrid(session.strip(t).map(session.variant), group: nil) { session.search() }.id(t) }
+                    powerGrid(session.strip(t).map(session.variant), group: nil) { session.search() }.id(t)
                 }
             }
             if session.room == nil, session.choosing == nil, !session.isSearching {
@@ -439,7 +434,8 @@ struct PowerDesk: View {
     }
     private var search: some View {
         let hits = session.hits, matches = session.matching(hits)
-        let names = Set(hits.lazy.map { session.destination($0) }).sorted()
+        let starting = !session.catalogue && session.query.trimmingCharacters(in: .whitespaces).isEmpty
+        let names = starting ? [] : Set(hits.lazy.map { session.destination($0) }).sorted()
         return VStack(spacing: 0) {
             if session.choosing == nil {
                 HStack(spacing: 6) {
@@ -452,7 +448,9 @@ struct PowerDesk: View {
                         _ = session.key(Key(key.key == .leftArrow || key.key == .upArrow ? .left : .right, control: true))
                         return .handled
                     }
-                if names.count > 1 {
+                if starting {
+                    Button("All powers", action: session.showCatalogue).buttonStyle(.desk)
+                } else if names.count > 1 {
                     ViewThatFits(in: .horizontal) {
                         HStack(spacing: 4) {
                             ForEach(["All"] + names, id: \.self) { n in
@@ -483,7 +481,7 @@ struct PowerDesk: View {
         let height: CGFloat = !isLarge && session.isSearching && !session.places.isEmpty ? 58 : 64
         return Group {
             if powers.isEmpty {
-                NoMatches(kind: session.isSearching && session.query.isEmpty ? "recent powers" : "powers", filter: group,
+                NoMatches(kind: "powers", filter: group,
                           query: session.isSearching ? session.query : "", reset: reset)
             } else {
                 PowerGrid(session: session, items: powers, height: height, columns: isLarge ? (powers.count > 14 ? 8 : 7) : 6, over: $over).padding(.top, 6)

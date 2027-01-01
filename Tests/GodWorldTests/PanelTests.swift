@@ -100,13 +100,25 @@ import XCTest
         let f = try XCTUnwrap(g.families.filter(\.isCreature).max { $0.members.count < $1.members.count })
         if g.tab != f.tab { try w.press("tab.\(f.tab.rawValue)") }
         try w.press("power.\(g.variant(f).id)")
-        XCTAssertEqual(w.ids("variant."), Set(f.members.map { "variant." + $0 }))
         let tray = try XCTUnwrap(w.controls["tab.Search"])
-        for id in w.ids("variant.") {
-            let control = try XCTUnwrap(w.controls[id])
-            XCTAssertTrue(bounds.contains(control), id)
-            XCTAssertLessThanOrEqual(control.maxY, tray.minY, "\(id) covers the tray")
-        }
+        let allChoices = Set(f.members.map { "variant." + $0 })
+        var visited = Set<String>()
+        repeat {
+            let visible = w.ids("variant.")
+            XCTAssertTrue(visited.isDisjoint(with: visible), "Choices should not repeat across pages")
+            if visible.isSubset(of: visited) { break }
+            visited.formUnion(visible)
+            XCTAssertGreaterThanOrEqual(try XCTUnwrap(w.controls["Close choices"]).minY, 52)
+            for id in visible {
+                let control = try XCTUnwrap(w.controls[id])
+                XCTAssertTrue(bounds.contains(control), id)
+                XCTAssertEqual(control.height, 64, accuracy: 1, id)
+                XCTAssertLessThanOrEqual(control.maxY, tray.minY, "\(id) covers the tray")
+            }
+            if visited == allChoices { break }
+            try w.press("Next choices")
+        } while true
+        XCTAssertEqual(visited, allChoices)
         let grid = GodSession.gridOrder(f), last = try XCTUnwrap(grid.last)
         try w.press("variant." + last)
         XCTAssertEqual(g.power?.id, last); XCTAssertTrue(w.ids("variant.").isEmpty)
@@ -139,7 +151,7 @@ import XCTest
         let s = Sitting(), g = GodSession(desk: s.desk, powers: Realm.powers, store: nil)
         let p = try XCTUnwrap(g.power(named: "hand.spawn.hazmat"))
         let family = try XCTUnwrap(g.family(of: p))
-        XCTAssertEqual(Set(GodSession.gridOrder(family).prefix(7)), Set(GodSession.cityCrew.keys))
+        XCTAssertEqual(Set(GodSession.gridOrder(family).prefix(7)), Set(Families.cityCrew.keys))
         let choices = [p, try XCTUnwrap(g.power(named: "hand.village"))]
         g.searchTab = "Life"
         XCTAssertEqual(g.matching(choices), [p])
@@ -155,6 +167,26 @@ import XCTest
         for c in "hazmat" { _ = g.key(Key(.char(c))) }
         XCTAssertEqual(g.gridChoice, p)
         _ = g.key(Key(.enter)); XCTAssertEqual(g.power, p)
+    }
+    func testFirstSearchAndCityVocabularyInANormalWorld() throws {
+        let s = Sitting(), g = GodSession(desk: s.desk, store: nil)
+        XCTAssertFalse(g.tabs.contains(.world))
+        g.search()
+        XCTAssertEqual(Set(g.results.map(g.destination)), ["Land", "Nature", "Life", "Peoples", "Ruin", "Gifts", "Hand"])
+        for (word, id) in [("ambulance", "hand.heal"), ("Godzilla", "hand.spawn.kaiju"), ("Cthulhu", "hand.spawn.deepOne"),
+                           ("soldiers", "hand.spawn.rifle"), ("zombies", "hand.spawn.zombie"), ("rebuild", "towns.repair"),
+                           ("sunshine", "sky.clear"), ("peace", "states.peace"), ("storm", "sky.thundercloud")] {
+            XCTAssertTrue(g.found(word).prefix(GodSession.stripLimit).contains { $0.id == id }, word)
+        }
+        let sand = try XCTUnwrap(g.power(named: "land.sand"))
+        g.take(sand); g.search()
+        XCTAssertEqual(g.results.first, sand)
+        XCTAssertFalse(g.results.contains { $0.id == "land.soil" })
+        var host = GodHost()
+        host.cityPowers = [Power("city.heal", .world, "City", "Heal", "Help a building", .click)]
+        let city = GodSession(desk: s.desk, host: host, store: nil)
+        XCTAssertTrue(city.tabs.contains(.world))
+        XCTAssertEqual(city.found("heal").first?.id, "city.heal")
     }
     func testBrushAndCountAreSpecificToTheToolFamily() throws {
         let s = Sitting(), g = GodSession(desk: s.desk, powers: Realm.powers, store: nil)
@@ -247,7 +279,7 @@ import XCTest
         g.refresh(); XCTAssertEqual(g.headline?.text, latest.text)
         g.tick(6); g.refresh(); XCTAssertNil(g.headline)
     }
-    func testBroadSearchReachesEveryMatchWithoutTurningPages() throws {
+    func testBroadSearchReachesEveryMatchByFamily() throws {
         let s = Sitting(), g = GodSession(desk: s.desk, store: nil)
         let w = host(g); defer { w.close() }
         try w.press("tab.Search"); try w.type("s")
@@ -258,9 +290,16 @@ import XCTest
         XCTAssertEqual(groups.flatMap(\.members).sorted(), hits.map(\.id).sorted())
         _ = g.key(Key(.left, control: true))
         XCTAssertEqual(g.candidate, hits.prefix(16).last)
-        let f = try XCTUnwrap(groups.first { $0.isCreature && !$0.single })
-        let id = try XCTUnwrap(f.members.last { !shown.contains("power." + $0) })
+        let f = try XCTUnwrap(groups.first { $0.isCreature && !$0.single && $0.members.contains { !shown.contains("power." + $0) } })
+        let id = try XCTUnwrap(GodSession.gridOrder(f).last { !shown.contains("power." + $0) })
         g.showGrid(f); w.settle()
+        var visited = Set<String>()
+        while w.controls["variant." + id] == nil {
+            let visible = w.ids("variant.")
+            if visible.isSubset(of: visited) { break }
+            visited.formUnion(visible)
+            try w.press("Next choices")
+        }
         try w.press("variant." + id)
         XCTAssertFalse(g.isSearching)
         XCTAssertEqual(g.power?.id, id)
@@ -798,7 +837,7 @@ import XCTest
         }
         try room("empty-search") { _ in Self.now.search(); Self.now.query = "turnip pie" }
         try room("rule-search") { _ in Self.now.search(); Self.now.query = Realm.lawBook.first?.name ?? "rules" }
-        try room("city-unavailable") { _ in Self.now.tab = .world }
+        try room("search-first") { _ in Self.now.search() }
         try room("hold") { _ in
             guard let p = Self.now.power(named: "ruin.bigbutton") else { return }
             Self.now.take(p); Self.now.down(CGPoint(x: size.width * 0.4, y: size.height * 0.4)); Self.now.tick(0.1)
@@ -824,6 +863,12 @@ import XCTest
             Self.now.tab = .life
             if let q = Self.now.power(named: "hand.spawn.hazmat"), let f = Self.now.family(of: q) {
                 Self.now.showGrid(f); Self.now.pointTo(q)
+            }
+        }
+        if size.width < 800 {
+            try room("people-last") { _ in
+                if Self.now.openDrawer(named: "People"), let family = Self.now.choosing,
+                   let id = GodSession.gridOrder(family).last, let power = Self.now.power(named: id) { Self.now.pointTo(power) }
             }
         }
         try room("hazmat") { _ in Self.now.isSearching = true; Self.now.query = "hazmat" }

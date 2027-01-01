@@ -387,7 +387,9 @@ private func pinned<T>(_ dayFraction: Double, dayOfYear: Double = CityPalette.mi
                 for _ in 0..<8 where desk.view.page?.subject != .world { tick(0) }
             }
             session.refresh()
-        case let .tray(tab): session.tab = tab
+        case let .tray(tab):
+            guard tab != .world || !session.host.cityPowers.isEmpty else { throw ArgumentError("The City tray needs a city world") }
+            session.tab = tab
         case .search: session.search()
         case let .drawer(name):
             guard session.openDrawer(named: name) else { throw ArgumentError("No tray drawer named \(name)") }

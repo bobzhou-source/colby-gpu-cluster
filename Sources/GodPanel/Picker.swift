@@ -19,7 +19,6 @@ struct NamedPicture: View {
 
     static func compact(_ name: String) -> String {
         if let word = Self.shorter[name] { return word }
-        if name.hasSuffix("folk") { return String(name.dropLast(4)) }
         return name
     }
     private static let shorter = [
@@ -30,52 +29,49 @@ struct NamedPicture: View {
         "Small things": "Small", "Membership": "Groups", "Stamp square": "Stamp tile",
         "City weather": "Climate", "Huge button": "Huge", "Raise undead": "Raise dead",
         "Two kingdoms": "Diplomacy", "Foreign ties": "Relations", "Add wildlife": "Wildlife",
-        "Mushroom": "Fungus", "Townsperson": "Villager", "Firefighter": "Fire crew",
-        "Capybarafolk": "Capybara", "Scorpionfolk": "Scorpion", "Townsfolk": "Villager",
-        "Piranha folk": "Piranha", "Hippopotamus": "Hippo", "Blood moon": "Red moon",
+        "Mushroom": "Fungus", "Hippopotamus": "Hippo", "Blood moon": "Red moon",
         "Infestations": "Pests", "Fire spirit": "Flame", "Plague doctor": "Doctor",
         "Blacksmith": "Smith", "Earthquake": "Quake", "Night rider": "Rider",
         "Gift sleigh": "Sleigh", "Calamities": "Disasters", "Magnifier": "Lens", "Invasions": "Raiders",
-        "Necromancer": "Necromage", "Hazmat crew": "Hazmat", "Sweetworks": "Sweets"
+        "Necromancer": "Necromage", "Sweetworks": "Sweets"
     ]
 }
 
-/// No page turns or scroll gestures: every member stays put, even during type-ahead.
+/// Keep the choice in view when typing, crossing a row with the arrows, or resizing.
 struct FamilyPicker: View {
     let session: GodSession, family: PowerFamily, available: CGSize
     @Environment(\.god) private var god
     @FocusState private var focused: Bool
-    private var columns: Int { GodSession.gridColumns(family) }
     var body: some View {
         let order = GodSession.gridOrder(family)
-        let crew = order.prefix { GodSession.cityCrew[$0] != nil }
-        let others = order.dropFirst(crew.count)
-        let rows = max(1, (others.count + columns - 1) / columns + (crew.isEmpty ? 0 : 1))
-        let reserve: CGFloat = crew.isEmpty ? 52 : 64
-        let height = min(64, floor((available.height - reserve) / CGFloat(rows)) - 2)
-        let width = min(available.width - 32, max(300, CGFloat(max(crew.count, columns)) * 72 - 4))
+        let rows = max(1, Int((available.height - 48) / 66))
+        let limit = max(1, min(11, Int((available.width - 12) / 72)))
+        let columns = min(order.count, limit, order.count > 5 * min(5, rows) ? 11 : 5)
+        let totalRows = (order.count + columns - 1) / columns
+        let pages = (totalRows + rows - 1) / rows
+        let capacity = ((totalRows + pages - 1) / pages) * columns
+        let index = session.gridChoice.flatMap { order.firstIndex(of: $0.id) } ?? 0
+        let page = index / capacity
+        let visible = order.dropFirst(page * capacity).prefix(capacity)
+        let width = max(300, CGFloat(columns) * 72 - 4)
         VStack(spacing: 6) {
             HStack(spacing: 6) {
                 PixelTitle(family.name).fixedSize()
                 Text(session.gridName).foregroundStyle(god.ink).lineLimit(1)
                 Spacer(minLength: 0)
                 Text(session.typed.isEmpty ? "Type a name" : session.typed).font(.small).foregroundStyle(god.soft).lineLimit(1)
+                if pages > 1 {
+                    SignButton("chevron.left", "Previous choices") { turn(to: (page + pages - 1) % pages, capacity, order) }
+                    Text("\(page + 1) / \(pages)").font(.small).monospacedDigit().fixedSize()
+                    SignButton("chevron.right", "Next choices") { turn(to: (page + 1) % pages, capacity, order) }
+                }
                 SignButton("xmark", "Close choices") { _ = session.back() }
             }
-            if !crew.isEmpty {
-                HStack(spacing: 3) {
-                    ForEach(crew.compactMap(session.power(named:))) { q in
-                        cell(q, height: height, caption: GodSession.cityCrew[q.id])
-                    }
-                }
-                Divider().overlay(god.line)
-            }
-            if !others.isEmpty {
-                LazyVGrid(columns: .init(repeating: GridItem(.flexible(), spacing: 3), count: columns), spacing: 2) {
-                    ForEach(others.compactMap(session.power(named:))) { q in cell(q, height: height) }
-                }
+            LazyVGrid(columns: .init(repeating: GridItem(.flexible(), spacing: 4), count: columns), spacing: 2) {
+                ForEach(visible.compactMap(session.power(named:))) { q in cell(q) }
             }
         }.frame(width: width).padding(8).plate(god)
+            .onChange(of: columns, initial: true) { _, stride in session.gridColumns = stride }
             .background {
                 // Only the key receiver is focused. Making the entire panel
                 // focusable gives that same focus ring to every child button.
@@ -99,12 +95,16 @@ struct FamilyPicker: View {
                 return session.key(Key(code)) ? .handled : .ignored
             }
     }
-    private func cell(_ q: Power, height: CGFloat, caption: String? = nil) -> some View {
+    private func turn(to page: Int, _ capacity: Int, _ order: [String]) {
+        if let p = session.power(named: order[page * capacity]) { session.pointTo(p) }
+        focused = true
+    }
+    private func cell(_ q: Power) -> some View {
         let active = session.isOn(q), selected = session.gridChoice?.id == q.id
         return Button { session.choose(q) } label: {
-            NamedPicture(power: q, name: caption ?? Families.short(q), height: height, walking: selected)
+            NamedPicture(power: q, name: Families.short(q), height: 64, walking: selected)
                 .contentShape(.rect)
-        }.buttonStyle(PixelButton(isOn: selected || active && session.gridChoice == nil, height: height, inset: 0)).accessibilityLabel(q.name).accessibilityAddTraits(active ? .isSelected : [])
+        }.buttonStyle(PixelButton(isOn: selected || active && session.gridChoice == nil, height: 64, inset: 0)).accessibilityLabel(q.name).accessibilityAddTraits(active ? .isSelected : [])
             .deskID("variant.\(q.id)").deskTip(.tool(q, in: session)).pinActions(q, session).onHover { if $0 { session.pointTo(q) } }
     }
 }
