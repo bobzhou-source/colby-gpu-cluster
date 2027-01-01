@@ -32,7 +32,7 @@ struct FamilyPicker: View {
     let session: GodSession, family: PowerFamily, available: CGSize
     @Environment(\.god) private var god
     @FocusState private var focused: Bool
-    private var columns: Int { min(GodSession.gridColumns, family.members.count) }
+    private var columns: Int { GodSession.gridColumns(family) }
     var body: some View {
         let order = GodSession.gridOrder(family)
         let crew = order.prefix { GodSession.cityCrew[$0] != nil }
@@ -40,11 +40,11 @@ struct FamilyPicker: View {
         let rows = max(1, (others.count + columns - 1) / columns + (crew.isEmpty ? 0 : 1))
         let reserve: CGFloat = crew.isEmpty ? 52 : 64
         let height = min(64, floor((available.height - reserve) / CGFloat(rows)) - 3)
-        let width = min(available.width - 32, max(318, CGFloat(max(crew.count, columns)) * 78 - 3))
+        let width = min(available.width - 32, max(300, CGFloat(max(crew.count, columns)) * 72 - 4))
         VStack(spacing: 6) {
             HStack(spacing: 6) {
                 Text(family.name).font(.plain.weight(.semibold))
-                Text(session.gridName).foregroundStyle(god.brass).lineLimit(1).layoutPriority(1)
+                Text(session.gridName).foregroundStyle(god.ink).lineLimit(1).layoutPriority(1)
                 Spacer(minLength: 0)
                 Text(session.typed.isEmpty ? "Type a name" : session.typed).font(.small).foregroundStyle(god.soft).lineLimit(1)
                 SignButton("xmark", "Close choices") { _ = session.back() }
@@ -121,7 +121,7 @@ struct QuickTools: View {
             }
             if session.draggedPower != nil, let free = GodSession.pinOrder.first(where: { session.slots[$0] == nil }) {
                 Label("Pin to \(free)", systemImage: "pin").font(.system(size: 11))
-                    .padding(.horizontal, 6).frame(height: 30).background(targeted ? god.brass.opacity(0.18) : god.raised, in: .rect(cornerRadius: 5))
+                    .padding(.horizontal, 6).frame(height: 28).background(targeted ? god.brass.opacity(0.18) : god.raised)
                     .dropDestination(for: String.self) { ids, _ in pin(ids, to: free) } isTargeted: { targeted = $0 }
             }
         }.padding(.vertical, 2).frame(maxWidth: .infinity)
@@ -135,9 +135,8 @@ struct QuickTools: View {
             HStack(spacing: 1) {
                 Text("\(slot)").font(.system(size: 11, weight: .medium))
                 PowerPicture(p, size: 24)
-            }.frame(width: 39, height: 30)
-                .background(session.isOn(p) ? god.brass.opacity(0.18) : god.raised, in: .rect(cornerRadius: 5)).contentShape(.rect)
-        }.buttonStyle(.plain).accessibilityLabel(p.name).deskID("quick.\(p.id)").deskTip(.tool(p, in: session))
+            }.frame(width: 39, height: 28).contentShape(.rect)
+        }.buttonStyle(PixelButton(isOn: session.isOn(p), inset: 0)).accessibilityLabel(p.name).deskID("quick.\(p.id)").deskTip(.tool(p, in: session))
             .pinActions(p, session).onHover { over = $0 ? p : over?.id == p.id ? nil : over }
     }
 }

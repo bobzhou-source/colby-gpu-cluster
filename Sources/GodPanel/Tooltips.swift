@@ -16,9 +16,10 @@ struct DeskTip: Equatable {
 
     @MainActor static func tool(_ p: Power, family: PowerFamily? = nil, in s: GodSession) -> Self {
         let multi = family?.single == false, name = multi ? family!.name : p.name
-        let picker = multi && (family!.isCreature || family!.members.count > 5 || p.use == .instant || p.use == .toggle)
+        let picker = family.map(s.opensChoices) == true
         let action = picker ? "Click to choose a picture. Type to find it." :
             p.use == .toggle ? (s.isOn(p) ? "Click to turn off." : "Click to turn on.") :
+            p.needsHold ? "Hold on the land for 0.6 s. Release early to cancel." :
             p.use == .instant ? "Click to apply now." :
             p.use == .basket ? "Choose the contents, then drag to paint." : PowerDesk.how(p.use)
         var facts: [String] = []
@@ -255,7 +256,8 @@ struct TipPlacement: Layout {
     func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
         guard let card = subviews.first else { return }
         let size = card.sizeThatFits(.init(width: min(260, bounds.width - 12), height: nil))
-        let visible = target.offsetBy(dx: bounds.minX, dy: bounds.minY).intersection(bounds)
+        let anchor = target.offsetBy(dx: bounds.minX, dy: bounds.minY)
+        let visible = anchor.size == .zero ? anchor : anchor.intersection(bounds)
         guard !visible.isNull else { return }
         let box = Self.box(size, beside: visible, in: bounds)
         card.place(at: box.origin, anchor: .topLeading, proposal: ProposedViewSize(box.size))

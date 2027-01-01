@@ -113,6 +113,12 @@ import XCTest
         XCTAssertEqual(g.gridChoice, next); _ = g.key(Key(.enter)); XCTAssertEqual(g.power, next)
         w.settle(); try w.press("Change")
         XCTAssertTrue(w.ids("power.").contains("power." + next.id))
+        try w.press("choices." + f.id)
+        XCTAssertEqual(g.gridChoice, next)
+        try w.press("variant." + next.id)
+        try w.press("Put away (Esc)"); try w.press("tab.\(f.tab.rawValue)")
+        try w.press("power." + next.id)
+        XCTAssertEqual(g.power, next); XCTAssertNil(g.choosing)
         try w.press("Live city"); XCTAssertEqual(s.left, 1)
     }
     func testCityCrewHaveNamesAndDirectSearch() throws {
@@ -159,6 +165,15 @@ import XCTest
         XCTAssertEqual(w.ids("quick."), ["quick.t.click"])
         try w.press("quick.t.click"); XCTAssertEqual(g.power?.id, "t.click")
         g.unpin(4); w.settle(); XCTAssertTrue(w.ids("quick.").isEmpty)
+    }
+    func testFullWorldPreviewDoesNotPromiseAnotherBody() throws {
+        let s = Sitting()
+        var aim = s.desk.aim
+        aim.freePlaces = 0
+        let preview = aim.preview(Stroke("hand.spawn.sheep", at: [12, 12]), style: .ghost)
+        let ghost = try XCTUnwrap(preview.ghosts.first)
+        XCTAssertTrue(try XCTUnwrap(preview.why).contains("full"))
+        XCTAssertEqual(ghost.failure, preview.why); XCTAssertEqual(preview.number, 0)
     }
     func testMapChoicesStayInTheMap() throws {
         let s = Sitting(); _ = PanelPictures.fill(s)
@@ -626,13 +641,17 @@ import XCTest
         }
         try room("empty-search") { _ in Self.now.search(); Self.now.query = "turnip pie" }
         try room("rule-search") { _ in Self.now.search(); Self.now.query = Realm.lawBook.first?.name ?? "rules" }
-        try room("empty-story") { s in s.desk.mail.withLockUnchecked { $0.view.history = [] }; Self.now.refresh(); Self.now.book = .story }
+        try room("city-unavailable") { _ in Self.now.tab = .world }
+        try room("hold") { _ in
+            guard let p = Self.now.power(named: "ruin.bigbutton") else { return }
+            Self.now.take(p); Self.now.down(CGPoint(x: size.width * 0.4, y: size.height * 0.4)); Self.now.tick(0.1)
+        }
         try room("scene") { _ in Self.now.show(.kingdoms); Self.now.say("The rain has opinions today.") }
         let available = Set(Families.all(Realm.powers).map(\.tab))
         for t in PowerTab.allCases where t != .chosen && available.contains(t) {
             try room("drawer-\(t.rawValue)") { _ in Self.now.tab = t }
         }
-        try room("brush") { _ in Self.now.take(Self.now.power(named: "land.raise")!); Self.now.brush.radius = 3; Self.now.tab = .land; Self.now.moved(CGPoint(x: size.width * 0.45, y: size.height * 0.3)) }
+        try room("brush") { _ in Self.now.take(Self.now.power(named: "land.raise")!); Self.now.brush.radius = 3; Self.now.moved(CGPoint(x: size.width * 0.45, y: size.height * 0.3)) }
         try room("search") { _ in Self.now.isSearching = true; Self.now.query = "s" }
         try room("hand") { _ in Self.now.tab = .land; Self.now.take(Self.now.power(named: "land.sand")!) }
         try room("setup-hand") { _ in if let p = Self.now.power(named: "hand.made") { Self.now.take(p); Self.now.shut() } }

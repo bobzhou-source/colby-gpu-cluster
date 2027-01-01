@@ -367,7 +367,7 @@ enum CitySceneChoice: String, CaseIterable {
             if let land, !g.fits(land) { return GodGround(under: land) }; return g } }
     fileprivate func settle(on g: GodGround, shelf: Shelf = .usual, store: UserDefaults? = .standard) { guard session == nil else { return }
         lendFigures(CityWardrobe.realm.models, CityWardrobe.realm.costumes)
-        lendPowerModels { GiantPose.usesRig($0) ? CityGiantArt.portrait($0) : nil }
+        lendPowerModels(CityWardrobe.powerModel)
         lendPowerPlaces(CityPlaceArt())
         var host = GodHost(); if !g.isWild { host.cityPowers = CityPower.kind.map { $0.power("Kindness to the city") } + CityPower.cruel.map { $0.power("Trouble for the city") } }
         let s = GodSession(desk: opened ?? Desk(map: g.land, plan: plan, firstVillage: firstVillage), host: host, shelf: shelf, store: store, kept: kept)

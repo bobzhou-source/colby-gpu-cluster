@@ -112,24 +112,21 @@ extension StatesDomain {
     /// Old worlds and hand-painted flags may give neighbours the same colour. Only shade
     /// the newer neighbour, and only on the map; the flag itself belongs to the player.
     private func kingdoms(_ r: Realm) -> [UInt32] {
-        let owners = r.land.owner, width = r.land.width
+        let owners = r.land.owner
         var realm: [Ref: Ref] = [:], flags: [Ref: UInt32] = [:]
         for v in all(.village) {
             guard let k = r.groups[v]?.parent, let group = r.groups[k], group.ended == nil else { continue }
-            realm[v] = k; flags[k] = max(1, group.banner.colour)
+            let base = max(1, group.banner.colour)
+            realm[v] = k
+            if let saved = shades[k], saved.banner == base { flags[k] = saved.map }
+            else { flags[k] = base; shades[k] = nil }
         }
         var neighbours: [Ref: Set<Ref>] = [:]
-        if flags.count > 1 {
-            func join(_ a: Ref, _ b: Ref) {
-                guard a != b, let x = realm[a], let y = realm[b], x != y else { return }
-                neighbours[max(x, y), default: []].insert(min(x, y))
-            }
-            for i in owners.indices where owners[i] != 0 {
-                if i >= width { join(owners[i], owners[i - width]) }
-                if i % width != 0 { join(owners[i], owners[i - 1]) }
-            }
+        for pair in touching {
+            guard let a = realm[pair.x], let b = realm[pair.y], a != b else { continue }
+            neighbours[max(a, b), default: []].insert(min(a, b))
         }
-        for k in neighbours.keys.sorted() {
+        for k in neighbours.keys.sorted() where shades[k] == nil {
             let original = flags[k]!, near = neighbours[k]!.compactMap { flags[$0] }
             if !near.contains(where: { Heraldry.apart(original, $0) < 0.09 }) { continue }
             func shade(_ amount: Int) -> UInt32 {
@@ -138,15 +135,35 @@ extension StatesDomain {
             }
             let options = [48, -48, 88, -88, 132, -132].map(shade).filter { $0 != 0 }
             func contrast(_ c: UInt32) -> Float { near.map { Heraldry.apart($0, c) }.min() ?? 1 }
-            flags[k] = options.first { contrast($0) >= 0.12 } ?? options.max { contrast($0) < contrast($1) }
+            if let tint = options.first(where: { contrast($0) >= 0.12 }) ?? options.max(by: { contrast($0) < contrast($1) }) {
+                flags[k] = tint; shades[k] = (original, tint)
+            }
         }
         let byVillage = realm.compactMapValues { flags[$0] }
-        return owners.map { $0 == 0 ? 0 : byVillage[$0] ?? 0 }
+        return tint(owners, byVillage)
+    }
+    private func tint(_ owners: [Ref], _ byVillage: [Ref: UInt32]) -> [UInt32] {
+        var last: Ref = 0, colour: UInt32 = 0
+        return owners.map { id in
+            if id != last { last = id; colour = byVillage[id] ?? 0 }
+            return colour
+        }
     }
     public func zones(_ l: Layer, _ r: Realm) -> [UInt32]? {
         if l == .kingdoms { return kingdoms(r) }
         let k: GroupKind? = switch l { case .villages: .village; case .alliances: .alliance; case .cultures: .culture; case .religions: .religion; case .languages: .language; case .clans: .clan; default: nil }; guard let k else { return nil }; var of: [Ref: UInt32] = [:]
-        for v in all(.village) { let p = r.groups[v]!.parent; let g: Ref = switch k { case .village: v; case .kingdom: p; case .alliance: r.groups[p]?.parent ?? 0; case .clan: ruler(v, r).flatMap { r.souls[$0]?[.clan] } ?? Ref(num(p, "clan", r)); default: official(k, of: v, r) }; if g != 0, let c = r.groups[g]?.banner.colour { of[v] = c == 0 ? 0x010101 : c } }; var last: Ref = 0, c: UInt32 = 0; return r.land.owner.map { if $0 != last { last = $0; c = of[$0] ?? 0 }; return c } }
+        for v in all(.village) {
+            let p = r.groups[v]!.parent
+            let g: Ref = switch k {
+            case .village: v
+            case .alliance: r.groups[p]?.parent ?? 0
+            case .clan: ruler(v, r).flatMap { r.souls[$0]?[.clan] } ?? Ref(num(p, "clan", r))
+            default: official(k, of: v, r)
+            }
+            if g != 0, let c = r.groups[g]?.banner.colour { of[v] = max(1, c) }
+        }
+        return tint(r.land.owner, of)
+    }
     public func marks(_ r: Realm) -> [Mark] { var out: [Mark] = []; func over(_ id: BodyID) -> SIMD3<Float>? { r.people.being(id).flatMap { $0.isIndoors ? nil : $0.place + [0, 0, 2.2] } }; func spot(_ p: SIMD2<Float>) -> SIMD3<Float>? { r.people.footing(near: p).map { $0 + [0, 0, 3.5] } }
         for k in all(.kingdom) { if let id = ruler(k, r), let p = over(id) { out.append(Mark(.king, at: p, text: "\(called(id, r)), king of \(title(k, r))", colour: r.groups[k]!.banner.colour, village: r.groups[k]!.seat)) } }
         for v in all(.village) { let g = r.groups[v]!; if let id = ruler(v, r), let p = over(id) { out.append(Mark(.leader, at: p, text: "\(called(id, r)), leader of \(g.name)", colour: r.groups[g.parent]?.banner.colour ?? g.banner.colour)) }; guard let p = spot(g.middle) else { continue }; out.append(Mark(.name, at: p, text: "\(g.name) \(r.members[v]?.count ?? 0)", colour: r.groups[g.parent]?.banner.colour ?? g.banner.colour, village: v)); if let c = g.numbers["capture"], c > 0 { out.append(Mark(.capture, at: p + [0, 0, 1], text: "\(Int(min(1, c) * 100))% \(title(Ref(num(v, "captor", r)), r))", colour: r.groups[Ref(num(v, "captor", r))]?.banner.colour ?? 0xD1493F)) } }

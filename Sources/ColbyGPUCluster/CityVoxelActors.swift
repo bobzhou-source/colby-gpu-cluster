@@ -331,10 +331,11 @@ struct CityVoxelActors { let role: AgentArchetype, state: AgentState, angle, var
     (aiming, scaffold, hazmat, elevatedAim) = (false, false, false, false)
     (laborTeam, laborCarry, seniority) = (0, 0, -1) }
   /// One figure of the simulated crowd, `frame` of `frames` through its cycle: no weather, no clock.
-  init(crowd role: AgentArchetype, _ state: AgentState, seed: Int, frame: Int = 0, of frames: Int = 1, duty: CityResponse? = nil, hazmat: Bool = false, aiming: Bool = false, remains: CityAgentFrame.Remains? = nil, onFront: Bool? = nil, oarGripX: Int? = nil) {
+  init(crowd role: AgentArchetype, _ state: AgentState, seed: Int, frame: Int = 0, of frames: Int = 1, duty: CityResponse? = nil, hazmat: Bool = false, aiming: Bool = false, elevatedAim: Bool = false, remains: CityAgentFrame.Remains? = nil, onFront: Bool? = nil, oarGripX: Int? = nil) {
     (self.role, self.state, angle, variant, lantern, dress) = (role, state, 0, seed & (role == .corgi ? 1 : 15), false, nil)
     (self.duty, self.hazmat, self.aiming, self.remains, strain) = (duty, hazmat, aiming, remains, state == .shambleZombie ? .outbreak : nil)
-    (seatTop, self.oarGripX, scaffold, elevatedAim) = (oarGripX == nil ? nil : CityVoxelWatercraft.rowerSeatHeightTexels, oarGripX, false, false)
+    (seatTop, self.oarGripX, scaffold) = (oarGripX == nil ? nil : CityVoxelWatercraft.rowerSeatHeightTexels, oarGripX, false)
+    self.elevatedAim = duty == .military && !hazmat && elevatedAim
     (laborTeam, laborCarry, seniority) = (0, 0, -1)
     let pace: CityFootfall.Pace? = role == .corgi || remains != nil ? nil : state == .walk ? .walk : state == .sprintPanic ? .run : nil
     self.onFront = onFront
