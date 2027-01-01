@@ -28,7 +28,7 @@ public struct SpawnGround: Sendable {
     static func root(_ g: Growth, _ t: Tile, _ i: Int, _ stage: UInt8) -> SIMD3<Float>? {
         let b = t.strain == .none ? t.biome : t.strain
         guard let shape = Picture.trunk(g, b, Int(Dice.hash(UInt64(i), 77) % 3)) else { return nil }
-        let yaw = UInt8(Dice.hash(UInt64(i), 91) >> 16 & 3) * 64
+        let yaw = Picture.plantYaw(g, i)
         return Picture.orient(shape, yaw) * (Picture.plantScale(g, stage < 70 ? 0 : stage < 150 ? 1 : 2) / 36)
     }
     public func admits(_ g: Growth, at i: Int, stage: UInt8) -> Bool {

@@ -267,11 +267,11 @@ public struct AimWorld: Sendable {
         return !id.hasPrefix("land.") || !t.isBuilt
     }
     private func plant(_ g: Growth, at i: Int, stage: UInt8, tile t: Tile) -> Ghost {
-        let v = Int(Dice.hash(UInt64(i), 77) % 3), turn = g == .wheat ? 0 : Int(Dice.hash(UInt64(i), 91) >> 16 & 3)
+        let v = Int(Dice.hash(UInt64(i), 77) % 3), turn = Picture.plantYaw(g, i)
         let b: Biome = g == .stone ? t.biome : g.isOre || g == .wheat || g == .bones || g == .coral ? .none : t.biome
         let n = g.isOre || g == .bones ? 2 : stage < 70 ? 0 : stage < 150 ? 1 : 2
         let p = land.middle(i) + Picture.plantOffset(g, i)
-        return Ghost(place: SIMD3(p, heights(i).sum() / 4), yaw: Float(turn) * .pi / 2, size: Picture.plantScale(g, n), plant: (g,b,v,n))
+        return Ghost(place: SIMD3(p, heights(i).sum() / 4), yaw: Float(turn) * .pi / 8, size: Picture.plantScale(g, n), plant: (g,b,v,n))
     }
     private func building(_ kind: String, _ here: Int, _ s: Stroke) -> Ghost {
         let l = land, p = l.middle(here)
