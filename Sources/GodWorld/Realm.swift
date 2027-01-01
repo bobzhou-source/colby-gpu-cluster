@@ -88,6 +88,9 @@ public final class Realm {
     var nextWitness: [BodyID: Double] = [:]
     var builds: [BodyID: Build] = [:], dead: Set<BodyID> = [], lastBlow: [BodyID: (by: BodyID?, cause: Wound)] = [:], rota: [[BodyID]] = .init(repeating: [], count: 30), wasNight = false, wasFull = false
     var undone: [Before] = [], before: Before?, renamed: [BodyID: BodyID] = [:], isDragged = false
+    private var future: [Replay] = [], replaying = false
+    var undoName: String? { undone.last.map { $0.replay.title(count: $0.born.count) } }
+    var redoName: String? { future.last?.name }
 
     public init(land: Land, people: any Populace, plan: WorldPlan) {
         (self.land, self.people, self.plan) = (land, people, plan); dice = Dice(seed: plan.seed); laws = Dictionary(uniqueKeysWithValues: Self.lawBook.map { ($0.id, $0.isOnAtFirst) })
@@ -321,7 +324,13 @@ public final class Realm {
         if s.isLast, !s.isFirst, Self.paint.contains(s.power) { return nil }
         // Only the lift and its eventual landing change the world. Intermediate samples
         // must not attach the current selection to an unrelated edit made in flight.
-        if !s.isFirst, s.power == "hand.lift" || s.power == "hand.magnet" { return part(HandDomain.self).magnet(s, self) }
+        if !s.isFirst, s.power == "hand.lift" || s.power == "hand.magnet" {
+            let hand = part(HandDomain.self)
+            if s.isLast, let lift = hand.lift, let i = undone.lastIndex(where: { $0.lift === lift }) {
+                undone[i].replay.dabs.append((s, dice))
+            }
+            return hand.magnet(s, self)
+        }
         let k = String(s.power.prefix { $0 != "." }); guard let d = byName[k] else { return nil }; beforehand(s); defer { afterwards(s) }; return d.wield(s, self) }
     func page(_ s: Subject) -> Page { let all = parts.flatMap { $0.describe(s, self) }; var p = Page(s, "", "", all)
         switch s { case let .being(id): if let x = souls[id] { p.title = x.displayName; p.subtitle = x.displayKind; p.portrait = Lore.species[x.species]?.kind; p.isFavourite = x.isFavourite; p.isTouched = x.isTouched; if let b = build(id) { p.coat = b.coat; p.metal = b.metal }; if let y = people.being(id) { p.place = SIMD2(y.place.x, y.place.y); p.portrait = y.kind; p.look = y.look } }
@@ -336,8 +345,63 @@ public final class Realm {
         return p }
 
     // MARK: Undo
+    /// Keep commands rather than a second copy of the world. Redo re-enters the same powers, at
+    /// the current date, with the original dice. It must not turn the simulation clock back.
+    struct Replay {
+        var dabs: [(stroke: Stroke, dice: Dice)] = []
+        var world: (laws: [String: Bool], age: Age, ages: AgeClock)?
+        var born: [BodyID] = [], made: [Ref] = []
+        var name: String { title(count: born.count) }
+        func title(count: Int) -> String {
+            guard let s = dabs.first?.stroke else { return "Change" }
+            if s.power == "world" { return "World rules and ages" }
+            if s.power == "hand.lift" { return "Move" }
+            let name = Realm.powers.first { $0.id == s.power }?.name ?? Words.title(String(s.power.split(separator: ".").last ?? "Change"))
+            if s.power.hasPrefix("hand.spawn."), count > 1 { return "\(count) \(name.lowercased())" }
+            return name
+        }
+        mutating func replace(_ old: Subject, with new: Subject) {
+            for i in dabs.indices {
+                if dabs[i].stroke.hit == old { dabs[i].stroke.hit = new }
+                if dabs[i].stroke.from == old { dabs[i].stroke.from = new }
+                if case let .being(a) = old, case let .being(b) = new {
+                    for j in dabs[i].stroke.chosen.indices where dabs[i].stroke.chosen[j] == a { dabs[i].stroke.chosen[j] = b }
+                }
+            }
+        }
+    }
+    func redo() -> String {
+        renamed = [:]
+        guard let next = future.popLast() else { return "There is nothing to redo." }
+        let current = dice
+        replaying = true; isDragged = false
+        defer { replaying = false; dice = current }
+        var result: String?
+        let previous = undone.count
+        for (s, roll) in next.dabs {
+            dice = roll
+            if let w = next.world, s.power == "world" {
+                beforehand(s)
+                for (id, on) in w.laws where laws[id] != on { setLaw(id, on) }
+                setAge(w.age); ages = w.ages; afterwards(s)
+            } else { result = wield(s) ?? result }
+        }
+        guard undone.count > previous, let done = undone.last else { return result ?? "That change no longer applies." }
+        for (a, b) in zip(next.born, done.born) where a != b {
+            renamed[a] = b
+            for i in future.indices { future[i].replace(.being(a), with: .being(b)) }
+        }
+        for (a, b) in zip(next.made, done.made) where a != b {
+            for i in future.indices {
+                future[i].replace(.group(a), with: .group(b)); future[i].replace(.structure(a), with: .structure(b))
+                future[i].replace(.item(a), with: .item(b)); future[i].replace(.cloud(a), with: .cloud(b))
+            }
+        }
+        return result ?? "Redone: \(next.name)."
+    }
     /// What a stroke changed, as it was. Time that has passed since is not taken back.
     struct Before { var pendingStep: UInt64 = 0, pendingStart = 0, pendingEnd = 0
+        var replay = Replay()
         final class Lift {
             var parts: [BodyID] = [], gear: [Ref] = [], bones: [Int] = []
             var landed = false
@@ -376,7 +440,11 @@ public final class Realm {
     public func onUndo(_ f: @escaping (Realm) -> Void) { before?.also.append(f) }
     /// The calendar goes on, or back, and nobody's clock notices.
     func skip(_ s: Double) { time += s; before?.skipped += s; for id in souls.keys { souls[id]!.statuses = souls[id]!.statuses.mapValues { $0 > 1e9 ? $0 : $0 + s }; souls[id]!.rests = souls[id]!.rests.mapValues { $0 + s }; if let t = souls[id]!.turnsBack { souls[id]!.turnsBack = t + s } } }
-    func beforehand(_ s: Stroke) { before = Before(pendingStep: steps, pendingStart: told.count, owner: land.owner); land.before = [:]; for id in s.beings { heed(.being(id)) }; for x in [s.hit, s.from] { if let x { heed(x) } } }
+    func beforehand(_ s: Stroke) {
+        before = Before(pendingStep: steps, pendingStart: told.count, owner: land.owner)
+        before?.replay.dabs.append((s, dice))
+        land.before = [:]; for id in s.beings { heed(.being(id)) }; for x in [s.hit, s.from] { if let x { heed(x) } }
+    }
     func afterwards(_ s: Stroke, landing: Before.Lift? = nil) { if lostBodies { clearVacancies() }; guard var b = before else { return }; let owner = b.owner; b.owner = []; before = nil; b.pendingEnd = told.count; b.tidy(); b.tiles = land.before ?? [:]; land.before = nil
         if land.owner != owner { for i in owner.indices where land.owner[i] != owner[i] { b.owners[i] = owner[i] } }
         for id in b.souls.keys { let y = people.being(id); b.souls[id]!.after = y?.health ?? 0; b.souls[id]!.fell = souls[id] == nil || (b.souls[id]!.health > 0 && dead.contains(id)) }
@@ -387,12 +455,21 @@ public final class Realm {
         }
         // A drag is one deed, even if its first touch changed nothing.
         if s.isFirst { isDragged = false }; guard !b.isEmpty else { return }; defer { isDragged = true }
-        if !s.isFirst, isDragged, !undone.isEmpty { undone[undone.count - 1].add(b) } else { undone.append(b); if undone.count > 30 { undone.removeFirst() } } }
+        if !replaying { future.removeAll() }
+        if s.power == "world" { b.replay.world = (laws, age, ages) }
+        if !s.isFirst, isDragged, !undone.isEmpty {
+            undone[undone.count - 1].replay.dabs += b.replay.dabs
+            undone[undone.count - 1].add(b)
+        } else { undone.append(b); if undone.count > 30 { undone.removeFirst() } }
+    }
     func undo() -> String { renamed = [:]; guard let b = undone.popLast() else { return "There is nothing to take back." }
         if let lift = b.lift, !lift.reversible(self, b) {
             isDragged = false
             return "What you moved has changed. The lift can no longer be undone."
         }
+        var replay = b.replay
+        replay.born = b.born; replay.made = b.made
+        if b.lift == nil || replay.dabs.last?.stroke.isLast == true { future.append(replay) }
         changes.cancel()
         isDragged = false; if b.pendingStep == steps, b.pendingStart < b.pendingEnd, b.pendingEnd <= told.count { told.removeSubrange(b.pendingStart..<b.pendingEnd) }; for f in b.also.reversed() { f(self) }; if b.skipped != 0 { skip(-b.skipped) }
         for (i, t) in b.tiles.sorted(by: { $0.key < $1.key }) { land.edit(i) { $0 = t } }; for (i, o) in b.owners { land.owner[i] = o }
@@ -420,6 +497,8 @@ public final class Realm {
         for g in b.groups.keys { for id in members[g] ?? [] { renew(id) } }; if !b.groups.isEmpty || !b.structures.isEmpty || !b.made.isEmpty { part(TownsDomain.self).rezone(self, restoring: true); part(StatesDomain.self).list(self) }; return "Taken back." }
     /// Somebody who came back has a new number: everything that spoke of the old one speaks of it.
     private func rename(_ a: BodyID, _ b: BodyID) { renamed[a] = b
+        for n in undone.indices { undone[n].replay.replace(.being(a), with: .being(b)) }
+        for n in future.indices { future[n].replace(.being(a), with: .being(b)) }
         if watched == .being(a) { watched = .being(b) }
         for i in loop.indices where loop[i] == a { loop[i] = b }
         part(GoreDomain.self).remap(a, b); for i in history.indices where history[i].subject == .being(a) { history[i].subject = .being(b) }; for id in souls.keys { souls[id] = swap(souls[id]!, [a: b]) }; for g in groups.keys { groups[g] = swap(groups[g]!, [a: b]) }; for i in items.keys { items[i] = swap(items[i]!, [a: b]) }; for s in structures.keys { if let k = structures[s]!.residents.firstIndex(of: a) { structures[s]!.residents[k] = b } }
@@ -450,6 +529,7 @@ public final class Realm {
         var l = Land(origin: s.origin, width: s.width, depth: s.depth, tiles: tiles); l.owner = [Ref](unsafeUninitializedCapacity: n) { b, c in s.owner.copyBytes(to: UnsafeMutableRawBufferPointer(b)); c = n }; return (s, l) }
     /// Into a realm just made with the same land, see `Desk.open`.
     func open(_ s: Saved, _ l: Land) throws { for row in 0..<people.rows { if let b = people.being(row) { people.remove(b.id) } }; for id in Array(souls.keys) { forget(id) }
+        future.removeAll()
         (plan, time, nights, dice, age, ages, history, nextRef, counts) = (s.plan, s.time, s.nights, s.dice, s.age, s.ages, s.history, s.nextRef, s.counts); historyBase = 0; renamed = [:]; laws.merge(s.laws) { $1 }; (members, told, tidings, undone, reborn) = ([:], [], [], [], [:])
         subframe = s.clock?.subframe ?? 0
         // The old sun took two years. Keep its hour, not its speed.

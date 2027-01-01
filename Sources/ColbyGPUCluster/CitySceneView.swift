@@ -1045,6 +1045,7 @@ private struct CitySceneWorld: View { let store: ClusterStore, palette: AppPalet
                     GodOverlay(session, theme: theme).onChange(of: session.view.zones, initial: true) { _, z in let v = session.view; feeder.veil = session.layer == .none || z.isEmpty ? nil : GroundVeil(origin: v.origin, width: v.width, zones: z) }
                         .onDisappear { feeder.veil = nil }
                 }
+                GodDirections(session, theme: theme)
                 GameDesk(session: session, theme: theme, enlarge: door?.enlarge)
                     .allowsHitTesting(!session.hasWheel).accessibilityHidden(session.hasWheel)
                 if session.hasWheel { GodWheel(session, theme: theme) }
@@ -1301,6 +1302,10 @@ private struct CitySceneWorld: View { let store: ClusterStore, palette: AppPalet
         let surface = { navigation.surface as? EngineCity.Surface }
         h.spot = { [desk = session.desk] p in surface()?.painted(at: p, land: desk.aim.land) }
         h.project = { p in surface()?.picture.project(p) }
+        h.photograph = { receive in
+            guard let view = surface() else { receive(nil); return }
+            view.photograph(receive)
+        }
         h.crowd = { visit in surface()?.visitPicture(visit) }
         h.rigs = { [art = box.feeder.giants] contains in art?.inside(contains) ?? [] }
         h.pan = { by in cameraFlight = nil; if navigation.drag == nil { navigation.drag = .zero }; navigation.panQuiet = 0; pan(by: by) }
@@ -2048,6 +2053,22 @@ private struct EngineCity: NSViewRepresentable {
                 return feeder?.target(hit.tag).map { ($0, String(hit.tag)) } }
         }
         private(set) var picture = GodPicture()
+        /// Draw just the live world, not SwiftUI, to a private target only on request.
+        func photograph(_ receive: @escaping @MainActor @Sendable (CGImage?) -> Void) {
+            guard live, revealed, !settingUp, let stage, var scene else { receive(nil); return }
+            scene.camera = rig?.target ?? tracking ?? scene.camera
+            (scene.viewport, scene.scale) = (bounds.size, metal.contentsScale)
+            let (w, h) = scene.pixels
+            guard let image = CityLayerImage(width: w, height: h, pool: .init()),
+                  let target = image.texture(stage.engine.queue.device),
+                  let commands = stage.engine.queue.makeCommandBuffer() else { receive(nil); return }
+            _ = stage.draw(scene, into: target, time: CACurrentMediaTime(), budget: 6, commands)
+            commands.addCompletedHandler { done in
+                let photo = done.status == .completed ? image.snapshot() : nil
+                Task { @MainActor in receive(photo) }
+            }
+            commands.commit()
+        }
         func painted(at location: CGPoint, land: Land) -> Spot? {
             guard let stage else { return nil }
             return picture.spot(location, query: stage.world.query, land: land) { feeder?.giants?.pick($0) }

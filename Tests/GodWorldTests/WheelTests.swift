@@ -102,6 +102,89 @@ import XCTest
         t.desk.undo(); publish(t, s); XCTAssertEqual(r.souls[id]?.items[.weapon], k)
         t.desk.undo(); publish(t, s); XCTAssertNil(r.souls[id]?.items[.weapon]); XCTAssertEqual(r.items[k]?.holder, .ground(99))
     }
+    func testDoubleClickOnlyLivingSameKindInViewAndShiftTogglesOne() throws {
+        let (t, s, r, id) = try world()
+        let other = try XCTUnwrap(r.create("human", at: [32,26]))
+        _ = r.create("sheep", at: [22,16]); _ = r.create("human", at: [55,55])
+        let inside = try XCTUnwrap(r.create("human", at: [21,18]))
+        t.hamlet.hide(inside, true); publish(t, s)
+        s.down(here, clicks: 2); s.up(here)
+        XCTAssertEqual(s.view.chosen, [id, other])
+        s.down(here, shift: true); s.up(here)
+        XCTAssertEqual(s.view.chosen, [other])
+        s.down(here, shift: true); s.up(here)
+        XCTAssertEqual(Set(s.view.chosen), [id, other])
+        XCTAssertTrue(t.strokes().isEmpty)
+    }
+    func testEyedropperOnAnimalSoilAndHouseUsesExistingTools() throws {
+        let (t, s, r, _) = try world(), house = r.ref()
+        _ = try XCTUnwrap(r.create("sheep", at: [10,10]))
+        r.structures[house] = Structure(id: house, kind: "house", low: [20,20], high: [22,22])
+        r.land.edit(15 * 64 + 15) { $0.soil = .sand; $0.growth = .none; $0.cover = .none }
+        publish(t, s)
+        for (x, expected) in [(100, "hand.spawn.sheep"), (150, "land.sand"), (210, "towns.raise.house")] {
+            let at = CGPoint(x: x, y: x)
+            s.down(at, option: true); s.up(at)
+            XCTAssertEqual(s.power?.id, expected)
+        }
+        XCTAssertTrue(t.strokes().isEmpty); XCTAssertTrue(t.pans.isEmpty)
+    }
+    func testEraseReleaseWaitsForStrokeAndSwapPreservesThePreviousTool() throws {
+        let (t, s, _, _) = try world()
+        s.take(try XCTUnwrap(s.power(named: "land.sand")))
+        s.take(try XCTUnwrap(s.power(named: "land.soil")))
+        _ = s.key(Key(.char("t"))); XCTAssertEqual(s.power?.id, "land.sand")
+        _ = s.key(Key(.char("v"))); s.down(here)
+        _ = s.key(Key(.char("v")), isDown: false); XCTAssertEqual(s.power?.id, "hand.erase")
+        s.rightDown(here); XCTAssertFalse(s.hasWheel)
+        s.up(here); XCTAssertEqual(s.power?.id, "land.sand")
+        s.usher.sort(t.hamlet); XCTAssertEqual(Set(t.strokes().map(\.power)), ["hand.erase"])
+        _ = s.key(Key(.char("t"))); XCTAssertEqual(s.power?.id, "land.soil")
+    }
+    func testRedoKeepsPaintGroupedAndForgetsItOnAnotherChoice() throws {
+        let (t, s, r, _) = try world()
+        let a = 14 * 64 + 14, b = a + 1, ground = [r.land[a], r.land[b]]
+        s.desk.wield(Stroke("land.sand", at: r.land.middle(a)))
+        s.desk.wield(Stroke("land.sand", at: r.land.middle(b), isFirst: false)); publish(t, s)
+        let sand = [r.land[a], r.land[b]], title = try XCTUnwrap(s.view.undoName)
+        XCTAssertNotEqual(ground, sand)
+        _ = s.key(Key(.char("u"))); publish(t, s)
+        XCTAssertEqual(s.view.redoName, title); XCTAssertEqual([r.land[a], r.land[b]], ground)
+        _ = s.key(Key(.char("Z"), shift: true, command: true)); publish(t, s)
+        XCTAssertEqual([r.land[a], r.land[b]], sand)
+        s.desk.undo(); s.desk.redo(); s.desk.undo(); publish(t, s)
+        XCTAssertEqual([r.land[a], r.land[b]], ground)
+        s.desk.setAge(.greatRain); publish(t, s); XCTAssertNil(s.view.redoName)
+        s.desk.undo(); publish(t, s); XCTAssertNotEqual(r.age, .greatRain)
+        s.desk.redo(); publish(t, s); XCTAssertEqual(r.age, .greatRain)
+    }
+    func testRedoRemapsTheBeingSpawnedByAnEarlierStroke() throws {
+        let (t, s, r, _) = try world()
+        s.desk.wield(Stroke("hand.spawn.sheep", at: [20,20])); publish(t, s)
+        let sheep = try XCTUnwrap(r.souls.first { $0.value.species == "sheep" }?.key)
+        s.apply("hand.favourite", to: .being(sheep), at: [20,20]); publish(t, s)
+        XCTAssertEqual(r.souls[sheep]?.isFavourite, true)
+        s.desk.undo(); s.desk.undo(); publish(t, s); XCTAssertNil(r.souls[sheep])
+        s.desk.redo(); s.desk.redo(); publish(t, s)
+        let replacement = try XCTUnwrap(r.souls.first { $0.value.species == "sheep" })
+        XCTAssertTrue(replacement.value.isFavourite)
+    }
+    func testDragUsesOneDabAndItemCanGoFromPersonToGround() throws {
+        let (t, s, r, id) = try world()
+        s.quick.power = try XCTUnwrap(s.power(named: "hand.spawn.sheep"))
+        s.amount = 8; s.brush.radius = 4
+        XCTAssertTrue(s.receiveDrop(CGPoint(x: 200, y: 180)))
+        let dab = try XCTUnwrap(t.strokes().first)
+        XCTAssertEqual(dab.amount, 1); XCTAssertEqual(dab.brush.radius, 0)
+        let item = try XCTUnwrap(r.part(GiftsDomain.self).forge("sword", of: "iron", for: .ground(99), r))
+        s.quick.subject = .item(item)
+        XCTAssertTrue(s.receiveDrop(here)); publish(t, s); XCTAssertEqual(r.items[item]?.holder, .being(id))
+        s.quick.subject = .item(item)
+        XCTAssertTrue(s.receiveDrop(CGPoint(x: 200, y: 180))); publish(t, s)
+        XCTAssertEqual(r.items[item]?.holder, .ground(18 * 64 + 20))
+        s.desk.undo(); publish(t, s); XCTAssertEqual(r.items[item]?.holder, .being(id))
+        s.desk.redo(); publish(t, s); XCTAssertEqual(r.items[item]?.holder, .ground(18 * 64 + 20))
+    }
     func testRingPictures() throws {
         guard let folder = ProcessInfo.processInfo.environment["CGC_STRIP"] else { throw XCTSkip("No picture folder") }
         let (t, s, r, id) = try world()
