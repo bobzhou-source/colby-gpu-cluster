@@ -1054,6 +1054,7 @@ public enum BookTab: String, CaseIterable, Sendable {
                 if copyOf == view.plan.name { desk.wield(Stroke("hand.world.name", hit: .world, value: .text(w.name))) }
                 kept = w.id; recoveryValley = false
             }
+            openedWorld = w
             note = isAuto ? "Autosaved" : "Saved"
             retrySave = nil; isSaving = false; stuck = nil; refreshWorlds()
             let next = after; after = nil
@@ -1068,6 +1069,7 @@ public enum BookTab: String, CaseIterable, Sendable {
         if let a = after { after = nil; stuck = a; visit(.shelf) }
     }
     public func opening(_ world: KeptWorld?) { openedWorld = world }
+    var activeSave: UUID? { view.failedToOpen || recoveryValley ? nil : openedWorld?.id ?? kept }
     public func couldNotOpen(_ world: KeptWorld?, reason: String, atStartup: Bool = false) {
         if atStartup { recoveryValley = true }
         pending = nil; isSaving = false; retrySave = nil; after = nil; saveAgain = false

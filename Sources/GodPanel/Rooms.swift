@@ -132,7 +132,8 @@ struct AlbumRoom: View {
                                     }
                                 case let .board(cells, _, _):
                                     LazyVGrid(columns: [GridItem(.adaptive(minimum: 72, maximum: 72), spacing: 8)], alignment: .leading, spacing: 8) {
-                                        ForEach(cells, id: \.id) { cell in tile(cell) }
+                                        ForEach(cells.filter { $0.name != "?" }, id: \.id) { cell in tile(cell) }
+                                        ForEach(cells.filter { $0.name == "?" }, id: \.id) { cell in tile(cell) }
                                     }
                                 default: EmptyView()
                                 }
@@ -144,7 +145,7 @@ struct AlbumRoom: View {
         }.popover(isPresented: Binding(get: { reading != nil }, set: { if !$0 { reading = nil } })) {
             if let cell = reading {
                 VStack(alignment: .leading, spacing: 8) {
-                    HStack { Text(cell.name == "?" ? "Not seen yet" : cell.name).font(.head); Spacer(); SignButton("xmark", "Close details") { reading = nil } }
+                    HStack { Text(cell.name == "?" ? "Not met yet" : cell.name).font(.head); Spacer(); SignButton("xmark", "Close details") { reading = nil } }
                     RoomScroll { Text(cell.line).font(.plain).fixedSize(horizontal: false, vertical: true).frame(maxWidth: .infinity, alignment: .leading) }
                         .frame(maxHeight: 180)
                 }.padding(12).frame(width: 280).foregroundStyle(god.ink).background(god.surface)
@@ -159,15 +160,19 @@ struct AlbumRoom: View {
                     if hidden { god.line.mask(discovery(cell)) }
                     else { discovery(cell) }
                 }.frame(width: 32, height: 32)
-                Text(hidden ? "Unseen" : cell.name).font(.buttonName).fontWidth(.condensed).multilineTextAlignment(.center)
-                    .fixedSize(horizontal: false, vertical: true)
+                if !hidden {
+                    Text(cell.name).font(.buttonName).fontWidth(.condensed).multilineTextAlignment(.center)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
             }.foregroundStyle(hidden ? god.soft : god.ink).padding(.horizontal, 2).frame(width: 72).frame(minHeight: 66)
                 .background(hidden ? god.ground : god.raised).contentShape(.rect)
-        }.buttonStyle(.plain).deskTip(.board(cell, power: nil))
+        }.buttonStyle(.plain).accessibilityLabel(hidden ? "Not met yet" : cell.name)
+            .deskTip(hidden ? "Not met yet" : cell.name, cell.line)
     }
     @ViewBuilder private func discovery(_ cell: Page.Cell) -> some View {
         let key = String(cell.id.dropFirst("species.".count))
-        if cell.id.hasPrefix("species."), let species = Lore.species[key] { FigureView(kind: species.kind, size: 32) }
+        if cell.id.hasPrefix("species."), let species = Lore.species[key] { FigureView(kind: species.kind, size: 32).frame(width: 32, height: 32) }
+        else if let entry = Lore.byKey[cell.id], let icon = GearArt.picture(entry.kind, entry.id) { PixelIcon(rows: icon, size: 32) }
         else if let icon = Lore.byKey[cell.id]?.icon, !icon.isEmpty { PixelIcon(rows: icon, size: 32) }
         else if !cell.icon.isEmpty { PixelIcon(rows: cell.icon, size: 32) }
         else if cell.name != "?" { Monogram(name: cell.name, size: 32) }
@@ -195,9 +200,9 @@ struct BasketRoom: View {
     var body: some View {
         if let p = session.basketPage {
             VStack(spacing: 0) {
-                PageBody(page: p, tab: tab, pick: { tab = $0 }, open: { session.link($0) }, use: { session.use($0, $1) })
+                if session.power?.id == "gifts.drop" { gear(p) }
+                else { PageBody(page: p, tab: tab, pick: { tab = $0 }, open: { session.link($0) }, use: { session.use($0, $1) }) }
                 HStack(spacing: 6) {
-                    Text("Setup name").foregroundStyle(god.soft)
                     RoomField(label: "Setup name", text: $name)
                     let title = name.trimmingCharacters(in: .whitespacesAndNewlines)
                     Button("Save") { session.keepBasket(as: title); name = "" }.buttonStyle(.desk)
@@ -210,6 +215,92 @@ struct BasketRoom: View {
                 Button("Cancel", role: .cancel) {}
             } message: { Text("Saved setups stay as they are.") }
         } else { Empty(title: "Ready to paint", line: "This power needs no setup. Choose Paint to use it on the ground.") }
+    }
+    private func gear(_ page: Page) -> some View {
+        RoomScroll {
+            VStack(alignment: .leading, spacing: 8) {
+                Text("Leave a group empty to let chance decide.").foregroundStyle(god.soft)
+                ForEach(page.sections, id: \.title) { section in
+                    ForEach(section.blocks.indices, id: \.self) { i in
+                        if case let .lines(lines) = section.blocks[i] {
+                            ForEach(lines.indices, id: \.self) { j in
+                                let line = lines[j]
+                                if case let .choice(options, now, _) = line.control, let field = line.power {
+                                    HStack(spacing: 8) {
+                                        Text(section.title).font(.head)
+                                        if !now.isEmpty { Text("\(now.count) chosen").foregroundStyle(god.soft) }
+                                    }
+                                    LazyVGrid(columns: [GridItem(.adaptive(minimum: 78), spacing: 4)], spacing: 4) {
+                                        ForEach(options, id: \.id) { option in
+                                            gearChoice(option.id, option.name, field, now)
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }.padding(12)
+        }
+    }
+    private func gearChoice(_ id: String, _ name: String, _ field: String, _ now: [String]) -> some View {
+        let selected = now.contains(id)
+        let kind: Entry.Kind = field == "give" ? .item : field == "stuff" ? .material : .quality
+        let entry = Lore.find(kind, id)
+        return Button { session.use(field, .list(selected ? now.filter { $0 != id } : now + [id])) } label: {
+            VStack(spacing: 2) {
+                if let icon = GearArt.picture(kind, id) { PixelIcon(rows: icon, size: 30) }
+                else if let entry, !entry.icon.isEmpty { PixelIcon(rows: entry.icon, size: 30) }
+                Text(name).font(.small).fontWidth(.condensed).multilineTextAlignment(.center).fixedSize(horizontal: false, vertical: true)
+            }.frame(maxWidth: .infinity).contentShape(.rect)
+        }.buttonStyle(PixelButton(isOn: selected, height: 64, inset: 0)).deskTip(name, entry?.line ?? "")
+            .accessibilityAddTraits(selected ? .isSelected : [])
+    }
+}
+
+/// Large silhouettes for the small choices, in the same palette as the powers.
+enum GearArt {
+    static let items: [String: [String]] = [
+        "sword": ["........wk",".......wck","......wck.",".....wck..",".y..wck...",".oywck....","..oyo.....",".nN.yo....","yN........","ok........"],
+        "axe": ["....g.w...","...gwgwn..","..gwwnggw.","...gnNggwk","...nNgwwgk","..nN..ggk.",".nN.......","nN........","N.........",".........."],
+        "hammer": ["....g.....","...gwgg...","..gwggGg..","...GgGwwg.","....nNgGg.","...nN..G..","..nN......",".nN.......","nN........","N........."],
+        "spear": [".......www","......wggk","......ggk.",".....rrk..","....sn....","...sn.....","..sn......",".sn.......","sn........","N........."],
+        "bow": ["..nnNN....",".s....n...","..g....n..","...g....n.","....g...n.",".....g..y.","......g.n.",".......gn.","........n.",".......N.."],
+        "helmet": ["...gggg...","..gwggGg..",".gwgggGGg.",".gwwwgggg.",".ggkkkkGg.",".ggk.gkGG.",".Ggk.gkGG.",".GG..G.GG.","..........",".........."],
+        "armour": ["..gg..gg..",".gwgGGggg.","gwgwgGGgGg","gggwgggGGG","GGgggygGGG","..GggggG..","..ggggGG..","..NNyyNN..","..ggggGG..","..GGGGGG.."],
+        "boots": [".ggg..ggg.",".GGG..GGG.",".nNN..nNN.",".ynN..ynN.",".nNN..nNN.",".nNN..nNN.","nnnN.nnnN.","nNNN.nNNN.","kkkk.kkkk.",".........."],
+        "ring": ["....ww....","...wccB...","...bcbB...","..yyBByy..",".yo....yo.",".y......o.",".y......o.",".oy....yo.","..oyyyyo..","...oooo..."],
+        "amulet": [".y......y.",".o......o.","..y....y..","...y..y...","....yy....","...ywwy...","..ywmpry..","..oyppyN..","...oyoN...","....N....."],
+        "stick": [".......s..",".....s.n..",".....n.n..","......nN..",".....nN...","....nN....","..nnN.....",".nn.......","nN........","N........."],
+        "solderingiron": [".........w","........y.",".......o..","......r...",".....gG...","....gG....","..ggG.....",".rrRG.....","rrR.......","RR........"],
+        "soldermaul": ["...oo.....","..oyyr....","..yorRrr..","...Rygoyr.","....Ngyyr.","...gnRorR.","..gn..RR..",".gn.......","gn........","N........."],
+        "frostmallet": ["....cc....","...cwwc...","..wcwccc..","..bcbbcwc.","....gBwwcc","...gg.bcb.","..gg...b..",".gg.......","gb........","B........."],
+        "umbrella": ["....g.....","..wwwww...",".wwrrwww..","wwrrrrwww.","rwwrrwwrrr","R..rg..r.R","....g.....","....g.....","..g.g.....","..ggg....."],
+        "lanternstaff": ["...yyyyy..","..ynNNNy..","..on...g..","..nn..ggg.","..nn..wyw.","..nn..yoy.","..nn..GGG.","..nn......","..nn......","..NN......"],
+        "mosscrook": ["....lll...","...leeel..","..le...e..","..e..lle..",".le..eE...","..n.......",".nN.l.....",".neE......",".n........",".N........"],
+        "boilerstaff": [".....o....","...wryr...","....ooo...","..gggggg..","..GorrrG..","..GrrrrG..","..gggggg..","....nN....","....nN....","....NN...."],
+        "bonerattle": ["..ww.ww...",".wwwwwg...",".wkkwkkg..",".wgwwwwg..","..gwwgg...","....rg....","...wg.....","..wg......",".wwg......",".gg......."],
+        "loudhorn": [".......yy.","......yyoy","...oooyyoy",".yyyoooyoy","yooyoooyoy","...Nnoyyoy","....yooyoy","....yy.yo.",".....y....",".........."],
+        "saucertorch": ["....ww....","..wccccw..","..gbccbg..",".gwggggwg.","ccggyyggcc",".GBBBBBBG.","....gg....","....cc....","....gg....","....GG...."]
+    ]
+    private static let materials: [String: Character] = ["twig":"n", "bone":"w", "leather":"N", "slag":"G", "copper":"o", "brass":"s", "silicon":"g", "cobalt":"b", "gold":"y", "moonstone":"c", "starmetal":"p"]
+    private static let ingots = materials.mapValues { ink in
+        ["..........","..........","...wwwwww.","..w######g",".w######gG",".ggggggggG",".######GG.",".GGGGGGG..","..........",".........."].map { $0.replacingOccurrences(of: "#", with: String(ink)) }
+    }
+    private static let qualities = [
+        "burning": "gifts.ignite", "clever": "gifts.inspire", "clingy": "gifts.curse", "commanding": "states.dust.crown",
+        "dizzying": "gifts.confuse", "everlasting": "gifts.mend", "freezing": "gifts.freeze", "hearty": "gifts.feast",
+        "heavy": "ruin.thumper", "honest": "states.peace", "keen": "gifts.arm", "light": "ruin.gust",
+        "quick": "gifts.coffee", "sticky": "gifts.slow", "stout": "gifts.shield", "sure": "gifts.drill",
+        "touched": "hand.favourite", "venomous": "gifts.poison"
+    ]
+    static func picture(_ kind: Entry.Kind, _ id: String) -> [String]? {
+        switch kind {
+        case .item: items[id]
+        case .material: ingots[id]
+        case .quality: qualities[id].flatMap { PowerArt.art[$0] }
+        default: nil
+        }
     }
 }
 
@@ -303,7 +394,7 @@ struct ListRoom: View { let session: GodSession; @State private var query = ""; 
     @ViewBuilder private func picture(_ line: Page.Line) -> some View {
         switch line.picture {
         case let .being(kind, look, _, _): FigureView(kind: kind, look: look, size: 32)
-        case let .banner(banner): BannerView(banner, size: 32)
+        case let .banner(banner): BannerView(banner, size: 27)
         case nil: Monogram(name: line.label, size: 32)
         }
     }
@@ -325,7 +416,7 @@ struct ListRoom: View { let session: GodSession; @State private var query = ""; 
             if let s = line.link {
                 let included = session.comparing.contains(s)
                 Toggle("Compare", isOn: Binding(get: { included }, set: { _ in session.compare(s) }))
-                    .toggleStyle(.checkbox).font(.small).fixedSize().disabled(!included && session.comparing.count == 6)
+                    .toggleStyle(.checkbox).controlSize(.large).font(.small).fixedSize().disabled(!included && session.comparing.count == 6)
                     .accessibilityLabel((included ? "Remove " : "Compare ") + line.label)
                     .deskID("compare." + line.label)
             }
@@ -441,7 +532,21 @@ struct ChronicleRoom: View {
         }
         let boundary = lastRead.flatMap { mark in history.lastIndex { $0.signature == mark } }
         VStack(alignment: .leading, spacing: 0) {
-            HStack(spacing: 4) {
+            if !history.isEmpty { storyFilters(query) }
+            if history.isEmpty {
+                Empty(title: "The story starts here", line: "Bring someone into the world to see what happens.", button: "Choose a creature") {
+                    session.close(); session.browse(.life)
+                }
+            } else if all.isEmpty {
+                NoMatches(kind: "events", filter: filter, query: query) { session.chronicleFilter = nil; session.bookQuery = "" }
+            } else {
+                stories(all, history, boundary).id([filter ?? "", query])
+            }
+        }.onAppear { lastRead = session.store?.string(forKey: key) }
+            .onDisappear { if let newest = history.last { session.store?.set(newest.signature, forKey: key) } }
+    }
+    private func storyFilters(_ query: String) -> some View {
+        HStack(spacing: 4) {
                 if searching || !query.isEmpty {
                     SearchField(hint: "Find a story", text: $session.bookQuery)
                     Button("Done") { session.bookQuery = ""; searching = false }.buttonStyle(.desk)
@@ -450,15 +555,10 @@ struct ChronicleRoom: View {
                     Spacer(minLength: 0)
                     Button("Find") { searching = true }.buttonStyle(.desk).fixedSize()
                 }
-            }.padding(.horizontal, 14).padding(.vertical, 8)
-            if history.isEmpty {
-                Empty(title: "The story starts here", line: "Bring someone into the world to see what happens.", button: "Choose a creature") {
-                    session.close(); session.browse(.life)
-                }
-            } else if all.isEmpty {
-                NoMatches(kind: "events", filter: filter, query: query) { session.chronicleFilter = nil; session.bookQuery = "" }
-            } else {
-                RoomScroll {
+        }.padding(.horizontal, 14).padding(.vertical, 8)
+    }
+    private func stories(_ all: [Int], _ history: [Happening], _ boundary: Int?) -> some View {
+        RoomScroll {
                     LazyVStack(alignment: .leading, spacing: 0) {
                         ForEach(0..<((all.count + 11) / 12), id: \.self) { batch in
                             VStack(alignment: .leading, spacing: 0) {
@@ -475,10 +575,7 @@ struct ChronicleRoom: View {
                             }
                         }
                     }.padding(.horizontal, 14).padding(.bottom, 8)
-                }.id([filter ?? "", query])
-            }
-        }.onAppear { lastRead = session.store?.string(forKey: key) }
-            .onDisappear { if let newest = history.last { session.store?.set(newest.signature, forKey: key) } }
+        }
     }
     private func separator(_ title: String) -> some View {
         HStack {
@@ -525,6 +622,7 @@ struct GraphsRoom: View {
     let session: GodSession
     @State private var isRecent = false
     @State private var picked = ["souls"]
+    @Environment(\.wideDesk) private var wide
     @State private var query = ""
     @Environment(\.god) private var god
     private struct Metric: Identifiable {
@@ -555,8 +653,12 @@ struct GraphsRoom: View {
                 let years = m.history.indices.map { max(0, (last - Double(m.history.count - 1 - $0)) / 12) }
                 return (m.history, years)
             }
-            let points = (v.statistics[m.id] ?? []).map(Float.init)
-            let years = v.sampleYears.count < points.count ? Desk.View.years(endingAt: v.year, count: points.count) : Array(v.sampleYears.suffix(points.count))
+            var points = (v.statistics[m.id] ?? []).map(Float.init)
+            var years = v.sampleYears.count < points.count ? Desk.View.years(endingAt: v.year, count: points.count) : Array(v.sampleYears.suffix(points.count))
+            if let last = years.last, let current = v.counts[m.id] {
+                if last < v.year { years.append(v.year); points.append(Float(current)) }
+                else if last == v.year { points[points.count - 1] = Float(current) }
+            }
             return (points, years)
         }
         let timeline: [Double]
@@ -586,20 +688,22 @@ struct GraphsRoom: View {
                     Text("\(picked.count) of 6 lines").font(.small).foregroundStyle(god.soft)
                 }
                 if !graph.years.isEmpty {
-                    GraphView(graph.series, height: 180, years: graph.years, events: session.view.history.filter { $0.section == .wars || $0.section == .disasters }) {
+                    GraphView(graph.series, height: wide ? 148 : 88, years: graph.years, events: session.view.history.filter { $0.section == .wars || $0.section == .disasters }) {
                         $0.visit(in: session)
                     }
                 } else {
                     Text(selected.isEmpty ? "Choose a number below to see it over time." : "The first point appears after ten seconds of play.")
                         .foregroundStyle(god.soft).fixedSize(horizontal: false, vertical: true)
                 }
-                SearchField(hint: "Find a number", text: $query)
+                if all.count > 9 { SearchField(hint: "Find a number", text: $query) }
                 if visible.isEmpty && !query.isEmpty { NoMatches(kind: "numbers", filter: nil, query: query) { query = "" } }
                 LazyVGrid(columns: [GridItem(.adaptive(minimum: 176), spacing: 8)], alignment: .leading, spacing: 4) {
                     ForEach(visible) { metric in choice(metric) }
                 }
-                DisclosureGroup("World totals and causes of death") { WorldLines(session: session, tab: "Numbers") }
-                DisclosureGroup("You, in all worlds") {
+                if session.view.page?.sections.contains(where: { $0.tab == "Numbers" }) == true {
+                    DisclosureGroup("Births and deaths") { WorldLines(session: session, tab: "Numbers") }
+                }
+                DisclosureGroup("Your play time and powers") {
                     fact("Worlds made", session.life.worlds.formatted())
                     fact("Powers used", session.life.used.formatted())
                     fact("Hours playing", (session.life.minutes / 60).formatted(.number.precision(.fractionLength(1))))
@@ -699,12 +803,12 @@ struct LawsRoom: View {
         }
     }
     private func lawGrid(_ laws: [Law]) -> some View {
-        LazyVGrid(columns: [GridItem(.adaptive(minimum: 282), spacing: 8)], spacing: 4) {
+        LazyVGrid(columns: [GridItem(.adaptive(minimum: 272), spacing: 8)], spacing: 4) {
             ForEach(laws) { l in
                 HStack(spacing: 4) {
                     FuseRow(law: l, isOn: on(l)) { session.setLaw(l.id, $0) }.deskID("law.\(l.id)")
                     if on(l) != l.isOnAtFirst {
-                        Button("Reset") { session.setLaw(l.id, l.isOnAtFirst) }.buttonStyle(.desk)
+                        Button("Reset") { session.setLaw(l.id, l.isOnAtFirst) }.buttonStyle(.desk).fixedSize()
                             .accessibilityLabel("Reset \(l.name)")
                     }
                 }.frame(minHeight: 52)
@@ -751,6 +855,7 @@ extension Age {
 struct AgesRoom: View {
     let session: GodSession
     @State private var picked: Int?
+    @FocusState private var focused: Int?
     @Environment(\.god) private var god
     static func swap(_ c: AgeClock, _ i: Int, by: Int) -> (AgeClock, Int) {
         var c = c
@@ -761,7 +866,7 @@ struct AgesRoom: View {
     }
     private func move(_ c: AgeClock, _ i: Int, by offset: Int) {
         let (next, j) = Self.swap(c, i, by: offset)
-        session.setAges(next); picked = j
+        session.setAges(next); picked = j; focused = j
     }
     var body: some View {
         let c = session.view.ages, current = session.view.age, i = picked ?? c.now
@@ -785,28 +890,17 @@ struct AgesRoom: View {
                         }
                     }.fixedSize()
                 }
-                LazyVGrid(columns: [GridItem(.adaptive(minimum: 88, maximum: 88), spacing: 8)], alignment: .leading, spacing: 8) {
+                LazyVGrid(columns: Array(repeating: GridItem(.flexible(minimum: 88), spacing: 8), count: 4), spacing: 8) {
                     ForEach(c.slots.indices, id: \.self) { k in card(c, k) }
                 }
-                if c.slots.indices.contains(i) {
+                if c.slots.indices.contains(i), i != c.now || current != c.slots[i] {
                     HStack {
-                        Text("Place \(i + 1)").font(.plain.weight(.semibold))
-                        ChoiceMenu(name: "Age in this place", all: Age.allCases.map { ($0.rawValue, $0.title) }, now: c.slots[i].rawValue) {
-                            var next = c; next.slots[i] = Age(rawValue: $0)!; session.setAges(next)
-                        }
+                        Text(c.slots[i].line).fixedSize(horizontal: false, vertical: true)
                         Spacer(minLength: 0)
-                        Button("Earlier") { move(c, i, by: -1) }.buttonStyle(.desk)
-                        Button("Later") { move(c, i, by: 1) }.buttonStyle(.desk)
-                    }
-                    if i != c.now || current != c.slots[i] {
-                        HStack {
-                            Text(c.slots[i].line).fixedSize(horizontal: false, vertical: true)
-                            Spacer(minLength: 0)
-                            Button("Begin now") { session.beginAge(c, at: i) }.buttonStyle(.desk).fixedSize()
-                        }
+                        Button("Begin now") { session.beginAge(c, at: i) }.buttonStyle(.desk).fixedSize()
                     }
                 }
-                DisclosureGroup("Calendar and sky") {
+                DisclosureGroup("Time and weather") {
                     WorldLines(session: session, tab: "World") { line in
                         line.power == "hand.world.ageLeft" || line.power == "hand.world.month" || line.power == nil
                     }
@@ -817,15 +911,45 @@ struct AgesRoom: View {
     }
     private func card(_ c: AgeClock, _ i: Int) -> some View {
         let age = c.slots[i]
-        return Button { picked = i } label: {
-            VStack(spacing: 2) {
-                Text(i == c.now ? "Now" : "\(i + 1)").font(.small)
-                if let power = session.power(named: "sky.age." + age.rawValue) { PowerPicture(power, size: 48) }
-                Text(age.title).font(.small).fontWidth(.condensed)
-            }.frame(width: 88)
-        }.buttonStyle(PixelButton(isOn: i == c.now, height: 96, inset: 0))
-            .overlay { if i == picked && i != c.now { Rectangle().strokeBorder(god.light, lineWidth: 2) } }
-            .deskTip(age.title, age.line, action: "Drag to exchange places.")
+        let selected = picked == i
+        return ZStack {
+            Button { picked = i; focused = i } label: {
+                VStack(spacing: 2) {
+                    Text(i == c.now ? "Now" : "\(i + 1)").font(.small)
+                    if let power = session.power(named: "sky.age." + age.rawValue) { PowerPicture(power, size: selected ? 36 : 48) }
+                    Text(age.title).font(.small).fontWidth(.condensed).opacity(selected ? 0 : 1)
+                }.frame(maxWidth: .infinity)
+            }.buttonStyle(PixelButton(isOn: i == c.now, height: 96, inset: 0))
+                .focused($focused, equals: i)
+                .onMoveCommand { direction in
+                    if direction == .left { move(c, i, by: -1) }
+                    if direction == .right { move(c, i, by: 1) }
+                }
+            if selected {
+                VStack(spacing: 0) {
+                    HStack(spacing: 0) {
+                        SignButton("chevron.left", "Move earlier") { move(c, i, by: -1) }
+                        Spacer(minLength: 0)
+                        SignButton("chevron.right", "Move later") { move(c, i, by: 1) }
+                    }
+                    Spacer(minLength: 0)
+                    Menu {
+                        ForEach(Age.allCases, id: \.rawValue) { choice in
+                            Button(choice.title) {
+                                var next = c; next.slots[i] = choice; session.setAges(next)
+                            }
+                        }
+                    } label: {
+                        HStack(spacing: 2) {
+                            Text(age.title).font(.small).fontWidth(.condensed)
+                            Image(systemName: "chevron.down").font(.small)
+                        }.frame(maxWidth: .infinity).frame(height: 24).background(god.raised)
+                    }.menuStyle(.button).buttonStyle(.plain).menuIndicator(.hidden).accessibilityLabel("Change \(age.title)")
+                }.padding(3)
+            }
+        }.frame(height: 96)
+            .overlay { if selected && i != c.now { Rectangle().strokeBorder(god.light, lineWidth: 2).allowsHitTesting(false) } }
+            .deskTip(age.title, age.line, action: "Drag to exchange places. Click to change the age or move it with the arrow keys.")
             .draggable("age:\(i)")
             .dropDestination(for: String.self) { values, _ in
                 guard let from = values.first, from.hasPrefix("age:"), let source = Int(from.dropFirst(4)), c.slots.indices.contains(source) else { return false }
@@ -896,30 +1020,35 @@ struct ShelfRoom: View {
                         }
                     }
                 }
+                if session.worlds.isEmpty {
+                    Empty(title: "No saved worlds yet", line: session.view.failedToOpen ? "Make a new world without changing the old one." : "Save this world to come back to it, or make a new one.", button: "New world") { session.visit(.maker) }
+                } else {
+                    LazyVGrid(columns: [GridItem(.adaptive(minimum: 184, maximum: 184), spacing: 6)], alignment: .leading, spacing: 8) {
+                        Button { session.visit(.maker) } label: {
+                            VStack(spacing: 8) {
+                                PixelIcon(rows: Art.room(.maker), size: 48)
+                                Text("New world").font(.head)
+                            }.frame(width: 184, height: 152).background(god.raised).contentShape(.rect)
+                        }.buttonStyle(.plain).deskID("New world")
+                        ForEach(session.worlds) { w in card(w) }
+                    }
+                }
+                if !session.view.failedToOpen, let page = session.view.page, page.subject == .world {
+                    DisclosureGroup("Edit this world") {
+                        WorldLines(session: session, tab: "World") { $0.power == "hand.world.name" }
+                        WorldLines(session: session, tab: "Set-ups")
+                    }
+                }
+                god.line.frame(height: 1)
                 Flow(gap: 4) {
+                    Text("This app").font(.small).foregroundStyle(god.soft)
                     if let viewMenu { viewMenu }
                     else if let enlarge = session.host.enlarge { Button("Own window", action: enlarge).buttonStyle(.desk) }
                     Button("Keys") { session.visit(.keys) }.buttonStyle(.desk)
                     Button("Copy picture") { session.picture(copy: true) }.buttonStyle(.desk)
                     if viewMenu == nil { Button("Hide interface") { session.isHidden = true }.buttonStyle(.desk) }
                 }
-                LazyVGrid(columns: [GridItem(.adaptive(minimum: 184, maximum: 184), spacing: 8)], alignment: .leading, spacing: 8) {
-                    Button { session.visit(.maker) } label: {
-                        VStack(spacing: 8) {
-                            PixelIcon(rows: Art.room(.maker), size: 48)
-                            Text("New world").font(.head)
-                            if session.worlds.isEmpty { Text("Choose the land and who lives there.").font(.small).foregroundStyle(god.soft).multilineTextAlignment(.center) }
-                        }.padding(8).frame(width: 184, height: 152).background(god.raised).contentShape(.rect)
-                    }.buttonStyle(.plain).deskID("New world")
-                    ForEach(session.worlds) { w in card(w) }
-                }
-                if !session.view.failedToOpen {
-                    DisclosureGroup("World name and saved setups") {
-                        WorldLines(session: session, tab: "World") { $0.power == "hand.world.name" }
-                        WorldLines(session: session, tab: "Set-ups")
-                    }
-                }
-            }.padding(14)
+            }.padding(.horizontal, 10).padding(.vertical, 12)
         }
         .confirmationDialog("Delete \(gone?.name ?? "")?", isPresented: Binding(get: { gone != nil }, set: { if !$0 { gone = nil } }), titleVisibility: .visible, presenting: gone) { w in
             Button("Delete world", role: .destructive) { session.delete(w) }
@@ -962,6 +1091,11 @@ struct ShelfRoom: View {
             Text("Year \(Int(w.year)) · \(w.souls.formatted()) alive" + (w.autosaveOf == nil ? "" : " · Auto"))
                 .font(.small).monospacedDigit().foregroundStyle(god.soft).fixedSize(horizontal: false, vertical: true)
         }.padding(4).frame(width: 184, alignment: .leading).background(god.raised)
+            .overlay {
+                if session.activeSave == w.id {
+                    Rectangle().strokeBorder(god.brass, lineWidth: 2).allowsHitTesting(false).accessibilityLabel("Playing now")
+                }
+            }
             .deskTip(w.name, w.summary + " · " + w.date.formatted(date: .abbreviated, time: .shortened))
     }
 }
@@ -1013,7 +1147,7 @@ struct MakerRoom: View {
         VStack(spacing: 0) {
             RoomScroll {
                 VStack(alignment: .leading, spacing: 8) {
-                    LazyVGrid(columns: [GridItem(.adaptive(minimum: 96, maximum: 96), spacing: 8)], alignment: .leading, spacing: 8) {
+                    LazyVGrid(columns: [GridItem(.adaptive(minimum: 96), spacing: 4)], spacing: 8) {
                         ForEach(WorldPlan.Shape.allCases, id: \.self) { value in shape(value) }
                     }
                     HStack { Text("Name"); RoomField(label: "World name", text: $plan.name, limit: 30) }
@@ -1076,9 +1210,9 @@ struct MakerRoom: View {
                 if let image = shapes[s] {
                     Image(decorative: image, scale: 1).interpolation(.none).resizable().frame(width: 58, height: 58)
                         .rotationEffect(.degrees(45)).scaleEffect(x: 1, y: 0.62).frame(height: 54)
-                } else { PixelIcon(rows: s == .city ? Art.room(.list) : Art.room(.maker), size: 48).frame(height: 54) }
+                } else { PixelIcon(rows: s == .city ? PowerArt.controls["tab.skyline"]! : Art.room(.maker), size: 48).frame(height: 54) }
                 Text(s.rawValue).font(.small).fontWidth(.condensed)
-            }.frame(width: 96)
+            }.frame(maxWidth: .infinity)
         }.buttonStyle(PixelButton(isOn: selected, height: 80, inset: 0))
     }
     private func amount(_ k: String, _ n: String) -> some View { SlideRow(n, plan.amounts[k] ?? 0.5, 0...1, shows: { "\(Int(($0 * 100).rounded())) %" }) { plan.amounts[k] = $0 } }

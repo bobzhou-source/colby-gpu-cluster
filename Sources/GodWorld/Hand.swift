@@ -37,7 +37,18 @@ public final class HandDomain: Domain {
     public static let urges = urgesOfHand, entries = entriesOfUrges
     static let hatch = "Maintenance hatch"
     public static let laws: [Law] = [
-        Law("hand.unhurt", hatch, "Nobody dies by hand", "Your flicks and drops never hurt.", false)] + [("land", "The ground lives"), ("sky", "Weather happens"), ("body", "Bodies age and hunger"), ("life", "Animals behave"), ("horror", "The night has teeth"), ("gore", "Blood flows and dries"), ("towns", "Towns work"), ("states", "Politics happen"), ("ruin", "Disasters happen"), ("gifts", "Illness and magic run")].map { Law("hand.run.\($0.0)", hatch, $0.1, "Off: this whole system stands still until you turn it on again.", true) }
+        Law("hand.unhurt", hatch, "Nobody dies by hand", "Your flicks and drops never hurt.", false),
+        Law("hand.run.land", hatch, "The ground lives", "Plants spread and rivers flow.", true),
+        Law("hand.run.sky", hatch, "Weather happens", "Clouds carry rain and snow.", true),
+        Law("hand.run.body", hatch, "Bodies age and hunger", "Creatures grow old and need food.", true),
+        Law("hand.run.life", hatch, "Animals behave", "Animals hunt, flee and breed.", true),
+        Law("hand.run.horror", hatch, "The night has teeth", "Horrors wake and stalk their prey.", true),
+        Law("hand.run.gore", hatch, "Blood flows and dries", "Wounds leave trails that fade.", true),
+        Law("hand.run.towns", hatch, "Towns work", "Villagers farm and build houses.", true),
+        Law("hand.run.states", hatch, "Politics happen", "Rulers make peace and start wars.", true),
+        Law("hand.run.ruin", hatch, "Disasters happen", "Disasters run their course.", true),
+        Law("hand.run.gifts", hatch, "Illness and magic run", "Diseases spread and spells take effect.", true)
+    ]
 
     // What the hand holds at the moment, and what is kept with the world.
     var tasks: [BodyID: Task] = [:], blows: [BodyID: Double] = [:], chosenSpell = ""
