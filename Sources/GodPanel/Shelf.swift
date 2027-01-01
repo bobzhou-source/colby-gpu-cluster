@@ -38,6 +38,9 @@ public struct Shelf: Sendable {
     }
     @discardableResult func duplicate(_ source: KeptWorld) throws -> KeptWorld {
         let (city, world) = try open(source)
+        if !FileManager.default.fileExists(atPath: bookmark.path), let previous = list().first {
+            try JSONEncoder().encode(previous).write(to: bookmark, options: .atomic)
+        }
         var copy = source
         copy.id = UUID(); copy.name = String(copy.name.prefix(25)) + " copy"; copy.autosaveOf = nil; copy.date = .now
         try save(copy, city: city, world: world)

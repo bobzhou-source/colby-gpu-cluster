@@ -31,8 +31,42 @@ public final class TalesDomain: Domain {
     var alive: [GroupKind: [Ref]] = [:], land: [Ref: Int] = [:], pending: [Event: Int] = [:], bearers: Set<BodyID> = [], page: (count: Int, sections: [Page.Section])?, looked: Subject?
     public init() {}
 
+    // Notifications are ephemeral. In particular, opening a saved chronicle never replays it.
+    var headlines: [Happening] = []
+    func announce(_ h: Happening) {
+        if headlines.count == 3 { headlines.removeFirst() }
+        headlines.append(h)
+    }
+    private func announce(_ t: Tiding, _ r: Realm) {
+        let section: Happening.Section, subject: Subject?, text: String
+        switch t.event {
+        case .died, .fellInLove:
+            guard let id = t.who, let x = r.souls[id], x.isFavourite || (t.event == .fellInLove && t.other.flatMap({ r.souls[$0] })?.isFavourite == true) else { return }
+            text = t.event == .died ? "\(x.displayName) died." : "\(x.displayName) and \(name(t.other, r)) fell in love."
+            subject = .being(id); section = .favourites
+        case .founded, .ended:
+            guard case let .group(id)? = t.subject, let group = r.groups[id], group.kind == .village else { return }
+            text = group.name + (t.event == .founded ? " was founded." : " is gone.")
+            subject = t.subject; section = .places
+        case .crowned:
+            guard case let .group(id)? = t.subject, let kingdom = r.groups[id] else { return }
+            text = "\(name(t.who, r)) now rules \(kingdom.name)."; subject = t.who.map(Subject.being); section = .rulers
+        case .warBegan, .warEnded:
+            guard case let .group(id)? = t.subject, let group = r.groups[id], group.kind == .war else { return }
+            text = group.name + (t.event == .warBegan ? " has begun." : " is over.")
+            subject = t.subject; section = .wars
+        case .discovered:
+            guard t.word == "monster", let p = t.at, let town = r.groups[r.owner(at: p)] else { return }
+            text = "A monster was found in \(town.name)."; subject = t.who.map(Subject.being); section = .horrors
+        default: return
+        }
+        var h = Happening(year: r.years, text: text, colour: 0xF4E8D0, place: t.at, section: section, subject: subject)
+        if case let .being(id)? = subject, let b = r.people.being(id) { h.portrait = b.kind.rawValue; h.look = b.look }
+        if case let .group(id)? = subject { h.banner = r.groups[id]?.banner }
+        announce(h)
+    }
     public func begin(_ r: Realm) { sample(r) }
-    public func step(_ r: Realm) { for t in r.tidings { pending[t.event, default: 0] += 1; if !t.word.isEmpty { witness(t, r) } }
+    public func step(_ r: Realm) { for t in r.tidings { pending[t.event, default: 0] += 1; if !t.word.isEmpty { witness(t, r) }; announce(t, r) }
         if r.steps % 30 == 0 { for (e, n) in pending { r.counts["event.\(e.rawValue)", default: 0] += n }; pending = [:] }
         if let s = r.watched, s != looked || r.steps % 60 == 0 { looked = s; discover(s, r) } else if r.watched == nil { looked = nil }
         if r.steps % 150 == 75 { award(r) }; if r.tidings.contains(where: { $0.event == .month }) { sample(r) }; if r.tidings.contains(where: { $0.event == .year }) { yearly(r) } }
@@ -150,14 +184,22 @@ public final class TalesDomain: Domain {
 
     // MARK: Lists and maps
     private static let kindOf: [Layer: GroupKind] = [.kingdoms: .kingdom, .villages: .village, .alliances: .alliance, .clans: .clan, .cultures: .culture, .religions: .religion, .languages: .language, .families: .family, .makes: .make, .armies: .army, .wars: .war, .plots: .plot, .books: .book]
-    private func line(_ id: BodyID, _ r: Realm, _ value: String? = nil, _ bar: Float? = nil) -> Page.Line { let s = r.souls[id]!; return Page.Line(name(id, r), value ?? "\(s.renown)", bar: bar, colour: r.groups[s[.kingdom]]?.banner.colour, link: .being(id)) }
+    private func line(_ id: BodyID, _ r: Realm, _ value: String? = nil, _ bar: Float? = nil) -> Page.Line {
+        let soul = r.souls[id]!
+        var line = Page.Line(name(id, r), value ?? "\(soul.renown)", bar: bar, colour: r.groups[soul[.kingdom]]?.banner.colour, link: .being(id))
+        if let species = Lore.species[soul.species] {
+            let body = r.people.being(id)
+            line.picture = .being(body?.kind ?? species.kind, look: body?.look ?? 0, person: species.isSapient, born: soul.born)
+        }
+        return line
+    }
     public func list(_ l: Layer, _ r: Realm) -> [Page.Line] { guard l != .none else { return [] }; count(r, withLand: l == .warmth || l == .crowds)
         if let k = Self.kindOf[l] { let all = k == .war ? r.groups.values.filter { $0.kind == .war }.map(\.id) : alive[k] ?? []; func size(_ g: Ref) -> Double { switch k { case .war: r.groups[g]!.founded; case .plot: (r.groups[g]!.numbers["progress"] ?? 0); case .book: r.groups[g]!.numbers["readers"] ?? 0; default: Double(people(of: g, r).count) } }; let sized = all.map { ($0, size($0)) }.sorted { ($0.1, $1.0) > ($1.1, $0.0) }, most = max(1, sized.first?.1 ?? 1)
             return sized.map { g, n in
                 let group = r.groups[g]!
                 let value = k == .war ? (group.ended.map { "ended in \(Int($0))" } ?? "since \(Int(n))") : k == .plot ? "\(Int(min(1, n) * 100))%" : k == .book ? "\(Int(n)) reads" : "\(Int(n))"
                 var line = Page.Line(group.name, value, bar: k == .war ? nil : Float(n / most), colour: group.banner.colour, link: .group(g))
-                line.banner = group.banner
+                line.picture = .banner(group.banner)
                 return line
             }
         }
@@ -173,7 +215,15 @@ public final class TalesDomain: Domain {
                 let kind = soul.displayKind.isEmpty ? "" : " · \(soul.displayKind)"
                 return line(id, r, "\(years) \(years == 1 ? "year" : "years")\(kind) · \(soul.renown) renown", Float(soul.renown) / most)
             }
-        case .favourites: return r.souls.filter { $0.value.isFavourite }.keys.sorted().map { line($0, r, r.isAlive($0) ? r.souls[$0]!.task : "dead") } + r.groups.values.filter(\.isFavourite).sorted { $0.id < $1.id }.map { Page.Line($0.name, Words.title("\($0.kind)"), colour: $0.banner.colour, link: .group($0.id)) } + r.structures.values.filter(\.isFavourite).sorted { $0.id < $1.id }.map { Page.Line(called($0), "House", link: .structure($0.id)) } + r.items.values.filter(\.isFavourite).sorted { $0.id < $1.id }.map { Page.Line($0.name, "Thing", link: .item($0.id)) }
+        case .favourites:
+            var lines = r.souls.filter { $0.value.isFavourite }.keys.sorted().map { line($0, r, r.isAlive($0) ? r.souls[$0]!.task : "dead") }
+            for group in r.groups.values.filter(\.isFavourite).sorted(by: { $0.id < $1.id }) {
+                var entry = Page.Line(group.name, Words.title("\(group.kind)"), colour: group.banner.colour, link: .group(group.id))
+                entry.picture = .banner(group.banner); lines.append(entry)
+            }
+            lines += r.structures.values.filter(\.isFavourite).sorted { $0.id < $1.id }.map { Page.Line(called($0), "House", link: .structure($0.id)) }
+            lines += r.items.values.filter(\.isFavourite).sorted { $0.id < $1.id }.map { Page.Line($0.name, "Thing", link: .item($0.id)) }
+            return lines
         case .biomes: var n: [Biome: (Int, Int)] = [:]; for (i, t) in r.land.tiles.enumerated() where t.biome != .none && !t.soil.isSea { n[t.biome, default: (0, i)].0 += 1 }; let most = Float(max(1, n.values.map(\.0).max() ?? 1)); return n.sorted { ($0.value.0, $1.key.rawValue) > ($1.value.0, $0.key.rawValue) }.map { Page.Line(Words.name(.biome, "\($0.key)"), "\($0.value.0)", bar: Float($0.value.0) / most, colour: Self.tint($0.key.rawValue), link: .tile($0.value.1)) }
         case .sickness: let ill = r.souls.filter { !$0.value.statuses.keys.filter(HandDomain.ills.contains).isEmpty && r.isAlive($0.key) }.keys.sorted().prefix(300); return ill.map { id in line(id, r, Words.list(r.souls[id]!.statuses.keys.filter(HandDomain.ills.contains).sorted().map { Words.name(.status, $0) })) }
         case .warmth, .crowds: var heat: [Ref: Int] = [:]; if l == .warmth { for i in r.land.owner.indices where r.land.owner[i] != 0 { heat[r.land.owner[i], default: 0] += Int(r.land[i].heat) } }; let a = (alive[.village] ?? []).map { v in (v, l == .crowds ? Double(r.members[v]?.count ?? 0) / Double(max(1, land[v] ?? 1)) * 100 : Double(heat[v] ?? 0) / Double(max(1, land[v] ?? 1))) }.sorted { ($0.1, $1.0) > ($1.1, $0.0) }, most = max(1, a.map { abs($0.1) }.max() ?? 1); return a.map { Page.Line(r.groups[$0]!.name, "\(Int($1.rounded()))", bar: Float(max(0, $1) / most), colour: r.groups[$0]!.banner.colour, link: .group($0)) }

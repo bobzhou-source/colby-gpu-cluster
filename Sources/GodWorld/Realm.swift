@@ -121,6 +121,9 @@ public final class Realm {
             if let subject, case .group = subject { heed(subject) }
         }
         history.append(h)
+        if section == .disasters || (section == .god && colour == 0xF3CF55 && subject == nil && p == nil) {
+            part(TalesDomain.self).announce(h)
+        }
         if case let .group(g)? = subject { groups[g]?.milestones.append(h); if (groups[g]?.milestones.count ?? 0) > 400 { groups[g]?.milestones.removeFirst(100) } }; if history.count > 3000 { history.removeFirst(500); historyBase += 500 } }
     /// Numbers for new instances, and for new groups, items and everything else a `Ref` names.
     public func instance() -> InstanceID { defer { nextInstance += 1 }; return nextInstance }
