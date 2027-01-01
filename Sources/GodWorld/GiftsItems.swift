@@ -6,7 +6,14 @@ import WorldSim
 extension Item.Slot { /// A copper helmet makes nobody hit harder: a material lends only what its place can use.
     func takes(_ s: Stat) -> Bool { switch s { case .damage, .accuracy, .push: self == .weapon; case .armour: self == .helmet || self == .armour || self == .boots; default: true } } }
 extension Item {
-    var rarity: Entry.Rarity { switch qualities.filter({ Things.graded.contains($0.key) }).values.max() ?? 0 { case 5...: .legendary; case 4: .epic; case 2...3: .rare; default: qualities.keys.contains { !Things.graded.contains($0) && $0 != "touched" } ? .epic : .common } }
+    var rarity: Entry.Rarity {
+        var grade = 0, magic = false
+        for (key, value) in qualities {
+            if Things.graded.contains(key) { grade = max(grade, value) }
+            else if key != "touched" { magic = true }
+        }
+        switch grade { case 5...: return .legendary; case 4: return .epic; case 2...3: return .rare; default: return magic ? .epic : .common }
+    }
     /// It outlives whoever holds it.
     var isLasting: Bool { isFavourite || isEverlasting || isTouched || rarity == .legendary }
     public static func colour(_ r: Entry.Rarity) -> UInt32 { switch r { case .common: 0xF4F1E6; case .rare: 0x5FC9D6; case .epic: 0xA35BC9; case .legendary: 0xF3CF55 } } }

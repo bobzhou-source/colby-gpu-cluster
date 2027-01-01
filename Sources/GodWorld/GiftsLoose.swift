@@ -2,16 +2,48 @@ import simd
 import VoxelEngine
 import WorldSim
 
+/// A cheap snapshot of a placed model. Boxes are shared by every copy of the same shape.
+struct LooseShape: Sendable {
+    var low, high, at: SIMD3<Float>
+    let scale: Float, boxes: [Box]
+    func hit(_ origin: SIMD3<Float>, _ inverse: SIMD3<Float>, above: Float) -> Float? {
+        let near = ((high - origin) * inverse).min()
+        guard near > above, ((low - origin) * inverse).max() <= near else { return nil }
+        let local = (origin - at) * (36 / scale), ray = inverse * (scale / 36)
+        var best = above
+        for b in boxes {
+            let front = ((b.high - local) * ray).min()
+            if front > best && ((b.low - local) * ray).max() <= front { best = front }
+        }
+        return best > above ? best : nil
+    }
+    static let bones: [[Box]] = (0..<8).map { k in
+        var boxes = Plants.bones(k / 4).boxes
+        for _ in 0..<(k % 4) {
+            for i in boxes.indices {
+                let b = boxes[i]
+                boxes[i].low = [-b.high.y, b.low.x, b.low.z]
+                boxes[i].high = [-b.low.y, b.high.x, b.high.z]
+            }
+        }
+        return boxes
+    }
+    static func boneKey(_ tile: Int) -> Int {
+        Int(Dice.hash(UInt64(tile), 77) % 3 % 2) * 4 + Int(Dice.hash(UInt64(tile), 91) >> 16 & 3)
+    }
+}
+
 /// Bits of kit in the grass. The holder, not the once-a-second search index, is authoritative.
 final class LooseGear {
     private typealias Folk = FiguresPeoples
     private struct Look: Hashable { let kind, material: String, light: UInt8 }
-    private struct Drop { let id: Ref, tile: Int, look: Look }
-    private struct Model { let name: ModelID, size: SIMD3<Float> }
+    private struct Drop: Equatable { let id: Ref, tile: Int, look: Look }
+    private struct Model { let name: ModelID, size: SIMD3<Float>, boxes: [Box] }
     private struct Placed { let id: InstanceID, tile: Int; var instance: Instance }
     private var models: [Look: Model] = [:], placed: [Ref: Placed] = [:]
-    private var drops: [Drop] = [], visible: [Ref] = []
-    private(set) var bounds: [Ref: (low: SIMD3<Float>, high: SIMD3<Float>)] = [:]
+    private var drops: [Drop] = [], previous: [Drop] = [], visible: [Ref] = []
+    private(set) var bounds: [Ref: LooseShape] = [:]
+    var bones: [Int: LooseShape] = [:]
 
     private static func light(_ item: Item) -> UInt8 {
         switch item.rarity { case .legendary: 88; case .rare, .epic: 42; case .common: 0 }
@@ -71,30 +103,37 @@ final class LooseGear {
         if let m = models[d.look] { return m }
         let boxes = Self.boxes(r.items[d.id]!), name = "god.gear.\(d.look.kind).\(d.look.material).\(d.look.light)"
         let size = boxes.reduce(SIMD3<Float>.zero) { simd_max($0, $1.high) } * SIMD3(2, 2, 1)
-        let m = Model(name: name, size: size); models[d.look] = m
+        let m = Model(name: name, size: size, boxes: boxes); models[d.look] = m
         r.news.scene.append(.define(name, boxes)); return m
     }
 
     func draw(_ r: Realm, whole: Bool, terrainChanged: Bool, height: (Int) -> Float) {
         if whole { models.removeAll(keepingCapacity: true) }
-        if !whole && !r.itemsChanged {
+        // Wear, repairs and changes of owner often leave every ground model untouched.
+        var changed = whole
+        if whole || r.itemsChanged {
+            drops.removeAll(keepingCapacity: true)
+            for (id, item) in r.items {
+                guard case let .ground(t) = item.holder else { continue }
+                drops.append(Drop(id: id, tile: t, look: Look(kind: item.kind, material: item.material, light: Self.light(item))))
+            }
+            r.itemsChanged = false
+            // Compare in table order before sorting. A rehash just costs one extra layout.
+            changed = whole || drops != previous
+            if changed { swap(&drops, &previous) }
+        }
+        if !changed {
             if terrainChanged {
                 for k in visible {
                     var p = placed[k]!, x = p.instance; let z = height(p.tile), dz = z - x.position.z
                     if dz == 0 { continue }
                     x.position.z = z; p.instance = x; placed[k] = p
-                    bounds[k]!.low.z += dz; bounds[k]!.high.z += dz; r.news.scene.append(.put(p.id, x))
+                    bounds[k]!.low.z += dz; bounds[k]!.high.z += dz; bounds[k]!.at.z = z; r.news.scene.append(.put(p.id, x))
                 }
             }
             return
         }
-        drops.removeAll(keepingCapacity: true)
-        for (id, item) in r.items {
-            guard case let .ground(t) = item.holder else { continue }
-            drops.append(Drop(id: id, tile: t, look: Look(kind: item.kind, material: item.material, light: Self.light(item))))
-        }
-        r.itemsChanged = false
-        drops.sort { ($0.tile, $1.look.light, $0.id) < ($1.tile, $0.look.light, $1.id) }
+        drops = previous.sorted { ($0.tile, $1.look.light, $0.id) < ($1.tile, $0.look.light, $1.id) }
         bounds.removeAll(keepingCapacity: true); visible.removeAll(keepingCapacity: true)
         var first = 0
         while first < drops.count {
@@ -110,7 +149,7 @@ final class LooseGear {
                 let at = SIMD3(r.land.middle(tile) + offset, z), size = m.size * (scale / 36)
                 var x = Instance(model: m.name, position: at, scale: scale); x.solid = false
                 let low = at - size * SIMD3(0.5, 0.5, 0)
-                visible.append(d.id); bounds[d.id] = (low, low + size)
+                visible.append(d.id); bounds[d.id] = LooseShape(low: low, high: low + size, at: at, scale: scale, boxes: m.boxes)
                 if whole || old?.instance != x {
                     let id = old?.id ?? r.instance(); placed[d.id] = Placed(id: id, tile: tile, instance: x)
                     r.news.scene.append(.put(id, x))

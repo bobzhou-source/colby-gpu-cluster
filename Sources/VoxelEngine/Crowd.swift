@@ -12,8 +12,14 @@ public struct CrowdCostume: Sendable, Equatable {
     /// Coat and trousers, picked by the low byte of `look`. They replace the two key colours below.
     public var cloth: [SIMD2<UInt32>]
     public static let coat: UInt32 = 0xFF00FE, trousers: UInt32 = 0xFE00FF
-    /// The key colour of whatever its smith chose: blades, buckles, armour. `CrowdBody.metal` says which metal.
-    public static let metal: UInt32 = 0xFD00FD
+    /// Weapon RGB and two four-bit swatches (breastplate, helmet) share CrowdBody.metal.
+    public static let metal: UInt32 = 0xFD00FD, plate: UInt32 = 0xFC00FC, helm: UInt32 = 0xFB00FB
+    public static let smith: [UInt32] = [0xAEB8C4, 0xB8864A, 0xEBDFC0, 0x8A5636, 0x6E6A78, 0xD07A45, 0xD9A441, 0x7A86A8, 0x3F6FD8, 0xF6C343, 0xBFD8FF, 0xC08AF7]
+    public static func forged(_ key: UInt32, _ metal: UInt32) -> UInt32 {
+        if key == Self.metal { return metal == 0 ? smith[0] : metal & 0xFFFFFF }
+        let i = Int(metal >> (key == plate ? 24 : 28) & 15)
+        return i < smith.count ? smith[i] : smith[0]
+    }
     /// The legs in the model are its own and are always drawn, even for a body whose soles are followed: robes, hooves, a giant's.
     public var ownLegs = false
     /// `Box.emission` shows: eyes, lanterns and hot iron keep their light after dark.
@@ -134,6 +140,8 @@ final class CrowdPass {
     /// Cloth is dyed by its key colour, and coarser levels hold only averages of that: such a figure waits for the finest.
     private var dyed: Set<ModelID> = []
     private func lay() { closeUps.empty(); dyed = Set(costumes.lazy.filter { !$0.cloth.isEmpty }.flatMap { $0.frames.joined() }); poses = []; entries = []; builds = []; cloth = []; outfit = .init(repeating: 0, count: 256 * 32); var known: [ModelID: UInt32] = [:], runs: [UInt32] = []; clear()
+        // First sixteen slots are the armour palette, before any costume's cloth offset.
+        for i in 0..<16 { cloth.append(SIMD2(CrowdCostume.forged(CrowdCostume.plate, UInt32(i) << 24), 0)) }
         for c in costumes where c.frames.isEmpty { for p in 0..<32 { outfit[Int(c.kind) * 32 + p] = Self.tornOff } }
         for c in costumes where c.posture < 32 && c.frames.contains(where: { !$0.isEmpty }) {
             entries.append(SIMD4(UInt32(builds.count), 0, UInt32(cloth.count), UInt32(min(255, max(1, c.cloth.count))) | c.blood << 8)); cloth += (c.cloth.isEmpty ? [SIMD2(0x7A7F8A, 0x4A4E5A)] : c.cloth).map { SIMD2($0.x | (c.edged ? 1 << 24 : 0) | (c.fallen ? 1 << 25 : 0) | (c.clings ? 1 << 26 : 0) | (c.cloth.count > 1 ? 1 << 27 : 0) | (c.ownLegs ? 1 << 28 : 0) | (c.shines ? 1 << 29 : 0), $0.y) }

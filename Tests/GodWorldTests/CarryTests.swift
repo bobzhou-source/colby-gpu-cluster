@@ -75,10 +75,16 @@ import XCTest
                 if k == "sleeping" { r.afflict(body!, "asleep", for: 30) }
             }
             s.beat()
-            if let item {
-                let bounds = try XCTUnwrap(s.desk.aim.gear[item]), p = (bounds.low + bounds.high) / 2
+            if body == nil {
+                let shape = try XCTUnwrap(item.flatMap { s.desk.aim.gear[$0] } ?? s.desk.aim.bones[a])
+                let box = try XCTUnwrap(shape.boxes.first)
+                let p = shape.at + (box.low + box.high) * (shape.scale / 72)
                 let d = p.z / (2 * Silhouette.Ray.slope)
                 lift(s, from: CGPoint(x: CGFloat(p.x-d)*10,y: CGFloat(p.y-d)*10))
+                let parcel = try XCTUnwrap(s.desk.aim.flying.first)
+                XCTAssertEqual(parcel.scale, shape.scale)
+                XCTAssertEqual(parcel.boxes(), shape.boxes)
+                XCTAssertNil(s.desk.aim.bones[a])
             } else { lift(s) }
             if let body { XCTAssertTrue(r.held.contains(body)); XCTAssertGreaterThan(try XCTUnwrap(r.people.being(body)).place.z, 2) }
             else { XCTAssertEqual(s.desk.aim.flying.first?.subject, item.map(Subject.item) ?? .tile(a)); XCTAssertGreaterThan(s.desk.aim.flying.first?.above ?? 0, 2) }

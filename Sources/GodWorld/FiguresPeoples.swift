@@ -172,7 +172,7 @@ enum FiguresPeoples {
         case .scarf: s.mid(back - 1, n - 2, d + 2, h * 2, 2, coat); s.put(back - 2, 0, n - 6 + r.sway, 1, 2, 5, coat); s.put(back - 2, 0, n - 6 + r.sway, 1, 2, 1, p.trim) }
         // What rank puts on top.
         switch w.dress {
-        case .armour: s.mid(back - 1, b + 2, d + 2, h * 2, n - b - 2, metal); s.mid(front + 1, max(1, b - 4), 1, 2, n - max(1, b - 4) - 2, coat); s.mid(back - 2, max(1, b - 3), 1, 4, n - max(1, b - 3) - 1, coat)
+        case .armour: s.mid(back - 1, b + 2, d + 2, h * 2, n - b - 2, CrowdCostume.plate, .metal); s.mid(front + 1, max(1, b - 4), 1, 2, n - max(1, b - 4) - 2, coat); s.mid(back - 2, max(1, b - 3), 1, 4, n - max(1, b - 3) - 1, coat)
         case .crown where !act.lies && !r.sits: let k = max(0, r.sway) + max(0, r.lean); s.mid(back - 2, 4, 2, h * 2 + 2, n - 6, coat); s.mid(back - 3 - k, 1, 3, h * 2 + 4, max(1, min(6, n - 8)), coat); s.mid(back - 3 - k, 1, 3, h * 2 + 4, 1, white); s.mid(back - 2, n - 3, d + 3, h * 2 + 2, 3, white); s.pair(front, h - 1, n - 2, 1, 1, 1, ink); s.pair(back, h, n - 3, 1, 1, 1, ink); s.mid(front, n - 3, 2, 2, 2, gold)
         case .crown: s.mid(back - 1, n - 3, d + 2, h * 2 + 2, 3, white); s.mid(back - 1, b, 1, h * 2, n - b - 3, coat)
         case .leader: s.limb([front, -h, n - 2], [front, h - 1, b + 1], [1, 1, 2], gold); s.mid(back - 1, b + 1, 1, h * 2, 2, gold)
@@ -184,7 +184,7 @@ enum FiguresPeoples {
         s.at = [p.ahead + r.nod.x, 0, n + r.nod.y]; p.head(&s, r.face); let c = p.cap
         switch w.dress {
         case .crown: s.mid(c.x, c.y, c.z, c.w, 1, gold); for i in 0..<Int(c.z / 2 + 0.5) { s.pair(c.x + Float(i) * 2, c.w / 2 - 1, c.y + 1, 1, 1, i & 1 == 0 ? 2 : 1, gold) }; s.mid(c.x + c.z - 1, c.y + 1, 1, 2, 2, gold); s.mid(c.x + c.z - 1, c.y, 1, 2, 1, 0xE8455A); if c.z > 2, c.w > 2 { s.mid(c.x + 1, c.y, c.z - 2, c.w - 2, 1, 0xB03A5B) }
-        case .armour: helmet(&s, c)
+        case .armour: helmet(&s, c, dye: CrowdCostume.helm)
         case .leader: s.mid(c.x - 1, c.y, c.z + 2, c.w + 2, 1, coat); s.mid(c.x, c.y + 1, c.z, c.w, 2, coat); s.mid(c.x, c.y + 1, c.z, c.w, 1, gold); s.put(c.x, -c.w / 2 - 1, c.y + 1, 1, 1, 5, white)
         case .child: if r.face.style == 1 { s.mid(c.x + 1, c.y, 3, 2, 1, coat); s.pair(c.x + 1, 1, c.y, 3, 2, 2, coat) }
         case .plain: break }
@@ -227,14 +227,14 @@ enum FiguresPeoples {
             case .claw: s.limb(bend.rounded(.toNearestOrAwayFromZero), end, th, flesh); s.put(end.x + t, end.y, end.z - 1, 1, 1, 1, white); s.put(end.x + t, end.y + t - 1, end.z - 1, 1, 1, 1, white)
             case .twig: s.limb(bend.rounded(.toNearestOrAwayFromZero), end, th, flesh); s.put(end.x + 1, end.y, end.z - 2, 1, 1, 2, flesh); s.put(end.x - 1, end.y + t - 1, end.z - 1, 1, 1, 1, flesh)
             case .plain: s.limb(bend.rounded(.toNearestOrAwayFromZero), end, th, flesh, p.stuff) }
-            if w.dress == .armour { s.put(a.x - 1, side > 0 ? a.y : a.y - 1, top, t + 2, t + 1, t + 1, metal); if to.z < 0 { s.put(end.x - 0, end.y, end.z + 1, t, t, 2, metal) } }
+            if w.dress == .armour { s.put(a.x - 1, side > 0 ? a.y : a.y - 1, top, t + 2, t + 1, t + 1, CrowdCostume.plate, .metal); if to.z < 0 { s.put(end.x - 0, end.y, end.z + 1, t, t, 2, CrowdCostume.plate, .metal) } }
             if i == 1 { grip = end } else { other = end } }
         if r.act == .work { if w.dress == .child { return }; hold(&s, tool: w.tool ?? .hammer, grip, r.beat) } else if r.act.shows, w.weapon != .none { hold(&s, w.weapon, grip, other, r) }
         else if r.act == .stand, r.beat == 1, w.dress == .child { s.limb([grip.x + 1, grip.y, grip.z], [grip.x + 1, grip.y, r.neck + 13], [1, 1, 1], white); s.put(grip.x - 1, grip.y - 2, r.neck + 14, 5, 5, 6, coat); s.put(grip.x, grip.y - 1, r.neck + 20, 3, 3, 1, coat); s.put(grip.x + 3, grip.y + 2, r.neck + 17, 1, 1, 2, white) } }
 
     // MARK: Things in hand
-    static func helmet(_ s: inout Clay, _ c: SIMD4<Float>) {
-        s.mid(c.x - 1, c.y - 2, c.z + 1, c.w + 2, 2, metal); s.mid(c.x, c.y, c.z, c.w, 1, metal); s.mid(c.x + 1, c.y + 1, max(1, c.z - 2), 2, 1, metal); s.mid(c.x - 1, c.y + 2, c.z, 2, 2, coat); s.mid(c.x - 3, c.y, 2, 2, 3, coat) }
+    static func helmet(_ s: inout Clay, _ c: SIMD4<Float>, dye: UInt32 = metal) {
+        s.mid(c.x - 1, c.y - 2, c.z + 1, c.w + 2, 2, dye, .metal); s.mid(c.x, c.y, c.z, c.w, 1, dye, .metal); s.mid(c.x + 1, c.y + 1, max(1, c.z - 2), 2, 1, dye, .metal); s.mid(c.x - 1, c.y + 2, c.z, 2, 2, coat); s.mid(c.x - 3, c.y, 2, 2, 3, coat) }
     static func hold(_ s: inout Clay, _ weapon: Weapon, _ g: SIMD3<Float>, _ other: SIMD3<Float>, _ r: Rig, quiver: Bool = true) { let strikes = r.act == .strike, beat = r.beat, l = s.lean; s.lean = 0; defer { s.lean = l }
         let bent = l == 0 || g.z < s.belt ? 0 : (l * min(1.4, (g.z - s.belt + 1) / s.trunk)).rounded(), y = g.y + (r.p.arm / 2).rounded(.down), at = SIMD3(g.x + 1 + bent, y, g.z)
         /// Which way it points: up at rest, back, down and through in a blow.

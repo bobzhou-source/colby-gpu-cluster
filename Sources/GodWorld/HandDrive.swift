@@ -109,7 +109,7 @@ extension HandDomain {
             switch self { case let .body(id): r.say(id); case .part: "A severed limb"; case let .gear(i): i.name; case .bones: "A pile of bones" }
         }
     }
-    struct Load: Codable { var cargo: Cargo, offset: SIMD2<Float> }
+    struct Load: Codable { var cargo: Cargo, offset: SIMD2<Float>, scale: Float? }
     struct Drop: Codable { var load: [Load], from: SIMD2<Float>, velocity: SIMD2<Float>, time: Double }
     struct Flight { var drop: Drop, lift: Realm.Before.Lift }
     static let height: Float = 2.4
@@ -184,8 +184,15 @@ extension HandDomain {
                 case let .gear(item): token.gear.append(item.id)
                 default: break
                 }
+                let shape: LooseShape?
+                switch x {
+                case let .gear(item): shape = r.part(GiftsDomain.self).loose.bounds[item.id]
+                case let .bones(i): shape = r.part(GiftsDomain.self).loose.bones[i]
+                default: shape = nil
+                }
                 let p = take(x, packed: false, r)
-                return Load(cargo: x, offset: found.count == 1 ? .zero : p - s.at)
+                let pivot = shape.map { SIMD2($0.at.x, $0.at.y) } ?? p
+                return Load(cargo: x, offset: found.count == 1 ? .zero : pivot - s.at, scale: shape?.scale)
             }
         }
         guard !hung.isEmpty else { return nil }

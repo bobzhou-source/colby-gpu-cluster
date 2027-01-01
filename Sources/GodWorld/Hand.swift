@@ -136,7 +136,7 @@ public final class HandDomain: Domain {
         basket = (s.contents ?? (s.basket ?? []).map(Cargo.body)).compactMap { $0.reopened(r) }
         lift = nil; hung = []; falling = []
         for var drop in s.drops ?? [] {
-            drop.load = drop.load.compactMap { x in x.cargo.reopened(r).map { Load(cargo: $0, offset: x.offset) } }
+            drop.load = drop.load.compactMap { x in x.cargo.reopened(r).map { Load(cargo: $0, offset: x.offset, scale: x.scale) } }
             for x in drop.load { if case let .body(id) = x.cargo { r.held.insert(id); r.people.order(id, .stay) } }
             falling.append(Flight(drop: drop, lift: Realm.Before.Lift()))
         }

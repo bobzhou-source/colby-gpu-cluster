@@ -146,7 +146,7 @@ import WorldSim
             switch rgb {
             case CrowdCostume.coat: rgb = pose.cloth.x
             case CrowdCostume.trousers: rgb = pose.cloth.y
-            case CrowdCostume.metal: rgb = pose.metal == 0 ? 0x9ca8b8 : pose.metal
+            case CrowdCostume.metal, CrowdCostume.plate, CrowdCostume.helm: rgb = CrowdCostume.forged(rgb, pose.metal)
             default: break
             }
             let top = rgb | 0xff000000, light = top - ((rgb >> 3) & 0x1f1f1f), dark = top - ((rgb >> 2) & 0x3f3f3f)
@@ -366,8 +366,8 @@ public struct GodOverlay: View { let session: GodSession, theme: GodTheme
             let p = project(parcel.at)
             let shade = CGRect(x: p.x-unit*0.32, y: p.y-unit*0.14, width: unit*0.64, height: unit*0.28)
             c.fill(Path(ellipseIn: shade), with: .color(.black.opacity(0.3)))
-            if let target = f.destination(for: parcel.subject) { drawSprite(image, at: target, scale: 1.4, target: false, blocked: false) }
-            drawSprite(image, at: parcel.at + [0,0,parcel.above], scale: 1.4, target: false, blocked: false, alpha: 1)
+            if let target = f.destination(for: parcel.subject) { drawSprite(image, at: target, scale: parcel.scale, target: false, blocked: false) }
+            drawSprite(image, at: parcel.at + [0,0,parcel.above], scale: parcel.scale, target: false, blocked: false, alpha: 1)
         }
         if let grip = f.landing {
             let target = f.world.landings.first { x in
