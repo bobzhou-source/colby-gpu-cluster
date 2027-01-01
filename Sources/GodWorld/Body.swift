@@ -26,7 +26,9 @@ public final class BodyDomain: Domain {
         /// Since when it has its lover, and whom it mourns.
         var wed: Double?, graveOf: BodyID?
         /// Children it outlived. They do not count towards a full house.
-        var buried: Int? }
+        var buried: Int?
+        /// Lost a tooth in a fight, and has not had it seen to.
+        var isGapped: Bool? }
     /// How long, or how often, until it is grown. Of a grown-up only hunger and battles are counted.
     struct Past: Codable { var hungry: Float = 0, scared: Float = 0, lonely: Float = 0, played: Float = 0, lost: Float = 0, battles: Float = 0, famine: Float = 0, lastBattle = -1e9 }
     // Shared by would-be helpers. A newly unhappy person becomes visible at
@@ -172,7 +174,9 @@ public final class BodyDomain: Domain {
             guard isBody, let by = t.other, by != id, r.souls[by] != nil, ![Wound.hunger, .age, .sickness, .drowning, .hand].contains(t.cause) else { if isBody, t.cause == .burn { r.souls[id]![.safety] -= 0.2; if r.dice.roll() < 0.02 { r.gain(id, "singed") } }; return }
             // A shot meant for somebody else hurts and annoys, but it makes no enemy.
             r.souls[id]![.safety] -= 0.25; if !r.part(GiftsDomain.self).wasAccident(id, by: by, r) { more[id, default: More()].foe = by; more[id]!.foeUntil = r.time + 12; r.feel(id, for: by, -0.12, isBlow: true) }; if r.has(status: "asleep", id) { r.cure(id, "asleep") }
-            if t.cause != .burn { learn(by, 0.4, r); if t.amount > 0.05 { if r.dice.roll() < 0.006 { r.gain(id, "limping") } else if r.dice.roll() < 0.004 { r.gain(id, "oneeyed") } } }
+            if t.cause != .burn { learn(by, 0.4, r); if t.amount > 0.05 { if r.dice.roll() < 0.006 { r.gain(id, "limping") } else if r.dice.roll() < 0.004 { r.gain(id, "oneeyed") }
+                // A child's teeth grow back.
+                else if t.cause == .claw || t.cause == .crush, r.souls[id]?.isGrown == true, r.has(id, tag: .person), !r.has(id, "goldtooth"), r.dice.roll() < 0.004 { more[id, default: More()].isGapped = true; r.cheer(id, -0.05, "That was a good tooth.") } } }
             if r.has(id, tag: .person) { muse(id, "hurt", r) }
         case .died: fell(id, by: t.other, r)
         case .killed: if let by = t.other { slew(by, id, r) }
@@ -271,6 +275,11 @@ public final class BodyDomain: Domain {
             for (o, v) in s.feelings where o != s.lover && o != s.friend && o != s.mother && o != s.father && r.souls[o]?.mother != id && r.souls[o]?.father != id { kept[o] = abs(v) < 0.03 ? nil : v * 0.9 }
             r.souls[id]!.feelings = kept
             if let bruises = s.bruises { r.souls[id]!.bruises = bruises.compactMapValues { $0 < 0.03 ? nil : $0 * 0.9 } }
+        }
+        // The smile is mended in gold, as soon as there is the money for it and the village has the gold.
+        if more[id]?.isGapped == true, s.money >= 20, let v = r.groups[s[.village]], v.goods[.gold, default: 0] > 0 {
+            more[id]!.isGapped = nil; r.souls[id]!.money -= 20; r.groups[v.id]!.money += 20; r.groups[v.id]!.goods[.gold, default: 0] -= 1
+            leave(id, ["goldtooth"], "Lost a tooth in a fight, and had it done in gold", r)
         }
         if let l = s.lover, r.isAlive(l) {
             if let since = more[id]?.wed { if r.years - since >= 15 { mark(id, "wed", ["content", "sunny"], "Spent fifteen years with \(r.say(l))", r) } } else { more[id, default: More()].wed = r.years }

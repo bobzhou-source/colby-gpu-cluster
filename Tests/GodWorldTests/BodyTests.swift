@@ -224,6 +224,43 @@ final class BodyLivesTests: XCTestCase {
         XCTAssertEqual(gifts.enemy(a, r), stranger); r.people.place(stranger, at: SIMD3(60, 60, 0)); XCTAssertNil(gifts.enemy(a, r))
         r.souls[a]!.feelings[friend] = -0.9; XCTAssertEqual(gifts.enemy(a, r), friend, "whom he cannot stand he still goes for")
     }
+    /// Hushed but for one wish, so that nothing else decides the test.
+    private func only(_ wish: UrgeID, _ id: BodyID, _ r: Realm) { r.souls[id]!.hushed = Set(Lore.urges.map(\.id)).subtracting([wish]); r.souls[id]!.urge = ""; r.souls[id]!.rests = [:] }
+    func testANapBeginsWithLyingDown() throws {
+        let t = Trial(), r = t.r, id = try XCTUnwrap(people(t, [20, 20]).first); r.driven = []
+        only("body.nap", id, r); r.souls[id]![.sleep] = 0.4; let was = r.tally["urge.body.nap"] ?? 0
+        var isAsleep = false; for _ in 0..<30 where !isAsleep { t.run(0.2); isAsleep = r.has(status: "asleep", id) }
+        XCTAssertTrue(isAsleep); XCTAssertGreaterThan(r.tally["urge.body.nap"] ?? 0, was)
+    }
+    func testAMakeSleepsThroughItsAgeAndNoOther() throws {
+        for (age, sleeps) in [(Age.blackout, true), (Age.greatRain, false)] {
+            let t = Trial(), r = t.r, id = try XCTUnwrap(people(t, [20, 20]).first), own = r.part(BodyDomain.self).newMake("human", by: id, at: [20, 20], r)
+            r.join(id, .make, own); r.groups[own]!.traits = ["sleepsdark"]; r.setAge(age); t.run(1.2); r.driven = []; r.cure(id, "asleep"); only("body.hibernate", id, r)
+            var isAsleep = false; for _ in 0..<30 where !isAsleep { t.run(0.2); isAsleep = r.has(status: "asleep", id) }
+            XCTAssertEqual(isAsleep, sleeps, "\(age)"); XCTAssertEqual((r.tally["urge.body.hibernate"] ?? 0) > 0, sleeps, "\(age)")
+        }
+    }
+    func testANewcomerGoesAlongWithWhoeverTalkedToIt() throws {
+        let t = Trial(), r = t.r, all = try people(t, [20, 20], [23, 20]), new = all[0], host = all[1]; r.driven = []
+        for id in all { r.souls[id]!.feelings = [:]; only("hand.tag", id, r) }
+        r.afflict(new, "newcomer", for: 30); r.people.place(new, at: SIMD3(20, 20, 0)); r.people.place(host, at: SIMD3(23, 20, 0))
+        r.tell(Tiding(.talked, new, by: host, at: [23, 20])); t.run(1.5); XCTAssertEqual(r.souls[new]!.urge, "hand.tag"); r.cure(new, "newcomer"); t.run(3)
+        XCTAssertLessThan(simd_distance(r.place(new)!, r.place(host)!), 2.2)
+        t.run(8); XCTAssertFalse(r.has(status: "follower", new)); XCTAssertNotEqual(r.souls[new]!.urge, "hand.tag")
+    }
+    func testAMakeIsHandedOnByFathersToo() throws {
+        let t = Trial(), r = t.r, body = r.part(BodyDomain.self), all = try people(t, [20, 20], [21, 20])
+        let hers = body.newMake("human", by: all[0], at: [20, 20], r), own = body.newMake("human", by: all[1], at: [21, 20], r); r.join(all[0], .make, hers); r.join(all[1], .make, own)
+        let children = (0..<30).compactMap { _ in body.child(all[0], all[1], r) }, lines = Set(children.compactMap { r.souls[$0]?[.make] })
+        XCTAssertTrue(lines.isSuperset(of: [hers, own]))
+    }
+    func testALostToothIsReplacedInGoldByWhoCanPay() throws {
+        let (t, folk, _, village, _, _) = try hamletWithAHouse(), r = t.r, body = r.part(BodyDomain.self); r.driven = folk
+        r.groups[village]!.goods[.gold] = 2
+        for id in folk { body.more[id, default: .init()].isGapped = true }; r.souls[folk[0]]!.money = 30; r.souls[folk[1]]!.money = 0
+        var isGolden = false; for _ in 0..<65 where !isGolden { t.run(1); for id in folk { r.souls[id]![.food] = 1 }; isGolden = r.has(folk[0], "goldtooth") }
+        XCTAssertTrue(isGolden); XCTAssertFalse(r.has(folk[1], "goldtooth")); XCTAssertEqual(r.groups[village]!.goods[.gold], 1)
+    }
     func testNeighboursDoNotSettleAQuarrelWithLightning() throws {
         let t = Trial(), r = t.r, gifts = r.part(GiftsDomain.self), all = try people(t, [20, 20], [23, 20]), a = all[0], b = all[1]
         // Their first second of life gives them a make and a temper by lot. These two are ordinary neighbours.

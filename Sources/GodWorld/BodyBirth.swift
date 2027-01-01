@@ -92,11 +92,14 @@ extension BodyDomain {
         case .root: guard r.has(status: "rooting", id) else { return }; r.cure(id, "rooting"); young(id, nil, brood(id, r) + 1, r); muse(id, "birth", r)
         case .marked, .swapped: guard let s = sire.flatMap({ r.souls[$0] }), let was = r.souls[id]?.species, was != s.species, let k = Lore.species[s.species], r.hasRoom(for: k) else { return }; let g = s[.make]; r.turn(id, into: s.species, by: sire); r.join(id, .make, r.groups[g]?.ended == nil ? g : 0); r.gain(id, "changed"); if kind == .swapped { for p in [r.souls[id]?.mother, r.souls[id]?.father] { if let p { muse(p, "changeling", r) } } } } }
     @discardableResult func young(_ mother: BodyID, _ father: BodyID?, _ n: Int, _ r: Realm, isEgg: Bool = false) -> [BodyID] { (0..<n).compactMap { _ in child(mother, father, r, isEgg: isEgg) } }
-    @discardableResult func child(_ mother: BodyID, _ father: BodyID?, _ r: Realm, isEgg: Bool = false, sex: Sex? = nil) -> BodyID? { guard let m = r.souls[mother], let p = r.place(mother), let k = Lore.species[m.species], crowd[m.species, default: 0] < k.limit else { return nil }; let f = father.flatMap { r.souls[$0] }, line = m[.make] != 0 ? m[.make] : f?[.make] ?? 0, change = r.stats(mother)[.mutation]
+    @discardableResult func child(_ mother: BodyID, _ father: BodyID?, _ r: Realm, isEgg: Bool = false, sex: Sex? = nil) -> BodyID? { guard let m = r.souls[mother], let p = r.place(mother), let k = Lore.species[m.species], crowd[m.species, default: 0] < k.limit else { return nil }; let f = father.flatMap { r.souls[$0] }, change = r.stats(mother)[.mutation]
+        // It takes after one of the two. If only mothers handed a make on, every new one that begins with a son would end with him.
+        let hers = m[.make], his = f?[.make] ?? 0, isHis = hers == 0 || his != 0 && his != hers && r.groups[his]?.ended == nil && r.groups[his]?.make?.species == m.species && r.dice.roll() < 0.5
+        let line = isHis ? his : hers, model = isHis ? f ?? m : m
         let g = splitOff(line, change, mother, r) ?? line, make = r.groups[g], isTwin = make?.traits.contains("mirror") ?? false
         // First what its make gives everybody, then what the parents hand down, then chance.
         var t = Set(k.traits); for x in make?.make?.newborn.sorted() ?? [] where Self.fits(x, t) { t.insert(x) }
-        for x in m.traits.union(f?.traits ?? []).sorted() { let e = Lore.find(.trait, x)?.inherited ?? 0, both = m.traits.contains(x) && f?.traits.contains(x) == true; if isTwin ? m.traits.contains(x) && e > 0 : r.dice.roll() < (both ? min(0.95, e * 1.8) : e), Self.fits(x, t) { t.insert(x) } }
+        for x in m.traits.union(f?.traits ?? []).sorted() { let e = Lore.find(.trait, x)?.inherited ?? 0, both = m.traits.contains(x) && f?.traits.contains(x) == true; if isTwin ? model.traits.contains(x) && e > 0 : r.dice.roll() < (both ? min(0.95, e * 1.8) : e), Self.fits(x, t) { t.insert(x) } }
         if !isTwin { t = drawn(from: t, max(0, change / 0.05) * 0.6, r) }
         if father == nil, make?.traits.contains("alone") == true, Self.fits("photocopy", t) { t.insert("photocopy") }
         let q = p + SIMD2(r.dice.roll() - 0.5, r.dice.roll() - 0.5) * 1.6, look = r.dice.roll() < 0.5 || father == nil ? r.people.being(mother)?.look : father.flatMap { r.people.being($0)?.look }, dad = father
