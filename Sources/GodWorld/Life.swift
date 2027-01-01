@@ -30,7 +30,8 @@ public final class LifeDomain: Domain {
     func creature(_ id: BodyID, _ r: Realm) -> Creature? { r.souls[id].flatMap { Creature.of[$0.species] } }
     /// Its make may have got used to another food.
     func diet(_ id: BodyID, _ r: Realm) -> Diet { guard let s = r.souls[id] else { return [] }; return r.groups[s[.make]]?.make?.diet ?? Lore.species[s.species]?.diet ?? [] }
-    func isWet(_ t: Tile) -> Bool { t.soil.isSea || t.water > 90 }
+    func isWet(_ t: Tile) -> Bool { Self.isWet(t) }
+    static func isWet(_ t: Tile) -> Bool { t.soil.isSea || t.water > 90 }
     func isBeast(_ s: Soul) -> Bool { Lore.species[s.species]?.isSapient != true && !s.traits.contains("awake") }
     /// Where this kind can be near `p`, nil: it cannot.
     func spot(_ p: SIMD2<Float>, _ id: BodyID, _ r: Realm) -> SIMD3<Float>? { guard let i = r.land.index(p), let k = creature(id, r)?.s.habitat else { return nil }; let t = r.land[i], z = r.people.being(id)?.place.z ?? 0
@@ -65,7 +66,7 @@ public final class LifeDomain: Domain {
         if let b = beasts[id] { if b.isAsleep { t.hover = 0; t.glow *= 0.3 }; if b.mode == .strafe { t.isShielded = true } }
         if let l = Self.strange.first(where: { s.traits.contains($0.0) }) { t.tint = l.1; t.tinted = max(t.tinted, 0.6); t.glow = max(t.glow, l.2) } }
     public func plumes(_ r: Realm) -> (plumes: [Plume], lights: [Light]) { (glows.map(\.0), []) }
-    func show(_ kind: Plume.Kind, _ from: SIMD3<Float>, _ to: SIMD3<Float>, _ radius: Float, _ colour: UInt32, _ seconds: Double, _ r: Realm) { guard glows.count < 60 else { return }; glows.append((Plume(id: 0xC0DE_0000 + UInt64(r.steps % 100_000) * 64 + UInt64(glows.count), kind: kind, base: from, reach: to - from, radius: SIMD2(radius, radius), strength: 1, rate: 1, color: colour), r.time + seconds)) }
+    func show(_ kind: Plume.Kind, _ from: SIMD3<Float>, _ to: SIMD3<Float>, _ radius: Float, _ colour: UInt32, _ seconds: Double, _ r: Realm) { guard glows.count < 60 else { return }; glows.append((Plume(id: 0xC0DE_0000 + UInt64(r.steps % 100_000) * 64 + UInt64(glows.count), kind: kind, base: from, reach: to - from, radius: SIMD2(radius, radius), strength: 1, rate: 1, color: colour), r.time + Realm.duration(seconds))) }
 
     // MARK: Keeping
 

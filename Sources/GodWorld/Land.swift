@@ -37,9 +37,12 @@ public final class LandDomain: Domain {
     private func ready(_ r: Realm) { let none = [Bool](repeating: false, count: r.land.tiles.count); for k in [\LandDomain.water, \.fires, \.molten, \.cells] { self[keyPath: k] = Moving(list: [], isIn: none) }; stood = none }
 
     public func step(_ r: Realm) { if water.isIn.count != r.land.tiles.count { ready(r) }
-        let s = r.steps; if s % 3 == 0 { flow(r) }; if s % 6 == 1 { burn(r) }; if s % 10 == 2 { creep(r) }; if s % 15 == 4 { live(r) }
+        let s = r.steps; physics(r); if s % 10 == 2 { creep(r) }; if s % 15 == 4 { live(r) }
         sweep(r); tread(r); vents(r); hear(r); if s % 10 == 5 { homeland(r) }
-        if !puffs.isEmpty { puffs.removeAll { r.time - $0.since > 1.2 } } }
+    }
+    func physics(_ r: Realm) {
+        if r.frames % 3 == 0 { flow(r) }; if r.frames % 6 == 2 { burn(r) }
+        if !puffs.isEmpty { puffs.removeAll { r.seconds - $0.since > 1.2 } } }
     /// The desk consumes scene commands even when time is paused. Headless
     /// worlds only need the dirty tiles, not an accumulating patch history.
     func draw(_ r: Realm, whole: Bool = false) { if whole { picture.redraw() }; picture.draw(r, blood: { r.part(GoreDomain.self).colour(at: $0) }) }
@@ -81,7 +84,7 @@ public final class LandDomain: Domain {
 
     /// Told once in a while, not per tile.
     func tell(_ e: Event, _ i: Int, _ r: Realm, every seconds: Double = 8) { let k = e.rawValue; guard r.time - (kept.told[k] ?? -99) > seconds else { return }; kept.told[k] = r.time; r.tell(Tiding(e, at: r.land.middle(i), subject: .tile(i))) }
-    func puff(_ i: Int, _ r: Realm) { if puffs.count < 24 { puffs.append((r.land.middle(i), r.time)) } }
+    func puff(_ i: Int, _ r: Realm) { if puffs.count < 24 { puffs.append((r.land.middle(i), r.seconds)) } }
     func count(_ t: Tile) { tally[Int(t.biome.rawValue)] += 1; if t.growth == .tree { trees += 1 }; if t.fire > 0 { burning += 1 }; if t.isSwum { wetland += 1 } }
     private static let countKeys = Biome.real.map { "land.\($0)" }
     func settleCounts(_ r: Realm) { swap(&kept.counts, &tally); area = max(1, kept.counts.reduce(0, +)); r.counts["land.trees"] = trees; r.counts["land.fires"] = burning; r.counts["land.water"] = wetland

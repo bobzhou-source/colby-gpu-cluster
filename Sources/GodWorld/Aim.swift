@@ -1,0 +1,333 @@
+import Foundation
+import simd
+import VoxelEngine
+import WorldSim
+
+/// A power describes an action, not a cursor. In particular, many baskets and brushes act on a being.
+public enum AimStyle: String, Sendable, CaseIterable { case none, ghost, person, paint, impact, pair }
+public extension Power {
+    var aim: AimStyle {
+        switch use { case .instant, .toggle: return .none; case .pair: return .pair; case .sling, .hold: return .impact; default: break }
+        switch id {
+        case "hand.made", "hand.kept", "hand.army", "hand.village", "hand.kingdom", "hand.family", "hand.unpack", "hand.stamp", "land.stamp",
+             "ruin.tangle", "ruin.slumber", "ruin.gourd", "ruin.foundry", "ruin.backup", "ruin.egg", "ruin.harp", "ruin.mould", "ruin.screen": return .ghost
+        case "hand.copy", "land.copy", "gore.blood", "gore.wash", "states.paint", "states.scissors": return .paint
+        case "gifts.rain", "land.gliderUp", "land.gliderDown": return .paint
+        case "hand.send", "hand.gather", "gifts.drop", "horror.reveal", "sky.lightning", "sky.great": return .impact
+        case "gore.limb", "gore.brass", "gore.mend", "states.crown", "states.scheme", "states.hush", "life.rise": return .person
+        default: break
+        }
+        if id == "life.stock" { return .ghost }
+        if id.hasPrefix("land.plot.") { return .paint }
+        if id.hasPrefix("hand.spawn.") || id.hasPrefix("towns.raise.") || id.hasPrefix("life.place.") || id.hasPrefix("land.plant.") || id.hasPrefix("land.vent") { return .ghost }
+        if id.hasPrefix("hand.") || id.hasPrefix("gifts.") || id.hasPrefix("horror.") || id.hasPrefix("states.dust.") { return .person }
+        if id.hasPrefix("ruin."), Bomb.all[String(id.dropFirst(5))] != nil { return .impact }
+        return use == .brush ? .paint : .impact
+    }
+    func requiresPerson(second: Bool) -> Bool {
+        if aim == .person || id == "hand.flick" { return true }
+        if id == "hand.join" || id == "gifts.cast" { return !second }
+        return use == .pair && id.hasPrefix("hand.")
+    }
+}
+
+extension Stroke {
+    // A spray must not be rerolled between mouse movement and the step that applies it.
+    var salt: UInt64 { Dice.hash(UInt64(floor(at.x).bitPattern), UInt64(floor(at.y).bitPattern)) }
+    func planting(_ g: Growth, on ground: SpawnGround, seed: UInt64) -> (UInt8, [Int]) {
+        let stage: UInt8 = g == .tree || g == .wheat ? 100 : g.isPlant ? 200 : Tile.fullOre
+        let land = ground.land, chance: UInt64 = g.isOre || g == .bones ? 15 : g == .tree ? 30 : 50
+        let indices = land.under(at, brush, salt: salt).filter { i in
+            let t = land[i]
+            return t.isOpen && t.soil.isFertile && (brush.radius == 0 || Dice.hash(UInt64(i), seed ^ salt) % 100 < chance) && ground.admits(g, at: i, stage: stage)
+        }
+        return (stage, indices)
+    }
+    func glider(_ land: Land, seed: UInt64) -> [Int] {
+        let turn = Dice.hash(seed, salt) & 3
+        return [SIMD2<Float>(1,0), [0,-1], [-1,1], [0,1], [1,1]].compactMap { offset in
+            var q = offset
+            for _ in 0..<turn { q = [-q.y, q.x] }
+            guard let i = land.index(at + q), !land[i].isBuilt else { return nil }
+            return i
+        }
+    }
+    var marbleVelocity: SIMD3<Float>? {
+        let l = simd_length(pull)
+        return l > 0.3 ? SIMD3(pull / l * min(12, l * 2), 3) : nil
+    }
+    func cluster(seed: UInt64, _ visit: (SIMD2<Float>) -> Void) {
+        var dice = Dice(seed: salt ^ seed)
+        for k in 0..<min(40, max(amount, 1 + max(0, brush.radius - 2) / 2)) {
+            let a = dice.roll() * 6.28
+            visit(k == 0 ? at : at + SIMD2(cos(a), sin(a)) * Float(brush.radius) * dice.roll())
+        }
+    }
+    /// What `life.stock` would bring, so that the pointer shows the kinds that actually arrive.
+    func stocking(on ground: SpawnGround) -> (Creature, [SpawnPlan])? {
+        let land = ground.land, seed = ground.seed
+        guard let i = land.index(at), let all = Creature.wild[land[i].biome] else { return nil }
+        let here = all.compactMap { Creature.of[$0] }.filter { LifeDomain.fits($0.s.habitat, land[i]) }
+        var dice = Dice(seed: Dice.hash(seed, salt))
+        guard let c = dice.pick(here) else { return nil }
+        let places = (0..<(c.s.isHerd ? 5 : 2)).map { _ -> SIMD2<Float> in
+            let a = dice.roll() * 6.28, q = at + SIMD2(cos(a), sin(a)) * 1.5 * dice.roll()
+            return land.index(q).map { LifeDomain.fits(c.s.habitat, land[$0]) } == true ? q : at
+        }
+        return (c, SpawnPlan.make(c.s.id, stroke: self, on: ground, seed: seed, starts: places))
+    }
+    func unpacking(_ land: Land, count: Int, seed: UInt64) -> [SIMD2<Float>] {
+        let spots = land.under(at, brush); var dice = Dice(seed: seed ^ salt)
+        return (0..<min(count, max(1, amount))).map { _ in spots.isEmpty || amount == 1 ? at : land.middle(dice.pick(spots)!) }
+    }
+    func site(in land: Land, here: Int, size: SIMD2<Int>, shore: Bool, fits: (Int, Int?) -> Bool) -> Int? {
+        let w = land.width
+        for (dx, dy) in [(0, 0), (-1, 0), (0, -1), (-1, -1), (-2, -1), (1, 0), (0, 1)] {
+            let x = here % w + dx - (size.x - 1) / 2, y = here / w + dy - (size.y - 1) / 2
+            guard x >= 0, x + size.x <= w, y >= 0, y + size.y <= land.depth else { continue }
+            let c = y * w + x
+            var side: Int?
+            if shore {
+                if x + size.x < w && (0..<size.y).allSatisfy({ land[c + size.x + $0 * w].soil.isSea }) { side = 0 }
+                else if y + size.y < land.depth && (0..<size.x).allSatisfy({ land[c + size.y * w + $0].soil.isSea }) { side = 1 }
+                else if x > 0 && (0..<size.y).allSatisfy({ land[c - 1 + $0 * w].soil.isSea }) { side = 2 }
+                else if y > 0 && (0..<size.x).allSatisfy({ land[c - w + $0].soil.isSea }) { side = 3 }
+                else { continue }
+            }
+            if fits(c, side) { return c }
+        }
+        return nil
+    }
+}
+
+/// A small value description. The boxes are made only on a sprite cache miss, not on every motion.
+public struct Ghost: Sendable {
+    public var place: SIMD3<Float>, yaw: Float = 0, size: Float = 1, failure: String? = nil
+    public var kind: BodyKind?, look: UInt16 = 0
+    var house: Houses.Look?, plant: (Growth, Biome, Int, Int)?
+    public var key: String {
+        if let h = house { return "\(h.kind).\(h.tier).\(h.people).\(h.w).\(h.d).\(h.stage).\(h.wear).\(h.seed).\(h.extra)" }
+        if let (g,b,v,s) = plant { return "plant.\(g).\(b).\(v).\(s)" }
+        return "\(kind?.rawValue ?? 0).\(look)"
+    }
+    public func boxes() -> [Box] {
+        if let house { return Houses.model(house).boxes }
+        if let (g,b,v,s) = plant { return Plants.model(g,b,v,s).boxes }
+        return []
+    }
+    public static func clothes(_ k: BodyKind, look: UInt16) -> [SceneChange] { FiguresPeoples.define(k, look: look) }
+}
+
+public struct Footprint: Sendable {
+    public var ghosts: [Ghost] = [], number = 0, why: String?
+    public var cells: [(Int, UInt32)] = [], impacts: [(SIMD3<Float>, Float)] = []
+    public init() {}
+    mutating func add(_ g: Ghost) {
+        if ghosts.count < 12 { ghosts.append(g) }
+        if let failure = g.failure { why = failure } else { number += 1 }
+    }
+}
+
+/// Read-only simulation-side snapshot. No Realm, queue hop, or live population access during a pointer event.
+public struct AimWorld: Sendable {
+    let ground: SpawnGround, seed: UInt64
+    public var land: Land { ground.land }
+    var next: Ref = 1, towns: [(Ref, SIMD2<Float>, Double)] = []
+    var names: [Int: (UInt8, String)] = [:], kept: Value?, cut: [SIMD2<Int32>: Tile]?
+    var stamp: (Int, Int, Data)?, basket: [(BodyKind, UInt16)] = []
+    init(_ land: Land, seed: UInt64) { ground = SpawnGround(land: land, seed: seed); self.seed = seed }
+    init(_ r: Realm, names previous: [Int: (UInt8, String)]?) {
+        ground = SpawnGround(r); seed = r.plan.seed; next = r.nextRef
+        if let previous, previous.count == r.souls.count { names = previous } else {
+            names.reserveCapacity(r.souls.count)
+            for (id, soul) in r.souls { names[Int(id.index)] = (UInt8(truncatingIfNeeded: id.generation), soul.name) }
+        }
+        let hand = r.part(HandDomain.self); kept = hand.keptNow?.value; cut = hand.cut?.tiles
+        if let s = r.part(LandDomain.self).kept.stamp { stamp = (s.width, s.depth, s.tiles) }
+        for id in hand.basket where r.isAlive(id) { if let b = r.people.being(id) { basket.append((b.kind, b.look)) } }
+        for v in r.part(TownsDomain.self).order { if let g = r.groups[v] { towns.append((v, g.middle, g.numbers["people"] ?? Double(BodyKind.civilian.rawValue))) } }
+    }
+    public func name(row: Int, generation: UInt8) -> String? {
+        guard let (g, name) = names[row], generation == g, !name.isEmpty else { return nil }; return name
+    }
+    public func heights(_ i: Int) -> SIMD4<Float> {
+        let l = land, w = l.width
+        let cells = GroundCells(l[i], fresh: false) { dx, dy in
+            let x = i % w + dx, y = i / w + dy
+            guard x >= 0, y >= 0, x < w, y < l.depth else { return nil }
+            let t = l[y * w + x]; return t.water >= 8 || t.soil == .summit || t.cover.isWall ? nil : Int(t.rise)
+        }
+        return simd_max(cells.heights, SIMD4(repeating: cells.water))
+    }
+    public func point(_ p: SIMD2<Float>) -> SIMD3<Float> { SIMD3(p, land.index(p).map { heights($0).sum() * 0.25 } ?? 0) }
+    public func preview(_ s: Stroke, style: AimStyle) -> Footprint {
+        var out = Footprint()
+        guard let i = land.index(s.at) else { return out }
+        let id = s.power, kind = String(id.split(separator: ".").last ?? "")
+        switch style {
+        case .ghost:
+            if id == "hand.stamp" || id == "land.stamp" { printStamp(s, i, &out) }
+            else if id == "hand.unpack" {
+                for (n,p) in s.unpacking(land, count: basket.count, seed: seed).enumerated() { out.add(Ghost(place: point(p), kind: basket[n].0, look: basket[n].1)) }
+                if basket.isEmpty { out.why = "The basket is empty" }
+            } else if id.hasPrefix("hand.") {
+                var s = s
+                if id == "hand.kept" { guard let kept else { out.why = "Keep a figure first"; return out }; s.value = kept }
+                let species = id.hasPrefix("hand.spawn.") ? kind : s.value?["species"]?.pick ?? "human"
+                guard let k = Lore.species[species]?.kind else { out.why = "Unknown creature"; return out }
+                for x in SpawnPlan.make(species, stroke: s, on: ground, seed: ground.seed) {
+                    out.add(Ghost(place: x.place, yaw: x.yaw, size: x.size, failure: x.failure, kind: k, look: x.look))
+                }
+            } else if id.hasPrefix("land.plant."), let g = Growth.allCases.first(where: { "\($0)" == kind }) {
+                let (stage, indices) = s.planting(g, on: ground, seed: seed)
+                for j in indices.prefix(12) { out.add(plant(g, at: j, stage: stage, tile: land[j])) }
+                out.number = indices.count
+                if indices.isEmpty { var model = plant(g, at: i, stage: stage, tile: land[i]); model.failure = "Needs open, fertile ground"; out.add(model) }
+            } else if id == "life.stock" {
+                guard let (c, plans) = s.stocking(on: ground) else { out.why = "Nothing wild belongs to this ground"; return out }
+                for plan in plans {
+                    out.add(Ghost(place: plan.place, yaw: plan.yaw, size: plan.size, failure: plan.failure, kind: c.s.kind, look: plan.look))
+                }
+                if out.number == 0 { out.why = "No room to stand" }
+            } else { out.add(building(kind, i, s)) }
+        case .paint:
+            var brush = s.brush
+            if id == "land.gliderUp" || id == "land.gliderDown" {
+                out.cells = s.glider(land, seed: seed).map { ($0, 0x92efcf) }
+                break
+            }
+            if id.hasPrefix("land.plot.") {
+                let k = max(9, s.brush.radius * 2)
+                for j in land.under(s.at, Brush(radius: k, shape: .square)) where !land[j].isBuilt {
+                    if LandDomain.isDrawn(kind, (land.middle(j) - s.at) / Float(k)) { out.cells.append((j, 0x92efcf)) }
+                }
+                break
+            }
+            if id == "land.copy" { brush.shape = .square }
+            if id == "ruin.bitrot" { brush.radius = max(0, brush.radius - 1) }
+            if id == "ruin.wick" { brush.radius = 0 }
+            let salted = id.hasPrefix("land.") || id == "sky.rain" || id == "sky.snow" || id.hasPrefix("gore.") || id == "life.coral"
+            let tint: UInt32 = id == "land.fire" ? 0xff7448 : id == "land.water" ? 0x69cafa : 0x92efcf
+            for j in land.under(s.at, brush, salt: salted ? s.salt : 0) where accepts(id, land[j]) { out.cells.append((j, tint)) }
+        case .impact, .pair:
+            let radius: Float = switch id {
+            case "ruin.gust": 3 + 2 * min(3, s.held)
+            case "ruin.glass": 1.3
+            case "sky.lightning": 2
+            case "sky.great": 3
+            case "horror.reveal": Float(s.brush.radius) + 1
+            default: Bomb.all[kind]?.radius ?? 0
+            }
+            if ["ruin.popper", "ruin.thumper", "ruin.hermit", "ruin.shower"].contains(id) {
+                s.cluster(seed: seed) { out.impacts.append((point($0), radius)) }
+            } else if id == "ruin.marble", let v = s.marbleVelocity {
+                var f = Faller(what: "marble", at: point(s.at) + [0,0,2], velocity: v, by: nil)
+                while true {
+                    let q = f.advance()
+                    guard land.index(q) != nil else { break }
+                    let floor = point(q)
+                    if f.at.z <= floor.z, f.velocity.z < 0 {
+                        f.at.z = floor.z
+                        let bounced = f.bounce()
+                        out.impacts.append((floor, bounced ? radius : Bomb.all["thumper"]!.radius))
+                        if !bounced { break }
+                    }
+                }
+            } else {
+                let p = id == "ruin.glass" ? land.middle(i) : id == "hand.flick" ? landing(s) : s.at
+                out.impacts.append((point(p), radius))
+            }
+        case .none, .person: break
+        }
+        return out
+    }
+    private func accepts(_ id: String, _ t: Tile) -> Bool {
+        switch id {
+        case "land.fire": return t.fire == 0 && t.cover != .solder && LandDomain.fuel(t) > 0.02
+        case "land.water": return !t.isBuilt && t.frost <= 128 && (t.water < 255 || t.fire > 0 || t.cover == .solder || t.cover == .etchant)
+        case "land.axe": return !t.isBuilt && t.growth == .tree
+        case "land.sickle": return !t.isBuilt && t.growth.isPlant && t.growth != .tree
+        case "land.pick": return !t.isBuilt && (t.growth.isOre || [.wallStone, .wallBrass, .wallGrumbling, .slag].contains(t.cover))
+        case "land.road": return !t.isBuilt && !t.soil.isSea
+        case "land.bucket": return t.water > 0 || t.cover == .solder || t.cover == .etchant
+        case "land.spade": return !t.isBuilt && (t.biome != .none || t.growth.isPlant)
+        case "land.compost": return !t.isBuilt && t.isOpen
+        case "land.treefeed": return !t.isBuilt && t.isOpen && t.soil.isFertile
+        case "land.raise": return !t.isBuilt && t.rise < 12
+        case "land.lower": return !t.isBuilt && t.rise > -3
+        case "land.saltsand": return !t.isBuilt && !t.soil.isSea && t.water < 40
+        case "land.coolant", "land.heat", "land.cold", "land.sponge", "land.copy": return true
+        case "states.paint": return !t.soil.isSea
+        case "life.coral": return (t.soil == .shallows || t.soil == .ocean) && !t.isBuilt && t.growth != .coral
+        default: break
+        }
+        if id.hasPrefix("land.seed.") { return !t.isBuilt && (t.soil.isFertile || t.soil == .sand) }
+        if id.hasPrefix("land.wall") { return !t.isBuilt && (!t.soil.isSea || id == "land.wallIce" || id == "land.wallLight") }
+        if id.hasPrefix("ruin.") { return !t.soil.isSea && !t.isBuilt && !t.isBarred }
+        return !id.hasPrefix("land.") || !t.isBuilt
+    }
+    private func plant(_ g: Growth, at i: Int, stage: UInt8, tile t: Tile) -> Ghost {
+        let v = Int(Dice.hash(UInt64(i), 77) % 3), turn = g == .wheat ? 0 : Int(Dice.hash(UInt64(i), 91) >> 16 & 3)
+        let b: Biome = g == .stone ? t.biome : g.isOre || g == .wheat || g == .bones || g == .coral ? .none : t.biome
+        let n = g.isOre || g == .bones ? 2 : stage < 70 ? 0 : stage < 150 ? 1 : 2
+        let p = land.middle(i) + Picture.plantOffset(g, i)
+        return Ghost(place: SIMD3(p, heights(i).sum() / 4), yaw: Float(turn) * .pi / 2, size: Picture.plantScale(g, n), plant: (g,b,v,n))
+    }
+    private func building(_ kind: String, _ here: Int, _ s: Stroke) -> Ghost {
+        let l = land, p = l.middle(here)
+        var low = p - 0.5, high = p + 0.5, why: String?, side = 0, people = 0.0, z = Float(l[here].rise) / 4
+        if let b = Blueprint.all[kind], s.power.hasPrefix("towns.") {
+            let size = SIMD2(Float(b.size.x), Float(b.size.y))
+            let fit = s.site(in: l, here: here, size: b.size, shore: b.place == .shore) { c, sea in
+                let a = l.middle(c) - 0.5; var rise = 0
+                for y in 0..<b.size.y { for x in 0..<b.size.x {
+                    let t = l[c + y * l.width + x]; guard t.takesHouse else { return false }; rise += Int(t.rise)
+                } }
+                guard ground.isFree(a, a + size) else { return false }
+                side = sea ?? 0; z = kind == "dock" ? -0.02 : Float(rise / (b.size.x * b.size.y)) / 4; return true
+            }
+            if let fit { low = l.middle(fit) - 0.5 } else { low = p - size / 2; why = b.place == .shore ? "Needs a dry shore" : "Needs \(b.size.x) by \(b.size.y) free, dry tiles" }
+            high = low + size
+            let town = towns.first { $0.0 == l.owner[here] } ?? towns.min { simd_distance($0.1,s.at) < simd_distance($1.1,s.at) }
+            people = Double(BodyKind.civilian.rawValue)
+            if let town, town.0 == l.owner[here] || simd_distance(town.1,s.at) < 12 { people = town.2 }
+        } else if s.power.hasPrefix("ruin.") {
+            let n = kind == "backup" ? 1 : RuinDomain.desires.contains(kind) ? 2 : 3
+            low = floor(s.at - Float(n - 1) / 2); high = low + Float(n); z = -9
+            if !ground.isFree(low, high) { why = "Needs free ground" }
+            for y in 0..<n { for x in 0..<n {
+                guard let i = l.index(low + SIMD2(Float(x), Float(y)) + 0.5), accepts("ruin." + kind, l[i]) else { why = "Needs \(n) by \(n) dry tiles"; continue }
+                z = max(z, Float(l[i].rise) / 4)
+            } }; if z < -8 { z = 0 }
+        } else {
+            if s.power.hasPrefix("life.") {
+                if kind != "beehive", !kind.hasSuffix("Lamp") { low = p - 1; high = p + 1 }
+                if l[here].water > 90 || l[here].isBarred || !ground.isFree(low,high) { why = "Needs free dry ground" }
+            }
+            if l[here].isBuilt || l[here].soil.isSea { why = "Needs free dry ground" }
+        }
+        var x = Structure(id: next, kind: kind, low: low, high: high); x.numbers["sea"] = Double(side); x.numbers["people"] = people
+        return Ghost(place: SIMD3(x.middle, z), failure: why, house: Picture.look(x))
+    }
+    private func printStamp(_ s: Stroke, _ c: Int, _ out: inout Footprint) {
+        func put(_ x: Int, _ y: Int, _ t: Tile) {
+            guard let i = land.index(land.middle(c) + SIMD2(Float(x),Float(y))), !land[i].isBuilt else { return }
+            out.cells.append((i, t.colour)); if t.growth != .none { out.add(plant(t.growth, at: i, stage: t.stage, tile: t)) }
+        }
+        if s.power == "hand.stamp", let cut {
+            for (key,t) in cut.sorted(by: { ($0.key.y,$0.key.x) < ($1.key.y,$1.key.x) }) { put(Int(key.x), Int(key.y), t) }
+        } else if s.power == "land.stamp", let (w,d,data) = stamp {
+            data.withUnsafeBytes { raw in for (i,t) in raw.bindMemory(to: Tile.self).enumerated() { put(i % w - w/2, i / w - d/2, t) } }
+        } else { out.why = "Copy some land first"; return }
+        if out.cells.isEmpty { out.why = "No free ground here" }
+    }
+    private func landing(_ s: Stroke) -> SIMD2<Float> {
+        let l = simd_length(s.pull)
+        guard l > 0.05 else { return s.at }
+        let velocity = s.pull / l * min(16, l * 3)
+        let low = land.origin + 0.7, high = land.origin + SIMD2(Float(land.width), Float(land.depth)) - 0.7
+        var p = s.at, z = point(p).z, lift: Float = 3 + min(6,l)
+        for _ in 0..<180 { lift -= 4.2 / 30; p = simd_clamp(p + velocity / 30, low, high); z += lift / 30; if z <= point(p).z { break } }
+        return p
+    }
+}
