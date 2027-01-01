@@ -350,7 +350,7 @@ enum CitySceneChoice: String, CaseIterable {
         case let .world(p): (plan, kept, isWild, opened) = (p, nil, true, nil)
         case let .kept(w, data, world):
             sourceWorld = w
-            let desk = try Desk(opening: world)
+            let desk = try Desk(opening: world, named: w.name)
             opened = desk; city = try data.map { try JSONDecoder().decode(ClusterSnapshot.self, from: $0) }
             (plan, kept, isWild) = (desk.initialPlan, w.autosaveOf ?? w.id, data == nil)
         }
@@ -375,7 +375,7 @@ enum CitySceneChoice: String, CaseIterable {
         s.desk.placeArt = CityPlaceArt()
         if opened != nil, !isWild, g.isWild { s.say("This version of the app lays your city out differently, so the land stands without it.") }
         (ground, session) = (g, s); feeder.join(s.desk); feeder.life.join(s.usher)
-        if let openFailure { s.couldNotOpen(sourceWorld, reason: openFailure) }
+        if let openFailure { s.couldNotOpen(sourceWorld, reason: openFailure, atStartup: true) }
         else if opened == nil, isMade { s.createdWorld() }
     }
     /// The city's own time. It stops with the world and never runs faster than the clock on the wall.
@@ -1047,6 +1047,8 @@ private struct CitySceneWorld: View { let store: ClusterStore, palette: AppPalet
                 }
                 GodDirections(session, theme: theme)
                 GameDesk(session: session, theme: theme, enlarge: door?.enlarge)
+                    .onDisappear { session.wentAway() }
+                    .onAppear { session.cameBack() }
                     .allowsHitTesting(!session.hasWheel).accessibilityHidden(session.hasWheel)
                 if session.hasWheel { GodWheel(session, theme: theme) }
             }

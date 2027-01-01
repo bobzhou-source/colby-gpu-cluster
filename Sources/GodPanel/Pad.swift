@@ -33,10 +33,11 @@ public struct GodPad: NSViewRepresentable { let session: GodSession
         public override func updateTrackingAreas() { super.updateTrackingAreas(); trackingAreas.forEach(removeTrackingArea); addTrackingArea(NSTrackingArea(rect: .zero, options: [.mouseMoved, .mouseEnteredAndExited, .activeInKeyWindow, .inVisibleRect], owner: self)) }
         private func at(_ e: NSEvent) -> CGPoint { convert(e.locationInWindow, from: nil) }
         public override func mouseDown(with e: NSEvent) {
-            guard contact == nil else { return }
+            let secondary = e.buttonNumber == 1 || e.modifierFlags.contains(.control)
+            guard contact == nil, !secondary || session?.acting != true else { return }
             contact = .button(e.buttonNumber)
             window?.makeFirstResponder(self)
-            if e.buttonNumber == 1 || e.modifierFlags.contains(.control) { session?.rightDown(at(e)) }
+            if secondary { session?.rightDown(at(e)) }
             else { session?.down(at(e), shift: e.modifierFlags.contains(.shift), option: e.modifierFlags.contains(.option), clicks: e.clickCount) }
         }
         public override func mouseDragged(with e: NSEvent) {
@@ -73,13 +74,13 @@ public struct GodPad: NSViewRepresentable { let session: GodSession
             return contact == kind
         }
         func pinch(at p: CGPoint, magnification: CGFloat, phase: NSEvent.Phase) {
-            guard session?.hasWheel != true, accepts(.pinch, phase: phase), magnification != 0 else { return }
+            guard accepts(.pinch, phase: phase), session?.hasWheel != true, magnification != 0 else { return }
             session?.moved(p); zoom(1 + magnification, p)
         }
         func wheel(at p: CGPoint, delta: CGSize, precise: Bool, shift: Bool, phase: NSEvent.Phase, momentum: NSEvent.Phase) {
-            guard session?.hasWheel != true, momentum.isEmpty else { return }
+            guard momentum.isEmpty else { return }
             let kind: Contact = precise || shift ? .pan : .wheel
-            guard accepts(kind, phase: phase), delta != .zero else { return }
+            guard accepts(kind, phase: phase), session?.hasWheel != true, delta != .zero else { return }
             session?.moved(p, shift: shift)
             if precise { session?.panView(delta) }
             else if shift {
@@ -87,8 +88,17 @@ public struct GodPad: NSViewRepresentable { let session: GodSession
                 session?.panView(CGSize(width: (delta.width == 0 ? delta.height : delta.width) * 24, height: 0))
             } else if delta.height != 0 { zoom(exp(delta.height * 0.08), p) }
         }
-        public override func flagsChanged(with e: NSEvent) { if let session, let w = window { if e.keyCode == 56 || e.keyCode == 60, e.modifierFlags.contains(.shift), !session.view.driven.isEmpty { session.act(.dash) }; session.moved(convert(w.mouseLocationOutsideOfEventStream, from: nil), shift: e.modifierFlags.contains(.shift)) } }
-        public override func resignFirstResponder() -> Bool { session?.releaseKeys(); return super.resignFirstResponder() }
+        public override func flagsChanged(with e: NSEvent) {
+            guard let session, let w = window, !session.hasWheel else { return }
+            let shift = e.modifierFlags.contains(.shift)
+            if e.keyCode == 56 || e.keyCode == 60, shift, !session.view.driven.isEmpty { session.act(.dash) }
+            session.moved(convert(w.mouseLocationOutsideOfEventStream, from: nil), shift: shift)
+        }
+        public override func resignFirstResponder() -> Bool {
+            session?.releaseKeys()
+            if session?.quick.erasing == true { _ = session?.key(Key(.char("v")), isDown: false) }
+            return super.resignFirstResponder()
+        }
         public override func keyDown(with e: NSEvent) { if let k = Key(e), !e.isARepeat || k.repeats, session?.key(k) == true { return }; super.keyDown(with: e) }
         public override func keyUp(with e: NSEvent) { if let k = Key(e) { _ = session?.key(k, isDown: false) } }
         public override func performKeyEquivalent(with e: NSEvent) -> Bool {

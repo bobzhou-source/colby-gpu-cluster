@@ -295,6 +295,30 @@ import XCTest
         s.session.reopen(original)
         XCTAssertEqual(s.session.backup?.id, backup.id)
         XCTAssertEqual(try Data(contentsOf: shelf.file(original.id)), Data([0]))
+        s.session.reopen(backup)
+        guard case let .kept(restored, _, bytes)? = s.starts.first else { return XCTFail("Backup did not open") }
+        XCTAssertNil(restored.autosaveOf)
+        XCTAssertNotEqual(restored.id, original.id)
+        XCTAssertEqual(bytes, Data([2]))
+    }
+    func testIdleFallbackDoesNotDisplaceTheDamagedLastWorld() {
+        let s = Sitting()
+        s.session.couldNotOpen(nil, reason: "Unreadable", atStartup: true)
+        s.desk.mail.withLockUnchecked { $0.view.year = 6 }
+        s.session.refresh(); s.session.tick(360)
+        s.session.depart { s.left += 1 }
+        XCTAssertEqual(s.left, 1)
+        XCTAssertFalse(s.session.isSaving)
+    }
+    func testReturnOnlyReportsChangesDuringPlay() {
+        let s = Sitting()
+        s.session.wentAway(); s.session.cameBack()
+        XCTAssertNil(s.session.said)
+        s.desk.mail.withLockUnchecked { $0.view.year = 41; $0.view.counts = ["event.born": 20] }
+        s.session.wentAway()
+        s.desk.mail.withLockUnchecked { $0.view.year = 42; $0.view.counts = ["event.born": 23, "event.warBegan": 1] }
+        s.session.cameBack()
+        XCTAssertEqual(s.session.said, "Year 42. Since last time: 3 births, a war.")
     }
     func testLawTextAndGroupAndChronicleControl() throws {
         let s = Sitting(); _ = PanelPictures.fill(s)
@@ -348,6 +372,40 @@ import XCTest
                     XCTAssertGreaterThanOrEqual(tip.height, 128)
                 }
             }
+        }
+    }
+    func testHintsAdvanceOnLookUseAndSpeedAndStayGone() throws {
+        let suite = "god-test-\(UUID())", store = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { store.removePersistentDomain(forName: suite) }
+        let s = Sitting(), id = s.add(20, 20)
+        let session = GodSession(desk: s.desk, host: s.session.host, powers: Sitting.powers, shelf: s.shelf, store: store)
+        let w = host(session); defer { w.close() }
+        XCTAssertEqual(w.ids("hint."), ["hint.0"])
+        s.desk.mail.withLockUnchecked {
+            $0.view.hoverFact = HoverFact(subject: .being(id), kind: "Human", title: "Pip", state: "", reason: "", action: "Inspect")
+        }
+        session.refresh(); w.settle()
+        XCTAssertEqual(w.ids("hint."), ["hint.1"])
+        session.take(try XCTUnwrap(session.power(named: "t.now"))); w.settle()
+        XCTAssertEqual(w.ids("hint."), ["hint.2"])
+        session.setSpeed(2); w.settle()
+        XCTAssertTrue(w.ids("hint.").isEmpty)
+        let again = host(GodSession(desk: s.desk, host: s.session.host, powers: Sitting.powers, shelf: s.shelf, store: store))
+        defer { again.close() }
+        XCTAssertTrue(again.ids("hint.").isEmpty)
+    }
+    func testOldestFirstAccountsForBirthMonth() {
+        var younger = Page.Line("Ada", "80 years"), older = Page.Line("Pip", "80 years")
+        younger.picture = .being(.civilian, look: 0, person: true, born: 3.7)
+        older.picture = .being(.civilian, look: 0, person: true, born: 3.2)
+        XCTAssertEqual(ListRoom.sorted([younger, older], "", .value).first?.label, "Pip")
+    }
+    func testCoincidentGraphLabelsKeepTheirHitAreasApart() {
+        for endpoint: CGFloat in [8, 90, 172] {
+            let lanes = GraphView.labels(Array(repeating: endpoint, count: 6), height: 180).sorted()
+            XCTAssertGreaterThanOrEqual(lanes[0], 14)
+            XCTAssertLessThanOrEqual(lanes[5], 166)
+            for i in 1...5 { XCTAssertGreaterThanOrEqual(lanes[i] - lanes[i - 1], 28) }
         }
     }
     func testGraphNamesUseTheSameWordsAsTheWorld() {
@@ -514,9 +572,17 @@ import XCTest
             v.marks = [Mark(.name, at: [22, 24, 0], text: "Maple Hollow", icon: ["y.y.y.y.", "yyyyyyy.", "yoyoyoy.", "yyyyyyy."], colour: 0xD1493F), Mark(.battle, at: [40, 22, 0], text: "12 against 9", colour: 0x3E7BD1), Mark(.speech, at: [31, 40, 0], text: "Has anybody seen my goat?", colour: 0xF4F1E6), Mark(.army, at: [44, 36, 0], text: "Third Umbrella Guard", colour: 0xE88A3A, to: [30, 30, 0])]
             let told: [(Double, String, Happening.Section, UInt32)] = [(3, "Maple Hollow was founded beside a warm vent.", .places, 0x4E9A45), (9, "Ada Fennel was crowned. She had asked for a sandwich.", .rulers, 0xF3CF55), (17, "The Order of the Blinking Light began to preach.", .beliefs, 0xA35BC9), (21, "War over a bridge that neither side had built.", .wars, 0xD1493F), (30, "You dropped a piano on the market square.", .god, 0x5FC9D6), (38, "Something in the canal ate two rowing boats.", .horrors, 0x2C6140), (41, "The Great Rain began.", .disasters, 0x3E7BD1)]
             v.history = told.map { Happening(year: $0.0, text: $0.1, colour: $0.3, place: [20, 20], section: $0.2, subject: nil) }
+            v.history.append(Happening(year: 41.3, text: "Ada Fennel brought her dog home.", colour: 0x4E9A45, place: [22, 23], section: .favourites, subject: .being(ids[1]), portrait: BodyKind.civilian.rawValue))
+            v.sampleYears = (0..<40).map { Double($0 + 3) }
+            v.ages.now = 2
             func wave(_ a: Int, _ b: Double) -> [Int] { (0..<40).map { (i: Int) -> Int in let x = Double(i), y: Double = 9 * sin(x / 3); return a + Int(x * b + y) } }; v.statistics = ["souls": wave(40, 3), "born": wave(12, 1.3), "died": wave(10, 0.7), "villages": wave(10, 0.2)]; v.counts = ["souls": 164, "born": 63, "died": 38, "villages": 5]
             let places: [(String, String, UInt32, Float)] = [("Maple Hollow", "84 souls", 0xD1493F, 1), ("Kingdom of Low Bridges", "51 souls", 0x3E7BD1, 0.6), ("The Orchard League", "29 souls", 0xE88A3A, 0.35), ("Tidefolk of the Outfall", "12 souls", 0x5FC9D6, 0.14)]
-            v.list = places.enumerated().map { i, p in Page.Line(p.0, p.1, bar: p.3, colour: p.2, link: .group(UInt32(i + 1))) }
+            v.list = places.enumerated().map { i, p in
+                var line = Page.Line(p.0, p.1, bar: p.3, colour: p.2, link: .group(UInt32(i + 1)))
+                var flag = Banner(); flag.colour = p.2; flag.pattern = i; flag.badge = i
+                line.picture = .banner(flag)
+                return line
+            }
             v.page = Self.page(ids[1]); let done = v; s.desk.mail.withLockUnchecked { $0.view = done }
         s.session.refresh(); return ids }
     static func soil(_ i: Int) -> UInt32 { let x = Double(i % 64) - 30, y = Double(i / 64) - 34; var d = (x * x + y * y).squareRoot(); d += 4 * sin(x / 5); d += 3 * cos(y / 4)
@@ -541,7 +607,15 @@ import XCTest
 
     private func all(_ size: CGSize, _ tag: String, _ theme: GodTheme, dark: Bool, _ only: [String]? = nil) throws {
         let k: CGFloat = size.width > 700 ? 9 : 4.6, flat = CGAffineTransform(a: k, b: k * 0.62, c: -k, d: k * 0.62, tx: size.width / 2, ty: size.width > 700 ? -20 : 40)
-        func room(_ n: String, _ set: (Sitting) -> Void) throws { guard only?.contains(n) ?? true else { return }; let s = Sitting(); _ = Self.fill(s); let own = GodSession(desk: s.desk, host: s.session.host, powers: Realm.powers, shelf: s.shelf, store: nil); own.refresh()
+        func room(_ n: String, hint: Int? = nil, _ set: (Sitting) -> Void) throws {
+            guard only?.contains(n) ?? true else { return }
+            let s = Sitting(), suite = "god-test-\(UUID())"
+            _ = Self.fill(s)
+            let store = hint.flatMap { _ in UserDefaults(suiteName: suite) }
+            defer { store?.removePersistentDomain(forName: suite) }
+            if let hint { store?.set(hint, forKey: FirstHints.key) }
+            let own = GodSession(desk: s.desk, host: s.session.host, powers: Realm.powers, shelf: s.shelf, store: store)
+            own.refresh()
             own.host.project = { p in CGPoint(x: CGFloat(p.x), y: CGFloat(p.y)).applying(flat) }; own.host.spot = { p in let q = p.applying(flat.inverted()); return Spot(ground: [Float(q.x), Float(q.y)]) }; own.host.enlarge = {}
             Self.now = own; set(s); try shoot("\(tag)-\(n)", Whole(session: own, theme: theme), size, dark: dark) }
         try room("idle") { _ in }
@@ -597,7 +671,39 @@ import XCTest
             p.summary.links = [.init("Leader", "Ada Fennel", link: .being(BodyID(index: 1, generation: 1)))]
             let done = p; s.desk.mail.withLockUnchecked { $0.view.page = done }; Self.now.refresh(); Self.now.open(.group(1))
         }
-        for (n, r) in [("list", GodSession.Room.list), ("chronicle", .chronicle), ("graphs", .graphs), ("laws", .laws), ("hatch", .hatch), ("ages", .ages), ("album", .album), ("maker", .maker), ("keys", .keys)] { try room(n) { _ in Self.now.visit(r) } }
+        for (n, r) in [("list", GodSession.Room.list), ("chronicle", .chronicle), ("graphs", .graphs), ("laws", .laws), ("hatch", .hatch), ("ages", .ages), ("album", .album), ("maker", .maker), ("keys", .keys)] {
+            try room(n) { s in
+                Self.now.visit(r)
+                if r == .list { Self.now.list(.kingdoms) }
+                if r == .album || r == .ages {
+                    let trial = Trial(side: 64), realm = trial.r
+                    realm.part(TalesDomain.self).learn(["species.human", "species.dog", "species.elf", "species.frog"], realm)
+                    let page = realm.page(.world)
+                    s.desk.mail.withLockUnchecked { $0.view.page = page }
+                    Self.now.refresh()
+                }
+            }
+        }
+        try room("compare") { s in
+            Self.now.list(.kingdoms)
+            Self.now.compare(.group(1)); Self.now.compare(.group(2))
+            for i in 0...1 {
+                let line = Self.now.view.list[i]
+                let page = Page(line.link, line.label, "", [.init("People", [.init("Population", line.value), .init("Houses", i == 0 ? "18" : "11")])])
+                s.desk.mail.withLockUnchecked { $0.view.page = page }
+                Self.now.refresh()
+            }
+            Self.now.bookDetail = "Compare"
+        }
+        try room("empty-story") { s in
+            s.desk.mail.withLockUnchecked { $0.view.history = [] }
+            Self.now.refresh(); Self.now.visit(.chronicle)
+        }
+        try room("empty-worlds") { _ in Self.now.visit(.shelf) }
+        for step in 0..<3 { try room("hint-\(step)", hint: step) { _ in } }
+        try room("old-save") { _ in
+            Self.now.couldNotOpen(nil, reason: "This file was saved by a newer version.", atStartup: true)
+        }
         try room("shelf") { s in for (i, n) in ["Maple Hollow", "The Wet One", "Goats Only"].enumerated() { var w = KeptWorld(name: n, date: .now - Double(i) * 90_000, year: Double(42 - i * 9), souls: 164 + i * 31, age: [.greatRain, .smog, .morning][i], shape: i == 0 ? .city : .islands); (w.map, w.mapWidth) = Shrink.map(Self.now.view.ground, 64, to: 64); if i == 2 { w.autosaveOf = UUID() }; try? s.shelf.save(w, city: nil, world: Data([1])) }; Self.now.visit(.shelf) }
         try room("basket") { _ in if let p = Realm.powers.first(where: { $0.use == .basket && Realm.setUp($0.id, nil) != nil }) { Self.now.take(p) } else { Self.now.take(Sitting.powers[7]) } }
         try room("driving") { s in s.desk.mail.withLockUnchecked { $0.view.driven = [BodyID(index: 1, generation: 1)] }; Self.now.refresh() }

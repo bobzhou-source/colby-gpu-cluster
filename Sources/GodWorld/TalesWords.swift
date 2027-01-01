@@ -18,7 +18,7 @@ extension Realm {
         }
         func group(_ id: Ref, _ role: String) -> Page.Line? {
             guard let g = groups[id] else { return nil }
-            var result = Page.Line(role, g.name, link: .group(id)); result.banner = g.banner
+            var result = Page.Line(role, g.name, link: .group(id)); result.picture = .banner(g.banner)
             return result
         }
         func line(_ label: String) -> Page.Line? {

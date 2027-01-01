@@ -1,3 +1,4 @@
+import CoreGraphics
 import Foundation
 import GodWorld
 import Observation
@@ -350,6 +351,8 @@ public enum BookTab: String, CaseIterable, Sendable {
     private(set) var backup: KeptWorld?
     private(set) var retrySave: (() -> Void)?
     private var openedWorld: KeptWorld?
+    @ObservationIgnored private var away: (year: Double, counts: [String: Int])?
+    @ObservationIgnored private var recoveryValley = false
     var life = Lifetime()
     private(set) var readings = 0
 
@@ -368,7 +371,7 @@ public enum BookTab: String, CaseIterable, Sendable {
     @ObservationIgnored private var flight: Subject?
     @ObservationIgnored private var lastAim = SIMD2<Float>.zero
     @ObservationIgnored private var changed = false
-    @ObservationIgnored private var pending: (KeptWorld, isAuto: Bool)?
+    @ObservationIgnored private var pending: (KeptWorld, isAuto: Bool, copyOf: String?)?
     @ObservationIgnored private var saveAgain = false
     @ObservationIgnored private var after: (() -> Void)?
     /// What was to happen next when the world could not be kept. The player decides.
@@ -400,7 +403,7 @@ public enum BookTab: String, CaseIterable, Sendable {
         usher.hand(s); say("Click to drop.")
     }
     func beginPair(_ power: Power, at p: SIMD2<Float>, from subject: Subject) {
-        drop(); shut(); tab = nil; take(power); first = p
+        drop(); shut(); tab = nil; choose(power); first = p
         usher.hand(Stroke(power.id, at: p, hit: subject), part: .first)
     }
     @ObservationIgnored private var motion: (at: SIMD2<Float>, time: Double, velocity: SIMD2<Float>)?
@@ -694,8 +697,12 @@ public enum BookTab: String, CaseIterable, Sendable {
         let spot = pointed(at, inspecting: true)
         if let subject = wheelSubject(at, spot) {
             pointerAt = nil; pointer = nil; usher.hover(nil); releaseKeys()
-            wheel = ActionWheel(subject: subject, origin: at, anchor: at, press: .secondary)
-            wheel?.dead = isBody(subject)
+            quick.look &+= 1
+            var w = ActionWheel(subject: subject, origin: at, anchor: at, press: .secondary, dead: isBody(subject))
+            if case let .being(id) = subject, let p = desk.aim.face(id)?.place, let feet = host.project(spot?.feet ?? p) {
+                w.feet = min(24, max(0, feet.y - at.y))
+            }
+            wheel = w
         } else if spot?.seat != nil {
             // A newly drawn row not yet in the directory must be resolved by the usher, never by proximity.
             gesture = .inspect(spot)
@@ -725,8 +732,11 @@ public enum BookTab: String, CaseIterable, Sendable {
                 if let v = aim.village(id) { open(.group(layer == .kingdoms && v.kingdom != 0 ? v.kingdom : id)); return }
             }
         }
+        quick.look &+= 1
+        let ticket = quick.look
         usher.ask(at: spot.ground, seat: spot.seat, reach: 0) { who in
             Task { @MainActor [weak self] in
+                guard self?.quick.look == ticket else { return }
                 if let who { self?.open(who, tab: details ? "Mind" : "") }
                 else if let i = land.index(spot.ground) { self?.open(.tile(i)) }
             }
@@ -983,34 +993,56 @@ public enum BookTab: String, CaseIterable, Sendable {
 
     // MARK: Worlds
 
+    /// A hidden window can keep playing. Never infer world time from wall time.
+    public func wentAway() {
+        let v = desk.view
+        away = (v.year, v.counts)
+    }
+    public func cameBack() {
+        guard let before = away else { return }
+        away = nil
+        let now = desk.view
+        guard now.year > before.year, !now.failedToOpen else { return }
+        var changes: [String] = []
+        for (key, one, many) in [("event.born", "a birth", "births"), ("event.warBegan", "a war", "wars"), ("died", "a death", "deaths")] {
+            let n = (now.counts[key] ?? 0) - (before.counts[key] ?? 0)
+            if n > 0 { changes.append(n == 1 ? one : "\(n.formatted()) \(many)") }
+        }
+        if !changes.isEmpty { say("Year \(Int(now.year)). Since last time: " + changes.joined(separator: ", ") + ".") }
+    }
     func refreshWorlds() { worlds = shelf.list() }
     private func line() -> KeptWorld { var w = KeptWorld(name: view.plan.name, date: .now, year: view.year, souls: view.counts["souls"] ?? 0, age: view.age, shape: view.plan.shape); (w.map, w.mapWidth) = Shrink.map(view.ground, view.width, to: 64); return w }
     /// `copy`: into a place of its own, whatever this world was saved as before.
     public func saveNow(copy: Bool = false) {
         guard !isSaving, !desk.view.failedToOpen else { return }
         var w = line()
-        if let kept, let title = worlds.first(where: { $0.id == kept })?.name { w.name = title }
         if copy { w.name = String(w.name.prefix(25)) + " copy" } else if let kept { w.id = kept }
-        begin(w, isAuto: false)
+        begin(w, isAuto: false, copyOf: copy ? view.plan.name : nil)
     }
-    private func begin(_ w: KeptWorld, isAuto: Bool) {
-        isSaving = true; pending = (w, isAuto); waited = clock
+    private func begin(_ w: KeptWorld, isAuto: Bool, copyOf: String? = nil) {
+        isSaving = true; pending = (w, isAuto, copyOf); waited = clock
         retrySave = { [weak self] in
             guard let self, !self.isSaving else { return }
             let continuation = self.stuck
             self.forgive()
             if isAuto || continuation != nil { self.autosave(then: continuation) }
-            else { self.saveNow(copy: w.id != self.kept && self.kept != nil) }
+            else { self.saveNow(copy: copyOf != nil) }
         }
         desk.requestSave()
     }
     private func autosave(then: (() -> Void)? = nil) { after = then; guard !isSaving else { saveAgain = then != nil; return }; var w = line(); w.autosaveOf = kept ?? unsavedID; begin(w, isAuto: true) }
     @ObservationIgnored private let unsavedID = UUID()
-    private func put(_ d: Data) { guard let (w, isAuto) = pending else { return }; pending = nil; let shelf = shelf, city = view.plan.shape == .city ? host.city() : nil
+    private func put(_ d: Data) {
+        guard let (w, isAuto, copyOf) = pending else { return }
+        pending = nil
+        let shelf = shelf, city = view.plan.shape == .city ? host.city() : nil
         Task {
             do { try await Task.detached { try shelf.save(w, city: city, world: d, played: true) }.value }
             catch { trouble(error.localizedDescription); return }
-            if !isAuto { kept = w.id }
+            if !isAuto {
+                if copyOf == view.plan.name { desk.wield(Stroke("hand.world.name", hit: .world, value: .text(w.name))) }
+                kept = w.id; recoveryValley = false
+            }
             note = isAuto ? "Autosaved" : "Saved"
             retrySave = nil; isSaving = false; stuck = nil; refreshWorlds()
             let next = after; after = nil
@@ -1025,7 +1057,8 @@ public enum BookTab: String, CaseIterable, Sendable {
         if let a = after { after = nil; stuck = a; visit(.shelf) }
     }
     public func opening(_ world: KeptWorld?) { openedWorld = world }
-    public func couldNotOpen(_ world: KeptWorld?, reason: String) {
+    public func couldNotOpen(_ world: KeptWorld?, reason: String, atStartup: Bool = false) {
+        if atStartup { recoveryValley = true }
         pending = nil; isSaving = false; retrySave = nil; after = nil; saveAgain = false
         backup = world.flatMap { shelf.backup(for: $0) }
         note = "\(world?.name ?? "This world") could not open. The file is unchanged. \(reason)"
@@ -1042,7 +1075,8 @@ public enum BookTab: String, CaseIterable, Sendable {
     func forgive() { stuck = nil; note = nil; retrySave = nil; backup = nil }
     /// Nothing was done here and it was never kept: there is nothing to lose.
     public func createdWorld() { changed = true }
-    private var isUntouched: Bool { !changed && kept == nil && life.used == usedBefore && view.year < 1 && !view.canUndo }
+    private var unusedRecovery: Bool { recoveryValley && !changed && life.used == usedBefore && !view.canUndo }
+    private var isUntouched: Bool { unusedRecovery || (!changed && kept == nil && life.used == usedBefore && view.year < 1 && !view.canUndo) }
     /// Keeps the world first; whatever comes next waits for that.
     public func depart(_ next: @escaping () -> Void) {
         life.minutes += clock / 60; waited -= clock; (clock, lastAutosave) = (0, 0); drop(); keepLife()
@@ -1054,12 +1088,20 @@ public enum BookTab: String, CaseIterable, Sendable {
             let (city, world) = try shelf.open(w)
             var target = w
             // Saving a restored backup must never replace the damaged original.
-            if recovering { target.id = UUID(); target.autosaveOf = nil; target.name = String(w.name.prefix(20)) + " restored" }
+            if recovering || backup?.id == w.id { target.id = UUID(); target.autosaveOf = nil; target.name = String(w.name.prefix(20)) + " restored" }
             depart { [host] in host.start(.kept(target, city: city, world: world)) }
         } catch { couldNotOpen(w, reason: error.localizedDescription) }
     }
     func delete(_ w: KeptWorld) { do { try shelf.delete(w); if kept == w.id { kept = nil } } catch { note = error.localizedDescription }; refreshWorlds() }
-    func rename(_ w: KeptWorld, _ name: String) { let n = String(name.trimmingCharacters(in: .whitespacesAndNewlines).prefix(30)); guard !n.isEmpty else { return }; do { try shelf.rename(w, n) } catch { note = error.localizedDescription }; refreshWorlds() }
+    func rename(_ w: KeptWorld, _ name: String) {
+        let n = String(name.trimmingCharacters(in: .whitespacesAndNewlines).prefix(30))
+        guard !n.isEmpty else { return }
+        do {
+            try shelf.rename(w, n)
+            if w.id == kept { desk.wield(Stroke("hand.world.name", hit: .world, value: .text(n))) }
+        } catch { note = error.localizedDescription }
+        refreshWorlds()
+    }
     func make(_ plan: WorldPlan) { life.worlds += 1; keepLife(); var plan = plan
         if plan.switches["animals"] == false { plan.amounts["wildlife"] = 0 }
         depart { [host] in host.start(plan.shape == .city ? .city(plan) : .world(plan)) } }
@@ -1105,7 +1147,7 @@ public enum BookTab: String, CaseIterable, Sendable {
             default: break } }
         if beat % 4 == 0 { refresh() }
         if isSaving, pending != nil, clock - waited > 6 { trouble("The world did not answer, so it was not saved.") }
-        if autosaveMinutes > 0, clock - lastAutosave >= Double(autosaveMinutes) * 60, !isSaving, !view.failedToOpen, !isStuck, speed > 0 { lastAutosave = clock; autosave(); keepLife() } }
+        if autosaveMinutes > 0, clock - lastAutosave >= Double(autosaveMinutes) * 60, !isSaving, !view.failedToOpen, !unusedRecovery, !isStuck, speed > 0 { lastAutosave = clock; autosave(); keepLife() } }
     public func refresh() { let v = desk.view
         for (old, new) in desk.takeRestorations() {
             for i in trail.indices where trail[i] == .being(old) { trail[i] = .being(new) }
