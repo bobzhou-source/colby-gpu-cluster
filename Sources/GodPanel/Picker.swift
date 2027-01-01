@@ -36,7 +36,7 @@ struct NamedPicture: View {
         "Infestations": "Pests", "Fire spirit": "Flame", "Plague doctor": "Doctor",
         "Blacksmith": "Smith", "Earthquake": "Quake", "Night rider": "Rider",
         "Gift sleigh": "Sleigh", "Calamities": "Disasters", "Magnifier": "Lens", "Invasions": "Raiders",
-        "Necromancer": "Necromage"
+        "Necromancer": "Necromage", "Hazmat crew": "Hazmat", "Sweetworks": "Sweets"
     ]
 }
 
