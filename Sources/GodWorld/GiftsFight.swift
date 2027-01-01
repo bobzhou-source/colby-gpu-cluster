@@ -58,14 +58,15 @@ extension GiftsDomain {
         if r.time - (judged[id] ?? -9) < Realm.duration(0.2) { return }; if t.amount > 0, let m = evades(id, c, from: foe, r) { r.people.heal(id, t.amount); did(m, id, foe, at: nil, r) } }
     func engage(_ id: BodyID, _ foe: BodyID, _ r: Realm) { if isTooHot(foe, for: id, r) { return }; if !r.has(status: "fighting", id) { r.afflict(id, "fighting", for: 6) }; fights[id] = (foe, r.time + 5) }
 
-    /// Neither is cruel, and the hatred is not complete.
-    func isMild(_ id: BodyID, _ foe: BodyID, _ r: Realm) -> Bool { !r.has(id, tag: .cruel) && !r.has(foe, tag: .cruel) && r.regard(id, foe) > -0.95 }
+    /// Neither is cruel, and the hatred is not complete. The blows of the quarrel itself do not make it so: it takes a wrong, or a war.
+    func isMild(_ id: BodyID, _ foe: BodyID, _ r: Realm) -> Bool { guard !r.has(id, tag: .cruel), !r.has(foe, tag: .cruel), let a = r.souls[id], let b = r.souls[foe] else { return false }
+        let blows: Float = r.isAtWar(a[.kingdom], b[.kingdom]) ? 0 : (a.bruises?[foe] ?? 0); return r.regard(id, foe) + blows > -0.95 }
     /// Words and fists between people, not a fight for life: no war, nobody out of his mind, nobody out to eat the other.
     func isQuarrel(_ id: BodyID, _ foe: BodyID, _ r: Realm) -> Bool { guard let a = r.souls[id], let b = r.souls[foe], !r.isAtWar(a[.kingdom], b[.kingdom]), !["body.desperate", "body.sip"].contains(b.urge) else { return false }
         return [id, foe].allSatisfy { r.has($0, tag: .person) && !r.has($0, tag: .monster) && !r.has($0, tag: .undead) && !r.has(status: "mad", $0) && !r.has(status: "raging", $0) } && isMild(id, foe, r) }
     func isBeaten(_ foe: BodyID, by id: BodyID, _ r: Realm) -> Bool { (r.people.being(foe)?.health ?? 0) < 0.45 && isQuarrel(id, foe, r) }
-    /// He has made his point.
-    func settle(_ id: BodyID, _ foe: BodyID, _ r: Realm) { fights[id] = nil; r.cure(id, "fighting"); r.cure(id, "angry"); r.people.order(id, .stay); if fights[foe]?.foe == id { fights[foe] = nil; r.cure(foe, "fighting") } }
+    /// He has made his point, and what the blows alone had stirred up in him is spent.
+    func settle(_ id: BodyID, _ foe: BodyID, _ r: Realm) { fights[id] = nil; if let sore = r.souls[id]?.bruises?[foe] { r.feel(id, for: foe, sore) }; r.cure(id, "fighting"); r.cure(id, "angry"); r.people.order(id, .stay); if fights[foe]?.foe == id { fights[foe] = nil; r.cure(foe, "fighting") } }
 
     /// While two are at each other, each looks for an opening three times a second. The hitting itself is the crowd's.
     func brawl(_ r: Realm) { guard r.frames % 10 == 0 else { return }; for id in fights.keys.sorted() { guard let (foe, until) = fights[id], until > r.time, r.isAlive(id), r.isAlive(foe), let p = r.place(id), let q = r.place(foe), !isBeaten(foe, by: id, r) else { fights[id] = nil; continue }

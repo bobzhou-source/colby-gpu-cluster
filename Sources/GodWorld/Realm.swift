@@ -327,8 +327,14 @@ public final class Realm {
         }
         let year = years; apply(&souls[id]!, year)
     }
-    public func feel(_ id: BodyID, for other: BodyID, _ change: Float) { guard id != other, souls[id] != nil else { return }; heed(.being(id)); souls[id]!.feelings[other] = max(-1, min(1, (souls[id]!.feelings[other] ?? 0) + change))
-        if souls[id]!.feelings.count > 12, let least = souls[id]!.feelings.min(by: { (abs($0.value), $0.key) < (abs($1.value), $1.key) }) { souls[id]!.feelings[least.key] = nil } }
+    public func feel(_ id: BodyID, for other: BodyID, _ change: Float, isBlow: Bool = false) { guard id != other, let soul = souls[id] else { return }; heed(.being(id))
+        let was: Float = soul.feelings[other] ?? 0, now: Float = max(-1, min(1, was + change)), sore: Float = soul.bruises?[other] ?? 0; souls[id]!.feelings[other] = now
+        if isBlow || sore > 0 {
+            // Kindness heals the bruise first. A real wrong lies under it, also when the anger was already as great as it gets.
+            let left: Float; if isBlow { left = sore + was - now } else if change > 0 { left = sore - change } else { left = max(-1, was + sore + change) - now }
+            var bruises = soul.bruises ?? [:]; bruises[other] = left > 0 ? left : nil; souls[id]!.bruises = bruises.isEmpty ? nil : bruises
+        }
+        if souls[id]!.feelings.count > 12, let least = souls[id]!.feelings.min(by: { (abs($0.value), $0.key) < (abs($1.value), $1.key) }) { souls[id]!.feelings[least.key] = nil; souls[id]!.bruises?[least.key] = nil } }
     /// What `a` thinks of `b`, -1...1: what it lived through with it, what it thinks of its like, and what their groups think of each other.
     public func regard(_ a: BodyID, _ b: BodyID) -> Float { guard let x = souls[a], let y = souls[b], let i = build(a), let j = build(b) else { return 0 }; if x.friend == b, has(status: "encore", a) { return 1 }; var n = x.feelings[b] ?? 0; for (t, v) in i.regard where j.tags.contains(t) { n += v }
         if x.lover == b || x.friend == b { n += 0.5 }; if x[.family] != 0, x[.family] == y[.family] { n += 0.4 }; if x[.kingdom] != 0, x[.kingdom] == y[.kingdom] { n += 0.2 } else if isAtWar(x[.kingdom], y[.kingdom]) { n -= 0.8 }
@@ -625,7 +631,7 @@ public final class Realm {
         // Rebuild marks without replaying amputations or emitting fresh debris.
         people.setGore(0)
         let showMarks = gore != .off
-        for b in s.beings { guard let id = reborn[b.id] else { continue }; var t = b.soul; if s.structures[t.home] == nil { t.home = 0 }; if s.structures[t.maker] == nil { t.maker = 0 }; (t.mother, t.father, t.lover, t.friend) = (now(t.mother), now(t.father), now(t.lover), now(t.friend)); t.feelings = Dictionary(uniqueKeysWithValues: t.feelings.compactMap { k, v in now(k).map { ($0, v) } }); for i in t.memories.indices { t.memories[i].other = now(t.memories[i].other) }
+        for b in s.beings { guard let id = reborn[b.id] else { continue }; var t = b.soul; if s.structures[t.home] == nil { t.home = 0 }; if s.structures[t.maker] == nil { t.maker = 0 }; (t.mother, t.father, t.lover, t.friend) = (now(t.mother), now(t.father), now(t.lover), now(t.friend)); t.feelings = Dictionary(uniqueKeysWithValues: t.feelings.compactMap { k, v in now(k).map { ($0, v) } }); t.bruises = t.bruises.map { Dictionary(uniqueKeysWithValues: $0.compactMap { k, v in now(k).map { ($0, v) } }) }; for i in t.memories.indices { t.memories[i].other = now(t.memories[i].other) }
             enrol(id, t); for p in Part.allCases where showMarks && t.lost & p.mark != 0 { people.sever(id, p, velocity: .zero) }; if b.health <= 0 { dead.insert(id) } }
         if let saved = s.membership { members = saved.mapValues { $0.compactMap(now) } }
         groups = s.groups.mapValues { var g = $0; (g.leader, g.heir) = (now(g.leader), now(g.heir)); if case let .being(x)? = g.target { g.target = now(x).map { .being($0) } }; return g }

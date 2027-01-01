@@ -60,11 +60,11 @@ extension HandDomain {
         case "friend": guard let o = somebody() else { return nil }; if let o { r.heed(.being(o)); r.befriend(id, o); r.souls[id]!.friend = o } else { r.souls[id]!.friend = nil }; touch(id, r); return nil
         case "mother": guard let o = somebody(), o != id else { return nil }; r.souls[id]!.mother = o; touch(id, r); return nil
         case "father": guard let o = somebody(), o != id else { return nil }; r.souls[id]!.father = o; touch(id, r); return nil
-        case "feel": guard let n = v?.number, let o = BodyID(key: arg), r.souls[o] != nil else { return nil }; return all { i, x in if i != o { x.feelings[o] = Float(max(-100, min(100, n)) / 100) } }
+        case "feel": guard let n = v?.number, let o = BodyID(key: arg), r.souls[o] != nil else { return nil }; return all { i, x in if i != o { x.feelings[o] = Float(max(-100, min(100, n)) / 100); x.bruises?[o] = nil } }
         case "group": guard let k = GroupKind.allCases.first(where: { "\($0)" == arg }), let g = v?.pick else { return nil }; if g == "new" { return establish(k, ids, r) }; let to = Ref(g) ?? 0; guard to == 0 || r.groups[to]?.kind == k else { return nil }; var said: String?; for i in ids { said = settle(i, k, to, r) ?? said; touch(i, r) }; return said
         case "look": guard let n = whole(0, 255) else { return nil }; for i in ids { if let b = r.people.being(i) { r.people.turn(i, into: b.kind, look: (b.look & 0xff00) | UInt16(n)) }; touch(i, r) }; return nil
         case "favourite": var t = s; t.chosen = ids; return favour(t, r)
-        case "forget": return all("It remembers nothing. It is quite cheerful about it.") { _, x in x.memories = []; x.thoughts = []; x.feelings = [:]; x.awe = nil }
+        case "forget": return all("It remembers nothing. It is quite cheerful about it.") { _, x in x.memories = []; x.thoughts = []; x.feelings = [:]; x.bruises = nil; x.awe = nil }
         case "heal": for i in ids { heal(i, r) }; return "Good as new."
         case "kill": let n = ids.filter(r.isAlive); return n.isEmpty ? "It is dead already." : switchOff(n, r)
         case "erase": rubOut(ids, r); return "Rubbed out."

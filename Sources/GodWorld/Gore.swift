@@ -79,7 +79,9 @@ public final class GoreDomain: Domain {
     public enum Juice: UInt8, Sendable, Codable { case red, sap, oil, wax, slime, black, none
         public var colour: UInt32 { switch self { case .red: 0xA3161C; case .sap: 0x9BB23A; case .oil: 0x2A2430; case .wax: 0xF2C66B; case .slime: 0x59B7A0; case .black: 0x17121C; case .none: 0 } } }
     static func juice(_ t: Tags) -> Juice { t.meets([.spirit, .stone, .glass]) ? .none : t.contains(.undead) ? .black : t.meets([.machine, .mechanical]) ? .oil : t.contains(.plant) ? .sap : t.meets([.insect, .fish]) ? .slime : t.contains(.bright) ? .wax : .red }
-    func juice(_ id: BodyID, _ r: Realm) -> Juice { Self.juice(r.build(id)?.tags ?? []) }
+    /// The kind decides, and whether it still lives. A nose for ore or a sunny temper changes nobody's blood.
+    private static func juice(_ id: BodyID, _ now: Tags, _ r: Realm) -> Juice { var t = r.souls[id].flatMap { Lore.find(.species, $0.species)?.tags } ?? []; if now.contains(.undead) { t.insert(.undead) }; return juice(t) }
+    func juice(_ id: BodyID, _ r: Realm) -> Juice { Self.juice(id, r.build(id)?.tags ?? [], r) }
     public func colour(at i: Int) -> UInt32 { (stains[i]?.juice ?? .red).colour }
     private func trail(_ r: Realm, from p: SIMD2<Float>) -> SIMD2<Float>? { guard let c = r.land.index(p) else { return nil }; var best = Int(r.land[c].blood) + 12, at: Int?; for i in r.land.under(p, Brush(radius: 3)) where Int(r.land[i].blood) > best { best = Int(r.land[i].blood); at = i }; return at.map(r.land.middle) }
     /// Noses go up: whoever hungers for it, and whoever hunts those who do.
@@ -355,7 +357,7 @@ public final class GoreDomain: Domain {
     private func touch(_ id: BodyID, _ r: Realm) { r.souls[id]?.isTouched = true }
 
     // MARK: Showing
-    public func dress(_ id: BodyID, _ t: inout Tuning, _ r: Realm) { if r.gore != .off, r.has(status: "bloodied", id) || r.has(status: "bleeding", id), Self.juice(r.builds[id]?.tags ?? []) == .red { t.tint = 0xA3161C; t.tinted = max(t.tinted, r.gore == .full ? 0.3 : 0.15) } }
+    public func dress(_ id: BodyID, _ t: inout Tuning, _ r: Realm) { if r.gore != .off, r.has(status: "bloodied", id) || r.has(status: "bleeding", id), Self.juice(id, r.builds[id]?.tags ?? [], r) == .red { t.tint = 0xA3161C; t.tinted = max(t.tinted, r.gore == .full ? 0.3 : 0.15) } }
     static func word(_ c: UInt8) -> String { switch Wound(rawValue: c) { case .bullet: "of a bullet"; case .bite: "of teeth"; case .claw: "of claws"; case .blast: "in a blast"; case .crush: "under something heavy"; case .burn: "in a fire"; case .frost: "of cold"; case .etch: "in etchant"; case .shock: "of current"; case .sickness: "of an illness"; case .drowning: "in the water"; case .hunger: "of hunger"; case .drained: "of loss of blood"; case .curse: "of a curse"; case .hand: "by a hand from the sky"; case .age, nil: "of old age" } }
     public func describe(_ s: Subject, _ r: Realm) -> [Page.Section] { switch s {
         case let .being(id): guard let x = r.souls[id] else { return [] }; var out: [Page.Line] = []

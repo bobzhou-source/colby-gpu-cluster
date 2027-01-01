@@ -54,7 +54,7 @@ extension GiftsDomain {
         if let struck = x.isHostile || spell == "cure" ? target : nil { r.changes.show(.spell, struck, r) }
         else if ["shield", "cure", "lamp", "bloodrain"].contains(spell) { r.changes.show(.spell, id, r) }
         if !x.isHostile || target != nil { let me = Moment(me: id, other: spell == "cure" ? target ?? id : target, at: spell == "teleport" ? r.place(id) : at, key: "spell." + spell); for t in e.ending { r.act(t, me) } }
-        if x.isHostile, let t = target, r.isAlive(t) { r.feel(t, for: id, -0.4); engage(t, id, r) }
+        if x.isHostile, let t = target, r.isAlive(t) { r.feel(t, for: id, -0.4, isBlow: true); engage(t, id, r) }
         switch spell { case "teleport": jump(id, r)
             case "cure": let who = target ?? id; if cleanse(who, [Ailment.illness], r) > 0 { r.cheer(who, 0.2, "I had forgotten what well feels like.") }; if who != id { r.feel(who, for: id, 0.3) }
             case "bloodrain": r.people.near(at, 3) { if !$0.isDead, r.has(status: "rusting", $0.id) { r.cure($0.id, "rusting") }; return true }

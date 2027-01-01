@@ -20,6 +20,11 @@ final class GoreTests: XCTestCase {
             if law == "gore.off" { XCTAssertEqual(seen, 0) } else { XCTAssertGreaterThan(seen, 0) }
             ends.append((r.people.being(a)!.health, r.level(.blood, at: i), r.has(status: "bleeding", a))) }
         XCTAssertEqual(ends[0].0, ends[1].0, accuracy: 0.001); XCTAssertEqual(ends[0].1, ends[1].1, accuracy: 0.02); XCTAssertEqual(ends[0].2, ends[1].2); XCTAssertLessThan(ends[0].0, 0.7, "it goes on bleeding") }
+    func testTemperAndTalentChangeNobodysBlood() {
+        let t = Trial(), r = t.r, a = person(t, 30, 30); r.driven = [a]; t.run(1.5)
+        for x in ["fragile", "orenose", "sunny"] { r.gain(a, x); XCTAssertTrue(r.has(a, x), x) }
+        XCTAssertEqual(gore(t).juice(a, r), .red)
+    }
     func testBloodDriesAndRainTakesItSooner() { let t = Trial(), r = t.r; t.wield("gore.blood", 30, 30, radius: 1); let i = r.land.index([30, 30])!; let first = r.level(.blood, at: i); t.run(30); let later = r.level(.blood, at: i); XCTAssertLessThan(later, first); XCTAssertGreaterThan(later, 0); t.run(150); XCTAssertEqual(r.level(.blood, at: i), 0) }
     func testBleedingDoesNotLoseTheAttackerBetweenDrops() throws {
         let t = Trial(), r = t.r
@@ -34,6 +39,8 @@ final class GoreTests: XCTestCase {
         let t = Trial(), r = t.r, a = person(t, 30, 30)
         // An unaided traveller, not a founder with village supplies and inherited clan healing.
         r.setLaw("towns.found", false)
+        // What the leg costs is asked here, not what somebody does about the loss: whoever cries or mopes walks slower for that alone.
+        r.souls[a]!.hushed = Set(Lore.urges.map(\.id))
         t.run(1); let pace = r.stats(a)[.pace]
         gore(t).cut(a, .leftLeg, r); t.run(1.0 / 30)
         XCTAssertTrue(r.has(status: "bleeding", a))

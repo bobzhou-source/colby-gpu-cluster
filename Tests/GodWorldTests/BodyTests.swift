@@ -23,7 +23,14 @@ struct HumanHazards {
                 let towns = r.part(TownsDomain.self), stores = towns.food(s[.village], r)
                 if stores > 0 {
                     let table = r.structures.contains { $0.value.group == s[.village] && ["store", "hall", "fire", "bakery", "market"].contains($0.value.kind) && towns.works($0.key, r) }
-                    starving["\(s.urge)/\(s.task)\(table ? "" : " NOTABLE")\(r.people.being(id)?.isIndoors == true ? " indoors" : "")\(stores < 5 ? " scraps" : "")", default: 0] += 1
+                    var why = ""
+                    if s.urge == "gifts.helpless" {
+                        for status in ["asleep", "stunned", "frozen", "rooting"] where r.has(status: status, id) { why += " " + status }
+                        if s[.sleep] <= 0.1 { why += " worn out" }
+                        if body.more[id]?.waitingFor != nil { why += " waiting for soup" }
+                        if towns.meal(for: id, s, s[.village], r) == nil { why += " nothing it can eat" }
+                    }
+                    starving["\(s.urge)/\(s.task)\(why)\(table ? "" : " NOTABLE")\(r.people.being(id)?.isIndoors == true ? " indoors" : "")\(stores < 5 ? " scraps" : "")", default: 0] += 1
                 }
             }
             if s.sex == .female, s.isGrown, r.years - s.born < Double(r.stats(id)[.lifespan]) * 0.75 {
@@ -161,10 +168,29 @@ final class BodyLivesTests: XCTestCase {
     }
     func testNeighboursDoNotSettleAQuarrelWithLightning() throws {
         let t = Trial(), r = t.r, gifts = r.part(GiftsDomain.self), all = try people(t, [20, 20], [23, 20]), a = all[0], b = all[1]
+        // Their first second of life gives them a make and a temper by lot. These two are ordinary neighbours.
+        t.run(1.5); for id in all { let make = r.souls[id]![.make]; if let traits = r.groups[make]?.traits { r.groups[make]!.traits = traits.filter { Lore.find(.make, $0)?.tags.contains(.cruel) != true } }; r.souls[id]!.traits = []; r.renew(id) }
+        for id in all { XCTAssertFalse(r.has(id, tag: .cruel)) }
         r.souls[a]!.spells = ["lightning"]; r.renew(a)
         func brawl() { for _ in 0..<120 { r.cure(a, "spent"); r.souls[a]!.spark = 1; r.people.heal(a, 1); r.people.heal(b, 1); gifts.engage(a, b, r); t.run(0.5) } }
         brawl(); XCTAssertEqual(r.tally["spell.lightning"] ?? 0, 0)
         r.gain(a, "coldhearted"); XCTAssertTrue(r.has(a, tag: .cruel)); brawl(); XCTAssertGreaterThan(r.tally["spell.lightning"] ?? 0, 0, "the cruel do as they always did")
+    }
+    func testBlowsAloneMakeNoDeadlyHatred() throws {
+        let t = Trial(), r = t.r, gifts = r.part(GiftsDomain.self), all = try people(t, [20, 20], [21, 20]), a = all[0], b = all[1]
+        for _ in 0..<20 { r.feel(a, for: b, -0.12, isBlow: true) }
+        XCTAssertEqual(r.souls[a]!.feelings[b] ?? 0, -1, accuracy: 0.001); XCTAssertTrue(gifts.isMild(a, b, r))
+        gifts.settle(a, b, r); XCTAssertEqual(r.souls[a]!.feelings[b] ?? 0, 0, accuracy: 0.001)
+        for _ in 0..<20 { r.feel(a, for: b, -0.12, isBlow: true) }; r.feel(a, for: b, -1)
+        XCTAssertFalse(gifts.isMild(a, b, r), "a real wrong is another matter, however angry somebody was before")
+    }
+    func testWhoeverIsTooTiredToGetUpIsFed() throws {
+        let t = Trial(), r = t.r, body = r.part(BodyDomain.self), all = try people(t, [22, 24], [24, 24]), a = all[0], b = all[1], village = try XCTUnwrap(r.part(TownsDomain.self).settle(nil, at: [22, 22], r))
+        for id in all { r.join(id, .village, village); for n in Need.allCases { r.souls[id]![n] = 1 } }; r.groups[village]!.goods[.grain] = 20; r.driven = []
+        r.souls[a]![.food] = 0.1; r.souls[a]![.sleep] = 0.01; r.afflict(a, "asleep", for: 200); t.run(1.5)
+        XCTAssertEqual(body.more[a]?.waitingFor, b); XCTAssertTrue(r.has(status: "asleep", a)); var best: Float = 0
+        for _ in 0..<40 { t.run(1); best = max(best, r.souls[a]![.food]) }
+        XCTAssertGreaterThan(best, 0.3)
     }
     func testAQuarrelEndsWhenOneHasHadEnough() throws {
         let t = Trial(), r = t.r, gifts = r.part(GiftsDomain.self), all = try people(t, [20, 20], [21, 20]), a = all[0], b = all[1]
