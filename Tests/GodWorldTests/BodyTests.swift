@@ -124,6 +124,60 @@ final class BodyLivesTests: XCTestCase {
             XCTAssertGreaterThan(r.souls[id]![.food], 0.4, "steps of \(dt)"); XCTAssertEqual(eaten, 1, "steps of \(dt)")
         }
     }
+    /// The near bank is a wall: the way out is the far one.
+    func testWhoeverIsInDeepWaterSwimsToABankThatCanBeClimbed() throws {
+        let t = Trial(side: 32), r = t.r, id = try people(t, [10.5, 12.5])[0], body = r.part(BodyDomain.self)
+        for i in r.land.tiles.indices { let x = i % 32, y = i / 32, isPit = (10...14).contains(x) && (8...16).contains(y)
+            r.land.edit(i) { $0.growth = .none; $0.water = isPit ? 255 : 0; $0.rise = isPit ? -3 : x >= 15 ? 0 : 5 } }
+        XCTAssertEqual(body.pursue("body.landfall", id, r), .going)
+        XCTAssertGreaterThan(try XCTUnwrap(body.acts[id]).goal.x, 15)
+    }
+    func testGoingUnderWakesASleeperAndEndsAPanic() throws {
+        let t = Trial(), r = t.r, id = try people(t, [20, 20])[0]
+        r.afflict(id, "asleep", for: 60); r.afflict(id, "afraid", for: 30); r.afflict(id, "confused", for: 30)
+        XCTAssertEqual(r.part(GiftsDomain.self).pursue("gifts.flee", id, r), .going)
+        r.afflict(id, "drowning", for: 2)
+        XCTAssertFalse(r.has(status: "asleep", id))
+        for urge in ["gifts.flee", "gifts.stagger"] { XCTAssertEqual(r.part(GiftsDomain.self).pursue(urge, id, r), .done, urge) }
+    }
+    /// Lying asleep is the most pressing of urges, and nobody may starve of it beside a full store.
+    func testHungerWakesASleeperWithAStoreToEatFrom() throws {
+        let t = Trial(), r = t.r, id = try people(t, [24, 22])[0], village = try XCTUnwrap(r.part(TownsDomain.self).settle(nil, at: [22, 22], r))
+        r.join(id, .village, village); r.groups[village]!.goods[.grain] = 20; r.driven = []
+        r.souls[id]![.food] = 0.3; r.souls[id]![.sleep] = 0.6; r.afflict(id, "asleep", for: 200); t.run(2)
+        XCTAssertEqual(r.souls[id]!.urge, "gifts.helpless"); XCTAssertTrue(r.has(status: "asleep", id))
+        r.souls[id]![.food] = 0.12; t.run(3)
+        XCTAssertFalse(r.has(status: "asleep", id)); var best: Float = 0
+        for _ in 0..<30 { t.run(1); best = max(best, r.souls[id]![.food]) }
+        XCTAssertGreaterThan(best, 0.3)
+    }
+    func testPeopleSitOutAThunderstormIndoors() throws {
+        let t = Trial(side: 32), r = t.r, id = try people(t, [15.5, 16.5])[0], towns = r.part(TownsDomain.self), sky = r.part(SkyDomain.self)
+        r.setLaw("sky.weather", false); let village = try XCTUnwrap(towns.settle(nil, at: [16.5, 16.5], r)); r.join(id, .village, village)
+        XCTAssertNotNil(towns.raise("house", 13 * 32 + 18, village, done: 1, r)); for n in Need.allCases { r.souls[id]![n] = 1 }; r.driven = []
+        sky.send("thundercloud", at: [15.5, 16.5], r, seconds: 25, chasing: id, size: 6); var isCovered = false
+        for _ in 0..<200 { t.run(0.1); r.people.heal(id, 1); if r.people.being(id)?.isIndoors == true, r.souls[id]!.urge == "towns.shelter", !r.clouds.isEmpty { isCovered = true } }
+        XCTAssertTrue(isCovered); t.run(12); XCTAssertNotEqual(r.souls[id]!.urge, "towns.shelter")
+    }
+    func testNeighboursDoNotSettleAQuarrelWithLightning() throws {
+        let t = Trial(), r = t.r, gifts = r.part(GiftsDomain.self), all = try people(t, [20, 20], [23, 20]), a = all[0], b = all[1]
+        r.souls[a]!.spells = ["lightning"]; r.renew(a)
+        func brawl() { for _ in 0..<120 { r.cure(a, "spent"); r.souls[a]!.spark = 1; r.people.heal(a, 1); r.people.heal(b, 1); gifts.engage(a, b, r); t.run(0.5) } }
+        brawl(); XCTAssertEqual(r.tally["spell.lightning"] ?? 0, 0)
+        r.gain(a, "coldhearted"); XCTAssertTrue(r.has(a, tag: .cruel)); brawl(); XCTAssertGreaterThan(r.tally["spell.lightning"] ?? 0, 0, "the cruel do as they always did")
+    }
+    func testAQuarrelEndsWhenOneHasHadEnough() throws {
+        let t = Trial(), r = t.r, gifts = r.part(GiftsDomain.self), all = try people(t, [20, 20], [21, 20]), a = all[0], b = all[1]
+        gifts.engage(a, b, r); XCTAssertEqual(gifts.pursue("gifts.fight", a, r), .going)
+        r.people.hurt(b, 0.6, push: .zero, cause: .claw)
+        XCTAssertEqual(gifts.pursue("gifts.fight", a, r), .done); XCTAssertFalse(r.has(status: "fighting", a)); XCTAssertNil(gifts.fights[a])
+    }
+    func testASecondQuakeDoesNotDigTheSameTrenchesDeeper() {
+        let t = Trial(side: 48), r = t.r, ruin = r.part(RuinDomain.self); r.setLaw("ruin.natural", false)
+        func quake() -> [Int] { let was = r.land.tiles.map { Int($0.rise) }; ruin.rite("quake", [24.5, 24.5], r); t.run(8); return zip(r.land.tiles, was).map { Int($0.rise) - $1 } }
+        let first = quake(), second = quake()
+        XCTAssertGreaterThan(zip(first, second).filter { $0 * $1 < 0 }.count, 5)
+    }
     func testAWishThatCannotBeginLeavesTheOldOneAlone() throws {
         let t = Trial(), a = try people(t, [9, 9])[0], body = t.r.part(BodyDomain.self)
         for _ in 0..<3 { XCTAssertEqual(body.pursue("body.mourn", a, t.r), .going); t.run(1.0 / 3) }

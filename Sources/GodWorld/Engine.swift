@@ -386,7 +386,12 @@ extension Realm {
                         if combatOnly { continue }
                     }
                 }
-                if let u = choose(id, above: nil) { begin(u, id) } else { people.order(id, nil) }
+                // A wish nothing can be done about rests, and the next best one gets its try now instead of a whole turn later.
+                for _ in 0..<3 {
+                    guard let u = choose(id, above: nil) else { people.order(id, nil); break }
+                    begin(u, id)
+                    guard let s = souls[id], s.urge.isEmpty else { break }
+                }
             }
         }
     }

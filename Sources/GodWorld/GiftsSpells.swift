@@ -4,11 +4,12 @@ import VoxelEngine
 import WorldSim
 
 /// What a spell costs, how far it goes and how it flies. What it does is the `ending` of its entry, with the caster as "me"; the rest is in `strike`.
-struct Spell { var cost: Float, range: Float = 6, shot: Shot? = nil, isHostile = false, inFights = true }
+/// `isDeadly`: nothing for a quarrel among neighbours.
+struct Spell { var cost: Float, range: Float = 6, shot: Shot? = nil, isHostile = false, inFights = true, isDeadly = false }
 
 enum Spells {
     static let all: [String: Spell] = [
-        "teleport": Spell(cost: 8), "fire": Spell(cost: 6, shot: .fireball, isHostile: true), "bloodrain": Spell(cost: 9, range: 4), "curse": Spell(cost: 7, shot: .orb, isHostile: true), "silence": Spell(cost: 5, shot: .orb, isHostile: true), "shield": Spell(cost: 8), "lightning": Spell(cost: 12, range: 8, isHostile: true), "tornado": Spell(cost: 14, isHostile: true),
+        "teleport": Spell(cost: 8), "fire": Spell(cost: 6, shot: .fireball, isHostile: true, isDeadly: true), "bloodrain": Spell(cost: 9, range: 4), "curse": Spell(cost: 7, shot: .orb, isHostile: true, isDeadly: true), "silence": Spell(cost: 5, shot: .orb, isHostile: true), "shield": Spell(cost: 8), "lightning": Spell(cost: 12, range: 8, isHostile: true, isDeadly: true), "tornado": Spell(cost: 14, isHostile: true, isDeadly: true),
         "skeleton": Spell(cost: 12, range: 4), "cure": Spell(cost: 6, range: 4), "seedlings": Spell(cost: 4, range: 3, inFights: false), "grass": Spell(cost: 3, range: 3, inFights: false), "frost": Spell(cost: 6, shot: .ice, isHostile: true), "snare": Spell(cost: 4, shot: .web, isHostile: true), "lamp": Spell(cost: 8, range: 5)]
     private static func spell(_ id: String, _ name: String, _ line: String, _ does: [Rule.Then], _ shape: (inout Entry) -> Void = { _ in }) -> Entry { Entry(.spell, id, name, line) { $0.tags = [.mage]; $0.urges = ["gifts.cast": 1]; $0.ending = does; $0.affectedBy = ["status.silenced", "status.sparkling", "status.spent"]; shape(&$0) } }
     static let entries: [Entry] = [
@@ -83,8 +84,8 @@ extension GiftsDomain {
         return found }
 
     /// In a fight: the first spell of his that helps now.
-    func castInAnger(_ id: BodyID, _ foe: BodyID, _ d: Float, _ arts: [String], _ r: Realm) -> Bool { guard r.souls[id]?.statuses["spent"] == nil else { return false }; let health = r.people.being(id)?.health ?? 1
-        let open = arts.filter { a in guard let x = Spells.all[a], x.inFights, d <= x.range || !x.isHostile else { return false }; switch a { case "teleport": return health < 0.35; case "bloodrain", "cure": return health < 0.6; case "shield": return health < 0.8; case "lamp": return r.has(foe, tag: .undead) || r.has(foe, tag: .monster); case "silence": return !spells(of: foe, r).isEmpty; case "curse": return !r.has(status: "cursed", foe); case "skeleton": return r.place(id).flatMap { late(for: id, near: $0, 5, r) } != nil; default: return true } }
+    func castInAnger(_ id: BodyID, _ foe: BodyID, _ d: Float, _ arts: [String], _ r: Realm) -> Bool { guard r.souls[id]?.statuses["spent"] == nil else { return false }; let health = r.people.being(id)?.health ?? 1, isPetty = isQuarrel(id, foe, r)
+        let open = arts.filter { a in guard let x = Spells.all[a], x.inFights, d <= x.range || !x.isHostile, !x.isDeadly || !isPetty else { return false }; switch a { case "teleport": return health < 0.35; case "bloodrain", "cure": return health < 0.6; case "shield": return health < 0.8; case "lamp": return r.has(foe, tag: .undead) || r.has(foe, tag: .monster); case "silence": return !spells(of: foe, r).isEmpty; case "curse": return !r.has(status: "cursed", foe); case "skeleton": return r.place(id).flatMap { late(for: id, near: $0, 5, r) } != nil; default: return true } }
         guard let a = r.dice.pick(open) else { return false }; return cast(a, by: id, on: Spells.all[a]!.isHostile ? foe : a == "cure" || a == "bloodrain" ? id : nil, r) }
     /// In peace: whatever here could do with a little help. Nil: nothing.
     func errand(for id: BodyID, _ r: Realm) -> (spell: String, on: BodyID?, at: SIMD2<Float>)? { guard let p = r.place(id), let s = r.souls[id], s.spark > 0.4 else { return nil }
