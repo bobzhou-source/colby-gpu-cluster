@@ -150,7 +150,7 @@ final class BodyLivesTests: XCTestCase {
     }
     func testWhoeverIsVisitedPutsWorkDownForIt() throws {
         let t = Trial(), all = try people(t, [9, 9], [10, 9]), (a, b) = (all[0], all[1]), r = t.r, body = r.part(BodyDomain.self)
-        r.souls[a]![.company] = 0.2; r.driven = [a]; r.souls[b]!.urge = "body.stroll"; r.people.order(b, .go(SIMD3(20, 20, 0)))
+        r.souls[a]![.company] = 0.2; r.driven = [a]; r.souls[b]!.urge = "body.stroll"; r.people.order(b, .go(SIMD3(20, 20, 0), run: false))
         XCTAssertEqual(body.pursue("body.chat", a, r), .going); XCTAssertEqual(r.souls[b]!.urge, "body.chat"); let spot = try XCTUnwrap(r.place(b))
         t.run(1); XCTAssertEqual(body.pursue("body.chat", a, r), .going); XCTAssertEqual(r.souls[b]!.urge, "body.chat"); XCTAssertLessThan(simd_distance(try XCTUnwrap(r.place(b)), spot), 0.5)
         pursue("body.chat", a, t); XCTAssertNil(body.acts[a]); t.run(1); XCTAssertNotEqual(body.acts[b]?.isGuest, true, "the talk is over"); XCTAssertGreaterThan(r.souls[a]![.company], 0.5)
