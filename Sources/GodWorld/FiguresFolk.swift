@@ -163,47 +163,38 @@ extension FiguresPeoples {
     /// Six ways to build a boat; the high byte of `look` picks one. The sail takes the banner's colour.
     enum Hull: Int, CaseIterable { case plank, reed, junk, brass, shell, ghost
         static func of(_ kind: BodyKind?) -> Hull { switch kind { case .mossfolk, .petalfolk, .frogfolk, .capybarafolk, .rabbitfolk, .sheepfolk, .garlicfolk, .lemonfolk, .alpacafolk, .henfolk, .cowfolk: .reed; case .lanternfolk, .catfolk, .foxfolk, .elf, .candyfolk, .snakefolk, .ravenfolk: .junk; case .brassfolk, .dwarf, .etchfolk, .beetlefolk, .ratfolk, .scorpionfolk: .brass; case .tidefolk, .crabfolk, .sealfolk, .penguinfolk, .piranhafolk, .turtlefolk, .crocodilefolk, .crystalfolk: .shell; default: .plank } } }
-    struct Boat { let kind: BodyKind, long: Float, wide: Float
-        func name(_ h: Hull, _ wreck: Bool, _ beat: Int) -> ModelID { "boat.\(kind).\(h).\(wreck ? "wreck" : "sail")\(beat)" }
-        var models: [SceneChange] { Hull.allCases.flatMap { h in [false, true].flatMap { w in (0..<2).map { .define(name(h, w, $0), FiguresPeoples.boat(self, h, w, $0)) } } } }
-        var costumes: [CrowdCostume] { let sails = warm + [cream], hulls: [UInt32] = [0x9A6A3F, 0x7A4A36, 0xB98A55]
-            return [(Posture.standing, false), (.dead, true)].map { p, w in var c = CrowdCostume(kind: kind.rawValue, posture: p.rawValue, frames: Hull.allCases.map { h in (0..<2).map { name(h, w, $0) } }, cloth: sails.flatMap { s in hulls.map { SIMD2(s, $0) } }); c.blood = 0xC9A27A; c.fallen = w; c.ownLegs = true; c.shines = true
-                // Not somebody with two legs.
-                for h in Hull.allCases { for b in 0..<2 { c.joints[name(h, w, b)] = SIMD3(0, 255, 0) } }; return c } } }
-    static let boats = [Boat(kind: .fishingBoat, long: 44, wide: 18), Boat(kind: .tradeBoat, long: 76, wide: 26), Boat(kind: .ferryBoat, long: 68, wide: 26)]
-
-    static func boat(_ b: Boat, _ hull: Hull, _ wreck: Bool, _ beat: Int) -> [Box] { var s = Clay(); let l = b.long, w = b.wide, x0 = -l / 2, x1 = l / 2, up = Float(beat), high: Float = b.kind == .fishingBoat ? 7 : 11
-        s.at.z = wreck ? -5 : up
-        let side: UInt32 = [second, 0xC9B45A, 0x8A2F3A, 0xC98F45, 0xE8B49A, 0x5F8F8A][hull.rawValue], rim: UInt32 = [cream, 0x7A9A45, gold, 0x6A4A3A, white, 0xA8E8D0][hull.rawValue], deck: UInt32 = [0xC99A62, 0xE0CC82, 0xB87A4A, 0x9A6A46, 0xF4DCC0, 0x3F6A6A][hull.rawValue], stuff: VoxelEngine.Material = hull == .brass ? .metal : .wood
-        // The hull, fuller amidships and rising at both ends.
-        for i in 0..<Int(l / 4) { let x = x0 + Float(i) * 4, t = (x + 2) / (l / 2), k = abs(t), pinch = t > 0 ? k * k * k : k * k * k * 0.45, y = max(2, ((w / 2) * (1 - pinch)).rounded()), rise = (k * k * (hull == .junk ? 7 : 4)).rounded()
-            s.mid(x, (rise * 0.5).rounded(), 4, max(2, y * 2 - 6), 3, side, stuff); s.mid(x, 2 + rise.rounded(), 4, y * 2, high - 3, side, stuff); s.mid(x, high - 1 + rise, 4, max(2, y * 2 - 2), 1, deck, .wood); s.pair(x, y - 1, high - 1 + rise, 4, 1, 2, rim, stuff)
-            if hull == .brass { s.pair(x + 1, y - 0, 4 + rise, 1, 1, 1, 0xF6E3A0, .metal) } else if hull == .plank || hull == .ghost { s.pair(x, y - 0, 4 + rise, 4, 1, 1, dark, .wood) } else if hull == .reed { s.pair(x, y - 0, 3 + rise, 1, 1, high - 4, 0x8A7A3A) } }
-        let d = high
-        switch hull {
-        case .plank: s.mid(x1 - 1, d + 2, 4, 2, 4, second, .wood); s.mid(x1 + 1, d + 5, 4, 4, 3, gold)
-        case .reed: s.limb([x1 - 2, -1, d + 2], [x1 + 3, -1, d + 9], [2, 2, 2], 0x7A9A45); s.mid(x1, d + 10, 3, 4, 2, 0x7A9A45); s.limb([x0, -1, d + 2], [x0 - 4, -1, d + 8], [2, 2, 2], 0x7A9A45); s.pair(-6, w / 2 - 1, d, 4, 2, 3, 0xF7A8C4)
-        case .junk: s.mid(x1, d + 5, 3, 4, 7, 0x8A2F3A); s.mid(x1 + 3, d + 9, 5, 4, 3, gold); s.pair(x1 + 4, 1, d + 12, 1, 1, 2, white); s.mid(x0 - 2, d + 7, 1, 2, 5, 0x3B2A3A); s.mid(x0 - 5, d + 4, 4, 4, 5, 0xFFD27A, .glass, glow: 210)
-        case .brass: s.mid(x0 + 10, d, 6, 6, 14, 0xA8623C, .metal); s.mid(x0 + 9, d + 13, 8, 8, 2, dark, .metal); if !wreck { s.mid(x0 + 8 - up * 2, d + 17, 6, 6, 4, 0xE4E1EC); s.mid(x0 + 3 - up * 2, d + 22, 6, 4, 4, 0xF4F1F7) }; s.pair(-8, w / 2, 2, 14, 3, 12, 0xD9A441, .metal); s.pair(-6, w / 2 + 3, 4, 10, 1, 8, dark); s.pair(up > 0 ? -2 : -5, w / 2 + 3, 4, 2, 1, 8, 0xE8505A)
-        case .shell: s.mid(x1, d + 3, 3, 6, 5, 0xF4889A); s.mid(x1 + 3, d + 5, 2, 4, 4, 0xF4889A); s.pair(x1 + 2, 2, d + 9, 2, 1, 4, white); s.pair(4, w / 2, 1, 4, 5, 2, 0xE8855A); s.pair(-8, w / 2, 1, 4, 5, 2, 0xE8855A)
-        case .ghost: s.mid(x1, d + 3, 4, 4, 4, 0xCFF7E6); s.pair(x1 + 3, 1, d + 5, 1, 1, 1, ink); s.pair(-4, w / 2, 1, 6, 1, 4, 0x2F4A4A); s.put(6, -w / 2 - 1, 3, 4, 1, 3, 0x2F4A4A) }
-        // One sail, or two; torn on a ghost, fallen on a wreck.
-        let torn = hull == .ghost, sail = coat
-        func rig(_ x: Float, _ tall: Float, _ broad: Float) { if wreck { s.limb([x, 0, d], [x + 3, 0, d + tall * 0.4], [2, 2, 2], wood, .wood); s.limb([x + 4, 3, d + 2], [x + 14, 8, d + 1], [2, 2, 2], wood, .wood); s.put(x - 7, -w / 2 + 1, d, 12, broad - 6, 1, sail); return }
-            s.put(x, -1, d, 2, 2, tall, wood, .wood); let z = d + tall * 0.35, h = tall * 0.6
-            for i in 0..<Int(h) { let f = Float(i) / h, y = ((broad / 2) * (hull == .junk ? 0.7 + 0.3 * f : 1 - 0.35 * f)).rounded(), belly = (sin(f * .pi) * (2 + up)).rounded(); if torn, i % 5 == 3 { s.put(x + 2 + belly, -y, z.rounded() + Float(i), 1, y, 1, sail) } else { s.put(x + 2 + belly, -y, z.rounded() + Float(i), 1, y * 2, 1, hull == .junk && i % 4 == 0 ? 0x5A2A34 : i == Int(h) / 2 || i == Int(h) / 2 + 1 ? cream : sail) } }
-            s.put(x + 1, -(broad / 2).rounded(), z.rounded() - 1, 2, broad, 1, wood); s.put(x + 1, -(broad / 3).rounded(), (z + h).rounded(), 2, (broad / 3).rounded() * 2, 1, wood); s.put(x - 5, 0, d + tall, 6, 1, 3, sail) }
-        switch b.kind {
-        case .fishingBoat: rig(-2, 30, 18)
-            if !wreck { crew(&s, -14, 0, d, hull == .ghost ? 0xCFF7E6 : 0xE8B48A, 0x4F86B8); s.limb([-10, 2, d + 6], [-18, 14, d + 10], [1, 1, 1], wood); s.put(-18, 15, 2, 1, 1, d + 8, white); s.put(-20, 13, 0, 5, 5, 3, 0xC9C2A0) }; s.put(8, -5, d, 6, 7, 3, 0x8A5C36); s.put(9, -4, d + 3, 4, 2, 1, 0x8FC7E0); s.put(10, -1, d + 3, 3, 2, 1, 0xF08C5A)
-        case .tradeBoat: rig(8, 42, 28); rig(-16, 34, 22); for (i, q) in ([[-6, -8], [-6, 1], [0, -8], [20, -5], [20, 2], [26, -3]] as [SIMD2<Float>]).enumerated() { let c = [0xB9854E, 0xDDBF8C, 0xC8693F][i % 3] as UInt32; s.put(q.x, q.y, d, 5, 6, i % 2 == 0 ? 6 : 4, c); s.put(q.x, q.y, d + (i % 2 == 0 ? 3 : 2), 5, 6, 1, leather) }
-            s.mid(x0 + 4, d + 2, 12, 16, 9, side, stuff); s.mid(x0 + 3, d + 11, 14, 18, 1, rim); s.pair(x0 + 15, 3, d + 5, 1, 3, 3, 0xFFE28A, .glass, glow: 200); if !wreck { crew(&s, x0 + 8, 0, d + 12, hull == .ghost ? 0xCFF7E6 : 0xD79A6A, 0xC8503C) }
-        default: rig(-20, 34, 22); s.mid(-8, d + 11, 32, 22, 1, coat); s.mid(-8, d + 12, 32, 16, 1, cream); s.mid(-8, d + 13, 32, 8, 1, coat); for x in [-7, 7, 22] as [Float] { s.pair(x, 9, d, 1, 1, 11, wood) }
-            if !wreck { for (i, q) in ([[-4, -6], [-3, 4], [4, -5], [5, 3], [12, -6], [13, 4], [18, -1]] as [SIMD2<Float>]).enumerated() { crew(&s, q.x, q.y, d, hull == .ghost ? 0xCFF7E6 : [0xF3C49C, 0x8C5638, 0x8AB86A, 0xE8A04E][i % 4] as UInt32, warm[i % warm.count]) } }; s.pair(x1 - 12, 4, d + 3, 2, 2, 8, 0x5A4636); s.pair(x1 - 13, 3, d + 11, 4, 4, 4, 0xFFD27A, .glass, glow: 200) }
-        // Whatever is below the water line is not drawn; foam runs off the bow.
-        s.boxes = s.boxes.compactMap { var x = $0; x.low.z = max(0, x.low.z.rounded()); x.high.z = x.high.z.rounded(); return x.high.z > x.low.z ? x : nil }; s.at = .zero
-        let foam: UInt32 = 0xE4F6F4; s.pair(x1 - 6 - up * 3, 4 + up, 0, 6, 2, 1, foam); s.pair(-6 - up * 2, w / 2 + up, 0, 14, 1, 1, foam); s.mid(x0 - 4 - up * 2, 0, 3, w / 2, 1, foam)
-        return s.boxes }
-    /// Somebody small on deck.
-    private static func crew(_ s: inout Clay, _ x: Float, _ y: Float, _ z: Float, _ skin: UInt32, _ shirt: UInt32) { s.put(x, y - 1, z, 3, 4, 7, shirt); s.put(x, y - 1, z + 7, 4, 4, 4, skin); s.put(x, y - 1, z + 10, 3, 4, 1, 0x4A342E); s.put(x + 3, y, z + 8, 1, 1, 1, ink); s.put(x + 3, y + 2, z + 8, 1, 1, 1, ink) }
+    struct Boat {
+        let kind: BodyKind
+        func name(_ wreck: Bool, _ beat: Int) -> ModelID { "boat.\(kind).\(wreck ? "wreck" : "sail")\(beat)" }
+        func models(_ art: any PlaceArt) -> [SceneChange] {
+            var result: [SceneChange] = []
+            let hull = art.prop("\(kind)", variant: -1, lit: false, load: kind == .tradeBoat ? 3 : 0)
+            for beat in 0..<2 {
+                var frame = kind == .fishingBoat ? art.prop("fishingBoat", variant: beat * 4, lit: false, load: 0) : hull
+                if beat > 0 { for i in frame.indices { frame[i].low.z += 1; frame[i].high.z += 1 } }
+                result.append(.define(name(false, beat), frame))
+            }
+            let wreck = hull.compactMap { box -> Box? in
+                var b = box
+                let sink = max(0, (box.low.x + box.high.x) * 0.12 + 6)
+                b.low.z = max(0, b.low.z - sink); b.high.z -= sink
+                return b.high.z > b.low.z ? b : nil
+            }
+            result.append(.define(name(true, 0), wreck))
+            return result
+        }
+        var costumes: [CrowdCostume] {
+            FiguresMonsters.Act.allCases.flatMap { act -> [CrowdCostume] in
+                let wreck = act == .dead
+                let frames = wreck ? [name(true, 0)] : [name(false, 0), name(false, 1)]
+                return act.postures.map { p in
+                    var c = CrowdCostume(kind: kind.rawValue, posture: p.rawValue, frames: [frames], cloth: [])
+                    c.blood = 0xC9A27A; c.fallen = wreck; c.ownLegs = true; c.shines = true
+                    for id in frames { c.joints[id] = SIMD3(0, 255, 0) }
+                    return c
+                }
+            }
+        }
+    }
+    static let boats = [Boat(kind: .fishingBoat), Boat(kind: .tradeBoat), Boat(kind: .ferryBoat)]
 }

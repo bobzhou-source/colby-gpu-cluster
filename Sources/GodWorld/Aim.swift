@@ -105,7 +105,7 @@ public struct Ghost: Sendable {
     public var place: SIMD3<Float>, yaw: Float = 0, size: Float = 1, failure: String? = nil
     public var kind: BodyKind?, look: UInt16 = 0
     public var giant: String?
-    var house: Houses.Look?, plant: Picture.Plant?
+    var house: Houses.Look?, plant: Picture.Plant?, art: (any PlaceArt)?
     public var key: String {
         if let giant { return "giant.\(giant)" }
         if let h = house { return "\(h.kind).\(h.tier).\(h.people).\(h.w).\(h.d).\(h.stage).\(h.wear).\(h.seed).\(h.extra)" }
@@ -113,8 +113,8 @@ public struct Ghost: Sendable {
         return "\(kind?.rawValue ?? 0).\(look)"
     }
     public func boxes() -> [Box] {
-        if let house { return Houses.model(house).boxes }
-        if let plant { return plant.model().boxes }
+        if let house { return Houses.model(house, art: art, lit: false).boxes }
+        if let plant { return plant.model(art: art).boxes }
         return []
     }
     public static func clothes(_ k: BodyKind, look: UInt16) -> [SceneChange] { FiguresPeoples.define(k, look: look) }
@@ -137,7 +137,7 @@ public struct AimWorld: Sendable {
     var next: Ref = 1, towns: [(Ref, SIMD2<Float>, Double)] = []
     var names: [Int: (UInt8, String)] = [:], kept: Value?, cut: [SIMD2<Int32>: Tile]?
     var stamp: (Int, Int, Data)?, basket: [(BodyKind, UInt16)?] = []
-    private var city = false
+    private var city = false, art: (any PlaceArt)?
     public struct Parcel: Sendable {
         public let subject: Subject, at: SIMD3<Float>, above: Float, item: Item?, scale: Float
         private var boneKey: Int { if case let .tile(i) = subject { return LooseShape.boneKey(i) }; return 0 }
@@ -169,7 +169,7 @@ public struct AimWorld: Sendable {
     init(_ land: Land, seed: UInt64) { ground = SpawnGround(land: land, seed: seed); self.seed = seed }
     init(_ r: Realm, names previous: [Int: (UInt8, String)]?) {
         ground = SpawnGround(r); seed = r.plan.seed; next = r.nextRef
-        city = r.plan.shape == .city
+        city = r.plan.shape == .city; art = r.placeArt
         if let previous, previous.count == r.souls.count { names = previous } else {
             names.reserveCapacity(r.souls.count)
             for (id, soul) in r.souls { names[Int(id.index)] = (UInt8(truncatingIfNeeded: id.generation), soul.displayName) }
@@ -345,7 +345,7 @@ public struct AimWorld: Sendable {
         let model = Picture.Plant(key, i), p = land.middle(i) + Picture.plantOffset(t.growth, i)
         let original = city && t.rise == 0 && t.water == 0 && t.cover != .solder && t.cover != .etchant
         let z: Float = original ? 0 : surface(i, t, neighbors: neighbors).heights.sum() * 0.25
-        out.add(Ghost(place: SIMD3(p, z), yaw: Float(model.yaw) * .pi / 8, size: Picture.plantScale(t.growth, model.stage), plant: model))
+        out.add(Ghost(place: SIMD3(p, z), yaw: Float(model.yaw) * .pi / 8, size: Picture.plantScale(t.growth, model.stage) * model.scale(art: art), plant: model, art: art))
     }
     private func building(_ kind: String, _ here: Int, _ s: Stroke) -> Ghost {
         let l = land, p = l.middle(here)
@@ -380,7 +380,7 @@ public struct AimWorld: Sendable {
             if l[here].isBuilt || l[here].soil.isSea { why = "Needs free dry ground" }
         }
         var x = Structure(id: next, kind: kind, low: low, high: high); x.numbers["sea"] = Double(side); x.numbers["people"] = people
-        return Ghost(place: SIMD3(x.middle, Picture.foot(l, x, level: level)), failure: why, house: Picture.look(x))
+        return Ghost(place: SIMD3(x.middle, Picture.foot(l, x, level: level)), failure: why, house: Picture.look(x), art: art)
     }
     private func printStamp(_ s: Stroke, _ c: Int, _ out: inout Footprint) {
         let w = land.width, cx = c % w, cy = c / w

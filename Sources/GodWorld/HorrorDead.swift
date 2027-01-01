@@ -39,7 +39,7 @@ extension HorrorDomain {
             guard let id = t.who else { return }; risen[id] = nil
             var count = 0
             for x in risen.keys.filter({ risen[$0]?.master == id }).sorted() {
-                risen[x]?.master = nil; risen[x]?.foe = nil; risen[x]?.post = r.place(x) ?? .zero; count += 1
+                risen[x]?.master = nil; risen[x]?.foe = nil; if risen[x] != nil { risen[x]!.post = r.place(x) ?? .zero }; count += 1
                 r.cheer(x, 0.3, "The voice has stopped. Where shall I go?")
             }
             if count > 0 { r.record("With \(r.say(id)) gone, \(count) of the dead are free.", 0xBFD8FF, at: t.at, in: .horrors) }
@@ -284,7 +284,7 @@ extension HorrorDomain {
         if !eater {
             let home = r.structures[s.home]?.middle ?? d.post
             if let x = r.around(home, 4).first(where: { v, _ in v != id && r.isAlive(v) && (r.has(v, tag: .thief) || r.souls[v]?.species == "ghoul") }) { return fight(id, p, x.id, "Guarding the tomb", r) }
-            r.souls[id]?.task = s.job.isEmpty ? "Keeping watch" : "Back on duty: \(s.job)"
+            if r.souls[id] != nil { r.souls[id]!.task = s.job.isEmpty ? "Keeping watch" : "Back on duty: \(s.job)" }
             if simd_distance(p, home) > 1.5 { walkDead(id, p, to: home, run: false, r) } else { r.people.order(id, .stay) }; return .going
         }
         guard hungry || (aim[id].map { !r.isAlive($0) } == true && s[.food] < 1) else { aim[id] = nil; risen[id]?.leader = nil; return drift(id, p, r) }

@@ -47,7 +47,7 @@ struct Impact: Codable {
             r.tell(Tiding(.spell, hit, by: by, at: point, word: "potion"))
         case .ray(let harm):
             guard let by else { return }; let life = r.part(LifeDomain.self), floor = r.people.footing(near: point)?.z ?? 0
-            if life.beasts[by]?.walk?.fired == true { life.beasts[by]?.walk?.target = SIMD3(point, floor) }
+            if life.beasts[by]?.walk?.fired == true { if life.beasts[by] != nil { life.beasts[by]!.walk?.target = SIMD3(point, floor) } }
             life.show(.fire, SIMD3(point, floor), SIMD3(point, floor + 2), 1, 0, 1.5, r)
             life.scorch(point, 1, 90, r); life.splash(by, point, 1.8, harm, .burn, 0.12, r)
         case .breath(let great):

@@ -23,7 +23,7 @@ public final class Desk: Companion, @unchecked Sendable { // `realm` belongs to 
         public var ground: [UInt32] = []
         public var zones: [UInt32] = [], origin = SIMD2<Float>.zero, width = 0
         public var counts: [String: Int] = [:], statistics: [String: [Int]] = [:], failure: String?; public init() {} }
-    struct Mail { var restored: [(BodyID, BodyID)] = []; var redraw = false, queuedDeeds: [Drive.Deed] = []; var strokes: [Stroke] = [], laws: [(String, Bool)] = [], age: Age?, ages: AgeClock?, wantsSave = false, saveID: UInt64 = 0, saved: Data?, haste = 1.0, look: Subject?, hover: Stroke?, layer = Layer.none, list: Layer?, chosen: [BodyID] = [], drive: Drive?, undos = 0, view = View() }
+    struct Mail { var lightning: [LightningStrike]?; var restored: [(BodyID, BodyID)] = []; var redraw = false, queuedDeeds: [Drive.Deed] = []; var strokes: [Stroke] = [], laws: [(String, Bool)] = [], age: Age?, ages: AgeClock?, wantsSave = false, saveID: UInt64 = 0, saved: Data?, haste = 1.0, look: Subject?, hover: Stroke?, layer = Layer.none, list: Layer?, chosen: [BodyID] = [], drive: Drive?, undos = 0, view = View() }
     let mail = OSAllocatedUnfairLock(uncheckedState: Mail()); private(set) var realm: Realm?
     private var start: Realm.Saved?, beats = 0; private let map: Land, plan: WorldPlan
     public init(map: Land, plan: WorldPlan) { (self.map, self.plan) = (map, plan) }
@@ -32,6 +32,7 @@ public final class Desk: Companion, @unchecked Sendable { // `realm` belongs to 
     public var land: Land { map }
     /// Installed before the desk joins the simulation lane.
     public var giantArt: (any GiantArt)?
+    public var placeArt: (any PlaceArt)?
     public var haste: Double { mail.withLockUnchecked { $0.haste } }
     public func setHaste(_ x: Double) { mail.withLockUnchecked { $0.haste = min(10, max(0, x)) } }
     public func wield(_ s: Stroke, singular: Bool = false) { mail.withLockUnchecked { m in
@@ -70,6 +71,7 @@ public final class Desk: Companion, @unchecked Sendable { // `realm` belongs to 
     public func list(_ l: Layer?) { mail.withLockUnchecked { $0.list = l } }
     public func takeRestorations() -> [(BodyID, BodyID)] { mail.withLockUnchecked { b in defer { b.restored = [] }; return b.restored } }
     public var view: View { mail.withLockUnchecked { $0.view } }
+    public var lightning: [LightningStrike]? { mail.withLockUnchecked { $0.lightning } }
     /// Ask, then poll `takeSaved` until it is there.
     public func requestSave() { mail.withLockUnchecked { $0.saveID &+= 1; $0.saved = nil; $0.wantsSave = true } }
     public func takeSaved() -> Data? { mail.withLockUnchecked { m in defer { m.saved = nil }; return m.saved } }
@@ -78,6 +80,7 @@ public final class Desk: Companion, @unchecked Sendable { // `realm` belongs to 
         let m = mail.withLockUnchecked { m in defer { m.redraw = false; m.queuedDeeds = []; (m.strokes, m.laws, m.age, m.ages, m.wantsSave, m.undos, m.drive) = ([], [], nil, nil, false, 0, nil) }; return m }
         let isNew = realm == nil, r = realm ?? Realm(land: map, people: people, plan: plan); realm = r; r.people = people; r.truth = truth; r.events = events; r.news = CompanionNews(); r.watched = m.look; r.loop = m.chosen
         r.changes.enabled = m.haste < 5 && !truth.reduceMotion
+        if isNew { r.placeArt = placeArt }
         var said: String?, failure: String?, saved: Data?
         if isNew { r.giantArt = giantArt }
         if isNew { if let s = start { start = nil; do { try r.open(s, map); if let statistics = s.statistics { mail.withLockUnchecked { $0.view.statistics = statistics } } } catch { failure = "This world could not be opened: \(error.localizedDescription)" } } else { r.begin() } }
@@ -104,7 +107,20 @@ public final class Desk: Companion, @unchecked Sendable { // `realm` belongs to 
             r.part(HandDomain.self).steer(r)
         }
         r.drive.deeds = []
+        if let art = placeArt {
+            let strikes = r.part(SkyDomain.self).flashes
+            if !strikes.isEmpty || m.lightning != nil {
+                let active = strikes.map { hit in
+                    var value = hit
+                    value.age = r.seconds - hit.since
+                    value.pulse = art.lightning(age: value.age)
+                    return value
+                }
+                mail.withLockUnchecked { $0.lightning = active.isEmpty ? nil : active }
+            }
+        }
         let whole = m.redraw && !isNew
+        if isNew || whole, let art = placeArt { r.news.scene += Figures.boats(art) }
         if whole {
             r.worn.removeAll(keepingCapacity: true)
             let ids = r.souls.keys.sorted()

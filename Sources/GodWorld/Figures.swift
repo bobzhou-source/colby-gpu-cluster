@@ -14,6 +14,7 @@ public enum Figures {
         }
         return FiguresAnimals.costumes + people + monsters + [ChangeArt.costume, ChangeBody.costume]
     }()
+    public static func boats(_ art: any PlaceArt) -> [SceneChange] { FiguresPeoples.boats.flatMap { $0.models(art) } }
 
     public enum Stage: Int, Sendable { case grown, young, egg }
     /// Kinds that are drawn at every stage, by how many builds each stage has: the grown builds stand first in a costume, then as many young, then as many eggs.

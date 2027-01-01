@@ -25,7 +25,7 @@ enum FiguresMonsters {
         var shape: @Sendable (inout Clay, Act, Int, Int) -> Void }
     static let oil: UInt32 = 0x2A2622, sap: UInt32 = 0x7FA83A, ichor: UInt32 = 0x2B1D38, wax: UInt32 = 0xF3D27A, slime: UInt32 = 0x86D44A, dust: UInt32 = 0xCBB68A, frost: UInt32 = 0xBFE9F5
 
-    static let all: [Monster] = nightWalkers + undead + brood + gifted + spirits + diggers + cityfolk + giants + boats
+    static let all: [Monster] = nightWalkers + undead + brood + gifted + spirits + diggers + cityfolk + giants
     private static let made: (models: [SceneChange], costumes: [CrowdCostume], steps: [BodyKind: [SIMD2<Float>]]) = {
         var models: [SceneChange] = [], costumes: [CrowdCostume] = [], steps: [BodyKind: [SIMD2<Float>]] = [:]
         for a in all { var known: [Act: [[ModelID]]] = [:], lengths = [SIMD2<Float>](repeating: .zero, count: a.builds)

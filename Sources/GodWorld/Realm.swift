@@ -27,6 +27,7 @@ public final class Realm {
     public var isFullMoon: Bool { isNight && (age == .twinMoons || nights % 4 == 3) }
     public internal(set) var nights = 0, isBloodMoon = false
     public var plan: WorldPlan, dice: Dice, land: Land
+    var placeArt: (any PlaceArt)?
     public internal(set) var age = Age.morning; public var ages = AgeClock()
     public var souls: [BodyID: Soul] = [:], groups: [Ref: Group] = [:], structures: [Ref: Structure] = [:], clouds: [Ref: Cloud] = [:]
     public var items: [Ref: Item] = [:] { didSet { itemsChanged = true } }

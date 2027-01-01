@@ -1,7 +1,26 @@
 import Foundation
+import os
 import simd
 import VoxelEngine
 import WorldSim
+
+/// Only the app knows the city's voxel recipes. No pictures are kept in a save.
+public protocol PlaceArt: Sendable {
+    func tree(_ biome: Biome, variant: Int) -> (boxes: [Box], scale: Float)
+    func ferryLamp(_ foot: SIMD3<Float>, yaw: UInt8) -> Light
+    func ferrySeat(_ index: Int, at foot: SIMD3<Float>, yaw: UInt8) -> (at: SIMD3<Float>, heading: UInt8)?
+    func stroke(_ seconds: Double) -> Int
+    func sapling(_ variant: Int) -> [Box]
+    func shrub(_ variant: Int) -> [Box]
+    func stem(_ height: Int, radius: Int, bark: UInt32) -> [Box]
+    func walls(_ low: SIMD3<Int>, _ high: SIMD3<Int>, facade: UInt32) -> [Box]
+    func prop(_ kind: String, variant: Int, lit: Bool, load: Int) -> [Box]
+    func lightning(age: Double) -> Float
+    func meteorScale(grand: Bool) -> Float
+    func meteorTrail(id: UInt64, at: SIMD3<Float>, path: SIMD3<Float>, grand: Bool, fall: Double) -> Plume
+    func hearth(at: SIMD3<Float>, id: UInt64, plumes: inout [Plume], lights: inout [Light])
+    func blast(at: SIMD3<Float>, id: UInt64, age: Float, energy: Float) -> Plume?
+}
 
 /// Shows the land and all that stands on it. It listens to what changed and tells the scene no more than that.
 /// The land's part keeps one, calls `draw` last in its step, and hands `glow` on with its own plumes.
@@ -54,6 +73,18 @@ public final class Picture {
         } else { redo = r.land.drain().map(Int.init) }
         if !redo.isEmpty { ground(r, redo, blood) }
         if whole || !redo.isEmpty && r.steps == lastDraw || r.steps % 4 == 0 || r.structures.count != lastStructureCount { stand(r) } else { sail(r) }
+        if let world = r.people as? CrowdWorld, let art = r.placeArt {
+            world.clearDeck()
+            for ref in boatsAfloat {
+                guard let boat = built[ref], boat.look.kind == "ferryBoat", let riders = r.part(TownsDomain.self).boats[ref]?.riders else { continue }
+                var index = 0
+                for id in riders where r.isAlive(id) {
+                    guard let seat = art.ferrySeat(index, at: boat.at, yaw: boat.yaw) else { break }
+                    world.aboard(id, at: seat.at, yaw: seat.heading)
+                    index += 1
+                }
+            }
+        }
         if changedFeet && !reopening { (r.people as? CrowdWorld)?.clearObstacles() }
         changedFeet = false
         r.part(GiftsDomain.self).loose.draw(r, whole: whole, terrainChanged: !redo.isEmpty) { i in
@@ -132,7 +163,15 @@ public final class Picture {
             condition = Plants.Condition(rawValue: UInt8(key >> 2 & 3)) ?? .healthy
             yaw = Picture.plantYaw(growth, i)
         }
-        func model() -> Kit { Plants.model(growth, biome, variant, stage, condition) }
+        func model(art: (any PlaceArt)?) -> Kit { Plants.model(growth, biome, variant, stage, condition, art: art) }
+        /// A tree's own canopy scale, the same in the preview and in the ground. Worked out once for each shape.
+        func scale(art: (any PlaceArt)?) -> Float {
+            guard growth == .tree, art != nil else { return 1 }
+            let key = UInt32(biome.rawValue) << 16 | UInt32(variant) << 8 | UInt32(stage == 0 ? 4 : 0) | UInt32(condition.rawValue)
+            if let known = Self.scales.withLock({ $0[key] }) { return known }
+            let made = model(art: art).scale; Self.scales.withLock { $0[key] = made }; return made
+        }
+        private static let scales = OSAllocatedUnfairLock<[UInt32: Float]>(initialState: [:])
     }
     static func plantOffset(_ g: Growth, _ i: Int) -> SIMD2<Float> {
         let h = Dice.hash(UInt64(i), 91), loose: Float = g == .wheat ? 0 : g == .tree ? 0.12 : 0.18
@@ -235,9 +274,9 @@ public final class Picture {
         let room = g == .tree || g.isRocky ? Self.full : Self.crowded
         guard key != 0, g != .none, plants[i] != 0 || plantCount < room else { if plants[i] != 0 { remove(r, plants[i]); plants[i] = 0; plantCount -= 1 }; return }
         let condition = plant.condition, b = plant.biome, v = plant.variant, stage = plant.stage
-        let id = "god.plant.\(g).\(b).\(v)\(g == .wheat ? ".\(stage)" : "")" + (condition == .healthy ? "" : ".\(condition)")
-        need(r, id) { let kit = plant.model(); if g == .tree { shotShape(id, kit, tree: true) }; return kit }
-        let off = Self.plantOffset(g, i), scale = Self.plantScale(g, stage)
+        let id = "god.plant.\(g).\(b).\(v)\(g == .wheat || (g == .tree && stage == 0 && Plants.native(b)) ? ".\(stage)" : "")" + (condition == .healthy ? "" : ".\(condition)")
+        need(r, id) { let kit = plant.model(art: r.placeArt); if g == .tree { shotShape(id, kit, tree: true) }; return kit }
+        let off = Self.plantOffset(g, i), ratio = plant.scale(art: r.placeArt), scale = Self.plantScale(g, stage) * ratio
         var x = Instance(model: id, position: SIMD3(r.land.middle(i) + off, z), yaw: plant.yaw, scale: scale); x.solid = false
         x.snow = UInt8(key >> 4 & 15)
         if g == .bones {
@@ -247,7 +286,8 @@ public final class Picture {
             let p = x.position, unit = x.scale / 36
             r.part(GiftsDomain.self).loose.bones[i] = LooseShape(low: p + lo * unit, high: p + hi * unit, at: p, scale: x.scale, boxes: boxes)
         }
-        if plants[i] == 0 { plants[i] = r.instance(); plantCount += 1 }; put(r, plants[i], &x, Self.trunk(g, b, v))
+        // The root is the same one the spawn brush tested, regardless of canopy size.
+        if plants[i] == 0 { plants[i] = r.instance(); plantCount += 1 }; put(r, plants[i], &x, Self.trunk(g, b, v).map { $0 / ratio })
         shotCover(r, plants[i], id, x.position, x.yaw, scale: scale, tree: i) }
     private func loose(_ r: Realm, _ i: Int, _ key: UInt32, _ z: Float) { guard key != 0, let c = Cover(rawValue: UInt8(key >> 8 & 255)) else { if looses[i] != 0 { remove(r, looses[i]); looses[i] = 0 }; return }
         let l = Int(key & 255), id = "god.loose.\(c).\(l)"; need(r, id) { Plants.loose(c, l) ?? Kit() }
@@ -290,15 +330,21 @@ public final class Picture {
         boatsAfloat.removeAll(keepingCapacity: true)
         let gone = built.keys.filter { r.structures[$0]?.picture != 0 }
         for ref in gone.sorted() { let b = built.removeValue(forKey: ref)!; remove(r, b.id); release(r, b.model) }
-        for ref in r.structures.keys.sorted() { let x = r.structures[ref]!; guard x.picture == 0 else { continue }; let l = Self.look(x), yaw = Self.yaw(x), at = SIMD3(x.middle, Self.foot(r.land, x)), lit = x.isAwake && x.done >= 0.999 && x.health > 0, old = built[ref]
-            let snow: UInt8
-            if Self.boats.contains(x.kind) { boatsAfloat.append(ref); snow = 0 }
-            else { snow = r.land.index(x.middle).map { r.land[$0].frost >> 4 } ?? 0 }
+        for ref in r.structures.keys.sorted() { let x = r.structures[ref]!; guard x.picture == 0 else { continue }; var l = Self.look(x); let yaw = Self.yaw(x), at = SIMD3(x.middle, Self.foot(r.land, x)), lit = x.isAwake && x.done >= 0.999 && x.health > 0 && (!Self.boats.contains(x.kind) || r.isNight), old = built[ref]
+            let snow = Self.boats.contains(x.kind) ? 0 : r.land.index(x.middle).map { r.land[$0].frost >> 4 } ?? 0
+            if Self.boats.contains(x.kind) {
+                boatsAfloat.append(ref)
+                if let vessel = r.part(TownsDomain.self).boats[ref] {
+                    if x.kind == "fishingBoat", vessel.path.count > 1, let art = r.placeArt { l.seed = 1 + art.stroke(r.seconds) }
+                    if x.kind == "ferryBoat" { l.extra = 0 }
+                }
+            }
             if !whole, let o = old, o.look == l, o.lit == lit, o.snow == snow { if o.at != at || o.yaw != yaw { move(r, ref, at, yaw) }; continue }
-            let id = "god.house.\(l.kind).\(l.tier).\(l.people).\(l.w)x\(l.d).\(l.stage).\(l.wear).\(l.seed).\(l.extra)"
+            let changesLight = l.kind == "house" && l.tier == 0 || ["fire", "lamp", "market", "stall", "tradeBoat", "infirmary", "ferryBoat"].contains(l.kind)
+            let id = "god.house.\(l.kind).\(l.tier).\(l.people).\(l.w)x\(l.d).\(l.stage).\(l.wear).\(l.seed).\(l.extra)" + (changesLight && lit ? ".lit" : "")
             if whole || old?.model != id {
                 need(r, id) {
-                    let kit = Houses.model(l)
+                    let kit = Houses.model(l, art: r.placeArt, lit: lit)
                     if Self.boats.contains(x.kind) { shotShape(id, kit, tree: false) }
                     if !Self.boats.contains(x.kind), x.kind != "dock" {
                         var d = SIMD3<Float>.zero
@@ -314,7 +360,7 @@ public final class Picture {
                 }
             }
             if old?.model != id { users[id, default: 0] += 1 }
-            var i = Instance(model: id, position: at, yaw: yaw); i.solid = !Self.boats.contains(x.kind); i.lit = lit ? [2] : [0]; i.snow = snow; let b = Built(look: l, model: id, id: old?.id ?? r.instance(), at: at, yaw: yaw, lit: lit, snow: snow); built[ref] = b; put(r, b.id, &i, feet[id]); if Self.boats.contains(x.kind) { r.hulls[b.id] = ref; shotCover(r, b.id, id, at, yaw) }; if let o = old, o.model != id { release(r, o.model) } } }
+            var i = Instance(model: id, position: at, yaw: yaw); i.solid = !Self.boats.contains(x.kind); i.lit = lit ? [2] : [0]; i.snow = snow; let b = Built(look: l, model: id, id: old?.id ?? r.instance(), at: at, yaw: yaw, lit: lit, snow: snow); built[ref] = b; put(r, b.id, &i, feet[id]); if Self.boats.contains(x.kind) { r.hulls[b.id] = ref; shotCover(r, b.id, id, at, yaw) }; if let o = old, o.model != id { release(r, o.model, keep: x.kind == "fishingBoat") } } }
     private func sail(_ r: Realm) { for ref in boatsAfloat { guard let x = r.structures[ref] else { continue }; let at = SIMD3(x.middle, Self.foot(r.land, x)), yaw = Self.yaw(x); if at != built[ref]!.at || yaw != built[ref]!.yaw { move(r, ref, at, yaw) } } }
     private func move(_ r: Realm, _ ref: Ref, _ at: SIMD3<Float>, _ yaw: UInt8) {
         built[ref]!.at = at; built[ref]!.yaw = yaw; let b = built[ref]!
@@ -324,8 +370,8 @@ public final class Picture {
         r.news.scene.append(.move(b.id, to: at, yaw: yaw, duration: duration))
     }
     /// A house that burnt down or was built higher leaves a model nobody needs.
-    private func release(_ r: Realm, _ id: ModelID) { users[id, default: 1] -= 1; if users[id]! <= 0 {
-        users[id] = nil; defined.remove(id); r.news.scene.append(.define(id, []))
+    private func release(_ r: Realm, _ id: ModelID, keep: Bool = false) { users[id, default: 1] -= 1; if users[id]! <= 0 {
+        users[id] = nil; if keep { return }; defined.remove(id); r.news.scene.append(.define(id, []))
         coverShapes[id] = nil
         if feet.removeValue(forKey: id) != nil { defined.remove(id + ".foot"); r.news.scene.append(.define(id + ".foot", [])) }
     } }
@@ -342,7 +388,10 @@ public final class Picture {
                                 radius: min(3.2, 1.45 + s.1 * 0.24), intensity: bright * min(0.62, 0.28 + s.1 * 0.06))) }
         var smoking = 0; for ref in built.keys.sorted() { guard let x = r.structures[ref], let b = built[ref] else { continue }
             if x.fire > 0.05, x.health > 0 { let wide = (x.high.x - x.low.x) * 0.36; plumes.append(Plume(id: 0x60D0_0000 &+ UInt64(ref) * 4, kind: .fire, base: b.at + SIMD3(0, 0, 0.85), reach: SIMD3(0, 0, 1.5 + wide + x.fire), radius: SIMD2(wide, wide * 0.4), strength: min(1, 0.4 + x.fire), rate: 1, style: .flow)); plumes.append(Plume(id: 0x60D0_0001 &+ UInt64(ref) * 4, kind: .smoke, base: b.at + SIMD3(0, 0, 1.95 + x.fire * 0.6), reach: SIMD3(0.8, 0.2, 4.2), radius: SIMD2(wide * 0.6, 1), strength: 0.8, rate: 0.4, style: .flow)); if night > 0 { lights.append(Light(position: b.at + SIMD3(0.6, 0.6, 1.2), color: 0xFF9040, radius: 3, intensity: night * min(0.8, 0.3 + x.fire))) } }
-            guard b.lit else { continue }; if let l = Self.lamps[x.kind], lights.count < 160 { lights.append(Light(position: b.at + SIMD3(0.5, 0.5, l.2), color: l.0, radius: l.1, intensity: 0.7)) }
+            guard b.lit else { continue }
+            if x.kind == "ferryBoat" || x.kind == "tradeBoat", let art = r.placeArt { lights.append(art.ferryLamp(b.at, yaw: b.yaw)); continue }
+            if x.kind == "fire", let art = r.placeArt { art.hearth(at: b.at, id: 0x60D0_0002 &+ UInt64(ref) * 4, plumes: &plumes, lights: &lights); continue }
+            if let l = Self.lamps[x.kind], lights.count < 160 { lights.append(Light(position: b.at + SIMD3(0.5, 0.5, l.2), color: l.0, radius: l.1, intensity: 0.7)) }
             let vent: (Plume.Kind, UInt32)? = switch x.kind { case "geyser": (.steam, 0); case "acidGeyser": (.steam, 0xC8F070); case "fountain", "foundry", "kiln", "smithy": (.smoke, 0); case "house" where x.tier == 2 || x.tier == 3: (.smoke, 0); case "bakery": (.smoke, 0); default: nil }
             if let v = vent, smoking < 40 { smoking += 1; let tall: Float = x.kind == "fountain" ? 1.4 : x.kind == "foundry" ? 2.4 : x.kind.hasSuffix("eyser") ? 0.5 : 1.6; plumes.append(Plume(id: 0x60D0_0002 &+ UInt64(ref) * 4, kind: v.0, base: b.at + SIMD3(tall == 1.6 ? -0.35 : 0, tall == 1.6 ? -0.35 : 0, tall), reach: SIMD3(0.35, 0.1, tall == 1.6 ? 1.65 : 2), radius: tall == 1.6 ? SIMD2(0.095, 0.42) : SIMD2(0.22, 0.7), strength: tall == 1.6 ? 0.68 : 0.8, rate: 0.35, color: v.1, style: .flow)) } }
         return (plumes, lights) }

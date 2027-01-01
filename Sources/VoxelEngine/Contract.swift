@@ -69,6 +69,8 @@ public struct Sky: Sendable, Equatable {
     public var night: Float = 0, overcast: Float = 0, wet: Float = 0, snow: Float = 0, chill: Float = 0, dread: Float = 0
     /// Lightning, 0...1.
     public var flash: Float = 0
+    /// World-space lightning endpoints and individual flash levels. Empty uses the city's sky clock.
+    public var bolts: [SIMD4<Float>] = []
     /// Autumn, dormant and blossom shares of the vegetation.
     public var season = SIMD3<Float>.zero
     /// Strength of the lamps' pools on flat ground.

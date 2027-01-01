@@ -132,7 +132,7 @@ final class CityScenePublication: Sendable {
     let nextWorldBoundary: Date?
     let date: Date, palette: CityPaletteFrame, skySample: CityPalette.Sample, frame: CityFrameState, densityStages: [String: Int]
     init(director: CityWorldSimulation, scape: CityScape, paths: CitySceneStaticPaths,
-         date: Date, band: ZoomBand, reduceMotion: Bool, preview: CitySceneChoice?, hour: Double? = nil, wind: SIMD2<Float> = .zero) {
+         date: Date, band: ZoomBand, reduceMotion: Bool, preview: CitySceneChoice?, hour: Double? = nil, wind: SIMD2<Float> = .zero, lightning: [LightningStrike]? = nil) {
         if preview == .godBox { director.decree?.wind = wind }
         self.date = date
         let day = hour.map { $0 / 24 } ?? preview?.dayFraction, showcase = preview?.showcase, demo = preview == .demoCycle
@@ -140,7 +140,7 @@ final class CityScenePublication: Sendable {
         skySample = day == nil ? CityPalette.skySample(date: date, demo: demo, beat: director.beat(at: date)) : palette.sample
         densityStages = director.stages
         frame = director.frame(scape: scape, staticPaths: paths, date: date, band: band,
-                               reduceMotion: reduceMotion, sample: palette.sample, fantasyShowcase: showcase, demo: demo || preview?.dayFraction != nil || preview == .godBox)
+                               reduceMotion: reduceMotion, gameFlash: lightning, sample: palette.sample, fantasyShowcase: showcase, demo: demo || preview?.dayFraction != nil || preview == .godBox)
         nextWorldBoundary = director.nextWorldBoundary
     }
 }
@@ -344,6 +344,7 @@ enum CitySceneChoice: String, CaseIterable {
         lendFigures(CityWardrobe.shared.models, CityWardrobe.shared.costumes)
         var host = GodHost(); if !g.isWild { host.cityPowers = CityPower.kind.map { $0.power("Kindness to the city") } + CityPower.cruel.map { $0.power("Trouble for the city") } }
         let s = GodSession(desk: opened ?? Desk(map: g.land, plan: plan), host: host, shelf: shelf, store: store, kept: kept)
+        s.desk.placeArt = CityPlaceArt()
         if opened != nil, !isWild, g.isWild { s.say("This version of the app lays your city out differently, so the land stands without it.") }
         (ground, session) = (g, s); feeder.join(s.desk); feeder.life.join(s.usher); if greets { s.visit(.start) } else if opened == nil, isMade { s.createdWorld() } }
     /// The city's own time. It stops with the world and never runs faster than the clock on the wall.
@@ -1118,13 +1119,13 @@ private struct CitySceneWorld: View { let store: ClusterStore, palette: AppPalet
         guard isSceneLive, let layout, pendingWorld == nil, publicationSource == requestedSource,
               director.previousObservation != nil else { return }
         let opening = publication?.frame.directives.world.step ?? 0
-        director.submit { [reduceMotion, cadence, choice = preview?.choice, feeder, god = box?.ground, hour = box?.hour, wind = box?.session?.desk.view.wind,
+        director.submit { [reduceMotion, cadence, choice = preview?.choice, feeder, god = box?.ground, hour = box?.hour, wind = box?.session?.desk.view.wind, lightning = box?.session?.desk.lightning,
                            pulse = preview == nil ? PulseWatch.shared.reading(at: date, identity: identity) : nil,
                            lens = listener, viewport = viewportSize, density = displayScale] world in
             world.watch(feeder.life.road)
             // The engine decides detail by itself, so its world is always the full one.
             let next = CityScenePublication(director: world, scape: layout.scape, paths: layout.paths, date: date, band: .street,
-                                            reduceMotion: reduceMotion, preview: choice, hour: hour, wind: wind ?? .zero)
+                                            reduceMotion: reduceMotion, preview: choice, hour: hour, wind: wind ?? .zero, lightning: lightning)
             feeder.step(.init(scape: layout.scape, paths: layout.paths, frame: next.frame, sample: next.palette.sample, stages: next.densityStages,
                                   date: date, reduceMotion: reduceMotion, interval: Float(cadence), density: lens.scale * density,
                                   window: CityBaseLayerPolicy.visibleProjectedRect(camera: lens, viewport: viewport), pulse: pulse, god: god))
