@@ -57,13 +57,7 @@ extension LifeDomain {
         let how = w ?? (isNear ? v.c.e.tags.contains(.beast) || v.c.e.tags.contains(.undead) ? .bite : v.c.e.tags.contains(.blunt) ? .crush : .claw : v.c.shot == .fireball ? .burn : v.c.shot == .acid ? .etch : v.c.shot == .ice || v.c.shot == .snowball ? .frost : .bullet)
         if !isNear, let shot = v.c.shot {
             let id = v.id, damage = x[.damage] * times * 0.6
-            r.send(shot, by: id, at: prey) { r, hit, _, _ in
-                guard let hit else { return }; self.hit(shot, hit, r); r.harm(hit, damage, how, by: id)
-                if hit == prey, !r.isAlive(prey), r.isAlive(id), self.aims[id]?.who == prey, self.aims[id]?.urge == "life.hunt" {
-                    self.ate(id, 0.35 + Float(self.creature(prey, r)?.s.rank ?? 1) * 0.15, self.creature(prey, r)?.e.tags.contains(.fish) == true ? .fish : .meat, by: prey, r)
-                    self.aims[id]?.phase = 1; self.aims[id]?.next = r.time + 2.5; self.aims[id]?.until = r.time + 5
-                }
-            }; return false
+            r.send(shot, by: id, at: prey, effect: .hunt(damage, how)); return false
         }
         r.harm(prey, x[.damage] * times, how, by: v.id); if how == .bite { r.tell(Tiding(.bitten, prey, by: v.id, at: SIMD2(b.place.x, b.place.y), cause: .bite)) }; return true }
     /// What a shot does besides hurting.

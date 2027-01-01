@@ -9,7 +9,7 @@ final class ShotCover {
         let first, last: SIMD2<Int>
         init(_ id: InstanceID, _ p: SIMD3<Float>, _ h: SIMD3<Float>, _ yaw: UInt8, _ tile: Int?) {
             self.id = id; centre = p; half = h; self.tile = tile
-            let angle = Float(yaw) * .pi / 128, u = SIMD2(cos(angle), sin(angle))
+            let angle = Float(yaw & 15) * .pi / 8, u = SIMD2(cos(angle), sin(angle))
             axis = u
             let size = simd_abs(u) * h.x + simd_abs(SIMD2(u.y, u.x)) * h.y
             first = ShotCover.bin(SIMD2(p.x, p.y) - size); last = ShotCover.bin(SIMD2(p.x, p.y) + size)
@@ -27,8 +27,24 @@ final class ShotCover {
         }
     }
     private var bins: [SIMD2<Int>: [Volume]] = [:], all: [InstanceID: Volume] = [:]
+    private struct Move { var id: InstanceID, from, to, half: SIMD3<Float>, yaw: UInt8, length: Float, age: Float = 0 }
+    private var moves: [Move] = []
+    func move(_ id: InstanceID, centre: SIMD3<Float>, half: SIMD3<Float>, yaw: UInt8, duration: Float) {
+        moves.removeAll { $0.id == id }
+        let start = duration > 0 ? all[id]?.centre ?? centre : centre
+        put(id, Volume(id, start, half, yaw, nil))
+        if start != centre { moves.append(Move(id: id, from: start, to: centre, half: half, yaw: yaw, length: duration)) }
+    }
+    func advance(_ dt: Float) {
+        for i in moves.indices.reversed() {
+            moves[i].age += dt; let m = moves[i], u = min(1, m.age / m.length)
+            put(m.id, Volume(m.id, m.from + (m.to - m.from) * u, m.half, m.yaw, nil))
+            if u == 1 { moves.remove(at: i) }
+        }
+    }
     static func bin(_ p: SIMD2<Float>) -> SIMD2<Int> { SIMD2(Int(floor(p.x / 2)), Int(floor(p.y / 2))) }
     func put(_ id: InstanceID, _ next: Volume?) {
+        if next == nil { moves.removeAll { $0.id == id } }
         if let old = all[id] { for y in old.first.y...old.last.y { for x in old.first.x...old.last.x { bins[[x, y]]?.removeAll { $0.id == id } } } }
         all[id] = next
         if let v = next { for y in v.first.y...v.last.y { for x in v.first.x...v.last.x { bins[[x, y], default: []].append(v) } } }
@@ -46,8 +62,9 @@ final class ShotCover {
 }
 
 extension CrowdWorld {
-    public func shotCover(_ id: InstanceID, centre: SIMD3<Float> = .zero, half: SIMD3<Float>? = nil, yaw: UInt8 = 0, tree: Int? = nil) {
-        if let half { folk.cover.put(id, .init(id, centre, half, yaw, tree)) }
+    public func shotCover(_ id: InstanceID, centre: SIMD3<Float> = .zero, half: SIMD3<Float>? = nil, yaw: UInt8 = 0, tree: Int? = nil, duration: Float = 0) {
+        if let half, tree == nil { folk.cover.move(id, centre: centre, half: half, yaw: yaw, duration: duration) }
+        else if let half { folk.cover.put(id, .init(id, centre, half, yaw, tree)) }
         else { folk.cover.put(id, nil) }
     }
 }

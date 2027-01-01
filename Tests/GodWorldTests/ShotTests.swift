@@ -8,7 +8,7 @@ import VoxelEngine
 /// Hamlet has a flat floor and no standing scenery. Sweep each step against
 /// current bodies with the same cylinder and integration as the real crowd.
 struct PracticeShot {
-    var p, v: SIMD3<Float>, g: Float, left: Float, by: BodyID?, land: Landing
+    var p, v: SIMD3<Float>, g: Float, left: Float, by: BodyID?, land: any Landing
     mutating func advance(_ dt: Float, _ h: Hamlet) -> Bool {
         let a = p, d = v * dt - SIMD3<Float>(0, 0, 0.5 * g * dt * dt), b = a + d, owner = by
         var end: Float = b.z <= 0 && d.z < 0 ? -a.z / d.z : 2, hit: BodyID?
@@ -20,7 +20,7 @@ struct PracticeShot {
     }
 }
 extension Hamlet {
-    func send(_ shot: Shot, from a: SIMD3<Float>, to b: SIMD3<Float>, by id: BodyID?, target: BodyID?, camp: UInt16, radius: Float, land: @escaping Landing) -> Bool {
+    func send(_ shot: Shot, from a: SIMD3<Float>, to b: SIMD3<Float>, by id: BodyID?, target: BodyID?, camp: UInt16, radius: Float, land: any Landing) -> Bool {
         let kind = WorldSim.Flight.of(shot), time = max(0.01, simd_distance(a, b) / kind.speed)
         var v = (b - a) / time; v.z += 0.5 * kind.gravity * time
         shots.append((shot, a, b)); missiles.append(PracticeShot(p: a, v: v, g: kind.gravity, left: time * 2 + 1, by: id, land: land)); return true
@@ -142,8 +142,38 @@ final class ShotTests: XCTestCase {
         w.shotCover(44); w.shotCover(45, centre: [1, 0, 0.1], half: [1, 0.3, 0.25])
         func crosses(_ y: Float, _ z: Float) -> Bool { var found = false; w.folk.cover.visit([-1, y, z], [3, y, z]) { _, _ in found = true }; return found }
         XCTAssertTrue(crosses(0, 0.2)); XCTAssertFalse(crosses(0.6, 0.2)); XCTAssertFalse(crosses(0, 0.5))
-        w.shotCover(45, centre: [1, 2, 0.1], half: [1, 0.3, 0.25], yaw: 64)
+        w.shotCover(45, centre: [1, 2, 0.1], half: [1, 0.3, 0.25], yaw: 4, duration: 0.15)
+        XCTAssertTrue(crosses(0, 0.2)); XCTAssertFalse(crosses(2, 0.2))
+        f.beat(2); XCTAssertTrue(crosses(1.6, 0.2)); XCTAssertFalse(crosses(2.4, 0.2)); f.beat(3)
         XCTAssertFalse(crosses(0, 0.2)); XCTAssertTrue(crosses(2.6, 0.2))
+    }
+
+    func testSaveInFlight() throws {
+        let f = Field(), w = f.w
+        var plan = WorldPlan(); plan.shape = .blank
+        let r = Realm(land: Land(origin: [-12, -12], width: 24, depth: 24), people: w, plan: plan)
+        let caster = try XCTUnwrap(r.create("human", at: [0, 0]) { $0.level = 40; $0.spark = 10 })
+        let victim = try XCTUnwrap(r.create("human", at: [4, 0])), thrown = try XCTUnwrap(r.create("human", at: [0, 4]))
+        for id in [caster, victim, thrown] { _ = r.stats(id); w.order(id, .stay) }; f.beat()
+        XCTAssertTrue(r.part(GiftsDomain.self).cast("curse", by: caster, on: victim, r))
+        w.launch(thrown, [2, 1, 3]); f.beat(4)
+        let v = try XCTUnwrap(w.being(thrown)?.velocity), m = try XCTUnwrap(w.folk.flying.first)
+        XCTAssertGreaterThan(v.z, 0); XCTAssertFalse(r.has(status: "cursed", victim))
+        let (save, land) = try Realm.read(r.saved()), next = Field(), resumed = Realm(land: land, people: next.w, plan: plan)
+        _ = next.person(-8); try resumed.open(save, land)
+        let target = try XCTUnwrap(resumed.reborn[victim]), actor = try XCTUnwrap(resumed.reborn[thrown])
+        XCTAssertEqual(next.w.being(actor)?.velocity, v); XCTAssertEqual(next.w.folk.flying.first?.at, m.at)
+        XCTAssertEqual(next.w.folk.flying.first?.velocity, m.velocity); XCTAssertEqual(resumed.souls[resumed.reborn[caster]!]!.spark, r.souls[caster]!.spark)
+        next.w.order(target, .stay); next.beat(30); resumed.resolveShots()
+        XCTAssertTrue(resumed.has(status: "cursed", target)); XCTAssertTrue(next.w.folk.flying.isEmpty)
+    }
+
+    func testPossessedSnowman() throws {
+        let f = Field(), r = Realm(land: Land(origin: [-12, -12], width: 24, depth: 24), people: f.w, plan: WorldPlan())
+        let id = try XCTUnwrap(r.create("snowman", at: [0, 0])), foe = f.person(4, camp: 2)
+        _ = r.stats(id); f.w.order(id, .attack(foe)); f.beat()
+        XCTAssertEqual(f.w.folk.flying.first?.shot, .snowball)
+        XCTAssertEqual(r.part(HandDomain.self).shot(of: id, r), .snowball)
     }
 
     func testWoodStep() {
@@ -186,13 +216,14 @@ final class ShotTests: XCTestCase {
         r.join(a, .kingdom, home); r.join(b, .kingdom, away)
         _ = r.stats(a); _ = r.stats(b); _ = r.stats(c)
         for id in [a, b, c] { w.order(id, .stay) }; f.beat()
-        XCTAssertFalse(r.send(.bullet, by: a, at: c) { _, _, _, _ in XCTFail("unsafe shot") })
+        // At a child's shoulder height, not an adult's (which can pass overhead).
+        let muzzle = w.being(a)!.place + SIMD3<Float>(0, 0, 0.25)
+        XCTAssertFalse(r.send(.bullet, by: a, at: c, from: muzzle, effect: .arrow(10)))
         r.afflict(a, "mad", for: Realm.year); _ = r.stats(a)
-        var hit: BodyID?
-        XCTAssertTrue(r.send(.bullet, by: a, at: c) { r, who, _, _ in hit = who; if let who { r.harm(who, 10, .bullet, by: a) } })
+        XCTAssertTrue(r.send(.bullet, by: a, at: c, from: muzzle, effect: .arrow(10)))
         f.beat(8); XCTAssertTrue(r.part(StatesDomain.self).opinion(of: away, about: home, r).contains { $0.text.contains("shot one of ours") && $0.weight < 0 })
         XCTAssertLessThan(r.souls[b]?.feelings[a] ?? 0, 0)
-        for arrival in r.landings { arrival(r) }; XCTAssertEqual(hit, b); XCTAssertLessThan(w.being(b)!.health, 1); XCTAssertEqual(w.being(c)!.health, 1)
+        XCTAssertEqual(r.landings.first?.hit, b); r.resolveShots(); XCTAssertLessThan(w.being(b)!.health, 1); XCTAssertEqual(w.being(c)!.health, 1)
     }
 
     func testLeadsRunnerAndHoldsBomb() {

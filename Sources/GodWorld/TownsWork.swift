@@ -114,7 +114,7 @@ extension TownsDomain {
         if d.body == nil { guard simd_distance(p, r.groups[t.id]!.middle) < 45 else { return .failed }; d.body = near(p, 22, r).filter { o in r.has(o, tag: .beast) && r.souls[o]?[.village] ?? 0 == 0 && r.souls[o]?.isGrown == true && r.regard(id, o) < 0.3 && !r.souls[o]!.isFavourite }.min { simd_distance(r.place($0) ?? p, p) < simd_distance(r.place($1) ?? p, p) }; guard d.body != nil else { return .failed } }
         let prey = d.body!; guard r.isAlive(prey), let q = r.place(prey) else { return .done }; r.people.order(id, .attack(prey)); let isBow = r.stats(id)[.warfare] > 12; guard simd_distance(p, q) < (isBow ? 5 : 1.3) else { return r.time - d.began > 40 ? .failed : .going }; if d.until > r.time { return .going }; d.until = r.time + Realm.duration(0.9)
         let damage = max(8, r.stats(id)[.damage])
-        if isBow { r.send(.arrow, by: id, at: prey) { r, hit, _, _ in if let hit { r.harm(hit, damage, .bullet, by: id) } } }
+        if isBow { r.send(.arrow, by: id, at: prey, effect: .arrow(damage)) }
         else { r.harm(prey, damage, .bite, by: id) }
         // Life deposits the prey’s drops once, on the kill event.
         return r.isAlive(prey) ? .going : .done }

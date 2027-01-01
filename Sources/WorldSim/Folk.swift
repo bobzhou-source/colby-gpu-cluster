@@ -59,7 +59,7 @@ final class Folk {
         turf = Turf(low: w.footing.view.low, high: w.bounds, revision: w.solids.revision); turf.bake(w.solids, w.isWild ? nil : w.footing.view, w.workers); finder = Wayfinder(turf) }
 
     func end() { guard isOn else { return }; isOn = false; errants.deallocate(); trails.deallocate(); mine.deallocate(); big.deallocate(); (errants, trails, mine, big) = (nil, nil, nil, nil); turf = nil; finder = nil; count = 0; bigCount = 0
-        flying = []; cover = ShotCover(); watch = nil; wars = []; hosts = []; newcomers = []; arrivals = []; own.update(repeating: 0, count: capacity) }
+        flying = []; embedded = []; cover = ShotCover(); watch = nil; wars = []; hosts = []; newcomers = []; arrivals = []; own.update(repeating: 0, count: capacity) }
 
     @inline(__always) func isOwn(_ i: Int, _ c: Columns) -> Bool { own[i] == c.generation[i] }
     /// Its memory; a newcomer in the row starts with a clean one.
@@ -87,6 +87,7 @@ final class Folk {
             if !errants[i].isHidden { c.flags[i].insert(.ordered); c.flags[i].remove([.lingering, .holding, .stray, .fighting]) }
             errants[i].nextPosture = c.posture[i]
             if !errants[i].isHidden, c.posture[i] != .dead, shape(i, c).radius > 0.56 { big[bigCount] = Int32(i); bigCount += 1 } }
+        cover.advance(Frame.dt)
         if !embedded.isEmpty { embedded.removeAll { if $0.until > f.step { return false }; w.store.remove($0.id); return true } }
         guard count > 0 || !flying.isEmpty else { return }
         let v = turf.view, parts = (count + 127) / 128
@@ -209,8 +210,11 @@ final class Folk {
         let c = f.c; var best = -1, near: Float = 49, seen = 0; let old = row(had, f)
         f.grid.near(p, 7) { j in guard j != i, isKnown(j, c), areFoes(camp, errants[j].camp), isThere(j, c) else { return true }
             var d = simd_distance_squared(p, c.place[j]); if j == old { d *= 0.6 }
-            if d < 49, errants[i].screened == f.id(j) { d += 49 }
-            if d < near || best < 0 && d < 98 { near = d; best = j }; seen += 1; return seen < 60 }
+            if d < 49 {
+                if errants[i].screened == f.id(j) { d += 49 }
+                if best < 0 || d < near { near = d; best = j }
+            }
+            seen += 1; return seen < 60 }
         return best >= 0 ? f.id(best) : nil }
 
     @inline(__always) private func swing(_ e: UnsafeMutablePointer<Errant>, _ n: Nature) -> Posture {
@@ -220,7 +224,7 @@ final class Folk {
 
     private func fight(_ f: Frame, _ t: Turf.View, _ i: Int, _ j: Int, _ p: SIMD2<Float>, _ z: Float, _ n: Nature, _ run: Float) -> (SIMD2<Float>, Float, Posture) {
         let c = f.c, e = errants + i, q = c.place[j], d = q - p, l = simd_length(d), size = e.pointee.tuning.size, gap = l - radius(i, c) - radius(j, c), arm = n.reach * size * max(0.4, e.pointee.tuning.reach)
-        let shot = e.pointee.tuning.shot ?? n.shot; e.pointee.face = d
+        let shot = e.pointee.tuning.weapon(for: c.kind[i]); e.pointee.face = d
         // Down to whoever cannot fly.
         if n.hover > 0 || e.pointee.tuning.hover > 0, l < 2.5 { e.pointee.hover = max(0.1, c.height[j] - e.pointee.level + 0.15) }
         let isLevel = c.height[j] < z + tall(i, c) + 0.7 && c.height[j] + tall(j, c) > z - 0.5

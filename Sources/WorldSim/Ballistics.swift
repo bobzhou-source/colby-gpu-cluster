@@ -7,12 +7,35 @@ public protocol ShotWatch: AnyObject {
     func kindle(_ tile: Int)
     func stray(_ victim: BodyID, by: BodyID?, camp: UInt16, at: SIMD3<Float>)
 }
-public typealias Landing = (BodyID?, SIMD3<Float>, InstanceID?) -> Void
+public protocol Landing {
+    func callAsFunction(_ victim: BodyID?, _ point: SIMD3<Float>, _ object: InstanceID?)
+}
+
+/// No store rows or closures in a saved game. The owner supplies the encoding
+/// for identities and game effects; WorldSim owns only the physical state.
+public struct SavedShot<ID: Codable, Effect: Codable>: Codable {
+    var shot: Shot, at, velocity: SIMD3<Float>, harm, leaves: Float, by, intended: ID?, camp, left: UInt16, effect: Effect?
+}
+
+extension CrowdWorld {
+
+    public func saveShots<ID, Effect>(identity: (BodyID) -> ID, effect: (any Landing) -> Effect) -> [SavedShot<ID, Effect>] {
+        folk.flying.map { m in SavedShot(shot: m.shot, at: m.at, velocity: m.velocity, harm: m.harm, leaves: m.leaves,
+            by: m.by.map(identity), intended: m.intended.map(identity), camp: m.camp, left: m.left, effect: m.land.map(effect)) }
+    }
+    public func resumeShots<ID, Effect>(_ shots: [SavedShot<ID, Effect>], identity: (ID) -> BodyID?, effect: (Effect) -> any Landing) {
+        for m in folk.flying where m.row >= 0 { store.remove(BodyID(index: UInt32(m.row), generation: m.generation)) }
+        folk.flying.removeAll(keepingCapacity: true)
+        for m in shots where m.left > 0 {
+            folk.emit(self, m.shot, m.at, m.velocity, m.harm, m.by.flatMap(identity), m.intended.flatMap(identity), m.camp, m.left, m.effect.map(effect), m.leaves)
+        }
+    }
+}
 
 extension Folk {
     struct Missile {
         var shot: Shot, row: Int32, generation: UInt32, at, velocity: SIMD3<Float>, harm: Float
-        var by, intended: BodyID?, camp: UInt16, left: UInt16, land: Landing?
+        var by, intended: BodyID?, camp: UInt16, left: UInt16, land: (any Landing)?
         var leaves: Float = 0
     }
 
@@ -79,7 +102,7 @@ extension Folk {
     }
 
     /// Low first. Raising the apex lengthens the flight, so lead the target anew.
-    @discardableResult func fire(_ w: CrowdWorld, _ shot: Shot, from a: SIMD3<Float>, to goal: SIMD3<Float>, by id: BodyID?, harm: Float, target: BodyID? = nil, camp: UInt16 = 0, area: Float = 0, judge: Bool = false, land: Landing? = nil) -> Bool {
+    @discardableResult func fire(_ w: CrowdWorld, _ shot: Shot, from a: SIMD3<Float>, to goal: SIMD3<Float>, by id: BodyID?, harm: Float, target: BodyID? = nil, camp: UInt16 = 0, area: Float = 0, judge: Bool = false, land: (any Landing)? = nil) -> Bool {
         guard flying.count < Self.missiles else { return false }
         let f = w.frame, c = f.c, i = row(id, f) ?? -1, j = row(target, f) ?? -1, kind = Flight.of(shot)
         let side = i >= 0 ? errants[i].camp : camp, skill = i >= 0 ? max(0.2, errants[i].tuning.accuracy) : 1.5
@@ -89,35 +112,42 @@ extension Folk {
         let miss = (SIMD2(Keyed.unit(rand), Keyed.unit(rand << 24)) * 2 - 1) * spread
         let drift = j >= 0 ? c.velocity[j] : .zero, blast = max(area, shot == .fireball ? 1.2 : kind.blast)
         var obstacle = -1
-        for arc in 0..<(kind.gravity > 0 ? 3 : 1) {
+        if shot == .bomb, i >= 0, simd_distance(c.place[i], SIMD2(goal.x, goal.y)) <= blast + radius(i, c) + spread { return false }
+        for arc in 0..<(judge && kind.gravity > 0 ? 3 : 1) {
             let floorTime: Float = arc == 0 ? 0 : arc == 1 ? 1.16 : 1.72
             var time = max(floorTime, distance / kind.speed)
             if drift != .zero { for _ in 0..<3 { time = max(floorTime, simd_distance(a, goal + SIMD3(drift * time, 0)) / kind.speed) } }
             let b = goal + SIMD3(drift * time + miss, 0)
             if judge, let who = danger(f, i, j, side, a, b, time, kind.gravity, spread, blast) { obstacle = who; continue }
             var velocity = (b - a) / time; velocity.z += 0.5 * kind.gravity * time
-            if judge && (j >= 0 || arc < 2 && kind.gravity > 0) {
+            if judge && j >= 0 {
                 let steps = kind.gravity == 0 ? 1 : max(2, Int(ceil(time * 7)))
                 var last = a, blocked = false
                 for n in 1...steps { let dt = time * Float(n) / Float(steps)
                     let next = a + velocity * dt - SIMD3<Float>(0, 0, 0.5 * kind.gravity * dt * dt)
                     if f.solids.trace(from: last, to: next) != nil { blocked = true; break }
-                    if j >= 0 {
-                        cover.visit(last, next) { v, span in
-                            if v.tile == nil { blocked = true }
-                            else if arc == 0, kind.gravity > 0, (span.y - span.x) * simd_distance(last, next) > 0.16 { blocked = true }
-                        }
-                        if blocked { break }
+                    cover.visit(last, next) { v, span in
+                        if v.tile == nil { blocked = true }
+                        else if arc == 0, kind.gravity > 0, (span.y - span.x) * simd_distance(last, next) > 0.16 { blocked = true }
                     }
+                    if blocked { break }
                     last = next }
                 if blocked { continue }
             }
-            var row: Int32 = -1, g: UInt32 = 0
-            if let r = w.store.spawn(.round, at: [a.x, a.y], height: a.z) { let k = Int(r.index); row = Int32(k); g = r.generation; c.look[k] = UInt16(shot.rawValue) << 8; c.flags[k].insert([.limp, .ordered]); c.yaw[k] = Life.heading([velocity.x, velocity.y]); w.life.minds[k] = Mind(); w.life.minds[k].generation = g }
             let life = UInt16(min(240, max(20, time / Frame.dt * 2 + 15)))
-            flying.append(Missile(shot: shot, row: row, generation: g, at: a, velocity: velocity, harm: harm, by: id, intended: target, camp: side, left: life, land: land)); return true
+            emit(w, shot, a, velocity, harm, id, target, side, life, land, 0); return true
         }
         if i >= 0 { makeRoom(f, i, obstacle, goal) }; return false
+    }
+
+    func emit(_ w: CrowdWorld, _ shot: Shot, _ a: SIMD3<Float>, _ velocity: SIMD3<Float>, _ harm: Float, _ id: BodyID?, _ target: BodyID?, _ side: UInt16, _ life: UInt16, _ land: (any Landing)?, _ leaves: Float) {
+        let c = w.frame.c
+        var row: Int32 = -1, g: UInt32 = 0
+        if let r = w.store.spawn(.round, at: [a.x, a.y], height: a.z) {
+            let k = Int(r.index); row = Int32(k); g = r.generation; c.look[k] = UInt16(shot.rawValue) << 8
+            c.flags[k].insert([.limp, .ordered]); c.yaw[k] = Life.heading([velocity.x, velocity.y]); w.life.minds[k] = Mind(); w.life.minds[k].generation = g
+        }
+        flying.append(Missile(shot: shot, row: row, generation: g, at: a, velocity: velocity, harm: harm, by: id, intended: target, camp: side, left: life, land: land, leaves: leaves))
     }
 
     private func makeRoom(_ f: Frame, _ i: Int, _ j: Int, _ goal: SIMD3<Float>) {
@@ -135,7 +165,7 @@ extension Folk {
 
     func loose(_ w: CrowdWorld, _ f: Frame, _ i: Int, _ j: Int) {
         let c = f.c, e = errants + i, n = nature(i, c).pointee
-        guard let s = e.pointee.tuning.shot ?? n.shot else { return }
+        guard let s = e.pointee.tuning.weapon(for: c.kind[i]) else { return }
         let a = at(i, c) + SIMD3(0, 0, tall(i, c) * 0.78), b = at(j, c) + SIMD3(0, 0, tall(j, c) * 0.55)
         if fire(w, s, from: a, to: b, by: f.id(i), harm: 0.1 * e.pointee.tuning.strength, target: f.id(j), judge: true) {
             e.pointee.cooldown = max(n.beat, 30); e.pointee.blocked = 0; e.pointee.screened = nil
@@ -200,7 +230,7 @@ extension Folk {
             let stuff: Stuff = switch met >= 0 ? nil : material { case .wood?: .wood; case .metal?: .metal; case .glass?: .glass; default: met >= 0 || wall?.instance == nil ? .soil : .stone }
             w.note(.impact(at: m.at, normal: caught != nil || met >= 0 ? -way : wall!.normal, along: way, stuff: stuff))
             let victim = met >= 0 ? f.id(met) : nil
-            m.land?(victim, m.at, met >= 0 ? nil : (caught ?? wall?.instance))
+            m.land?.callAsFunction(victim, m.at, met >= 0 ? nil : (caught ?? wall?.instance))
             func hit(_ j: Int, _ share: Float) {
                 if (m.shot != .bomb || m.land == nil), f.id(j) != m.intended, !areFoes(m.camp, isKnown(j, c) ? errants[j].camp : 0) { watch?.stray(f.id(j), by: m.by, camp: m.camp, at: m.at) }
                 guard m.harm > 0 else { return }

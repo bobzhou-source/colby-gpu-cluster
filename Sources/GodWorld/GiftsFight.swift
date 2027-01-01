@@ -70,14 +70,12 @@ extension GiftsDomain {
                 guard toss(shot, m, id, foe, r) else { continue } }
         did(m, id, nil, at: p, r) } }
     func toss(_ shot: Shot, _ art: String, _ id: BodyID, _ target: BodyID, _ r: Realm) -> Bool {
-        r.send(shot, by: id, at: target, radius: shot == .bomb ? 2 : 0) { r, hit, at, _ in
-            self.arrive(Flight(due: r.time, art: art, by: id, target: target, at: at), hit, r)
-        }
+        r.send(shot, by: id, at: target, radius: shot == .bomb ? 2 : 0, effect: .art(art))
     }
     func land(_ art: String, _ id: BodyID, _ target: BodyID?, _ at: SIMD2<Float>, _ after: Double, _ r: Realm) { flying.append(Flight(due: r.time + Realm.duration(after), art: art, by: id, target: target, at: at)) }
     func arrivals(_ r: Realm) { guard !flying.isEmpty else { return }; let due = flying.filter { $0.due <= r.time }; guard !due.isEmpty else { return }; flying.removeAll { $0.due <= r.time }
         for f in due { let hit = f.target.flatMap { t in r.isAlive(t) && r.place(t).map { simd_distance($0, f.at) < 1.4 } == true ? t : nil }; arrive(f, hit, r) } }
-    private func arrive(_ f: Flight, _ hit: BodyID?, _ r: Realm) { let strength = r.stats(f.by)[.damage]
+    func arrive(_ f: Flight, _ hit: BodyID?, _ r: Realm) { let strength = r.stats(f.by)[.damage]
             switch f.art { case "throwbomb": r.tell(Tiding(.blast, nil, by: f.by, at: f.at, amount: 25, radius: 1.5, word: "parcel", subject: f.target.map(Subject.being)))
                 case "throwtorch": if let i = r.land.index(f.at) { r.land.edit(i) { $0.fire = max($0.fire, 130) } }; if let hit { r.afflict(hit, "burning", for: 5); r.harm(hit, 4, .burn, by: f.by) }
                 case "throwstone": if let hit { r.afflict(hit, "startled", for: 1); r.harm(hit, 5 + strength * 0.2, .bullet, by: f.by) }; case "deflect": if let hit { r.harm(hit, strength * 0.6, .bullet, by: f.by) }

@@ -58,10 +58,7 @@ extension LifeDomain {
         r.people.near(p, reach) { x in guard !x.isDead, let o = r.souls[x.id], o.maker != b.id, let k = Creature.of[o.species], o.species != c.s.id, !c.friends.contains(o.species) else { return true }; let n = k.e.tags.all.reduce(Float(c.foes.contains(o.species) ? -0.7 : 0)) { $0 + (c.e.regard[$1] ?? 0) }; let d = simd_distance(SIMD2(x.place.x, x.place.y), p); if n < -0.45, !(o.isGrown == false), d < best { best = d; out = x.id }; return true }
         guard let x = out, let q = r.people.being(x)?.place else { return }
         let top = SIMD3(p, (r.people.footing(near: p)?.z ?? q.z) + 3)
-        r.send(s, by: nil, at: x, from: top, camp: r.groups[b.group]?.parent ?? 0) { r, hit, point, _ in
-            if let hit { r.harm(hit, harm, s == .fireball ? .burn : s == .ice ? .frost : .shock); if let status { r.afflict(hit, status, for: seconds) } }
-            if s == .fireball, let i = r.land.index(point) { r.land.edit(i) { $0.fire = max($0.fire, 80) } }
-        } }
+        r.send(s, by: nil, at: x, from: top, camp: r.groups[b.group]?.parent ?? 0, effect: .tower(harm, status, seconds)) }
 
     // MARK: Rising
 

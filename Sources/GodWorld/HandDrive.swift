@@ -55,7 +55,7 @@ extension HandDomain {
     func steer(_ r: Realm) { guard !r.driven.isEmpty else { return }; for id in r.driven where !r.isAlive(id) { r.cure(id, "possessed"); r.souls[id]?.task = "" }; r.driven.removeAll { !r.isAlive($0) }; let d = r.drive; if d.deeds.contains(.leave) { leave(r); return }
         for id in r.driven { let l = simd_length(d.walk); r.people.order(id, .steer(l > 0 ? d.walk / max(1, l) * 2 * r.stats(id)[.pace] : .zero)); for x in d.deeds { act(x, id, r) } } }
     private func ready(_ id: BodyID, _ wait: Double, _ r: Realm) -> Bool { guard r.time - (blows[id] ?? -9) >= Realm.duration(wait) else { return false }; blows[id] = r.time; return true }
-    private func shot(of id: BodyID, _ r: Realm) -> Shot { var t = Tuning(); for p in r.parts { p.dress(id, &t, r) }; return t.shot ?? .stone }
+    func shot(of id: BodyID, _ r: Realm) -> Shot { var t = Tuning(); for p in r.parts { p.dress(id, &t, r) }; return r.people.being(id).flatMap { t.weapon(for: $0.kind) } ?? .stone }
     private func act(_ x: Drive.Deed, _ id: BodyID, _ r: Realm) {
         if x == .strike || x == .shoot || x == .shout, let kind = r.souls[id]?.species, LifeDomain.giants.contains(kind) { return }
         guard let me = r.people.being(id), let p = r.place(id) else { return }; let st = r.stats(id), to = r.drive.aim - p, l = simd_length(to), walk = simd_length(r.drive.walk) > 0.01 ? simd_normalize(r.drive.walk) : l > 0.01 ? to / l : SIMD2(1, 0), way = l > 0.01 ? to / l : walk
@@ -66,7 +66,7 @@ extension HandDomain {
             let hit = others(reach).filter { b in let d = SIMD2(b.place.x, b.place.y) - p, n = simd_length(d); return n < 0.3 || simd_dot(d / n, way) > 0.3 }.prefix(max(1, Int(st[.targets])))
             for b in hit { let hard: Float = r.dice.roll() < st[.critical] ? st[.criticalHit] : 1; r.harm(b.id, st[.damage] * hard, .claw, by: id, push: SIMD3(way * (1 + st[.push]), 0.6)); if r.isAlive(b.id) { r.afflict(b.id, "stunned", for: 1) } }
             if hit.isEmpty { let q = p + way * reach * 0.8; r.people.order(id, .strike(SIMD3(q, me.place.z))); if let s = r.structures.values.filter({ all(q .>= $0.low - 0.3) && all(q .<= $0.high + 0.3) && $0.health > 0 }).min(by: { $0.id < $1.id }) { r.batter(s.id, st[.damage] / 400, by: id) } }
-        case .shoot: guard ready(id, 0.7, r) else { return }; let far = min(max(l, 2), st[.sight] * 1.5), z = me.place.z + 0.9 * st[.size]; r.people.shoot(shot(of: id, r), from: SIMD3(p + way * 0.4, z), to: SIMD3(p + way * far, me.place.z + 0.5), by: id, harm: st[.damage] * 0.8 / 100)
+        case .shoot: guard ready(id, 0.7, r) else { return }; let far = min(max(l, 2), st[.sight] * 1.5), z = me.place.z + 0.78 * r.shotHeight(me); r.people.shoot(shot(of: id, r), from: SIMD3(p + way * 0.4, z), to: SIMD3(p + way * far, me.place.z + 0.55 * r.shotHeight(me)), by: id, harm: st[.damage] * 0.8 / 100)
         case .jump: guard me.place.z < 0.6 || me.velocity.z == 0 else { return }; r.people.launch(id, SIMD3(r.drive.walk * 2, 4))
         case .dash: guard (r.souls[id]?.puff ?? 0) > 0.15 else { return }; r.souls[id]!.puff -= 0.15; r.people.launch(id, SIMD3(walk * 7, 0.8))
         case .back: guard (r.souls[id]?.puff ?? 0) > 0.1 else { return }; r.souls[id]!.puff -= 0.1; r.people.launch(id, SIMD3(way * -5, 0.8))

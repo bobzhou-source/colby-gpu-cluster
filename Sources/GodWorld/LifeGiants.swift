@@ -39,18 +39,14 @@ extension LifeDomain {
     private func crush(_ id: BodyID, _ p: SIMD2<Float>, _ reach: Float, _ harm: Float, _ share: Float, _ r: Realm) { var under: [BodyID] = []; r.people.near(p, reach) { b in if b.id != id, !b.isDead, beasts[b.id] == nil, walks[b.id] == nil, liking(id, b.id, r) < 0.3 { under.append(b.id) }; return true }
         for x in under { if let q = r.place(x) { r.people.launch(x, SIMD3(direction(q - p) * 3, 2.5)) }; r.harm(x, harm, .crush, by: id) }; for s in r.structures.values.filter({ $0.health > 0 && simd_distance(simd_clamp(p, $0.low, $0.high), p) < reach }).sorted(by: { $0.id < $1.id }) { r.batter(s.id, share, by: id) }
         for i in r.land.under(p, Brush(radius: Int(reach / 2))) where r.land[i].growth.isPlant && r.land[i].growth != .grass { r.land.edit(i) { $0.growth = .none; $0.stage = 0; $0.cover = $0.cover == .none ? .tracks : $0.cover } } }
-    private func scorch(_ p: SIMD2<Float>, _ d: Int, _ fire: UInt8, _ r: Realm) { for i in r.land.under(p, Brush(radius: d)) where !r.land[i].soil.isSea { r.land.edit(i) { $0.fire = max($0.fire, $0.growth.isPlant || $0.isBuilt ? fire : fire / 3); $0.heat = min(92, max(0, $0.heat)) + 8 } } }
+    func scorch(_ p: SIMD2<Float>, _ d: Int, _ fire: UInt8, _ r: Realm) { for i in r.land.under(p, Brush(radius: d)) where !r.land[i].soil.isSea { r.land.edit(i) { $0.fire = max($0.fire, $0.growth.isPlant || $0.isBuilt ? fire : fire / 3); $0.heat = min(92, max(0, $0.heat)) + 8 } } }
     /// A line of heat from its mouth to there.
     private func ray(_ id: BodyID, _ to: SIMD2<Float>, _ harm: Float, _ r: Realm) {
         guard let me = r.people.being(id), r.time >= ready[id] ?? 0 else { return }; ready[id] = r.time + Realm.duration(1.2)
         let z = r.people.footing(near: to)?.z ?? me.place.z
-        r.send(.beam, by: id, at: nil, from: me.place + [0, 0, 3], to: SIMD3(to, z), radius: 1.8) { r, _, point, _ in
-            let floor = r.people.footing(near: point)?.z ?? z
-            self.show(.fire, SIMD3(point, floor), SIMD3(point, floor + 2), 1, 0, 1.5, r)
-            self.scorch(point, 1, 90, r); self.splash(id, point, 1.8, harm, .burn, 0.12, r)
-        }
+        r.send(.beam, by: id, at: nil, from: me.place + [0, 0, 3], to: SIMD3(to, z), radius: 1.8, effect: .ray(harm))
     }
-    private func splash(_ id: BodyID, _ p: SIMD2<Float>, _ reach: Float, _ harm: Float, _ cause: Wound, _ batter: Float, _ r: Realm) {
+    func splash(_ id: BodyID, _ p: SIMD2<Float>, _ reach: Float, _ harm: Float, _ cause: Wound, _ batter: Float, _ r: Realm) {
         var hit: [BodyID] = []
         r.people.near(p, reach) { b in if b.id != id, !b.isDead { hit.append(b.id) }; return true }
         for x in hit { r.harm(x, harm, cause, by: id); if cause == .burn { r.afflict(x, "burning", for: Realm.duration(5)) } }
@@ -98,9 +94,7 @@ extension LifeDomain {
         // Across the whole village, a line of fire below, and nobody can reach it while it lasts.
         case .strafe: b.breath -= 0.006; if r.time >= b.shot { b.shot = r.time + Realm.duration(0.35)
             if let me = r.people.being(id) { let q = p + direction(b.at - p) * 2
-                r.send(.fireball, by: id, at: nil, from: me.place + [0, 0, 1], to: SIMD3(q, r.people.footing(near: q)?.z ?? 0), radius: 1.8) { r, _, point, _ in
-                    self.scorch(point, isGreat ? 2 : 1, 130, r); self.splash(id, point, 1.8, 25, .burn, 0.08, r)
-                }
+                r.send(.fireball, by: id, at: nil, from: me.place + [0, 0, 1], to: SIMD3(q, r.people.footing(near: q)?.z ?? 0), radius: 1.8, effect: .breath(isGreat))
             } }
             if move(id, p, b.at, run: true, r) || r.time > b.until { b.runs -= 1; b.mode = b.runs > 0 ? .chase : .roam; b.until = r.time + 3; if b.runs <= 0 { b.prey = nil; b.village = 0 } }
         // Between two passes it wheels, and can be hit.
@@ -134,10 +128,7 @@ extension LifeDomain {
     private func spit(_ id: BodyID, _ to: SIMD2<Float>, _ r: Realm) {
         guard let me = r.people.being(id) else { return }
         for _ in 0..<3 { let q = about(to, 1.4, r), z = r.people.footing(near: q)?.z ?? 0
-            r.send(.acid, by: id, at: nil, from: me.place + [0, 0, 2.5], to: SIMD3(q, z), radius: 1.1) { r, _, point, _ in
-                if let i = r.land.index(point), !r.land[i].isBuilt { r.land.edit(i) { $0.cover = .etchant; $0.depth = 2 } }
-                self.splash(id, point, 1.1, 35, .etch, 0, r)
-            }
+            r.send(.acid, by: id, at: nil, from: me.place + [0, 0, 2.5], to: SIMD3(q, z), radius: 1.1, effect: .spit)
         }
     }
     private func crab(_ id: BodyID, _ p: SIMD2<Float>, _ b: inout Beast, _ r: Realm) { if b.wasDriven { r.harm(id, 1e6, .crush); return }; if r.time >= b.next { b.next = r.time + Realm.duration(0.5); crush(id, p, 2.2, 35, 0.08, r); scorch(p, 2, 60, r) }

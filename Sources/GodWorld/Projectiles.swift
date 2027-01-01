@@ -2,9 +2,78 @@ import WorldSim
 import VoxelEngine
 import simd
 
+/// A contact waits only until crowd iteration ends. Its effects and any shots
+/// still in the air survive a save, without serializing closures or store rows.
+struct Impact: Codable {
+    enum Effect: Codable {
+        case art(String), arrow(Float), naval, tower(Float, String?, Double), hunt(Float, Wound)
+        case curse, snow, brew, ray(Float), breath(Bool), spit, kindle(Int)
+    }
+    var effect: Effect, shot: Shot, by, target: BodyID?
+    var hit: BodyID?, point: SIMD2<Float> = .zero, hull: Ref?
+
+    func remap(_ ids: [BodyID: BodyID]) -> Self {
+        var copy = self
+        copy.by = by.flatMap { ids[$0] }; copy.target = target.flatMap { ids[$0] }; copy.hit = hit.flatMap { ids[$0] }
+        return copy
+    }
+    func apply(_ r: Realm) {
+        switch effect {
+        case .art(let name):
+            if let by { r.part(GiftsDomain.self).arrive(Flight(due: r.time, art: name, by: by, target: target, at: point), hit, r) }
+        case .arrow(let damage): if let hit { r.harm(hit, damage, .bullet, by: by) }
+        case .naval:
+            if let hit { r.harm(hit, 14, .bullet) }
+            else if let hull { r.batter(hull, 0.12) }
+        case let .tower(harm, status, duration):
+            if let hit { r.harm(hit, harm, shot == .fireball ? .burn : shot == .ice ? .frost : .shock); if let status { r.afflict(hit, status, for: duration) } }
+            if shot == .fireball, let i = r.land.index(point) { r.part(LandDomain.self).ignite(i, r) }
+        case let .hunt(damage, cause):
+            guard let hit else { return }; let life = r.part(LifeDomain.self)
+            life.hit(shot, hit, r); r.harm(hit, damage, cause, by: by)
+            if let by, hit == target, !r.isAlive(hit), r.isAlive(by), life.aims[by]?.who == hit, life.aims[by]?.urge == "life.hunt" {
+                let prey = life.creature(hit, r)
+                life.ate(by, 0.35 + Float(prey?.s.rank ?? 1) * 0.15, prey?.e.tags.contains(.fish) == true ? .fish : .meat, by: hit, r)
+                life.aims[by]?.phase = 1; life.aims[by]?.next = r.time + 2.5; life.aims[by]?.until = r.time + 5
+            }
+        case .curse:
+            if let hit { r.harm(hit, 9, .frost, by: by); if r.dice.roll() < 0.2 { r.afflict(hit, "cursed", for: 40) } }
+        case .snow:
+            if let hit { r.afflict(hit, "slowed", for: 8); r.cheer(hit, -0.03, "It throws very well.") }
+        case .brew:
+            guard let hit, let by else { return }; let n = r.dice.below(6)
+            if n == 0 { r.turn(hit, into: "frog", forSeconds: 25, by: by); r.cheer(hit, -0.2, "I was a frog. It was fine. It was not fine.") }
+            else { r.afflict(hit, ["slowed", "confused", "asleep", "hasty", "cursed"][n - 1], for: 12) }
+            r.tell(Tiding(.spell, hit, by: by, at: point, word: "potion"))
+        case .ray(let harm):
+            guard let by else { return }; let life = r.part(LifeDomain.self), floor = r.people.footing(near: point)?.z ?? 0
+            life.show(.fire, SIMD3(point, floor), SIMD3(point, floor + 2), 1, 0, 1.5, r)
+            life.scorch(point, 1, 90, r); life.splash(by, point, 1.8, harm, .burn, 0.12, r)
+        case .breath(let great):
+            guard let by else { return }; let life = r.part(LifeDomain.self)
+            life.scorch(point, great ? 2 : 1, 130, r); life.splash(by, point, 1.8, 25, .burn, 0.08, r)
+        case .spit:
+            guard let by else { return }
+            if let i = r.land.index(point), !r.land[i].isBuilt { r.land.edit(i) { $0.cover = .etchant; $0.depth = 2 } }
+            r.part(LifeDomain.self).splash(by, point, 1.1, 35, .etch, 0, r)
+        case .kindle(let tile): if r.land.tiles.indices.contains(tile), r.land[tile].growth == .tree { r.part(LandDomain.self).ignite(tile, r) }
+        }
+    }
+}
+
+struct Delivery: Landing {
+    weak var realm: Realm?
+    var impact: Impact
+    func callAsFunction(_ victim: BodyID?, _ p: SIMD3<Float>, _ object: InstanceID?) {
+        guard let realm else { return }
+        var landed = impact; landed.hit = victim; landed.point = SIMD2(p.x, p.y); landed.hull = object.flatMap { realm.hulls[$0] }
+        realm.landings.append(landed)
+    }
+}
+
 extension Realm: ShotWatch {
     public func kindle(_ tile: Int) {
-        landings.append { r in if r.land[tile].growth == .tree { r.part(LandDomain.self).ignite(tile, r) } }
+        landings.append(Impact(effect: .kindle(tile), shot: .fireball, by: nil, target: nil))
     }
     func aim(_ tuning: inout Tuning, _ s: Soul, _ b: Build) {
         tuning.kin = s[.family]; tuning.friend = s.friend ?? s.lover
@@ -63,15 +132,22 @@ extension Realm: ShotWatch {
     }
     /// The crowd finishes its step before spells, wounds or building changes can
     /// spawn new bodies. Never keep the old realm alive across a world switch.
-    @discardableResult func send(_ shot: Shot, by id: BodyID?, at target: BodyID?, from origin: SIMD3<Float>? = nil, to point: SIMD3<Float>? = nil, camp: Ref = 0, radius: Float = 0, _ effect: @escaping (Realm, BodyID?, SIMD2<Float>, InstanceID?) -> Void) -> Bool {
+    func shotHeight(_ body: Being) -> Float {
+        if let crowd = people as? CrowdWorld, let height = crowd.shotHeight(body.id) { return height }
+        return BodyRoom(body.kind, size: stats(body.id)[.size]).height
+    }
+    func resolveShots() {
+        guard !landings.isEmpty else { return }; let impacts = landings; landings = []
+        for hit in impacts { hit.apply(self) }
+    }
+    @discardableResult func send(_ shot: Shot, by id: BodyID?, at target: BodyID?, from origin: SIMD3<Float>? = nil, to point: SIMD3<Float>? = nil, camp: Ref = 0, radius: Float = 0, effect: Impact.Effect) -> Bool {
         func centre(_ id: BodyID?, _ fraction: Float) -> SIMD3<Float>? {
             guard let id, let b = people.being(id), !b.isIndoors, !b.isDead else { return nil }
-            let height = BodyRoom(b.kind, size: stats(id)[.size]).height
+            let height = shotHeight(b)
             return b.place + SIMD3(0, 0, height * fraction)
         }
         guard let start = origin ?? centre(id, 0.78), let end = point ?? centre(target, 0.55) else { return false }
-        return people.send(shot, from: start, to: end, by: id, target: target, camp: UInt16(truncatingIfNeeded: camp), radius: radius) { [weak self] hit, p, object in
-            self?.landings.append { r in effect(r, hit, SIMD2(p.x, p.y), object) }
-        }
+        let payload = Impact(effect: effect, shot: shot, by: id, target: target)
+        return people.send(shot, from: start, to: end, by: id, target: target, camp: UInt16(truncatingIfNeeded: camp), radius: radius, land: Delivery(realm: self, impact: payload))
     }
 }

@@ -31,6 +31,7 @@ public struct Tuning: Sendable, Equatable { public var pace: Float = 1, strength
     public var travel = SIMD2<Float>.zero, hops = false
     /// Arm's length of its blows, and what flies when it strikes from afar.
     public var reach: Float = 1, shot: Shot?
+    public func weapon(for kind: BodyKind) -> Shot? { shot ?? Nature.all[Int(kind.rawValue)].shot }
     public var accuracy: Float = 1, care: Float = 1, importance: Float = 1, distance: Float = 0
     public var kin: UInt32 = 0, friend: BodyID?
     /// Laid over its colours, 0xRRGGBB, and how much of it, 0...1; and light of its own.
@@ -79,7 +80,7 @@ public protocol Populace: AnyObject {
     /// Something flies; whoever it meets is hurt by `harm`, and `SimEvent.impact` tells where it ended.
     func shoot(_ shot: Shot, from a: SIMD3<Float>, to b: SIMD3<Float>, by id: BodyID?, harm: Float)
     /// Scripted payloads travel with the missile, not a timer or target lock.
-    func send(_ shot: Shot, from a: SIMD3<Float>, to b: SIMD3<Float>, by id: BodyID?, target: BodyID?, camp: UInt16, radius: Float, land: @escaping Landing) -> Bool
+    func send(_ shot: Shot, from a: SIMD3<Float>, to b: SIMD3<Float>, by id: BodyID?, target: BodyID?, camp: UInt16, radius: Float, land: any Landing) -> Bool
     /// Out of sight and reach: indoors, aboard, buried.
     func hide(_ id: BodyID, _ isHidden: Bool)
     func place(_ id: BodyID, at p: SIMD3<Float>)
