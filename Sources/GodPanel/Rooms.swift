@@ -630,6 +630,7 @@ struct LawsRoom: View {
     @Bindable var session: GodSession
     var isHatch = false
     @State private var reset = false
+    @State private var showsAdvanced = false
     @Environment(\.god) private var god
     private static func groups(_ advanced: Bool) -> [(name: String, laws: [Law])] {
         var names: [String] = [], by: [String: [Law]] = [:]
@@ -658,9 +659,13 @@ struct LawsRoom: View {
             VStack(spacing: 8) {
                 HStack(spacing: 8) {
                     SearchField(hint: "Find a rule", text: $session.bookQuery)
-                    if !isHatch { Button("Reset laws") { reset = true }.buttonStyle(.desk).fixedSize() }
+                    if !isHatch {
+                        Button("Reset rules") { reset = true }.buttonStyle(.desk).fixedSize()
+                            .disabled(!Self.standard.contains { $0.laws.contains { on($0) != $0.isOnAtFirst } })
+                    }
                 }
-                FilterRow(names: ["Changed"] + (query.isEmpty ? groups.map(\.name) : matches.map(\.name)), selection: selection)
+                FilterRow(names: isHatch ? ["Changed"] : ["Changed"] + (query.isEmpty ? groups.map(\.name) : matches.map(\.name)), selection: selection)
+                    .frame(maxWidth: .infinity, alignment: .leading)
             }.padding(12)
             if shown.isEmpty {
                 NoMatches(kind: "rules", filter: filter, query: query) { session.bookQuery = ""; selection.wrappedValue = nil }
@@ -669,17 +674,19 @@ struct LawsRoom: View {
                     LazyVStack(alignment: .leading, spacing: 12) {
                         ForEach(shown, id: \.name) { g in laws(g.name, g.laws) }
                         if !isHatch, query.isEmpty, filter == nil {
-                            Button("Advanced") { session.visit(.hatch) }.buttonStyle(.desk)
+                            DisclosureGroup("Advanced", isExpanded: $showsAdvanced) {
+                                ForEach(Self.advanced, id: \.name) { group in lawGrid(group.laws) }
+                            }
                         }
                     }.padding(.horizontal, 14).padding(.bottom, 14)
                 }.id([filter ?? "", query])
             }
-        }.confirmationDialog("Reset all laws to their defaults?", isPresented: $reset, titleVisibility: .visible) {
-            Button("Reset laws", role: .destructive) {
+        }.confirmationDialog("Reset the rules?", isPresented: $reset, titleVisibility: .visible) {
+            Button("Reset rules", role: .destructive) {
                 for group in Self.standard { for law in group.laws where on(law) != law.isOnAtFirst { session.setLaw(law.id, law.isOnAtFirst) } }
             }
             Button("Cancel", role: .cancel) {}
-        } message: { Text("This resets every group, including laws hidden by the current filter. Advanced settings stay as they are.") }
+        } message: { Text("All rules except Advanced will return to their defaults, including any hidden by the filter.") }
     }
     private func laws(_ name: String, _ laws: [Law]) -> some View {
         VStack(alignment: .leading, spacing: 4) {
@@ -688,16 +695,19 @@ struct LawsRoom: View {
                 Spacer()
                 Text("\(laws.count(where: { on($0) })) of \(laws.count) on").font(.small).foregroundStyle(god.soft)
             }
-            LazyVGrid(columns: [GridItem(.adaptive(minimum: 282), spacing: 8)], spacing: 4) {
-                ForEach(laws) { l in
-                    HStack(spacing: 4) {
-                        FuseRow(law: l, isOn: on(l)) { session.setLaw(l.id, $0) }.deskID("law.\(l.id)")
-                        if on(l) != l.isOnAtFirst {
-                            Button("Reset") { session.setLaw(l.id, l.isOnAtFirst) }.buttonStyle(.desk)
-                                .accessibilityLabel("Reset \(l.name)")
-                        }
-                    }.frame(minHeight: 52)
-                }
+            lawGrid(laws)
+        }
+    }
+    private func lawGrid(_ laws: [Law]) -> some View {
+        LazyVGrid(columns: [GridItem(.adaptive(minimum: 282), spacing: 8)], spacing: 4) {
+            ForEach(laws) { l in
+                HStack(spacing: 4) {
+                    FuseRow(law: l, isOn: on(l)) { session.setLaw(l.id, $0) }.deskID("law.\(l.id)")
+                    if on(l) != l.isOnAtFirst {
+                        Button("Reset") { session.setLaw(l.id, l.isOnAtFirst) }.buttonStyle(.desk)
+                            .accessibilityLabel("Reset \(l.name)")
+                    }
+                }.frame(minHeight: 52)
             }
         }
     }
@@ -869,7 +879,6 @@ struct ShelfRoom: View {
                     HStack(spacing: 4) {
                         Text(session.view.plan.name).font(.head).fixedSize(horizontal: false, vertical: true)
                         Spacer(minLength: 4)
-                        if session.isSaving { Text("Saving…").foregroundStyle(god.soft) }
                         Button("Save") { session.saveNow() }.buttonStyle(.desk).fixedSize().disabled(session.isSaving)
                         Button("Save a copy") { session.saveNow(copy: true) }.buttonStyle(.desk).fixedSize().disabled(session.isSaving)
                     }
@@ -983,7 +992,12 @@ public struct GrowingLand: View {
 }
 
 /// Plans a world and shows what it would be.
-struct MakerRoom: View { let session: GodSession; @State private var plan = MakerRoom.fresh(); @State private var map: [UInt32] = []; @State private var shapes: [WorldPlan.Shape: [UInt32]] = [:]; @State private var showsMore = false; @Environment(\.god) private var god
+struct MakerRoom: View {
+    let session: GodSession
+    @State private var plan = MakerRoom.fresh()
+    @State private var shapes: [WorldPlan.Shape: CGImage] = [:]
+    @State private var showsMore = false
+    @Environment(\.god) private var god
     static let amounts = [("water", "Water"), ("mountains", "Mountains"), ("forest", "Forest"), ("wildlife", "Wildlife"), ("ores", "Ores"), ("roughness", "Roughness"), ("warmth", "Warmth"), ("ruins", "Ruins")], switches = [("animals", "Animals", true), ("plants", "Plants", true), ("ores", "Ores", true), ("rivers", "Rivers", true), ("peoples", "Peoples from the start", false), ("monsters", "Monsters from the start", false)]
     static let names = ["Humble Hollow", "Little Overflow", "Kettle Reach", "Solder Bay", "Mosswick", "Upper Static", "Lantern Flats", "Quiet Fan", "Copper Yawn", "Byte Meadow", "Tin Harbour", "Old Uptime"]
     static let sizes = [(64, "Pocket"), (80, "Small"), (96, "Cosy"), (128, "Medium"), (160, "Broad"), (192, "Large"), (224, "Vast"), (256, "Huge")]
@@ -1034,30 +1048,32 @@ struct MakerRoom: View { let session: GodSession; @State private var plan = Make
                     .disabled(session.isSaving || plan.name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
             }.padding(.horizontal, 14).padding(.vertical, 8).overlay(alignment: .top) { god.line.frame(height: 2) }
         }
-        .task(id: plan) {
-            let p = plan
-            guard p.shape != .city else { return }
-            try? await Task.sleep(for: .milliseconds(80))
-            guard !Task.isCancelled else { return }
-            let preview = await Task.detached { Realm.sketch(p, side: 64).map { $0 | 0xFF00_0000 } }.value
-            if !Task.isCancelled { map = preview; previewShape = p.shape }
-        }
-        .task(id: plan.seed) {
-            var p = plan
-            for s in WorldPlan.Shape.allCases where s != .city {
+        .task(id: previewSettings) {
+            var p = previewSettings
+            let chosen = plan.shape
+            if !shapes.isEmpty {
+                try? await Task.sleep(for: .milliseconds(100))
+                guard !Task.isCancelled else { return }
+            }
+            let order = [chosen] + WorldPlan.Shape.allCases.filter { $0 != chosen }
+            for s in order where s != .city {
                 p.shape = s
                 let q = p
-                let picture = await Task.detached { Realm.sketch(q, side: 32).map { $0 | 0xFF00_0000 } }.value
-                if Task.isCancelled { return }; shapes[s] = picture
+                let pixels = await Task.detached { Realm.sketch(q, side: 48).map { $0 | 0xFF00_0000 } }.value
+                if Task.isCancelled { return }
+                shapes[s] = Pictures.image(pixels, 48)
             }
         }
     }
-    @State private var previewShape: WorldPlan.Shape?
+    private var previewSettings: WorldPlan {
+        var p = plan; p.name = ""; p.shape = .valley
+        return p
+    }
     private func shape(_ s: WorldPlan.Shape) -> some View {
-        let selected = plan.shape == s, preview = selected && previewShape == s
+        let selected = plan.shape == s
         return Button { plan.shape = s } label: {
             VStack(spacing: 2) {
-                if let image = Pictures.image(preview ? map : shapes[s] ?? [], preview ? 64 : 32) {
+                if let image = shapes[s] {
                     Image(decorative: image, scale: 1).interpolation(.none).resizable().frame(width: 58, height: 58)
                         .rotationEffect(.degrees(45)).scaleEffect(x: 1, y: 0.62).frame(height: 54)
                 } else { PixelIcon(rows: s == .city ? Art.room(.list) : Art.room(.maker), size: 48).frame(height: 54) }
@@ -1103,7 +1119,7 @@ struct KeysRoom: View { @Environment(\.god) private var god
             ("C", "Spring back"), ("T", "Talk"), ("E", "Take"), ("Q", "Shout"), ("R", "Spell"), ("Esc", "Leave them to it")])]
     var body: some View {
         RoomScroll {
-            VStack(alignment: .leading, spacing: 14) {
+            VStack(alignment: .leading, spacing: 8) {
                 ForEach(Self.all, id: \.0) { title, rows in
                     PixelTitle(title)
                     ForEach(rows, id: \.0) { key, text in
