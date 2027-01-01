@@ -74,10 +74,13 @@ final class LandTests: XCTestCase {
     func testColdAshFeedsTheGround() { let t = field(.meadow); grass(t); for i in t.r.land.tiles.indices where i % 64 < 32 { t.r.land.edit(i) { $0.char = 80 } }; t.run(30); XCTAssertGreaterThan(height(t, 0..<32), height(t, 32..<64) * 5 / 4) }
     func testSootStopsNoFire() { let t = field(); grass(t, 200); for y in 0..<64 { for x in 30..<34 { t.r.land.edit(y * 64 + x) { $0.char = 60 } } }
         t.wield("land.fire", 22, 30); t.run(120); XCTAssertGreaterThan(t.r.land.tiles.indices.filter { $0 % 64 > 34 && t.r.land[$0].char > 0 }.count, 50) }
+    /// A gap is five free tiles between four trees, and a mosswood is full at four or five plants in nine: one young tree anywhere in it closes it,
+    /// and then the middle rightly stays free. Every second gap has no trees around it, to show that they are what closes the others.
     func testAGapInTheWoodIsSeededByItsNeighbours() {
-        let t = field(.mosswood, still: false); t.r.ages.isHeld = true; t.r.setLaw("sky.weather", false); var gaps: [Int] = []
-        for y in stride(from: 2, to: 62, by: 4) { for x in stride(from: 2, to: 62, by: 4) { let i = y * 64 + x; gaps.append(i); t.r.land.around(i) { t.r.land.plant($0, .tree, stage: 200) } } }
-        t.run(3 * 60); XCTAssertGreaterThan(gaps.filter { t.r.land[$0].growth == .tree }.count, gaps.count * 2 / 5)
+        let t = field(.mosswood, still: false); t.r.ages.isHeld = true; t.r.setLaw("sky.weather", false); var gaps: [[[Int]]] = [[], []]
+        for b in 0..<15 { for a in 0..<15 { let i = (b * 4 + 2) * 64 + a * 4 + 2, isInWood = (a + b) % 2 == 0; gaps[isInWood ? 0 : 1].append([i, i - 65, i - 63, i + 63, i + 65]); if isInWood { t.r.land.around(i) { t.r.land.plant($0, .tree, stage: 200) } } } }
+        t.run(3 * 60); let closed = gaps.map { all in all.filter { $0.contains { t.r.land[$0].growth == .tree } }.count }; print("GAPS closed in the wood and in the open \(closed) of \(gaps.map(\.count))")
+        XCTAssertGreaterThan(closed[0], gaps[0].count * 3 / 4); XCTAssertLessThan(closed[1], gaps[1].count / 3)
     }
     func testAMountainTiresButDoesNotKill() { let t = field(.none); for i in t.r.land.tiles.indices { t.r.land.shape(i, .mountain) }; let a = t.r.create("human", at: [30, 30])!; t.r.souls[a]!.hushed = Set(Lore.urges.map(\.id))
         t.run(30); XCTAssertEqual(t.r.people.being(a)?.health ?? 0, 1, accuracy: 0.05); XCTAssertGreaterThan(t.r.tally["ground.mountain"] ?? 0, 0) }

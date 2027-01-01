@@ -84,6 +84,8 @@ final class FireWeatherTests: XCTestCase {
 
     func testGreatFireInDroughtLeavesAScarThatHeals() {
         let t = wood(3), r = t.r
+        // This is about one fire. A meteor, or something made of fire that walks out of the ashes, may light another, and that one is theirs.
+        for law in ["ruin.natural", "ruin.other"] { r.setLaw(law, false) }
         r.ages.isHeld = true; r.setAge(.longNoon)
         t.wield("land.fire", 12.5, 12.5, radius: 2)
         t.run(Realm.month * 3)
@@ -93,7 +95,8 @@ final class FireWeatherTests: XCTestCase {
         t.run(Realm.year)
         let scar = r.land.tiles.filter { $0.char > 0 }.count
         XCTAssertGreaterThan(scar, 0)
-        t.run(Realm.year * 3)
+        XCTAssertFalse(r.land.tiles.contains { $0.fire > 0 }, "a year later it still burns")
+        for month in 1...36 { t.run(Realm.month); XCTAssertFalse(r.land.tiles.contains { $0.fire > 0 }, "it came back after \(month) months") }
         let left = r.land.tiles.filter { $0.char > 0 }.count
         print("Drought fire, after one and four years", burnt, scar, left)
         XCTAssertLessThan(left, scar / 4)
