@@ -45,9 +45,12 @@ public struct GodPanel: View { @Bindable var session: GodSession; let theme: God
             FirstHints(session: session).padding(.top, isLarge ? 80 : 76).padding(.leading, 8)
         }.overlay(alignment: .bottom) {
             if let family = session.choosing {
-                let keep: CGFloat = isLarge ? 168 : 120
-                FamilyPicker(session: session, family: family, available: CGSize(width: size.width, height: size.height - keep))
-                    .padding(.bottom, keep).id(family.id)
+                let keep: CGFloat = isLarge ? 56 : 48
+                let dragging = session.draggedPower != nil
+                VStack(spacing: 0) {
+                    if dragging { QuickTools(session: session, over: $over).background(theme.surface) }
+                    FamilyPicker(session: session, family: family, available: CGSize(width: size.width, height: size.height - keep - (dragging ? 34 : 0)))
+                }.padding(.bottom, keep).id(family.id)
             }
         }
     }
@@ -182,7 +185,6 @@ struct PowerDesk: View {
         if session.saidAt.timeIntervalSinceNow > -4, let s = session.said { return s }
         if session.tool == .loop { return "Draw a line around those you mean." }
         if session.first != nil { return "Now the second one." }
-        if session.pointer != nil && (session.power != nil || session.view.hoverFact == nil) && !session.acting { return session.view.foretold }
         return nil
     }
     var body: some View {
@@ -191,7 +193,7 @@ struct PowerDesk: View {
             else if !session.browsing && session.power == nil && !session.view.chosen.isEmpty { chosen }
             else {
                 if session.room == nil && session.choosing == nil {
-                    if !session.isSearching && (!session.recent.isEmpty || !session.slots.isEmpty || session.tab != nil) {
+                    if (!session.slots.isEmpty && !session.isSearching) || session.draggedPower != nil {
                         QuickTools(session: session, over: $over)
                     }
                     if session.power != nil || feedback != nil {
@@ -202,8 +204,8 @@ struct PowerDesk: View {
                     .padding(.horizontal, 10).background(god.brass.opacity(session.power == nil ? 0 : 0.08))
                     }
                 }
-                if session.isSearching { search }
-                else if let t = session.tab {
+                if session.choosing == nil, session.isSearching { search }
+                else if session.choosing == nil, let t = session.tab {
                     if t == .chosen {
                         Button(session.tool == .loop ? "Stop choosing" : "Choose many") { session.pick(.loop) }
                             .buttonStyle(.desk(isOn: session.tool == .loop)).deskTip("Choose many (B)", "Draw around the people you want.")
@@ -266,7 +268,7 @@ struct PowerDesk: View {
         }
     }
     private func powerGrid(_ powers: [Power], group: String?, reset: @escaping () -> Void) -> some View {
-        let height: CGFloat = isLarge ? 54 : 34
+        let height: CGFloat = isLarge ? 58 : 44
         return Group {
             if powers.isEmpty {
                 NoMatches(kind: session.isSearching && session.query.isEmpty ? "recent powers" : "powers", filter: group,
@@ -274,7 +276,7 @@ struct PowerDesk: View {
             } else {
                 PowerGrid(session: session, items: powers, height: height, over: $over)
             }
-        }.frame(height: height * 2 + 4).padding(.horizontal, 10)
+        }.padding(.horizontal, 8)
         .onDisappear { over = nil }
     }
     private var chosen: some View {
@@ -390,7 +392,7 @@ private struct PowerGrid: View {
     var body: some View {
         LazyVGrid(columns: .init(repeating: GridItem(.flexible(), spacing: 4), count: GodSession.stripLimit / 2), spacing: 4) {
             ForEach(items) { q in cell(q) }
-        }.frame(height: height * 2 + 4, alignment: .top)
+        }
     }
     private func cell(_ q: Power) -> some View {
         let f = session.isSearching ? nil : session.family(of: q)
@@ -399,13 +401,12 @@ private struct PowerGrid: View {
         return Button {
             if let f { session.take(f) } else { session.take(q) }
         } label: {
-            PowerPicture(q, size: height - 6, isWalking: hover)
-                .frame(maxWidth: .infinity).frame(height: height)
+            NamedPicture(power: q, name: f?.name ?? Families.short(q), height: height, walking: hover)
                 .background(active ? god.brass.opacity(0.16) : hover ? god.raised : god.raised.opacity(0.5), in: .rect(cornerRadius: 6))
                 .overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(active || hover ? god.brass : .clear, lineWidth: 1.5))
                 .overlay(alignment: .topTrailing) {
                     if let slot = session.slots.first(where: { $0.value == q.id })?.key { Text("\(slot)").font(.small).padding(2) }
-                    else if f?.single == false { Image(systemName: "ellipsis").font(.system(size: 9, weight: .bold)).padding(3).foregroundStyle(god.soft) }
+                    else if f?.single == false { Image(systemName: "chevron.up").font(.system(size: 9, weight: .bold)).padding(3).foregroundStyle(god.soft) }
                 }.contentShape(.rect)
         }.buttonStyle(.plain).accessibilityLabel(name).deskTip(.tool(q, family: f, in: session), pointed: session.candidate?.id == q.id && session.choosing == nil)
             .accessibilityAddTraits(active ? .isSelected : []).deskID("power.\(q.id)")

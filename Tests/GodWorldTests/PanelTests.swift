@@ -151,10 +151,19 @@ import XCTest
         g.keep(1, soil); g.keep(2, animal); g.keep(2, soil); XCTAssertEqual(g.slots[1], animal.id)
         g.unpin(2); XCTAssertNil(g.slots[2]); XCTAssertEqual(g.power, animal)
     }
+    func testOnlyPinnedToolsGetShortcuts() throws {
+        let s = Sitting(), g = s.session, w = host(g); defer { w.close() }
+        s.take("t.paint"); g.tab = .land; w.settle()
+        XCTAssertTrue(w.ids("quick.").isEmpty)
+        g.keep(4, g.power(named: "t.click")); w.settle()
+        XCTAssertEqual(w.ids("quick."), ["quick.t.click"])
+        try w.press("quick.t.click"); XCTAssertEqual(g.power?.id, "t.click")
+        g.unpin(4); w.settle(); XCTAssertTrue(w.ids("quick.").isEmpty)
+    }
     func testMapChoicesStayInTheMap() throws {
         let s = Sitting(); _ = PanelPictures.fill(s)
         let g = s.session, w = host(g); defer { w.close() }
-        try w.press("Map (M)")
+        try w.press("Map")
         XCTAssertEqual(Set(MapPlate.groups.flatMap(\.layers)), Set(GodSession.colours))
         XCTAssertEqual(Set(MapPlate.groups.flatMap(\.marks)), Set(MapPlate.marks.map(\.0)))
         for group in MapPlate.groups {
@@ -508,7 +517,8 @@ import XCTest
     }
     func testSmallLight() throws { try all(CGSize(width: 460, height: 390), "small-light", Self.light, dark: false) }
     func testSmallDark() throws { try all(CGSize(width: 460, height: 390), "small-dark", Self.dark, dark: true) }
-    func testMinimumWindow() throws { try all(CGSize(width: 760, height: 560), "minimum", Self.light, dark: false, ["laws", "drawer-Life", "basket", "search", "page", "chronicle"]) }
+    func testMinimumWindow() throws { try all(CGSize(width: 760, height: 560), "minimum", Self.light, dark: false) }
+    func testMinimumDark() throws { try all(CGSize(width: 760, height: 560), "minimum-dark", Self.dark, dark: true) }
     func testLargeLight() throws { try all(CGSize(width: 1200, height: 800), "large-light", Self.light, dark: false) }
     func testLargeDark() throws { try all(CGSize(width: 1200, height: 800), "large-dark", Self.dark, dark: true) }
 }

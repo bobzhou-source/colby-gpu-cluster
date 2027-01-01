@@ -183,7 +183,7 @@ public enum BookTab: String, CaseIterable, Sendable {
     private(set) var candidate: Power?
     private(set) var variants: [String: String] = [:]
     private(set) var choosing: PowerFamily? { didSet { typed = ""; gridChoice = choosing.map(variant) } }
-    static let gridColumns = 10
+    static let gridColumns = 8
     /// These are the people of the live city, rather than the other peoples of a realm.
     static let cityCrew = ["hand.spawn.human": "Townsfolk", "hand.spawn.worker": "Tech", "hand.spawn.rifle": "Soldier",
                            "hand.spawn.heavy": "Heavy", "hand.spawn.hazmat": "Hazmat", "hand.spawn.firefighter": "Firefighter", "hand.spawn.medic": "Medic"]

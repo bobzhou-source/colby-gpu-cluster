@@ -25,6 +25,7 @@ struct DeskTip: Equatable {
         if multi { facts.append("\(family!.members.count) choices · \(Families.short(p))") }
         if !picker, let count = s.amount(for: p), count > 1 { facts.append("×\(count)") }
         if let slot = s.slots.first(where: { $0.value == p.id })?.key { facts.append("Key \(slot)") }
+        else { facts.append("Drag up or right-click to pin.") }
         let description = multi ? family!.line : (crew[p.id].map { $0 + " " } ?? "") + p.hint
         let line = description.firstIndex(of: ".").map { String(description[...$0]) } ?? description
         let quiet = description.dropFirst(line.count).trimmingCharacters(in: .whitespaces)
