@@ -187,7 +187,8 @@ struct PageRoom: View { let session: GodSession; @Environment(\.god) private var
 /// A basket: what a power is filled with before it is used.
 struct BasketRoom: View {
     let session: GodSession
-    @State private var tab = "", name = ""
+    @State private var tab = ""
+    @State private var name = ""
     @State private var resetting = false
     @Environment(\.god) private var god
     var body: some View {
