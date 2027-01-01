@@ -308,6 +308,7 @@ public enum BookTab: String, CaseIterable, Sendable {
     private(set) var retrySave: (() -> Void)?
     private var openedWorld: KeptWorld?
     var life = Lifetime()
+    private(set) var readings = 0
 
     @ObservationIgnored private var painter = Painter()
     private var gesture = Gesture.none
@@ -386,6 +387,7 @@ public enum BookTab: String, CaseIterable, Sendable {
     public init(desk: Desk, host: GodHost = .init(), powers: [Power] = Realm.powers, shelf: Shelf = .usual, store: UserDefaults? = .standard, kept: UUID? = nil) {
         (self.desk, self.host, self.shelf, self.store, self.kept) = (desk, host, shelf, store, kept); usher = Usher(desk: desk); self.powers = powers + host.cityPowers
         recent = store?.stringArray(forKey: "godBox.recent") ?? []
+        readings = store?.integer(forKey: "godBox.readings") ?? 0
         autosaveMinutes = store?.object(forKey: "godBox.autosaveMinutes") as? Int ?? 5
         for (k, v) in store?.dictionary(forKey: "godBox.slots") as? [String: String] ?? [:] { if let n = Int(k) { slots[n] = v } }
         settings = store?.dictionary(forKey: "godBox.settings") as? [String: [Int]] ?? [:]
@@ -845,6 +847,7 @@ public enum BookTab: String, CaseIterable, Sendable {
     var page: Page? { view.page.flatMap { $0.subject == subject ? $0 : nil } }
     public func open(_ s: Subject, tab: String = "") {
         if s == .world { book = .worlds; return }
+        if case .being = s, readings < 5, s != subject { readings += 1; store?.set(readings, forKey: "godBox.readings") }
         if book != nil { close() }
         self.tab = nil; isSearching = false; choosing = nil
         if trail.last != s { trail.append(s); if trail.count > 40 { trail.removeFirst() } }

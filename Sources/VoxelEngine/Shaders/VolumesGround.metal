@@ -26,9 +26,7 @@ fragment float4 fxVeilFragment(FxFlat in [[stage_in]], constant Frame& F [[buffe
   float3 tint = fxRGB(z); float a = 0; float3 col = tint;
   if (z & (1u << 24)) {
     float ink = min(line, 0.18);
-    a = solid ? U.place.z * 0.045 : U.place.z;
-    if (!solid && edge < ink) { a = 0.96; col = tint * 0.60; }
-    else if (!solid && edge < ink * 1.65) { a = 0.86; col = min(1.0, tint * 1.15 + 0.10); }
+    if (!solid) a = edge < ink ? 1.0 : U.place.z;
   }
   if (z & (1u << 25)) { float breath = 0.72 + 0.28 * sin(A.clock.x * 4), b = round_ < thick ? breath * (solid ? 0.5 : 1) : solid ? 0.04 : 0.13; float3 x = U.brush.rgb; col = (col * a * (1 - b) + x * b) / max(0.001, a * (1 - b) + b); a = a * (1 - b) + b; }
   if (a <= 0) discard_fragment(); return float4(col * a, a); }
