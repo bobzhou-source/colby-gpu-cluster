@@ -58,6 +58,8 @@ final class LifeTests: XCTestCase {
     func testFlightDoesNotEndInEtchant() { let t = field { x, tile in if x >= 38 { tile.cover = .etchant; tile.depth = 4 } }, r = t.r, life = r.part(LifeDomain.self), hen = r.create("hen", at: [32, 32])!
         life.frights[hen] = [30, 32]; r.souls[hen]![.safety] = 0.3; var far: Float = 0, ran = false
         for _ in 0..<80 { t.run(0.1); if r.souls[hen]?.urge == "life.flee" { ran = true }; far = max(far, r.place(hen)?.x ?? 99) }; XCTAssertTrue(ran); XCTAssertLessThan(far, 38) }
+    func testAHenFearsAGhoulButNotAHag() { for (kind, isFeared) in [("ghoul", true), ("hag", false)] { let t = field(), life = t.r.part(LifeDomain.self), hen = t.r.create("hen", at: [32, 32])!; XCTAssertNotNil(t.r.create(kind, at: [35, 32])); life.frights[hen] = nil
+        life.feel(hen, t.r); XCTAssertEqual(life.frights[hen] != nil, isFeared, kind) } }
     func testAStrangerLeavesTheEmbersAndANativeStays() { let t = field { x, tile in if x < 30 { tile.biome = .emberfield } }, r = t.r, life = r.part(LifeDomain.self), cow = r.create("cow", at: [25, 32])!, native = r.create("scorpion", at: [10, 32])!
         XCTAssertTrue(wait(t, 30) { r.place(cow).map { $0.x >= 30 } ?? false })
         let tile = r.land[r.land.index([10, 32])!]; XCTAssertLessThan(LifeDomain.ill(tile, life.feet(r.souls[native]!, Creature.of["scorpion"]!, r)), LifeDomain.unbearable) }
