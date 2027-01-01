@@ -155,7 +155,7 @@ public struct AimWorld: Sendable {
         let cells = GroundCells(l[i], fresh: false) { dx, dy in
             let x = i % w + dx, y = i / w + dy
             guard x >= 0, y >= 0, x < w, y < l.depth else { return nil }
-            let t = l[y * w + x]; return t.water >= 8 || t.soil == .summit || t.cover.isWall ? nil : Int(t.rise)
+            let t = l[y * w + x]; return t.hasPool || t.soil == .summit || t.cover.isWall ? nil : Int(t.rise)
         }
         return simd_max(cells.heights, SIMD4(repeating: cells.water))
     }
@@ -244,7 +244,7 @@ public struct AimWorld: Sendable {
     private func accepts(_ id: String, _ t: Tile) -> Bool {
         switch id {
         case "land.fire": return t.fire == 0 && t.cover != .solder && LandDomain.fuel(t) > 0.02
-        case "land.water": return !t.isBuilt && t.frost <= 128 && (t.water < 255 || t.fire > 0 || t.cover == .solder || t.cover == .etchant)
+        case "land.water": return !t.isBuilt && !t.isFrozen && (t.water < 255 || t.fire > 0 || t.cover == .solder || t.cover == .etchant)
         case "land.axe": return !t.isBuilt && t.growth == .tree
         case "land.sickle": return !t.isBuilt && t.growth.isPlant && t.growth != .tree
         case "land.pick": return !t.isBuilt && (t.growth.isOre || [.wallStone, .wallBrass, .wallGrumbling, .slag].contains(t.cover))

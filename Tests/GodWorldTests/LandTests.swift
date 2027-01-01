@@ -10,6 +10,30 @@ final class LandTests: XCTestCase {
     private func at(_ t: Trial, _ x: Int, _ y: Int) -> Tile { t.r.land[y * t.r.land.width + x] }
     private func wet(_ t: Trial) -> Int { t.r.land.tiles.reduce(0) { $0 + Int($1.water) } }
 
+    func testOnePourAndFreezeAgreeOnMapAndGround() {
+        let t = field(.meadow), dry = at(t, 30, 30).colour
+        t.wield("land.water", 30, 30)
+        var tile = at(t, 30, 30)
+        func cells() -> GroundCells { GroundCells(tile, fresh: false) { _, _ in nil } }
+        XCTAssertEqual(tile.water, 60)
+        let pool = tile.colour
+        XCTAssertNotEqual(pool, dry)
+        for depth: UInt8 in [60, 8] {
+            tile.water = depth; tile.frost = 128
+            XCTAssertEqual(tile.colour, pool); XCTAssertEqual(LandDomain.colour(tile), pool)
+            XCTAssertGreaterThan(cells().water, 0)
+            tile.frost = 129
+            XCTAssertNotEqual(tile.colour, pool); XCTAssertEqual(LandDomain.colour(tile), tile.colour)
+            XCTAssertLessThan(cells().water, 0); XCTAssertGreaterThan(cells().heights.x, 0)
+        }
+        tile.water = 7; tile.frost = 7
+        XCTAssertEqual(tile.colour, dry); XCTAssertLessThan(cells().water, 0)
+        tile.frost = 8
+        XCTAssertNotEqual(tile.colour, dry); XCTAssertGreaterThan(cells().skin[.frost], 0)
+        tile.soil = .shallows; tile.water = 0; tile.frost = 0
+        XCTAssertNotEqual(tile.colour, pool)
+    }
+
     func testFireBurnsDryLandStopsAtWaterAndDiesOut() { let t = field(); for y in 0..<64 { for x in 40..<43 { t.r.land.edit(y * 64 + x) { $0.soil = .shallows; $0.rise = -1; $0.water = 85; $0.biome = .none } } }
         for y in 0..<64 where y % 3 == 0 { for x in 0..<64 where x < 40 { t.r.land.plant(y * 64 + x, .grass) } }
         t.wield("land.fire", 20, 30); t.run(120); let west = (0..<64 * 64).filter { $0 % 64 < 40 }, burnt = west.filter { t.r.land[$0].char > 10 || t.r.land[$0].growth == .none }.count

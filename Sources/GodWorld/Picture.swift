@@ -61,7 +61,7 @@ public final class Picture {
     private func ground(_ r: Realm, _ first: [Int], _ blood: ((Int) -> UInt32)?) { let w = r.land.width, d = r.land.depth; var list: [Int] = [], edges: [Int] = []
         let all = first.count == shown.count
         r.land.tiles.withUnsafeBufferPointer { tiles in
-            func rise(_ x: Int, _ y: Int) -> Int? { guard x >= 0, y >= 0, x < w, y < d else { return nil }; let t = tiles[y * w + x]; return t.water >= 8 || t.soil == .summit || t.cover.isWall ? nil : Int(t.rise) }
+            func rise(_ x: Int, _ y: Int) -> Int? { guard x >= 0, y >= 0, x < w, y < d else { return nil }; let t = tiles[y * w + x]; return t.hasPool || t.soil == .summit || t.cover.isWall ? nil : Int(t.rise) }
             func links(_ i: Int, _ c: Cover) -> Int { let x = i % w, y = i / w; func same(_ x: Int, _ y: Int) -> Bool { guard x >= 0, y >= 0, x < w, y < d else { return false }; let o = tiles[y * w + x].cover; return c.isWall ? o.isWall : o == c }; return (same(x + 1, y) ? 1 : 0) | (same(x - 1, y) ? 2 : 0) | (same(x, y + 1) ? 4 : 0) | (same(x, y - 1) ? 8 : 0) }
             func paint(_ i: Int) { let t = tiles[i]; if !isNew, t.isBuilt, !t.isTouched, !t.isMarked, shown[i] == Shown() { return }
                 let x = i % w, y = i / w; var s = Shown()
@@ -206,7 +206,7 @@ public final class Picture {
     private static func yaw(_ x: Structure) -> UInt8 { let n = Int(x.numbers["yaw"] ?? 0); return UInt8(truncatingIfNeeded: boats.contains(x.kind) ? n * 16 : n * 64) }
     /// The highest ground under it. A boat floats, a pier lies just over the water.
     private func foot(_ r: Realm, _ x: Structure) -> Float { let boat = Self.boats.contains(x.kind), a = x.low + 0.25, b = x.high - 0.25; var z: Float = boat || x.kind == "dock" ? -0.02 : -9
-        if boat || x.kind == "dock" { if let i = r.land.index(x.middle), r.land[i].water >= 8 { z = Float(r.land[i].rise) * 0.25 + Float(r.land[i].water) / 255 * 0.75 }; return z }
+        if boat || x.kind == "dock" { if let i = r.land.index(x.middle), r.land[i].hasPool { z = Float(r.land[i].rise) * 0.25 + Float(r.land[i].water) / 255 * 0.75 }; return z }
         var at = a; while at.y <= b.y + 0.01 { at.x = a.x; while at.x <= b.x + 0.01 { if let i = r.land.index(at) { z = max(z, Float(r.land[i].rise) * 0.25) }; at.x += 1 }; at.y += 1 }; return z < -8 ? 0 : z }
     private func stand(_ r: Realm) {
         lastStructureCount = r.structures.count

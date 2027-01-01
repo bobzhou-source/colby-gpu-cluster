@@ -139,16 +139,23 @@ extension Land {
     public func picture() -> [UInt32] { tiles.map(\.colour) }
 }
 extension Tile {
-    /// What of it one would see from far above: what burns or creeps before what covers it, then water, then the ground.
+    /// The same pool, ice or snow as on the ground, over the underlying tile.
+    var surfaceColour: UInt32? {
+        if hasPool { return isIce ? 0xCFE6EE : soil == .deep ? 0x24466F : soil == .ocean ? 0x2F5E8E : 0x4C8DB4 }
+        if snowDepth > 0 { return GroundLook.mix(dryColour, 0xE4EDF0, Float(snowDepth) / 15) }
+        return nil
+    }
     var colour: UInt32 {
         if fire > 40 { return 0xF08A2E }
+        return surfaceColour ?? dryColour
+    }
+    private var dryColour: UInt32 {
         switch cover { case .solder: return 0xF0A040; case .slag: return 0x4A4346; case .etchant: return 0x9BE05A; case .etched: return 0x7F8A5C; case .bitrot: return 0xC04FB8; case .saltsand: return 0xE6DCC0; case .road: return 0x6E6A66; case .field: return 0xB99B4B
             case .tangle: return 0xB4553C; case .slumber: return 0x5C7F8C; case .vines: return 0xD98A36; case .tracks: return 0x7C8796
             case .none, .parcel, .clock, .squeaker, .bath, .wick, .rockets: break; case .gliderUp: return 0x79D9A0; case .gliderDown: return 0xE58FC0
             case .wallStone, .wallGrumbling: return 0x8D8A86; case .wallPlank: return 0x8A6440; case .wallHedge: return 0x3F7A42; case .wallBrass: return 0xC79A46; case .wallIce: return 0xBFE4F0; case .wallGlass: return 0xA9CFD6; case .wallLight: return 0xF6EFC0 }
-        if soil.isSea || water > 120 { return frost > 120 ? 0xCFE6EE : soil == .deep ? 0x24466F : soil == .ocean ? 0x2F5E8E : 0x4C8DB4 }
         if isBuilt { return 0x9C9488 }
-        if frost > 150 { return 0xE4EDF0 }
+        if soil.isSea { return 0xD9CB9A }
         if char > 120 { return 0x3B3634 }
         if growth == .tree { return 0x3F7444 }
         switch soil { case .summit: return 0xDAD8D4; case .mountain: return 0x8A857F; case .sand: return 0xDCC58C; case .hills: return Tile.mix(ground, 0x8A7A5C); default: return ground } }

@@ -50,7 +50,7 @@ public struct SpawnGround: Sendable {
         var bottom = Float.infinity, top = -Float.infinity
         for y in a / l.width...b / l.width { for x in a % l.width...b % l.width {
             let i = y * l.width + x, t = l[i]
-            guard !t.isBuilt, !t.isBarred, t.water <= 102 || t.frost > 128, Picture.furniture(t.cover, 0) == nil,
+            guard !t.isBuilt, !t.isBarred, t.water <= 102 || t.isFrozen, Picture.furniture(t.cover, 0) == nil,
                   Self.root(t.growth, t, i, t.stage) == nil else { return false }
             bottom = min(bottom, Float(t.rise)); top = max(top, Float(t.rise))
         } }
@@ -82,7 +82,7 @@ public struct SpawnGround: Sendable {
         let wet = s.habitat == .water, air = s.habitat == .air
         return BodyRoom.nearest(simd_clamp(p, low, high), within: wet ? 12 : 6) { q in
             guard all(q .>= low), all(q .<= high), let i = l.index(q) else { return nil }
-            let t = l[i], depth: Float = t.water >= 8 && t.frost <= 128 ? Float(t.water) * (0.75 / 255) : 0
+            let t = l[i], depth: Float = t.hasPool && !t.isFrozen ? Float(t.water) * (0.75 / 255) : 0
             if s.habitat == .land && (depth > 0.3 || t.soil == .summit) || wet && depth <= 0.12 { return nil }
             guard clear(q, radius: room.radius, flying: air ? room.hover : 0) else { return nil }
             let z = Float(t.rise) * 0.25 + room.hover + (air ? depth : wet ? max(0, depth - 0.2) : 0)
@@ -95,7 +95,7 @@ public struct SpawnGround: Sendable {
             }
             let cells = GroundCells(t, fresh: false) { dx, dy in
                 guard let j = l.index(l.middle(i) + SIMD2(Float(dx), Float(dy))) else { return nil }
-                let o = l[j]; return o.water >= 8 || o.isBarred ? nil : Int(o.rise)
+                let o = l[j]; return o.hasPool || o.isBarred ? nil : Int(o.rise)
             }
             let m = l.middle(i), floor = cells.heights[(q.x < m.x ? 0 : 1) + (q.y < m.y ? 0 : 2)]
             return floor + room.hover + (air ? depth : wet ? max(0, depth - 0.2) : 0)
