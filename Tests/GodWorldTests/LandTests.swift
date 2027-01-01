@@ -52,6 +52,41 @@ final class LandTests: XCTestCase {
     func testPuddlesSoakAway() { let t = field(.meadow); t.wield("land.water", 30, 30, radius: 3); XCTAssertGreaterThan(wet(t), 0); t.run(90); XCTAssertEqual(wet(t), 0) }
     func testColdFreezesAndWarmthThaws() { let t = field(.meadow); for y in 20..<30 { for x in 20..<30 { t.r.land.edit(y * 64 + x) { $0.soil = .shallows; $0.rise = -1; $0.water = 85; $0.biome = .none } } }; t.r.ages.isHeld = true; t.r.setAge(.deepFreeze); t.run(60); XCTAssertTrue(at(t, 25, 25).isIce); t.r.setAge(.longNoon); t.run(60); XCTAssertFalse(at(t, 25, 25).isIce) }
 
+    private func grass(_ t: Trial, _ stage: UInt8 = 20) { for i in t.r.land.tiles.indices where t.r.land[i].soil.isFertile { t.r.land.plant(i, .grass, stage: stage) } }
+    private func height(_ t: Trial, _ xs: Range<Int>) -> Int { xs.reduce(0) { n, x in n + (0..<64).reduce(0) { $0 + Int(at(t, x, $1).stage) } } / xs.count }
+
+    func testWhatLiesUnderSnowComesUpAtTheThaw() {
+        let t = field(.meadow); for i in t.r.land.tiles.indices { t.r.land.plant(i, i % 5 == 0 ? .tree : .grass, stage: 150) }
+        t.r.ages.isHeld = true; t.r.setAge(.deepFreeze); t.run(3 * 60)
+        XCTAssertGreaterThan(t.r.land.tiles.filter { $0.frost > 60 }.count, 64 * 60)
+        XCTAssertGreaterThan(t.r.land.tiles.filter { $0.growth != .none }.count, 64 * 63, "the cold killed what should have slept")
+        XCTAssertEqual(t.r.part(LandDomain.self).harvest(t.r).wild, 0, accuracy: 0.05)
+        let asleep = height(t, 0..<64); t.r.setAge(.morning); t.run(60); XCTAssertGreaterThan(height(t, 0..<64), asleep * 3 / 2)
+    }
+    func testBanksStayGreenWhereTheLandDriesOut() {
+        let t = field(.meadow), land = t.r.part(LandDomain.self); t.r.part(SkyDomain.self).kept.wait = 100_000; t.r.setLaw("sky.weather", true)
+        for y in 0..<64 { for x in 0..<4 { t.r.land.edit(y * 64 + x) { $0.soil = .shallows; $0.rise = -1; $0.water = 85; $0.biome = .none } } }
+        grass(t); t.r.ages.isHeld = true; t.r.setAge(.longNoon); t.run(30); XCTAssertGreaterThan(height(t, 4..<6), height(t, 40..<42))
+        t.run(150); let near = 32 * 64 + 4, far = 32 * 64 + 40; XCTAssertGreaterThan(land.damp(near), 0.7); XCTAssertLessThan(land.damp(far), 0.15)
+        XCTAssertGreaterThan(land.yield(near, t.r), 1.5 * land.yield(far, t.r)); t.r.land.edit(near) { $0.plant(.grass, stage: 200) }; t.r.land.edit(far) { $0.plant(.grass, stage: 200) }
+        XCTAssertLessThan(land.tinder(near, at(t, 4, 32), t.r), land.tinder(far, at(t, 40, 32), t.r))
+    }
+    func testColdAshFeedsTheGround() { let t = field(.meadow); grass(t); for i in t.r.land.tiles.indices where i % 64 < 32 { t.r.land.edit(i) { $0.char = 80 } }; t.run(30); XCTAssertGreaterThan(height(t, 0..<32), height(t, 32..<64) * 5 / 4) }
+    func testSootStopsNoFire() { let t = field(); grass(t, 200); for y in 0..<64 { for x in 30..<34 { t.r.land.edit(y * 64 + x) { $0.char = 60 } } }
+        t.wield("land.fire", 22, 30); t.run(120); XCTAssertGreaterThan(t.r.land.tiles.indices.filter { $0 % 64 > 34 && t.r.land[$0].char > 0 }.count, 50) }
+    func testAGapInTheWoodIsSeededByItsNeighbours() {
+        let t = field(.mosswood, still: false); t.r.ages.isHeld = true; t.r.setLaw("sky.weather", false); var gaps: [Int] = []
+        for y in stride(from: 2, to: 62, by: 4) { for x in stride(from: 2, to: 62, by: 4) { let i = y * 64 + x; gaps.append(i); t.r.land.around(i) { t.r.land.plant($0, .tree, stage: 200) } } }
+        t.run(3 * 60); XCTAssertGreaterThan(gaps.filter { t.r.land[$0].growth == .tree }.count, gaps.count * 2 / 5)
+    }
+    func testAMountainTiresButDoesNotKill() { let t = field(.none); for i in t.r.land.tiles.indices { t.r.land.shape(i, .mountain) }; let a = t.r.create("human", at: [30, 30])!; t.r.souls[a]!.hushed = Set(Lore.urges.map(\.id))
+        t.run(30); XCTAssertEqual(t.r.people.being(a)?.health ?? 0, 1, accuracy: 0.05); XCTAssertGreaterThan(t.r.tally["ground.mountain"] ?? 0, 0) }
+    func testTheLongNoonBurnsStrangersNotTheDesertBorn() { func felt(_ isBorn: Bool) -> Int { let t = field(.fanDunes); t.r.ages.isHeld = true; t.r.setAge(.longNoon); let a = t.r.create("human", at: [30, 30])!; t.r.souls[a]!.hushed = Set(Lore.urges.map(\.id))
+            t.run(0.1); if isBorn { t.r.gain(a, Biome.fanDunes.bornTrait) } else { t.r.lose(a, Biome.fanDunes.bornTrait) }; let was = t.r.tally["ground.scorching"] ?? 0; t.run(10); return (t.r.tally["ground.scorching"] ?? 0) - was }
+        XCTAssertEqual(felt(true), 0); XCTAssertGreaterThan(felt(false), 0) }
+    func testWhatIsEatenIsGone() { let t = field(.meadow); for i in t.r.land.tiles.indices { t.r.land.plant(i, .fruit, stage: 200) }; let a = t.r.create("human", at: [30.5, 30.5])!; t.r.souls[a]!.hushed = Set(Lore.urges.map(\.id)); t.r.souls[a]![.food] = 0.1
+        func ripe() -> Int { t.r.land.tiles.filter { $0.growth == .fruit && $0.stage >= 200 }.count }; let all = ripe(); for _ in 0..<60 where ripe() == all { t.run(1) }; XCTAssertLessThan(ripe(), all); XCTAssertGreaterThan(t.r.souls[a]?[.food] ?? 0, 0.1) }
+
     func testGrowthKeepsABalanceOverFiftyYears() { let t = field(.mosswood, still: false); func kinds() -> (trees: Int, all: Int) { (t.r.land.tiles.filter { $0.growth == .tree }.count, t.r.land.tiles.filter { $0.growth != .none }.count) }
         var story: [(trees: Int, all: Int)] = []; for _ in 0..<10 { t.run(5 * 60); story.append(kinds()) }; print("GROWTH \(story)"); let n = t.r.land.tiles.count
         for s in story.dropFirst(2) { XCTAssertGreaterThan(s.trees, n / 200, "the wood died"); XCTAssertLessThan(s.all, n * 3 / 4, "no room left") } }
@@ -81,7 +116,7 @@ final class LandTests: XCTestCase {
         let plain = grown([:]), slow = grown(["land.trees": false]), fast = grown(["land.treesfast": true]), bare = grown(["land.plants": false, "land.fungi": false]); print("LAWS \(plain) \(slow) \(fast) \(bare)"); XCTAssertLessThan(slow.0, plain.0); XCTAssertGreaterThan(fast.0, plain.0); XCTAssertEqual(bare.1, 0)
         let dense = grown(["land.dense": true], 12), normal = grown([:], 12); XCTAssertGreaterThan(dense.0 + dense.1, normal.0 + normal.1, "Thick growth increases total plant cover, not necessarily the share of trees.") }
     func testNothingOfTheLandStandsAlone() { let mine = Set((LandDomain.entries + SkyDomain.entries).map(\.key)); XCTAssertEqual(Lore.loners().filter { mine.contains($0) }, []) }
-    func testSavingKeepsTheLand() throws { let t = field(.meadow, still: false); t.wield("land.ventsteam", 30, 30); t.wield("land.solder", 12, 12); t.wield("sky.raincloud", 40, 40); t.run(5); let d = try t.r.saved(), (s, l) = try Realm.read(d); let folk = Hamlet(), u = Realm(land: l, people: folk, plan: s.plan); try u.open(s, l); XCTAssertEqual(u.land.tiles, t.r.land.tiles); XCTAssertEqual(u.clouds.count, t.r.clouds.count); XCTAssertEqual(u.structures.count, 1); for _ in 0..<30 { u.step(1.0 / 30) } }
+    func testSavingKeepsTheLand() throws { let t = field(.meadow, still: false); t.wield("land.ventsteam", 30, 30); t.wield("land.solder", 12, 12); t.wield("sky.raincloud", 40, 40); t.run(5); let d = try t.r.saved(), (s, l) = try Realm.read(d); let folk = Hamlet(), u = Realm(land: l, people: folk, plan: s.plan); try u.open(s, l); XCTAssertEqual(u.land.tiles, t.r.land.tiles); XCTAssertEqual(u.part(LandDomain.self).moist, t.r.part(LandDomain.self).moist); XCTAssertEqual(u.clouds.count, t.r.clouds.count); XCTAssertEqual(u.structures.count, 1); for _ in 0..<30 { u.step(1.0 / 30) } }
     func testCostOfFortyThousandTiles() { let hamlet = Hamlet(side: 200); var p = WorldPlan(); p.side = 200; let r = Realm(land: Land(origin: .zero, width: 200, depth: 200), people: hamlet, plan: p); r.begin(); r.setAge(.deepFreeze); for _ in 0..<60 { r.step(1.0 / 30) }; for k in 0..<6 { r.wield(Stroke("land.fire", at: [Float(20 + k * 28), 90])) }
         let land = r.part(LandDomain.self), sky = r.part(SkyDomain.self); let a = Date(); for _ in 0..<300 { land.step(r); sky.step(r); r.steps += 1 }; let ms = Date().timeIntervalSince(a) / 300 * 1000; print("COST land and sky \(ms) ms a step, 40000 tiles"); XCTAssertLessThan(ms, 30) }
 }

@@ -3,8 +3,8 @@ import simd
 import VoxelEngine
 import WorldSim
 
-/// The ground and what grows, flows and burns on it. Quiet tiles cost nothing: whatever moves stands on a list, and once a second every tile is looked at
-/// in turn, so that whatever other parts do to the ground is noticed too.
+/// The ground and what grows, flows and burns on it. Quiet tiles cost nothing: whatever moves stands on a list, and once a calendar unit every tile is
+/// looked at in turn, so that whatever other parts do to the ground is noticed too.
 public final class LandDomain: Domain {
     public static let name = "land"
     /// Tiles where water moves, something burns, something molten or biting runs, and the cells of living ground.
@@ -15,26 +15,36 @@ public final class LandDomain: Domain {
     var water = Moving(), fires = Moving(), molten = Moving(), cells = Moving()
     struct Pass: Codable {
         var water, fires, molten, cells: [Int32]
-        var tally: [Int], trees, burning, wetland: Int
+        var tally: [Int], trees, burning, wetland: Int, state: State?
     }
-    struct Kept: Codable { var pass: Pass?, stamp: Stamp?, told: [String: Double] = [:], counts: [Int] = .init(repeating: 0, count: Biome.allCases.count) }
+    /// How the open land is doing: tiles, how damp, how many under snow, how fast it grows, and the same for the fields.
+    struct State: Codable { var ground = 0, damp = 0, white = 0, fields = 0, wild: Float = 0, bread: Float = 0 }
+    struct Kept: Codable { var pass: Pass?, stamp: Stamp?, told: [String: Double] = [:], counts: [Int] = .init(repeating: 0, count: Biome.allCases.count)
+        /// How damp each tile is, see `damp`; the last whole pass; and whether the land lies white or dry, for the day that changes.
+        var moist: Data?, state: State?, isWhite: Bool?, isDry: Bool? }
     struct Stamp: Codable { var width, depth: Int, tiles: Data }
     var kept = Kept()
     /// Of the pass over the map now under way.
-    var tally = [Int](repeating: 0, count: Biome.allCases.count), trees = 0, burning = 0, wetland = 0
+    var tally = [Int](repeating: 0, count: Biome.allCases.count), trees = 0, burning = 0, wetland = 0, state = State()
+    /// 0 dust ... 255 a bank. What rain and the water near by leave in the ground, long after the puddles are gone.
+    var moist: [UInt8] = []
+    static let usual: UInt8 = 128
     var area = 1
     /// Puffs of steam: where, since when.
     var puffs: [(at: SIMD2<Float>, since: Double)] = []
     /// A smear: the ground the finger carries along, by its place under the brush. And the height a levelling began with.
     var carried: [SIMD2<Int>: Tile] = [:], level = Tile()
-    /// Where trees stood a second ago, for those that bite back.
+    /// Where trees stood at the last look, for those that bite back.
     var stood: [Bool] = []
     public init() {}
 
     public func begin(_ r: Realm) { ready(r); Self.make(r.plan, &r.land)
         if r.plan.shape == .crater { let c = r.land.origin + SIMD2(Float(r.land.width), Float(r.land.depth)) / 2; found("ventsolder", at: c, r, isAwake: false) }
-        for i in 0..<r.land.tiles.count { count(r.land[i]) }; settleCounts(r) }
-    private func ready(_ r: Realm) { let none = [Bool](repeating: false, count: r.land.tiles.count); for k in [\LandDomain.water, \.fires, \.molten, \.cells] { self[keyPath: k] = Moving(list: [], isIn: none) }; stood = none }
+        for i in 0..<r.land.tiles.count { count(r.land[i]) }; settleCounts(r); seep(r) }
+    private func ready(_ r: Realm) { let none = [Bool](repeating: false, count: r.land.tiles.count); for k in [\LandDomain.water, \.fires, \.molten, \.cells] { self[keyPath: k] = Moving(list: [], isIn: none) }; stood = none; moist = .init(repeating: Self.usual, count: none.count) }
+    /// The first look at a world: banks and shores are damp already.
+    private func seep(_ r: Realm) { let w = r.land.width, n = moist.count; for i in 0..<n where r.land[i].soil.isSea { moist[i] = 255 }
+        for _ in 0..<3 { for i in 0..<n { moist[i] = max(moist[i], UInt8(clamping: wettest(beside: i, w, n) - Self.seepage)) } } }
 
     public func step(_ r: Realm) { if water.isIn.count != r.land.tiles.count { ready(r) }
         let s = r.steps; physics(r); if s % 10 == 2 { creep(r) }; if s % 15 == 4 { live(r) }
@@ -50,19 +60,38 @@ public final class LandDomain: Domain {
     private let picture = Picture()
     func glow(_ r: Realm) -> (plumes: [Plume], lights: [Light]) { picture.glow(r) }
 
-    /// Once a second for each: the element it stands in, the bare soil under it, the plant beside it. Biomes and covers are the engine's.
+    /// Somebody whose kind lives in this country, or who was born to it.
+    public static func isHome(_ s: Soul, _ b: Biome) -> Bool { b != .none && (Lore.species[s.species]?.biomes.contains(b) == true || s.traits.contains(b.bornTrait)) }
+    /// Steep ground is a path to those who live among rocks.
+    public static func climbs(_ s: Soul) -> Bool { isHome(s, .rustland) || isHome(s, .frostrack) }
+
+    /// Once a unit for each: the element it stands in, the bare soil under it, the plant beside it. Biomes and covers are the engine's.
     private func tread(_ r: Realm) { for id in r.rota[Int(r.steps % 30)] { guard r.isAlive(id), let b = r.people.being(id), !b.isIndoors, let i = r.land.index(SIMD2(b.place.x, b.place.y)), !r.has(id, tag: .flying) else { continue }
             let t = r.land[i]; if t == Tile(), r.age.climate.warmth == 0 { continue }; let w = r.warmth(t)
             func on(_ k: Entry.Kind, _ n: String) { guard r.isAlive(id), let e = Lore.find(k, n) else { return }; for x in e.rules where x.when == .always { r.follow(x, Moment(me: id, other: nil, at: SIMD2(b.place.x, b.place.y), key: e.key)) } }
             if t.fire > 40 { on(.ground, "fire") }
             if t.isSwum, !t.isBuilt { on(.ground, t.water > 150 ? "deepwater" : "water") } else if t.isIce { on(.ground, "ice") } else if t.frost > 60 { on(.ground, "snow") }
-            if w > 38 { on(.ground, "scorching") } else if w < -28 { on(.ground, "bitter") }
+            if w > 16, let s = r.souls[id] { let isCold = r.has(id, tag: .cold)
+                // Heat is no trouble at home, and a damp bank takes the edge off it.
+                if isCold || !Self.isHome(s, t.biome) { if w > 38, moist[i] < 166 || t.heat > 20 { on(.ground, "scorching") } else if isCold { r.harm(id, 1.5, .burn) } }
+                if w > 20, moist[i] < 64, !isCold, s[.sleep] > 0, !r.has(id, tag: .hot), !r.has(id, tag: .dry), !Self.isHome(s, t.biome), r.dice.roll() < 0.03 { r.souls[id]![.sleep] = max(0, s[.sleep] - 0.04); r.cheer(id, -0.02, "Far too hot to work.") }
+            } else if w < -28 { on(.ground, "bitter") }
             if t.char > 120 { on(.ground, "ash") }; if t.taint > 60 { on(.ground, "tainted") }; if t.magic > 50 { on(.ground, "magic") }
-            switch t.soil { case .sand where !t.isBuilt && t.cover == .none: on(.ground, "sand"); case .mountain: on(.ground, "mountain"); case .summit: on(.ground, "summit"); default: break }
-            if t.growth != .none { on(.growth, "\(t.growth)") }
+            switch t.soil { case .sand where !t.isBuilt && t.cover == .none: on(.ground, "sand"); case .mountain: if let s = r.souls[id], !Self.climbs(s) { on(.ground, "mountain") }; case .summit: on(.ground, "summit"); default: break }
+            if t.growth != .none { on(.growth, "\(t.growth)"); nibble(id, i, t, r) }
             // What rules cannot say: a port leads to another port, and the clock fruit takes or gives a year.
             if t.biome == .portfield, r.dice.roll() < 0.03, !b.kind.isGiant { let n = r.land.tiles.count; for _ in 0..<40 { let j = r.dice.below(n); if j != i, r.land[j].biome == .portfield, let p = r.people.footing(near: r.land.middle(j)) { r.people.place(id, at: p); r.afflict(id, "stunned", for: 2); r.cheer(id, 0.05, "I was going THERE anyway."); r.note("biome.portfield"); break } } }
             if t.biome == .clockOrchard, r.dice.roll() < 0.004 { let back = r.dice.roll() < 0.5; r.souls[id]?.born += back ? 1 : -1; r.cheer(id, back ? 0.1 : -0.1, back ? "I feel a Tuesday younger." : "Where did that year go?"); r.note("biome.clockOrchard") } } }
+
+    /// Whoever is hungry takes what it stands in, and then that is gone.
+    private func nibble(_ id: BodyID, _ i: Int, _ t: Tile, _ r: Realm) { let some: UInt8 = 60
+        switch t.growth { case .fruit, .mushroom: break; case .wheat, .bones: guard r.has(id, tag: .beast) else { return }; default: return }
+        guard t.frost < 100, t.stage > some || t.growth == .bones, let s = r.souls[id], s[.food] < 0.35, r.dice.roll() < 0.2 else { return }
+        let diet = r.diet(id), much = LifeDomain.worth(t, diet) / 2; guard much > 0 else { return }
+        r.land.edit(i) { if $0.growth == .bones { $0.growth = .none; $0.stage = 0 } else { $0.stage -= some } }; r.note("growth.\(t.growth)")
+        r.part(LifeDomain.self).ate(id, much, LifeDomain.good(t, diet), r)
+        if t.growth == .mushroom { r.afflict(id, "confused", for: 5) } else if t.growth == .fruit { r.cheer(id, 0.03, "One for the basket, six for me.") }
+        if t.cover == .field, r.land.owner[i] != 0, s[.village] != r.land.owner[i] { r.tell(Tiding(.stole, id, at: r.land.middle(i))) } }
 
     /// What others did that the ground answers to.
     private func hear(_ r: Realm) { for t in r.tidings { switch t.event {
@@ -90,14 +119,26 @@ public final class LandDomain: Domain {
     func settleCounts(_ r: Realm) { swap(&kept.counts, &tally); area = max(1, kept.counts.reduce(0, +)); r.counts["land.trees"] = trees; r.counts["land.fires"] = burning; r.counts["land.water"] = wetland
         for (k, b) in Biome.real.enumerated() { r.counts[Self.countKeys[k]] = kept.counts[Int(b.rawValue)] }
         for k in tally.indices { tally[k] = 0 }; trees = 0; burning = 0; wetland = 0 }
+    /// The days on which the whole country turns white, green, dry or damp again.
+    func seasons(_ r: Realm) { let s = state; state = State(); guard s.ground > 0 else { return }; kept.state = s; let white = Float(s.white) / Float(s.ground), damp = s.damp / s.ground
+        switch kept.isWhite { case nil: kept.isWhite = white > 0.5
+        case false? where white > 0.5: kept.isWhite = true; r.record("The land lies under snow. What is green waits below it.", 0xDCEBF5)
+        case true? where white < 0.2: kept.isWhite = false; r.record("The snow is going. Everything that waited below it is coming up at once.", 0x9BD07A); for id in r.souls.keys.sorted() where r.has(id, tag: .person) { r.cheer(id, 0.15, "I can see the GROUND.") }
+        default: break }
+        switch kept.isDry { case nil: kept.isDry = damp < 45
+        case false? where damp < 45: kept.isDry = true; r.record("The ground has cracked inland. Only along the water is it still green.", 0xD9A760)
+        case true? where damp > 80: kept.isDry = false; r.record("The drought is over. Somebody has already complained about the mud.", 0x7FB7E6)
+        default: break } }
 
     public func save(_ r: Realm) throws -> Data {
         var saved = kept
         saved.pass = Pass(water: water.list, fires: fires.list, molten: molten.list, cells: cells.list,
-                          tally: tally, trees: trees, burning: burning, wetland: wetland)
+                          tally: tally, trees: trees, burning: burning, wetland: wetland, state: state)
+        saved.moist = Data(moist)
         return try JSONEncoder().encode(saved)
     }
-    public func load(_ d: Data, _ r: Realm) throws { ready(r); kept = try JSONDecoder().decode(Kept.self, from: d); area = max(1, kept.counts.reduce(0, +))
+    public func load(_ d: Data, _ r: Realm) throws { ready(r); kept = try JSONDecoder().decode(Kept.self, from: d); area = max(1, kept.counts.reduce(0, +)); state = kept.pass?.state ?? State()
+        if let m = kept.moist, m.count == moist.count { moist = [UInt8](m) } else { seep(r) }; kept.moist = nil
         if let pass = kept.pass {
             kept.pass = nil
             (tally, trees, burning, wetland) = (pass.tally, pass.trees, pass.burning, pass.wetland)
