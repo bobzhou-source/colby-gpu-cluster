@@ -168,7 +168,7 @@ private struct CardContent: View {
                     }
                     HStack(spacing: 3) {
                         if let age = facts.age {
-                            let words = facts.stage ?? (age == 0 ? "Newborn" : String(age))
+                            let words = facts.stage ?? String(age)
                             Text(facts.home == nil ? "\(facts.kind), \(words)" : "\(words), from").foregroundStyle(god.soft)
                         }
                         else if !facts.kind.isEmpty { Text(facts.kind).foregroundStyle(god.soft) }

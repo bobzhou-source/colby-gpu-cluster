@@ -126,6 +126,15 @@ import XCTest
         XCTAssertEqual(g.power, next); XCTAssertNil(g.choosing)
         try w.press("Live city"); XCTAssertEqual(s.left, 1)
     }
+    func testDrawerOpensByTheNameVisibleOnTheTray() throws {
+        let s = Sitting(), g = GodSession(desk: s.desk, powers: Realm.powers, shelf: s.shelf, store: nil)
+        XCTAssertTrue(g.openDrawer(named: "people"))
+        XCTAssertTrue(try XCTUnwrap(g.choosing).members.contains("hand.spawn.hazmat"))
+        XCTAssertTrue(g.openDrawer(named: "Pair"))
+        XCTAssertTrue(try XCTUnwrap(g.choosing).members.contains("hand.love"))
+        XCTAssertFalse(g.openDrawer(named: "New village"), "A single power must not fire when asked for a drawer")
+        XCTAssertNil(g.power)
+    }
     func testCityCrewHaveNamesAndDirectSearch() throws {
         let s = Sitting(), g = GodSession(desk: s.desk, powers: Realm.powers, store: nil)
         let p = try XCTUnwrap(g.power(named: "hand.spawn.hazmat"))
@@ -359,7 +368,7 @@ import XCTest
         try w.press("filter.Wars")
         XCTAssertEqual(w.ids("event."), ["event.Wars"])
     }
-    func testNewbornCanSingWithoutTheCardDrawingEveryRelative() throws {
+    func testChildCanSingWithoutTheCardDrawingEveryRelative() throws {
         let t = Trial(), r = t.r
         let parent = try XCTUnwrap(r.create("human", at: [15, 16]) { $0.born = -26 })
         let child = try XCTUnwrap(r.create("human", at: [12, 12]) {
@@ -367,7 +376,7 @@ import XCTest
         })
         r.watched = .being(child)
         let summary = r.page(.being(child)).summary
-        XCTAssertEqual(summary.stage, "Newborn")
+        XCTAssertEqual(summary.stage, "Child")
         XCTAssertTrue(summary.links.contains { $0.link == .being(parent) })
         XCTAssertFalse(r.part(TalesDomain.self).marks(r).contains { $0.kind == .family })
     }

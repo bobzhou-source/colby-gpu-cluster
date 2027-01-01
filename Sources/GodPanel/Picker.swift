@@ -6,6 +6,7 @@ struct NamedPicture: View {
     let power: Power, name: String, height: CGFloat, walking: Bool
     var body: some View {
         let size: CGFloat = height >= 62 ? 48 : min(40, height - 16)
+        let shortName = Self.compact(name)
         VStack(spacing: 0) {
             PowerPicture(power, size: size, isWalking: walking).frame(width: size, height: size)
             ViewThatFits(in: .horizontal) {
@@ -16,7 +17,7 @@ struct NamedPicture: View {
         }.frame(maxWidth: .infinity).frame(height: height)
     }
 
-    private var shortName: String {
+    static func compact(_ name: String) -> String {
         if let word = Self.shorter[name] { return word }
         if name.hasSuffix("folk") { return String(name.dropLast(4)) }
         return name
@@ -25,9 +26,9 @@ struct NamedPicture: View {
         "Custom spawn": "Custom", "Mushroom man": "Mycel", "Memory stone": "Memory",
         "Draw shapes": "Shapes", "Between two": "Pair", "Temperature": "Heat & cold",
         "Mad thoughts": "Madness", "Random ruin": "Random", "Spawn group": "Groups",
-        "Night curses": "Curses", "Change kind": "Turn into", "Living house": "House",
+        "Change kind": "Turn into", "Living house": "House",
         "Small things": "Small", "Membership": "Groups", "Stamp square": "Stamp tile",
-        "City weather": "Weather", "Huge button": "Huge", "Raise undead": "Raise dead",
+        "City weather": "Climate", "Huge button": "Huge", "Raise undead": "Raise dead",
         "Two kingdoms": "Diplomacy", "Foreign ties": "Relations", "Add wildlife": "Wildlife",
         "Mushroom": "Fungus", "Townsperson": "Villager", "Firefighter": "Fire crew",
         "Capybarafolk": "Capybara", "Scorpionfolk": "Scorpion", "Townsfolk": "Villager",

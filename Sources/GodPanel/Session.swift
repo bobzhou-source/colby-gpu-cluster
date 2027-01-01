@@ -215,6 +215,16 @@ public enum BookTab: String, CaseIterable, Sendable {
     private(set) var typed = ""
     var gridName: String { gridChoice?.name ?? "No match" }
     func showGrid(_ f: PowerFamily) { choosing = choosing?.id == f.id ? nil : f }
+    /// Resolve either caption actually shown on the tray, including narrow windows.
+    public func openDrawer(named name: String) -> Bool {
+        guard let f = families.first(where: {
+            !$0.single && ($0.name.caseInsensitiveCompare(name) == .orderedSame || NamedPicture.compact($0.name).caseInsensitiveCompare(name) == .orderedSame)
+        }) else { return false }
+        if room != nil { close() }
+        tab = f.tab
+        choosing = f
+        return true
+    }
     func pointTo(_ p: Power) { gridChoice = p; typed = "" }
     func choose(_ p: Power) {
         if power?.id == p.id { choosing = nil; tab = nil } else { take(p) }
@@ -852,7 +862,7 @@ public enum BookTab: String, CaseIterable, Sendable {
         quick.erasing = false; quick.restoreOnRelease = false; quick.previous = nil
     }
     private func nudge(_ x: Int, _ y: Int) { panView(CGSize(width: -60 * x, height: -60 * y)) }
-    func search() { if room != nil { close() }; isHidden = false; tab = nil; query = ""; catalogue = false; choosing = nil; isSearching = true }
+    public func search() { if room != nil { close() }; isHidden = false; tab = nil; query = ""; catalogue = false; choosing = nil; isSearching = true }
     private func nextTab(_ by: Int) { let all = tabs; guard !all.isEmpty else { return }; tab = tab.flatMap(all.firstIndex(of:)).map { all[($0 + by + all.count) % all.count] } ?? all[0] }
     /// One step back: the first of two, the power, the loop, the window, the drawer. False: nothing was open.
     public func back() -> Bool {

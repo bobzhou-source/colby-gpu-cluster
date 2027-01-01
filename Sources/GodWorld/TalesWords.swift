@@ -42,7 +42,12 @@ extension Realm {
             guard let x = souls[id] else { c.isGone = true; break }
             c.kind = x.displayKind
             c.age = max(0, Int(years - x.born))
-            if c.age == 0 { c.stage = x.isEgg ? "Egg" : x.isGrown ? "Under a year old" : "Newborn" }
+            let kind = Lore.species[x.species]
+            if c.age == 0 {
+                if x.isEgg { c.stage = "Egg" }
+                else if !x.isGrown { c.stage = kind?.isSapient == true ? "Child" : "Young" }
+                else { c.stage = "Under a year old" }
+            }
             c.home = group(x[.village], "Home")
             c.links = [person(x.lover, "Loves"), person(x.mother, "Mother"), person(x.father, "Father")].compactMap { $0 }
             if let friend = person(x.friend, "Best friend"), !c.links.contains(where: { $0.link == friend.link }) { c.links.append(friend) }
@@ -70,7 +75,6 @@ extension Realm {
                 let who = x.sex == .female ? "She" : x.sex == .male ? "He" : "It"
                 c.now += (c.now.isEmpty ? "" : " ") + who + " is " + Words.name(.status, status).lowercased() + "."
             }
-            let kind = Lore.species[x.species]
             if kind?.isSapient != true, let habit = Lore.find(.species, x.species)?.line {
                 c.now += (c.now.isEmpty ? "" : " ") + habit
             }

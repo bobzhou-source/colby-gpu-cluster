@@ -73,7 +73,7 @@ enum Families {
         let creatures = Dictionary(grouping: powers.lazy.filter { $0.id.hasPrefix("hand.spawn.") }, by: \.group)
         for group in chips {
             guard let kinds = creatures[group] else { continue }
-            let name = group == "Water animals" ? "Water" : group
+            let name = group == "Water animals" ? "Water" : group == "Peoples" ? "People" : group
             put(.life, kinds.map(\.id), name, "Choose a kind, then click for one or drag for a trail.")
         }
         one(.life, "hand.made")
@@ -89,7 +89,7 @@ enum Families {
         put(.chosen, ["hand.befriend", "hand.love", "hand.fight", "hand.follow", "hand.convert"], "Between two", "Pick one being, then the other. They take it from there.")
         put(.chosen, ["hand.traits", "hand.statuses", "hand.items", "gifts.teach", "hand.turn", "hand.groups"], "Edit crowd", "Fill a basket, then paint changes onto a crowd.")
         one(.chosen, "life.rise")
-        put(.chosen, ["horror.bite", "horror.moonbite", "horror.hollow", "horror.cure"], "Night curses", "Give or cure a taste for midnight snacks.")
+        put(.chosen, ["horror.bite", "horror.moonbite", "horror.hollow", "horror.cure"], "Bites", "Turn someone into a vampire or werewolf, give them endless hunger, or cure them.")
         one(.chosen, "horror.reveal")
         put(.chosen, ["hand.revive", "gore.raise", "gore.bury"], "The dead", "Bring them back or lay them to rest.")
 
@@ -126,7 +126,7 @@ enum Families {
         put(.gifts, ["gifts.nudge", "gifts.inspire", "gifts.feast", "gifts.love"], "Cheer up", "A better day, by brushfuls.")
         put(.gifts, ["gifts.feed", "gifts.coins"], "Supplies", "Fill their bellies or their pockets.")
         one(.gifts, "ruin.sleigh")
-        put(.gifts, ["curse", "mad", "anger", "fear", "sleep", "silence", "slow", "stun", "confuse"].map { "gifts." + $0 }, "Curses", "Make life difficult for everyone under the brush.")
+        put(.gifts, ["curse", "mad", "anger", "fear", "sleep", "silence", "slow", "stun", "confuse"].map { "gifts." + $0 }, "Hexes", "Weaken, frighten, stun or confuse everyone under the brush.")
         put(.gifts, ["gifts.ignite", "gifts.freeze", "gifts.charge", "gifts.poison"], "Afflict", "Set them alight, freeze, charge or poison them.")
         put(.gifts, ["fanfever", "smogcough", "sootfever", "glitch", "yawns", "echo", "rust"].map { "gifts.give-" + $0 }, "Illness", "Start an outbreak. Hand washing advised.")
         put(.gifts, ["gifts.arm", "gifts.mend", "gifts.disarm"], "Gear", "Arm, repair or disarm a crowd.")
@@ -153,6 +153,7 @@ enum Families {
 
     /// Plain words where a power's own name is a joke, a riddle or too long for a button.
     private static let labels: [String: String] = [
+        "city.heal": "Rescue",
         "hand.made": "Custom spawn", "hand.kept": "Saved setup", "hand.magnet": "Magnet", "hand.pack": "Pack", "hand.unpack": "Unpack", "hand.clone": "Clone", "hand.flick": "Sling", "hand.kill": "Kill",
         "hand.erase": "Erase", "hand.heal": "Everything", "hand.revive": "Revive", "hand.favourite": "Favourite", "hand.traits": "Traits", "hand.statuses": "Statuses", "hand.items": "Gear", "hand.groups": "Membership",
         "hand.turn": "Change kind", "hand.befriend": "Friends", "hand.love": "Love", "hand.fight": "Fight", "hand.follow": "Follow", "hand.join": "Join village", "hand.send": "Selection", "hand.gather": "Favourites",
