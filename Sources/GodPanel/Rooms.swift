@@ -440,15 +440,19 @@ struct ChronicleRoom: View {
             } else {
                 RoomScroll {
                     LazyVStack(alignment: .leading, spacing: 0) {
-                        ForEach(all.indices, id: \.self) { i in
-                            let h = history[all[i]]
-                            if let boundary, i == 0, all[i] > boundary { separator("Since you last looked") }
-                            if i == 0 || Int(history[all[i - 1]].year) != Int(h.year) {
-                                separator("Year \(Int(h.year))")
-                            } else if let boundary, all[i] <= boundary, all[i - 1] > boundary {
-                                separator("Earlier")
+                        ForEach(0..<((all.count + 11) / 12), id: \.self) { batch in
+                            VStack(alignment: .leading, spacing: 0) {
+                                ForEach((batch * 12)..<min(all.count, batch * 12 + 12), id: \.self) { i in
+                                    let h = history[all[i]]
+                                    if let boundary, i == 0, all[i] > boundary { separator("Since you last looked") }
+                                    if i == 0 || Int(history[all[i - 1]].year) != Int(h.year) {
+                                        separator("Year \(Int(h.year))")
+                                    } else if let boundary, all[i] <= boundary, all[i - 1] > boundary {
+                                        separator("Earlier")
+                                    }
+                                    event(h)
+                                }
                             }
-                            event(h)
                         }
                     }.padding(.horizontal, 14).padding(.bottom, 8)
                 }.id([filter ?? "", query])
@@ -525,19 +529,19 @@ struct GraphsRoom: View {
     @State private var query = ""
     @Environment(\.god) private var god
     private struct Metric: Identifiable {
-        let id, name: String, value: Int, history: [Float], years: [Double]
+        let id, name: String, value: Int, history: [Float]
     }
     private var metrics: [Metric] {
         let v = session.view
-        var list = v.counts.map { k, n in
-            Metric(id: k, name: Desk.View.countTitle(k), value: n, history: [], years: [])
+        var list = Set(v.counts.keys).union(v.statistics.keys).map { key in
+            Metric(id: key, name: Desk.View.countTitle(key), value: v.counts[key] ?? 0, history: [])
         }
         if let p = v.page, p.subject == .world {
             for section in p.sections where section.tab == "Numbers" {
                 for case let .graph(series) in section.blocks {
                     for line in series {
-                        let times = line.points.indices.map { max(0, (floor(v.year * 12) - Double(line.points.count - 1 - $0)) / 12) }
-                        list.append(Metric(id: "monthly." + line.name, name: line.name, value: Int(line.points.last ?? 0), history: line.points, years: times))
+                        let name = ["Born", "Died"].contains(line.name) ? line.name + " this month" : line.name
+                        list.append(Metric(id: "monthly." + line.name, name: name, value: Int(line.points.last ?? 0), history: line.points))
                     }
                 }
             }
@@ -547,14 +551,21 @@ struct GraphsRoom: View {
     private func chart(_ selected: [Metric]) -> (series: [GraphView.Series], years: [Double]) {
         let v = session.view
         let samples = selected.map { m -> ([Float], [Double]) in
-            if !m.history.isEmpty { return (m.history, m.years) }
+            if m.id.hasPrefix("monthly.") {
+                let last = floor(v.year * 12)
+                let years = m.history.indices.map { max(0, (last - Double(m.history.count - 1 - $0)) / 12) }
+                return (m.history, years)
+            }
             let points = (v.statistics[m.id] ?? []).map(Float.init)
             let years = v.sampleYears.count < points.count ? Desk.View.years(endingAt: v.year, count: points.count) : Array(v.sampleYears.suffix(points.count))
             return (points, years)
         }
-        let timeline = Set(samples.flatMap { $0.1 }).filter { !isRecent || $0 >= v.year - 6 }.sorted()
+        let timeline: [Double]
+        if samples.count == 1 { timeline = isRecent ? samples[0].1.filter { $0 >= v.year - 6 } : samples[0].1 }
+        else { timeline = Set(samples.flatMap { $0.1 }).filter { !isRecent || $0 >= v.year - 6 }.sorted() }
         let lines = selected.indices.map { i -> GraphView.Series in
             let (values, dates) = samples[i]
+            if dates == timeline { return (selected[i].name, CompareView.tones[i], values) }
             var j = 0, points = [Float]()
             for year in timeline where !dates.isEmpty && year >= dates[0] {
                 while j + 1 < dates.count && dates[j + 1] <= year { j += 1 }
@@ -636,21 +647,21 @@ struct LawsRoom: View {
     var body: some View {
         let query = session.bookQuery, filter = selection.wrappedValue
         let groups = isHatch ? Self.advanced : (query.isEmpty && filter != "Changed" ? Self.standard : Self.standard + Self.advanced)
-        let shown = groups.compactMap { group -> (name: String, laws: [Law])? in
-            guard filter == nil || filter == "Changed" || filter == group.name else { return nil }
+        let matches = groups.compactMap { group -> (name: String, laws: [Law])? in
             let laws = group.laws.filter { law in
                 (filter != "Changed" || on(law) != law.isOnAtFirst) &&
                 (query.isEmpty || law.name.localizedStandardContains(query) || law.hint.localizedStandardContains(query))
             }
             return laws.isEmpty ? nil : (group.name, laws)
         }
+        let shown = matches.filter { filter == nil || filter == "Changed" || filter == $0.name }
         VStack(spacing: 0) {
             VStack(spacing: 8) {
                 HStack(spacing: 8) {
                     SearchField(hint: "Find a rule", text: $session.bookQuery)
                     if !isHatch { Button("Reset laws") { reset = true }.buttonStyle(.desk).fixedSize() }
                 }
-                FilterRow(names: ["Changed"] + groups.map(\.name), selection: selection)
+                FilterRow(names: ["Changed"] + (query.isEmpty ? groups.map(\.name) : matches.map(\.name)), selection: selection)
             }.padding(12)
             if shown.isEmpty {
                 NoMatches(kind: "rules", filter: filter, query: query) { session.bookQuery = ""; selection.wrappedValue = nil }
@@ -881,6 +892,7 @@ struct ShelfRoom: View {
                     if let viewMenu { viewMenu }
                     else if let enlarge = session.host.enlarge { Button("Own window", action: enlarge).buttonStyle(.desk) }
                     Button("Keys") { session.visit(.keys) }.buttonStyle(.desk)
+                    Button("Copy picture") { session.picture(copy: true) }.buttonStyle(.desk)
                     if viewMenu == nil { Button("Hide interface") { session.isHidden = true }.buttonStyle(.desk) }
                 }
                 LazyVGrid(columns: [GridItem(.adaptive(minimum: 184, maximum: 184), spacing: 8)], alignment: .leading, spacing: 8) {
@@ -988,6 +1000,9 @@ struct MakerRoom: View { let session: GodSession; @State private var plan = Make
         VStack(spacing: 0) {
             RoomScroll {
                 VStack(alignment: .leading, spacing: 8) {
+                    LazyVGrid(columns: [GridItem(.adaptive(minimum: 96, maximum: 96), spacing: 8)], alignment: .leading, spacing: 8) {
+                        ForEach(WorldPlan.Shape.allCases, id: \.self) { value in shape(value) }
+                    }
                     HStack { Text("Name"); RoomField(label: "World name", text: $plan.name, limit: 30) }
                     if plan.shape != .city {
                         HStack { Text("Size"); Text("\(plan.side) × \(plan.side)").foregroundStyle(god.soft) }
@@ -995,9 +1010,6 @@ struct MakerRoom: View { let session: GodSession; @State private var plan = Make
                             ForEach(Self.sizes, id: \.0) { side, name in Chip(name, isOn: plan.side == side) { plan.side = side } }
                         }
                     } else { Text("The live city with open country around it.").foregroundStyle(god.soft) }
-                    LazyVGrid(columns: [GridItem(.adaptive(minimum: 96, maximum: 96), spacing: 8)], alignment: .leading, spacing: 8) {
-                        ForEach(WorldPlan.Shape.allCases, id: \.self) { value in shape(value) }
-                    }
                     DisclosureGroup("More choices", isExpanded: $showsMore) {
                         HStack {
                             Text("Seed")

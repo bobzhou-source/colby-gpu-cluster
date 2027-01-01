@@ -77,7 +77,12 @@ public final class Desk: Companion, @unchecked Sendable { // `realm` belongs to 
         }
     }
     /// A world that was kept, on its own land. The app shows `land` before the first step.
-    public init(opening d: Data) throws { let (s, l) = try Realm.read(d); (map, plan, start) = (l, s.plan, s) }
+    public init(opening d: Data, named name: String? = nil) throws {
+        let read = try Realm.read(d)
+        var saved = read.0
+        if let name { saved.plan.name = name }
+        (map, plan, start) = (read.1, saved.plan, saved)
+    }
     public var land: Land { map }
     public var initialPlan: WorldPlan { plan }
     /// Installed before the desk joins the simulation lane.

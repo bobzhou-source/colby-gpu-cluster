@@ -274,6 +274,30 @@ import XCTest
         s.session.reopen(original)
         XCTAssertEqual(s.session.backup?.id, backup.id)
         XCTAssertEqual(try Data(contentsOf: shelf.file(original.id)), Data([0]))
+        s.session.reopen(backup)
+        guard case let .kept(restored, _, bytes)? = s.starts.first else { return XCTFail("Backup did not open") }
+        XCTAssertNil(restored.autosaveOf)
+        XCTAssertNotEqual(restored.id, original.id)
+        XCTAssertEqual(bytes, Data([2]))
+    }
+    func testIdleFallbackDoesNotDisplaceTheDamagedLastWorld() {
+        let s = Sitting()
+        s.session.couldNotOpen(nil, reason: "Unreadable", atStartup: true)
+        s.desk.mail.withLockUnchecked { $0.view.year = 6 }
+        s.session.refresh(); s.session.tick(360)
+        s.session.depart { s.left += 1 }
+        XCTAssertEqual(s.left, 1)
+        XCTAssertFalse(s.session.isSaving)
+    }
+    func testReturnOnlyReportsChangesDuringPlay() {
+        let s = Sitting()
+        s.session.wentAway(); s.session.cameBack()
+        XCTAssertNil(s.session.said)
+        s.desk.mail.withLockUnchecked { $0.view.year = 41; $0.view.counts = ["event.born": 20] }
+        s.session.wentAway()
+        s.desk.mail.withLockUnchecked { $0.view.year = 42; $0.view.counts = ["event.born": 23, "event.warBegan": 1] }
+        s.session.cameBack()
+        XCTAssertEqual(s.session.said, "Year 42. Since last time: 3 births, a war.")
     }
     func testLawTextAndGroupAndChronicleControl() throws {
         let s = Sitting(); _ = PanelPictures.fill(s)
