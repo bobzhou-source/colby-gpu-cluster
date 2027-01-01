@@ -168,6 +168,16 @@ final class ShotTests: XCTestCase {
         XCTAssertTrue(resumed.has(status: "cursed", target)); XCTAssertTrue(next.w.folk.flying.isEmpty)
     }
 
+    func testBatIsAimedAtAboveTheGround() throws {
+        let f = Field(), w = f.w, r = Realm(land: Land(origin: [-12, -12], width: 24, depth: 24), people: w, plan: WorldPlan())
+        let a = f.person(0), bat = try XCTUnwrap(w.spawn(.bat, at: [4, 0, 0], look: 0))
+        w.order(bat, .stay); f.beat(5)
+        let body = try XCTUnwrap(w.being(bat)); XCTAssertGreaterThan(body.place.z, 0.5)
+        XCTAssertEqual(r.shotHeight(body), BodyRoom(.bat).height)
+        XCTAssertTrue(r.send(.bullet, by: a, at: bat, effect: .arrow(5)))
+        f.beat(8); XCTAssertEqual(r.landings.first?.hit, bat)
+    }
+
     func testPossessedSnowman() throws {
         let f = Field(), r = Realm(land: Land(origin: [-12, -12], width: 24, depth: 24), people: f.w, plan: WorldPlan())
         let id = try XCTUnwrap(r.create("snowman", at: [0, 0])), foe = f.person(4, camp: 2)
