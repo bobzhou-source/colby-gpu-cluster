@@ -353,6 +353,12 @@ import XCTest
             }
         }
     }
+    func testOldestFirstAccountsForBirthMonth() {
+        var younger = Page.Line("Ada", "80 years"), older = Page.Line("Pip", "80 years")
+        younger.picture = .being(.civilian, look: 0, person: true, born: 3.7)
+        older.picture = .being(.civilian, look: 0, person: true, born: 3.2)
+        XCTAssertEqual(ListRoom.sorted([younger, older], "", .value).first?.label, "Pip")
+    }
     func testCoincidentGraphLabelsKeepTheirHitAreasApart() {
         for endpoint: CGFloat in [8, 90, 172] {
             let lanes = GraphView.labels(Array(repeating: endpoint, count: 6), height: 180).sorted()
@@ -524,7 +530,7 @@ import XCTest
             v.list = places.enumerated().map { i, p in
                 var line = Page.Line(p.0, p.1, bar: p.3, colour: p.2, link: .group(UInt32(i + 1)))
                 var flag = Banner(); flag.colour = p.2; flag.pattern = i; flag.badge = i
-                line.banner = flag
+                line.picture = .banner(flag)
                 return line
             }
             v.page = Self.page(ids[1]); let done = v; s.desk.mail.withLockUnchecked { $0.view = done }
@@ -603,6 +609,7 @@ import XCTest
         for (n, r) in [("list", GodSession.Room.list), ("chronicle", .chronicle), ("graphs", .graphs), ("laws", .laws), ("hatch", .hatch), ("ages", .ages), ("album", .album), ("maker", .maker), ("keys", .keys)] {
             try room(n) { s in
                 Self.now.visit(r)
+                if r == .list { Self.now.list(.kingdoms) }
                 if r == .album || r == .ages {
                     let trial = Trial(side: 64), realm = trial.r
                     realm.part(TalesDomain.self).learn(["species.human", "species.dog", "species.elf", "species.frog"], realm)
@@ -613,7 +620,7 @@ import XCTest
             }
         }
         try room("compare") { s in
-            Self.now.visit(.list)
+            Self.now.list(.kingdoms)
             Self.now.compare(.group(1)); Self.now.compare(.group(2))
             for i in 0...1 {
                 let line = Self.now.view.list[i]

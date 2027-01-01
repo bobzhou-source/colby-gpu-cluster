@@ -264,7 +264,11 @@ public struct Page: Sendable {
     public struct Line: Sendable { public var label, value: String, bar: Float?, colour: UInt32?, link: Subject?, power: String?, control: Control?
         /// Why it cannot be used now; nil: it can.
         public var why: String?
-        public var banner: Banner?
+        public enum Picture: Sendable {
+            case banner(Banner)
+            case being(BodyKind, look: UInt16, person: Bool, born: Double)
+        }
+        public var picture: Picture?
         public init(_ label: String, _ value: String = "", bar: Float? = nil, colour: UInt32? = nil, link: Subject? = nil, power: String? = nil, control: Control? = nil, why: String? = nil) { (self.label, self.value, self.bar, self.colour, self.link, self.power, self.control, self.why) = (label, value, bar, colour, link, power, control, why) } }
     public enum Block: Sendable { case lines([Line])
         /// Tiles in rows of `across`: genes, traits, urges. Chosen, one sends `power` with `Value.cell(its place, its id)`.
