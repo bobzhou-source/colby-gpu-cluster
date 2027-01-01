@@ -193,7 +193,7 @@ private struct CardContent: View {
                     if let target = line.link {
                         Button { session.link(target) } label: {
                             HStack(spacing: 4) {
-                                if let banner = line.banner { BannerView(banner, size: 28) }
+                                if case let .banner(banner)? = line.picture { BannerView(banner, size: 28) }
                                 else if case let .being(id) = target {
                                     let face = session.desk.aim.face(id)
                                     FigureView(kind: face?.kind ?? .civilian, look: face?.look ?? 0, size: 32).background(god.ground)
