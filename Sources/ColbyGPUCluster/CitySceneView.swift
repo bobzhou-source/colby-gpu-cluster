@@ -1670,9 +1670,7 @@ final class EngineFeeder: @unchecked Sendable { // `feed` belongs to the lane th
                     if duration > 0, let gore = b.world?.gore { gore.add(b.fight.bursts(events, rows, n), at: time, over: duration) }; FightMarks.dress(rows, n, figures: figures) }
                 return n }
         }
-        // A still must not depend on which city the app last surveyed, or replace that survey.
-        let still = clock != nil && CommandLine.arguments.contains("--render-city") && !CommandLine.arguments.contains("--bench-frames")
-        if !figures && !still { hooks.cache = Self.ground }; hooks.dress = CityWindowWear.model
+        if !figures { hooks.cache = Self.ground }; hooks.dress = CityWindowWear.model
         life = SimDriver(hooks, automatic: clock == nil) }
     /// Whose land is whose, over the ground of a God Box.
     var veil: GroundVeil? { get { box.withLockUnchecked { $0.veil } } set { box.withLockUnchecked { $0.veil = newValue } } }
@@ -1819,7 +1817,7 @@ extension EngineScene {
     private lazy var feeder = { let f = EngineFeeder(clock: { [clock] in clock.withLock { $0 } }); f.populate(world); return f }()
     private nonisolated static let warmth = 30.0
     private func live(_ scene: EngineScene) { let now = scene.frame.beat, opening = !populated
-        if opening { clock.withLock { $0 = now - Self.warmth }; feeder.life.show(); feeder.life.catchUp(); feeder.life.save() }
+        if opening { clock.withLock { $0 = now - Self.warmth }; feeder.life.show(); feeder.life.catchUp(); feeder.life.save() } // Whoever takes a picture leaves the ground for the next to open.
         clock.withLock { $0 = now }; feeder.life.look(at: scene.closeUp); feeder.life.catchUp() }
     func image(_ scene: EngineScene, _ input: CityEngineFeed.Input) -> CGImage? { feeder.step(input); live(scene); apply(feeder.take()); return image(scene, time: scene.frame.beat) }
     /// Hand the world its changes. An empty list means nothing moved, and no frame is due.
