@@ -74,11 +74,11 @@ extension Realm {
         trial!.looks += 1; guard trial!.looks % 3 == 0 else { return }
         var plain: [String: Set<String>] = [:], bands: [GroupKind: Set<String>] = [:]
         func note(_ kind: String, _ x: String) { if !x.isEmpty { plain[kind, default: []].insert(x) } }
-        var species = Set<String>(), traits = Set<String>(), statuses = Set<String>(), jobs = Set<String>(), offices = Set<String>(), spells = Set<String>()
+        var species = Set<String>(), traits = Set<String>(), statuses = Set<String>(), jobs = Set<String>(), offices = Set<String>(), urges = Set<String>(), spells = Set<String>()
         for (id, s) in souls where !dead.contains(id) {
-            species.insert(s.species); traits.formUnion(s.traits); for t in s.statuses.keys { statuses.insert(t) }; spells.formUnion(s.spells); jobs.insert(s.job); offices.insert(s.office)
+            species.insert(s.species); traits.formUnion(s.traits); for t in s.statuses.keys { statuses.insert(t) }; spells.formUnion(s.spells); jobs.insert(s.job); offices.insert(s.office); urges.insert(s.urge)
         }
-        plain = ["species": species, "trait": traits, "status": statuses, "spell": spells, "job": jobs.subtracting([""]), "office": offices.subtracting([""]), "age": [age.rawValue]]
+        plain = ["species": species, "trait": traits, "status": statuses, "spell": spells, "job": jobs.subtracting([""]), "office": offices.subtracting([""]), "age": [age.rawValue], "urge": urges.subtracting([""])]
         for s in structures.values where s.health > 0 { note(Lore.find(.building, s.kind) == nil ? "landmark" : "building", s.kind) }
         for c in clouds.values { note("weather", c.kind) }
         for i in items.values { note("item", i.kind); note("material", i.material); for q in i.qualities.keys { note("quality", q) } }
