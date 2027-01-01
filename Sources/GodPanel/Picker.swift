@@ -121,7 +121,7 @@ struct QuickTools: View {
             }
             if session.draggedPower != nil, let free = GodSession.pinOrder.first(where: { session.slots[$0] == nil }) {
                 Label("Pin to \(free)", systemImage: "pin").font(.system(size: 11))
-                    .padding(.horizontal, 6).frame(height: 30).background(targeted ? god.brass.opacity(0.18) : god.raised, in: .rect(cornerRadius: 5))
+                    .padding(.horizontal, 6).frame(height: 28).background(targeted ? god.brass.opacity(0.18) : god.raised)
                     .dropDestination(for: String.self) { ids, _ in pin(ids, to: free) } isTargeted: { targeted = $0 }
             }
         }.padding(.vertical, 2).frame(maxWidth: .infinity)
@@ -135,9 +135,8 @@ struct QuickTools: View {
             HStack(spacing: 1) {
                 Text("\(slot)").font(.system(size: 11, weight: .medium))
                 PowerPicture(p, size: 24)
-            }.frame(width: 39, height: 30)
-                .background(session.isOn(p) ? god.brass.opacity(0.18) : god.raised, in: .rect(cornerRadius: 5)).contentShape(.rect)
-        }.buttonStyle(.plain).accessibilityLabel(p.name).deskID("quick.\(p.id)").deskTip(.tool(p, in: session))
+            }.frame(width: 39, height: 28).contentShape(.rect)
+        }.buttonStyle(PixelButton(isOn: session.isOn(p), inset: 0)).accessibilityLabel(p.name).deskID("quick.\(p.id)").deskTip(.tool(p, in: session))
             .pinActions(p, session).onHover { over = $0 ? p : over?.id == p.id ? nil : over }
     }
 }

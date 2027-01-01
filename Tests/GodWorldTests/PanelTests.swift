@@ -113,6 +113,12 @@ import XCTest
         XCTAssertEqual(g.gridChoice, next); _ = g.key(Key(.enter)); XCTAssertEqual(g.power, next)
         w.settle(); try w.press("Change")
         XCTAssertTrue(w.ids("power.").contains("power." + next.id))
+        try w.press("choices." + f.id)
+        XCTAssertEqual(g.gridChoice, next)
+        try w.press("variant." + next.id)
+        try w.press("Put away (Esc)"); try w.press("tab.\(f.tab.rawValue)")
+        try w.press("power." + next.id)
+        XCTAssertEqual(g.power, next); XCTAssertNil(g.choosing)
         try w.press("Live city"); XCTAssertEqual(s.left, 1)
     }
     func testCityCrewHaveNamesAndDirectSearch() throws {
@@ -645,7 +651,7 @@ import XCTest
         for t in PowerTab.allCases where t != .chosen && available.contains(t) {
             try room("drawer-\(t.rawValue)") { _ in Self.now.tab = t }
         }
-        try room("brush") { _ in Self.now.take(Self.now.power(named: "land.raise")!); Self.now.brush.radius = 3; Self.now.tab = .land; Self.now.moved(CGPoint(x: size.width * 0.45, y: size.height * 0.3)) }
+        try room("brush") { _ in Self.now.take(Self.now.power(named: "land.raise")!); Self.now.brush.radius = 3; Self.now.moved(CGPoint(x: size.width * 0.45, y: size.height * 0.3)) }
         try room("search") { _ in Self.now.isSearching = true; Self.now.query = "s" }
         try room("hand") { _ in Self.now.tab = .land; Self.now.take(Self.now.power(named: "land.sand")!) }
         try room("setup-hand") { _ in if let p = Self.now.power(named: "hand.made") { Self.now.take(p); Self.now.shut() } }

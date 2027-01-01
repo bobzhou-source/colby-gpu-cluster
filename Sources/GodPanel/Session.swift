@@ -504,10 +504,15 @@ public enum BookTab: String, CaseIterable, Sendable {
         return powers.enumerated().compactMap { i, p in rank(p).map { ($0, i, p) } }.sorted { ($0.0, $0.1) < ($1.0, $1.1) }.map(\.2) }
     func power(named id: String) -> Power? { byID[id] }
 
+    func opensChoices(_ family: PowerFamily) -> Bool {
+        guard !family.single, variants[family.id] == nil else { return false }
+        let p = variant(family)
+        return family.isCreature || family.members.count > 5 || p.use == .instant || p.use == .toggle
+    }
     /// One click on a family: the member last used, or a choice when nothing can be done without one.
     func take(_ f: PowerFamily) {
         let p = variant(f)
-        if !f.single, f.isCreature || f.members.count > 5 || p.use == .instant || p.use == .toggle { showGrid(f); return }
+        if opensChoices(f) { showGrid(f); return }
         choosing = nil
         if power?.id == p.id { drop() } else { take(p) }
     }
