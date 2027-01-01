@@ -6,6 +6,7 @@ import SwiftUI
 import simd
 import VoxelEngine
 import WorldSim
+import struct GodWorld.GiantPose
 import struct GodWorld.Land
 import struct GodWorld.Tile
 import enum GodWorld.CityCast
