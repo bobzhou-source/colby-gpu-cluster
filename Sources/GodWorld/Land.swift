@@ -102,6 +102,8 @@ public final class LandDomain: Domain {
         default: break } } }
     /// The country one is born in leaves its mark on one in three.
     private func mark(_ id: BodyID, _ p: SIMD2<Float>, _ r: Realm) { guard let i = r.land.index(p), r.land[i].biome != .none, let s = r.souls[id], !s.isEgg else { return }; let b = r.land[i].biome
+        // A beast set down where its kind does not live is a stranger there, not the first of a line.
+        if s.generation == 0, s.mother == nil, let k = Lore.species[s.species], !k.isSapient, k.birth != .made, k.birth != .none, !k.biomes.contains(b) { return }
         // The first of a line belong to the country altogether; children of others only sometimes.
         if s.generation == 0 && b.info.adaptation != nil || r.dice.roll() < 0.3 { r.gain(id, b.bornTrait) }; if r.dice.roll() < 0.06, let t = r.dice.pick(b.info.born), Lore.find(.trait, t) != nil { r.gain(id, t) } }
     /// Groups that begin somewhere take a custom of the country: its own, or one whose nature is like it.
