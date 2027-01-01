@@ -603,6 +603,31 @@ struct ShelfRoom: View { let session: GodSession, isStart: Bool; @State private 
     private func row(_ w: KeptWorld) -> some View { HStack(spacing: 10) { Globe(map: w.map, width: w.mapWidth, size: 48); VStack(alignment: .leading, spacing: 1) { if renaming == w.id { EntryField("Name", w.name, limit: 30) { session.rename(w, $0); renaming = nil } } else { Text(w.name + (w.autosaveOf == nil ? "" : " (kept by itself)")).font(.plain.weight(.medium)).foregroundStyle(god.ink).lineLimit(1) }; Text(w.summary).font(.small).monospacedDigit().foregroundStyle(god.soft); Text(w.date, format: .dateTime.day().month().hour().minute()).font(.small).foregroundStyle(god.soft) }; Spacer(minLength: 0)
             Button("Open") { session.reopen(w) }.buttonStyle(.desk).disabled(session.isSaving); Menu { Button("Rename") { renaming = w.id }; Button("Delete", role: .destructive) { gone = w } } label: { Image(systemName: "ellipsis").font(.plain).foregroundStyle(god.ink).frame(width: 28, height: 28).contentShape(.rect) }.menuStyle(.button).buttonStyle(.plain).menuIndicator(.hidden).fixedSize().deskTip(w.name, "Rename or delete this world.").accessibilityLabel("More for \(w.name)") }.padding(8).background(god.raised.opacity(0.5), in: .rect(cornerRadius: 8)) } }
 
+/// The same seed and shape as the new ground, revealed from the centre out.
+public struct GrowingLand: View {
+    let plan: WorldPlan, theme: GodTheme
+    @State private var image: CGImage?
+    @State private var grown = false
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    public init(plan: WorldPlan, theme: GodTheme) { self.plan = plan; self.theme = theme }
+    public var body: some View {
+        VStack(spacing: 16) {
+            if let image {
+                Image(decorative: image, scale: 1).interpolation(.none).resizable().frame(width: 168, height: 168)
+                    .mask { Rectangle().scaleEffect(grown || reduceMotion ? 1 : 0.12) }
+                    .rotationEffect(.degrees(45)).scaleEffect(x: 1, y: 0.62)
+                    .onAppear { withAnimation(reduceMotion ? nil : .easeOut(duration: 0.26)) { grown = true } }
+            }
+            Text(plan.name).font(.head).foregroundStyle(theme.ink)
+        }.frame(maxWidth: .infinity, maxHeight: .infinity).background(theme.ground)
+            .task(id: plan) {
+                let p = plan
+                let pixels = await Task.detached { Realm.sketch(p, side: 48).map { $0 | 0xFF00_0000 } }.value
+                if !Task.isCancelled { image = Pictures.image(pixels, 48) }
+            }
+    }
+}
+
 /// Plans a world and shows what it would be.
 struct MakerRoom: View { let session: GodSession; @State private var plan = MakerRoom.fresh(); @State private var map: [UInt32] = []; @State private var shapes: [WorldPlan.Shape: [UInt32]] = [:]; @State private var showsMore = false; @Environment(\.god) private var god
     static let amounts = [("water", "Water"), ("mountains", "Mountains"), ("forest", "Forest"), ("wildlife", "Wildlife"), ("ores", "Ores"), ("roughness", "Roughness"), ("warmth", "Warmth"), ("ruins", "Ruins")], switches = [("animals", "Animals", true), ("plants", "Plants", true), ("ores", "Ores", true), ("rivers", "Rivers", true), ("peoples", "Peoples from the start", false), ("monsters", "Monsters from the start", false)]

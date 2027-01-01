@@ -126,7 +126,17 @@ public final class TalesDomain: Domain {
         if let k = Self.kindOf[l] { let all = k == .war ? r.groups.values.filter { $0.kind == .war }.map(\.id) : alive[k] ?? []; func size(_ g: Ref) -> Double { switch k { case .war: r.groups[g]!.founded; case .plot: (r.groups[g]!.numbers["progress"] ?? 0); case .book: r.groups[g]!.numbers["readers"] ?? 0; default: Double(people(of: g, r).count) } }; let sized = all.map { ($0, size($0)) }.sorted { ($0.1, $1.0) > ($1.1, $0.0) }, most = max(1, sized.first?.1 ?? 1)
             return sized.map { g, n in Page.Line(r.groups[g]!.name, k == .war ? (r.groups[g]?.ended.map { "ended in \(Int($0))" } ?? "since \(Int(n))") : k == .plot ? "\(Int(min(1, n) * 100))%" : k == .book ? "\(Int(n)) reads" : "\(Int(n))", bar: k == .war ? nil : Float(n / most), colour: r.groups[g]!.banner.colour, link: .group(g)) } }
         switch l {
-        case .beings: let a = r.souls.filter { r.isAlive($0.key) }.sorted { ($0.value.renown, $0.value.level, $1.key) > ($1.value.renown, $1.value.level, $0.key) }.prefix(300), most = Float(max(1, a.first?.value.renown ?? 1)); return a.map { line($0.key, r, nil, Float($0.value.renown) / most) }
+        case .beings:
+            let ids = r.souls.keys.filter(r.isAlive).sorted {
+                let a = r.souls[$0]!, b = r.souls[$1]!
+                return (a.renown, a.level, $1) > (b.renown, b.level, $0)
+            }
+            let most = Float(max(1, ids.first.flatMap { r.souls[$0]?.renown } ?? 1))
+            return ids.map { id in
+                let soul = r.souls[id]!, years = max(0, Int(r.years - soul.born))
+                let kind = soul.displayKind.isEmpty ? "" : " · \(soul.displayKind)"
+                return line(id, r, "\(years) \(years == 1 ? "year" : "years")\(kind) · \(soul.renown) renown", Float(soul.renown) / most)
+            }
         case .favourites: return r.souls.filter { $0.value.isFavourite }.keys.sorted().map { line($0, r, r.isAlive($0) ? r.souls[$0]!.task : "dead") } + r.groups.values.filter(\.isFavourite).sorted { $0.id < $1.id }.map { Page.Line($0.name, Words.title("\($0.kind)"), colour: $0.banner.colour, link: .group($0.id)) } + r.structures.values.filter(\.isFavourite).sorted { $0.id < $1.id }.map { Page.Line(called($0), "House", link: .structure($0.id)) } + r.items.values.filter(\.isFavourite).sorted { $0.id < $1.id }.map { Page.Line($0.name, "Thing", link: .item($0.id)) }
         case .biomes: var n: [Biome: (Int, Int)] = [:]; for (i, t) in r.land.tiles.enumerated() where t.biome != .none && !t.soil.isSea { n[t.biome, default: (0, i)].0 += 1 }; let most = Float(max(1, n.values.map(\.0).max() ?? 1)); return n.sorted { ($0.value.0, $1.key.rawValue) > ($1.value.0, $0.key.rawValue) }.map { Page.Line(Words.name(.biome, "\($0.key)"), "\($0.value.0)", bar: Float($0.value.0) / most, colour: Self.tint($0.key.rawValue), link: .tile($0.value.1)) }
         case .sickness: let ill = r.souls.filter { !$0.value.statuses.keys.filter(HandDomain.ills.contains).isEmpty && r.isAlive($0.key) }.keys.sorted().prefix(300); return ill.map { id in line(id, r, Words.list(r.souls[id]!.statuses.keys.filter(HandDomain.ills.contains).sorted().map { Words.name(.status, $0) })) }
