@@ -363,6 +363,7 @@ extension StatesDomain {
         if what.hasPrefix("hold ") { return -26 }
         switch what {
         case "killed our king": return -40
+        case "called the sky down on us", "put a voice in our heads": return -30
         case "walked out on us": return -22
         case "shot one of ours": return -10
         default: return -18
@@ -539,7 +540,11 @@ extension StatesDomain {
         levy(k, id, isHard: isHard, r)
         for v in vs where needsHelp(v, r) && r.years - (r.groups[v]!.numbers["helped"] ?? -99) > 0.25 { relieve(v, k, id, r) }
         if !isHard, !isGreedy(id, r) { lendAHand(k, vs, id, r) }
-        if !foes.isEmpty { fortify(k, vs, foes, id, r) }
+        if !foes.isEmpty {
+            fortify(k, vs, foes, id, r)
+            for v in vs { packUp(v, k, foes, r) }
+            sue(k, id, r); guard lives(k, r) else { return }
+        }
         whisper(k, r)
         guard (Int(r.time / Realm.month) + Int(k)) % 12 == 0 else { return }
         payDebts(k, r); forget(k, r)
