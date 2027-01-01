@@ -146,10 +146,12 @@ extension LandDomain {
         r.harm(id, 12, .crush); r.afflict(id, "afraid", for: 8); r.cheer(id, -0.2, "It was the TREE. The tree hit me."); let walkers = Lore.species.values.filter { Lore.find(.species, $0.id)?.tags.all.filter { $0 == .plant || $0 == .wood }.count == 2 }.map(\.id).sorted()
         if r.dice.roll() < 0.3, let s = r.dice.pick(walkers), let w = r.create(s, at: p) { r.feel(w, for: id, -1) } }
     /// Around the houses of a village the country of its people's kind spreads.
-    func homeland(_ r: Realm) { guard r.isLaw("land.home"), !r.structures.isEmpty else { return }; guard let n = r.dice.pick(r.structures.keys.sorted()), let s = r.structures[n], s.group != 0, let g = r.groups[s.group], let who = g.leader ?? r.members[s.group]?.min(), let kind = r.souls[who]?.species, let home = r.dice.pick(Lore.species[kind]?.biomes ?? []) else { return }
-        for _ in 0..<4 { guard let i = r.land.index(s.middle + SIMD2(r.dice.roll() - 0.5, r.dice.roll() - 0.5) * 11) else { continue }; let t = r.land[i]; if t.isOpen, t.soil.isFertile, t.cover == .none, t.biome != home, home != .none { r.land.edit(i) { $0.biome = home; $0.isTouched = true } } } }
+    func homeland(_ r: Realm) { guard r.isLaw("land.home"), !r.structures.isEmpty, r.dice.roll() < 4 / (3 * Self.year) else { return }; guard let n = r.dice.pick(r.structures.keys.sorted()), let s = r.structures[n], s.group != 0, let g = r.groups[s.group], let who = g.leader ?? r.members[s.group]?.min(), let kind = r.souls[who]?.species, let home = r.dice.pick(Lore.species[kind]?.biomes ?? []) else { return }
+        for _ in 0..<4 { guard let i = r.land.index(s.middle + SIMD2(r.dice.roll() - 0.5, r.dice.roll() - 0.5) * 11) else { continue }; let t = r.land[i]; if t.isOpen, t.soil.isFertile, t.cover == .none, t.growth != .tree, !t.growth.isOre, t.biome != home, home != .none { r.land.edit(i) { $0.biome = home; $0.isTouched = true } } } }
     /// Something of the country comes up here, if there is room and the laws allow its kind.
     func sprout(_ i: Int, _ r: Realm, _ rules: Rules? = nil) { let x = rules ?? Rules(r), t = r.land[i]; guard t.biome != .none, t.isOpen, let g = pick(t.biome.info.plants, r), hasRoom(i, x, r) else { return }
+        // Tree seeds usually fall close to their parent. Only a few distant ones take root.
+        if rules != nil, g == .tree, !x.treesFast, r.dice.roll() > 0.25 { return }
         guard g.isOre ? x.ores : g == .wheat || x.pace(g) > 0 else { return }; r.land.plant(i, g == .fruit ? .bush : g == .wheat ? .grass : g) }
 }
 extension Biome { @inline(__always) var thick: Float { Self.thicks[Int(rawValue)] }; private static let thicks = allCases.map(\.info.cover)

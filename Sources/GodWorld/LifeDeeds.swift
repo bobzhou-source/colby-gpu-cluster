@@ -81,7 +81,7 @@ extension LifeDomain {
             r.land.around(i) { if r.land[$0].wildLight { meeting = true } }
         }
         for i in cells {
-            r.land.edit(i) { $0.cover = .gliderUp; $0.depth = 128; $0.magic -= min(8, $0.magic) }
+            r.land.edit(i) { $0.light(.gliderUp, byHand: false); $0.magic -= min(8, $0.magic) }
             land.cells.add(i)
         }
         aims[v.id] = Aim(urge: v.urge, until: r.time + Realm.month, at: v.p)

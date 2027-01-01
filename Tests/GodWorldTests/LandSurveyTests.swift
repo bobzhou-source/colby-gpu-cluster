@@ -3,6 +3,45 @@ import WorldSim
 @testable import GodWorld
 
 final class LandSurveyTests: XCTestCase {
+    func testOldLightsAndHandSpellsAcrossSave() throws {
+        for spell in ["old", "gliderUp", "gliderDown"] {
+            let t = Trial(side: 32), r = t.r
+            r.time = Realm.month * 6
+            let old = spell == "old"
+            t.wield(old ? "land.gliderUp" : "land." + spell, 16.5, 16.5)
+            let id = try XCTUnwrap(r.create("gliderling", at: [4.5, 5.5]))
+            if old {
+                if r.souls[id]?[.make] == 0 { r.part(BodyDomain.self).welcome(id, r) }
+                let make = try XCTUnwrap(r.souls[id]?[.make])
+                XCTAssertNotEqual(make, 0)
+                r.setTrait(make, "division", true)
+                for i in r.land.tiles.indices where r.land[i].isLight { r.land.edit(i) { $0.depth = 1 } }
+            }
+            let (s, l) = try Realm.read(r.saved()), h = Hamlet(side: 32)
+            let world = Realm(land: l, people: h, plan: s.plan)
+            try world.open(s, l)
+            XCTAssertTrue(world.isAlive(id))
+            XCTAssertFalse(world.part(BodyDomain.self).mayBear(id, world))
+            let lights = world.land.tiles.filter { $0.isLight }
+            XCTAssertEqual(lights.count, 5)
+            XCTAssertTrue(lights.allSatisfy { $0.isHandLaid != old && $0.depthShown == (old ? 1 : 0) })
+            var trail = false
+            for _ in 0..<Int(Realm.month * 3 * 30) {
+                h.walk(1/30); world.step(1/30)
+                if old && !trail { trail = world.land.tiles.contains { $0.magic > 0 } }
+            }
+            let altered = world.land.tiles.filter { $0.rise != 0 }
+            XCTAssertFalse(world.land.tiles.contains { $0.isHandLaid })
+            if old {
+                XCTAssertTrue(altered.isEmpty)
+                XCTAssertTrue(trail)
+            } else {
+                XCTAssertGreaterThan(altered.count, 5)
+                XCTAssertLessThan(altered.count, 50)
+                XCTAssertTrue(altered.allSatisfy { spell == "gliderUp" ? $0.rise > 0 : $0.rise < 0 })
+            }
+        }
+    }
     func testMeadow() { survey(.blank, 1, 32, 50) }
     func testPort() { survey(.blank, 2, 32, 50) }
     func testCity() { survey(.city, 3, 40, 50) }
@@ -44,7 +83,10 @@ final class LandSurveyTests: XCTestCase {
                 last[i] = t
             }
         }
-        if side == 128 { r.measure = { name, _ in sample(name) } }
+        if side == 128 {
+            r.measure = { name, _ in sample(name) }
+            r.profileMind = { name, _ in if name.hasPrefix("rule.") || name == "pursue.body.light" { sample(name) } }
+        }
         for y in 0...years {
             while r.years < Double(y) { h.walk(1/30); r.step(1/30); sample(extra.isEmpty ? "other" : extra) }
             if [0,4,5,10,20,50].contains(y) {
@@ -59,7 +101,7 @@ final class LandSurveyTests: XCTestCase {
                 print("SURVEY",shape,seed,extra,y,soil,"sum",sum,"changes",changes,"soil",changedSoil,"biome",changedCountry,"trees",tree,changedTrees,"char",tiles.filter { $0.char > 0 }.count,touched.count,"burnDeaths",r.counts["died.burn",default:0],"lights",alive)
             }
         }
-        r.measure = nil
+        r.measure = nil; r.profileMind = nil
         if extra == "gliderling" { XCTAssertNil(changes["lights"]); XCTAssertFalse(r.land.tiles.contains { $0.rise > 0 }) }
         if extra == "worm" || extra == "antBlack" { XCTAssertEqual(r.land.tiles.reduce(0) { $0 + Int($1.rise) }, 0) }
         XCTAssertNil(changes["reef"])

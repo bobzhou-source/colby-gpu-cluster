@@ -31,7 +31,7 @@ extension LifeDomain {
 
     private func moveSoil(from i: Int, to j: Int, _ r: Realm) {
         let a = r.land[i], b = r.land[j]
-        guard a.isOpen, b.isOpen, a.soil.isFertile, b.soil.isFertile, a.rise >= b.rise, !a.growth.isOre, !b.growth.isOre else { return }
+        guard a.isOpen, b.isOpen, a.soil.isFertile, b.soil.isFertile, a.rise >= b.rise, b.rise < 4, !a.growth.isOre, !b.growth.isOre else { return }
         r.land.lift(i, -1); r.land.lift(j, 1)
     }
 

@@ -174,8 +174,8 @@ extension HandDomain {
     func changeTile(_ what: String, _ s: Stroke, _ r: Realm) -> String? { guard case let .tile(i)? = s.hit, r.land.tiles.indices.contains(i) else { return nil }; let v = s.value, p = what.split(separator: ".").map(String.init); func put(_ f: (inout Tile) -> Void) -> String? { r.land.edit(i) { f(&$0); $0.isTouched = true }; return nil }
         let isBuilt = r.land[i].isBuilt; switch p.first ?? "" {
         case "soil": guard let k = v?.pick, let x = Soil.allCases.first(where: { "\($0)" == k }) else { return nil }; return put { $0.soil = x; if x.isSea { $0.growth = .none; $0.cover = .none; $0.depth = 0 } }
-        case "cover": guard let k = v?.pick, let x = Cover.allCases.first(where: { "\($0)" == k }) else { return nil }; guard !isBuilt || !x.isWall else { return "The city stands here." }; return put { $0.cover = x; $0.depth = x == .none ? 0 : max($0.depth, 3) }
-        case "depth": guard let n = v?.number else { return nil }; return put { $0.depth = UInt8(max(0, min(255, n))) }
+        case "cover": guard let k = v?.pick, let x = Cover.allCases.first(where: { "\($0)" == k }) else { return nil }; guard !isBuilt || !x.isWall else { return "The city stands here." }; return put { let d = $0.depthShown; $0.cover = x; if $0.isLight { $0.light(x, byHand: true) } else { $0.depth = x == .none ? 0 : max(d, 3) } }
+        case "depth": guard let n = v?.number else { return nil }; return put { $0.depthShown = UInt8(max(0, min(255, n))) }
         case "stage": guard let n = v?.number else { return nil }; return put { $0.stage = UInt8(max(0, min(255, n))) }
         case "field": guard let n = v?.number, p.count > 1, let f = Field(rawKey: p[1]) else { return nil }; return put { $0[f] = Float(n / 100) }
         case "owner": let to = v?.pick.flatMap { Ref($0) } ?? 0; guard to == 0 || r.groups[to]?.kind == .village else { return nil }; r.land.owner[i] = to; return nil

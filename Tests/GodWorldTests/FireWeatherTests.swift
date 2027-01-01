@@ -51,6 +51,48 @@ final class FireWeatherTests: XCTestCase {
         XCTAssertFalse(t.r.land.tiles.contains { $0.fire > 0 || $0.char > 0 }, "\(t.r.land[i])")
     }
 
+    func testGreatFireInDroughtLeavesAScarThatHeals() {
+        let t = wood(3), r = t.r
+        r.ages.isHeld = true; r.setAge(.longNoon)
+        t.wield("land.fire", 12.5, 12.5, radius: 2)
+        t.run(Realm.month * 3)
+        let burnt = r.land.tiles.filter { $0.char > 0 }.count
+        XCTAssertGreaterThan(burnt, r.land.tiles.count / 4)
+        r.setAge(.morning); r.setLaw("land.seeds", true)
+        t.run(Realm.year)
+        let scar = r.land.tiles.filter { $0.char > 0 }.count
+        XCTAssertGreaterThan(scar, 0)
+        t.run(Realm.year * 3)
+        let left = r.land.tiles.filter { $0.char > 0 }.count
+        print("Drought fire, after one and four years", burnt, scar, left)
+        XCTAssertLessThan(left, scar / 4)
+        XCTAssertFalse(r.land.tiles.contains { $0.fire > 0 })
+    }
+
+    func testSmallGroundFiresMeetWinter() {
+        // Ground effects use the same field for an ember dart, hot feet, a fuse and a struck match.
+        for amount: Float in [0.3, 0.6] {
+            var counts: [Int] = []
+            for weather in 0...2 {
+                var burnt = 0
+                for seed in 1...8 {
+                    let t = wood(UInt64(seed)), r = t.r
+                    for i in r.land.tiles.indices {
+                        if weather == 1 { r.part(LandDomain.self).rain(i, r) }
+                        if weather == 2 { r.land.edit(i) { $0.frost = 192 } }
+                    }
+                    r.land.edit(12 * 24 + 13) { $0[.fire] = amount }
+                    t.run(Realm.month)
+                    burnt += r.land.tiles.filter { $0.char > 0 }.count
+                }
+                counts.append(burnt)
+            }
+            print("Small ground fire", amount, counts)
+            XCTAssertGreaterThan(counts[0], counts[1])
+            XCTAssertGreaterThan(counts[1], counts[2])
+        }
+    }
+
     func testWinterHearthAndHouseStillWarmPeople() throws {
         let t = Trial(side: 32), r = t.r, towns = r.part(TownsDomain.self)
         let id = try XCTUnwrap(r.create("human", at: [15.5, 16.5]))
