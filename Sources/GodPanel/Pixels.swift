@@ -43,9 +43,43 @@ extension Color { init(rgb: UInt32) { self.init(.sRGB, red: Double(rgb >> 16 & 2
         return image
     }
     /// The city's own figures, which the app knows.
-    static var models: [ModelID: [Box]] = boxes(Figures.models), costumes: [UInt8: CrowdCostume] = first(Figures.costumes)
+    static var models: [ModelID: [Box]] = boxes(Figures.models), costumes: [UInt8: CrowdCostume] = portraitCostumes(Figures.costumes)
     static func boxes(_ c: [SceneChange]) -> [ModelID: [Box]] { var all: [ModelID: [Box]] = [:]; for case let .define(id, b) in c { all[id] = b }; return all }
-    static func first(_ c: [CrowdCostume]) -> [UInt8: CrowdCostume] { Dictionary(c.filter { $0.posture == 0 }.map { ($0.kind, $0) }, uniquingKeysWith: { a, _ in a }) }
+    /// Use the model's open pose when the resting one hides its wings or mouth.
+    static func portraitCostumes(_ costumes: [CrowdCostume]) -> [UInt8: CrowdCostume] {
+        var result: [UInt8: CrowdCostume] = [:]
+        for c in costumes {
+            let pose: Posture = switch BodyKind(rawValue: c.kind) {
+            case .bat, .crow: .walking
+            case .mimic, .marshmaw, .mothman: .striking
+            default: .standing
+            }
+            if c.posture == pose.rawValue, result[c.kind] == nil { result[c.kind] = c }
+        }
+        return result
+    }
+    // In the world a grown butterfly is a single two-texel flash. At portrait
+    // scale show its wings open towards the camera, dyed with that same coat.
+    private static let butterfly: [Box] = {
+        let ink = CrowdCostume.trousers, wing = CrowdCostume.coat, spot: UInt32 = 0xFFF3DB
+        var boxes: [Box] = []
+        func block(_ x: Float, _ y: Float, _ z: Float, _ w: Float, _ h: Float, _ colour: UInt32) {
+            boxes.append(Box(low: [x, y, z], high: [x + w, y + w, z + h], color: colour, material: .matte))
+        }
+        func pair(_ span: Float, _ z: Float, _ w: Float, _ h: Float, _ colour: UInt32, _ depth: Float = 0) {
+            let x = depth + span, y = depth - span - w
+            block(x, y, z, w, h, colour); block(y, x, z, w, h, colour)
+        }
+        pair(0, 11, 1, 4, ink, 1); pair(1, 14, 1, 3, ink, 1); pair(2, 16, 1, 2, 0xFFCEA0, 1)
+        pair(0, 3, 2, 9, ink); pair(1, 1, 3, 7, ink); pair(4, 3, 1, 4, ink)
+        pair(1, 8, 2, 6, ink); pair(3, 8, 2, 8, ink); pair(5, 10, 1, 6, ink)
+        pair(0, 7, 2, 4, wing, 1); pair(2, 8, 2, 6, wing, 1); pair(4, 10, 1, 5, wing, 1)
+        pair(1, 3, 2, 4, wing, 1); pair(3, 3, 1, 3, wing, 1)
+        pair(2, 5, 1, 1, spot, 2); pair(4, 13, 1, 1, spot, 2); pair(5, 14, 1, 1, spot, 1)
+        block(1, 1, 2, 2, 10, ink); block(1, 1, 10, 3, 3, ink)
+        pair(0, 12, 1, 1, spot, 3); block(2, 2, 4, 1, 5, 0x735448)
+        return boxes
+    }()
     static func colour(_ key: UInt32, cloth: SIMD2<UInt32>, metal: UInt32) -> UInt32 {
         switch key {
         case CrowdCostume.coat: cloth.x
@@ -60,7 +94,9 @@ extension Color { init(rgb: UInt32) { self.init(.sRGB, red: Double(rgb >> 16 & 2
     }
     private static func figure(_ c: CrowdCostume, look: UInt16, frame: Int, coat: UInt32 = 0, metal: UInt32 = 0) -> CGImage? {
         guard !c.frames.isEmpty else { return nil }; let build = c.frames[Int(look >> 8) % c.frames.count]; guard !build.isEmpty else { return nil }
-        let id = build[frame % build.count]
+        // On the level beat the crow's pinions meet the rest of its wings.
+        let beat = c.kind == BodyKind.crow.rawValue ? frame + 1 : frame
+        let id = build[beat % build.count]
         var cloth = c.cloth.isEmpty ? SIMD2<UInt32>(0x6E7F99, 0x3E4657) : c.cloth[Int(look & 255) % c.cloth.count]
         if coat != 0 { cloth.x = coat & 0xffffff }
         let key = "\(id).\(cloth.x).\(cloth.y).\(metal)"
@@ -69,7 +105,11 @@ extension Color { init(rgb: UInt32) { self.init(.sRGB, red: Double(rgb >> 16 & 2
             models.merge(boxes(Ghost.clothes(k, look: look))) { a, _ in a }
         }
         guard let b = models[id] else { return nil }
-        let i = raster(b, cloth, metal: metal); figures[key] = i; return i }
+        let isFlash = c.kind == BodyKind.butterfly.rawValue && b.count == 1
+        let i = raster(isFlash ? butterfly : b, cloth, metal: metal)
+        figures[key] = i
+        return i
+    }
     static func frames(_ k: BodyKind, look: UInt16 = 0) -> Int { costumes[k.rawValue].flatMap { $0.frames.isEmpty ? nil : $0.frames[Int(look >> 8) % $0.frames.count].count } ?? 0 }
     /// Small cubes seen as the city is seen, from the side of large x and y: four dots wide, two for the top and two for each side.
     static func raster(_ boxes: [Box], _ cloth: SIMD2<UInt32>, metal: UInt32 = 0) -> CGImage? {
@@ -91,7 +131,7 @@ extension Color { init(rgb: UInt32) { self.init(.sRGB, red: Double(rgb >> 16 & 2
 @MainActor public func lendFigures(_ models: [SceneChange], _ costumes: [CrowdCostume]) {
     for c in costumes { Silhouette.poses[UInt16(c.kind) << 8 | UInt16(c.posture)] = c }
     Pictures.models.merge(Pictures.boxes(models)) { _, city in city }
-    Pictures.costumes.merge(Pictures.first(costumes)) { _, city in city }
+    Pictures.costumes.merge(Pictures.portraitCostumes(costumes)) { _, city in city }
     // The runner shares its standing pose with the slow zombie.
     Pictures.runnerPose = costumes.first { $0.kind == BodyKind.runner.rawValue && $0.posture == Posture.running.rawValue }
     Pictures.withoutPortrait.removeAll()
@@ -120,14 +160,21 @@ struct PixelIcon: View { var rows: [String], size: CGFloat = 24
     } } }
 struct FigureView: View { var kind: BodyKind, look: UInt16 = 0, size: CGFloat = 32, isWalking = false
     var coat: UInt32 = 0, metal: UInt32 = 0
+    /// A species plate can use the spawn pose, including the two dragons
+    /// which have the same body kind but distinct rigs in the book.
+    var species: String? = nil
+    func image(frame: Int = 0) -> CGImage? {
+        if let species, let portrait = Pictures.portrait("hand.spawn." + species) { return portrait }
+        return Pictures.figure(kind, look: look, frame: frame, coat: coat, metal: metal)
+    }
     var body: some View { let n = Pictures.frames(kind, look: look); if isWalking, n > 1 { TimelineView(.periodic(from: .now, by: 0.14)) { t in still(Int(t.date.timeIntervalSinceReferenceDate / 0.14) % n) } } else { still(0) } }
     @ViewBuilder private func still(_ f: Int) -> some View {
-        if let i = Pictures.figure(kind, look: look, frame: f, coat: coat, metal: metal) {
+        if let i = image(frame: f) {
             Image(decorative: i, scale: 1).interpolation(.high).resizable().aspectRatio(contentMode: .fit).frame(width: size, height: size)
         } else {
             // City costumes arrive with the renderer. Standalone books and old
             // saved stories still have the illustrated spawn tool for this kind.
-            let id = kind == .civilian ? "human" : String(describing: kind)
+            let id = species ?? (kind == .civilian ? "human" : String(describing: kind))
             PixelIcon(rows: PowerArt.art["hand.spawn." + id] ?? Art.tab(.peoples), size: size).frame(width: size, height: size)
         }
     }

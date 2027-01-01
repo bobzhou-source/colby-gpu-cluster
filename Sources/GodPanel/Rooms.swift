@@ -131,7 +131,7 @@ struct AlbumRoom: View {
                                         else { LineView(line: lines[j], open: session.link, use: session.use) }
                                     }
                                 case let .board(cells, _, _):
-                                    LazyVGrid(columns: [GridItem(.adaptive(minimum: 72, maximum: 72), spacing: 8)], alignment: .leading, spacing: 8) {
+                                    LazyVGrid(columns: [GridItem(.adaptive(minimum: 80), spacing: 8)], alignment: .leading, spacing: 8) {
                                         ForEach(cells.filter { $0.name != "?" }, id: \.id) { cell in tile(cell) }
                                         ForEach(cells.filter { $0.name == "?" }, id: \.id) { cell in tile(cell) }
                                     }
@@ -161,17 +161,19 @@ struct AlbumRoom: View {
                     else { discovery(cell) }
                 }.frame(width: 32, height: 32)
                 if !hidden {
-                    Text(cell.name).font(.buttonName).fontWidth(.condensed).multilineTextAlignment(.center)
+                    Text(cell.name).font(.buttonName).lineLimit(nil).multilineTextAlignment(.center)
                         .fixedSize(horizontal: false, vertical: true)
                 }
-            }.foregroundStyle(hidden ? god.soft : god.ink).padding(.horizontal, 2).frame(width: 72).frame(minHeight: 66)
+            }.foregroundStyle(hidden ? god.soft : god.ink).padding(.horizontal, 2).frame(maxWidth: .infinity, minHeight: 66)
                 .background(hidden ? god.ground : god.raised).contentShape(.rect)
         }.buttonStyle(.plain).accessibilityLabel(hidden ? "Not met yet" : cell.name)
             .deskTip(hidden ? "Not met yet" : cell.name, cell.line)
     }
     @ViewBuilder private func discovery(_ cell: Page.Cell) -> some View {
         let key = String(cell.id.dropFirst("species.".count))
-        if cell.id.hasPrefix("species."), let species = Lore.species[key] { FigureView(kind: species.kind, size: 32).frame(width: 32, height: 32) }
+        if cell.id.hasPrefix("species."), let species = Lore.species[key] {
+            FigureView(kind: species.kind, size: 32, species: key)
+        }
         else if let entry = Lore.byKey[cell.id], let icon = GearArt.picture(entry.kind, entry.id) { PixelIcon(rows: icon, size: 32) }
         else if let icon = Lore.byKey[cell.id]?.icon, !icon.isEmpty { PixelIcon(rows: icon, size: 32) }
         else if !cell.icon.isEmpty { PixelIcon(rows: cell.icon, size: 32) }
@@ -226,7 +228,7 @@ struct BasketRoom: View {
                                         Text(section.title).font(.head)
                                         if !now.isEmpty { Text("\(now.count) chosen").foregroundStyle(god.soft) }
                                     }
-                                    LazyVGrid(columns: [GridItem(.adaptive(minimum: 78), spacing: 4)], spacing: 4) {
+                                    LazyVGrid(columns: [GridItem(.adaptive(minimum: 92), spacing: 4)], spacing: 4) {
                                         ForEach(options, id: \.id) { option in
                                             gearChoice(option.id, option.name, field, now)
                                         }
@@ -247,9 +249,9 @@ struct BasketRoom: View {
             VStack(spacing: 2) {
                 if let icon = GearArt.picture(kind, id) { PixelIcon(rows: icon, size: 30) }
                 else if let entry, !entry.icon.isEmpty { PixelIcon(rows: entry.icon, size: 30) }
-                Text(name).font(.small).fontWidth(.condensed).multilineTextAlignment(.center).fixedSize(horizontal: false, vertical: true)
+                Text(name).font(.small).lineLimit(2).multilineTextAlignment(.center).padding(.horizontal, 4)
             }.frame(maxWidth: .infinity).contentShape(.rect)
-        }.buttonStyle(PixelButton(isOn: selected, height: 64, inset: 0)).deskTip(name, entry?.line ?? "")
+        }.buttonStyle(PixelButton(isOn: selected, height: 72, inset: 0)).deskTip(name, entry?.line ?? "")
             .accessibilityAddTraits(selected ? .isSelected : [])
     }
 }
@@ -419,11 +421,12 @@ struct ListRoom: View { let session: GodSession; @State private var query = ""; 
                         VStack(alignment: .leading, spacing: 2) {
                             Text(line.label).fontWeight(.semibold).foregroundStyle(god.ink)
                             if !line.value.isEmpty { Text(value(line)).font(.small).monospacedDigit().foregroundStyle(god.soft) }
-                        }.multilineTextAlignment(.leading).fixedSize(horizontal: false, vertical: true)
-                        Spacer(minLength: 4)
+                        }.lineLimit(nil).multilineTextAlignment(.leading)
+                            .fixedSize(horizontal: false, vertical: true).frame(maxWidth: .infinity, alignment: .leading)
                         if choosing {
                             Image(systemName: included ? "checkmark.square.fill" : "square")
-                                .font(.head).foregroundStyle(included ? god.brass : god.soft).accessibilityHidden(true)
+                                .font(.head).foregroundStyle(included ? god.brass : god.soft)
+                                .frame(width: 24).layoutPriority(1).accessibilityHidden(true)
                         }
                     }.frame(minHeight: 34).contentShape(.rect)
                 }.buttonStyle(.plain).godDrag(choosing ? nil : subject, in: session)
@@ -1265,7 +1268,7 @@ struct MakerRoom: View {
                     Image(decorative: image, scale: 1).interpolation(.none).resizable().frame(width: 58, height: 58)
                         .rotationEffect(.degrees(45)).scaleEffect(x: 1, y: 0.62).frame(height: 54)
                 } else { PixelIcon(rows: s == .city ? PowerArt.controls["tab.skyline"]! : Art.room(.maker), size: 48).frame(height: 54) }
-                Text(s.rawValue).font(.small).fontWidth(.condensed)
+                Text(s.rawValue).font(.small).lineLimit(2).multilineTextAlignment(.center)
             }.frame(maxWidth: .infinity)
         }.buttonStyle(PixelButton(isOn: selected, height: 80, inset: 0))
     }

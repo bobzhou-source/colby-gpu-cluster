@@ -266,7 +266,7 @@ struct BoardView: View { let cells: [Page.Cell], across: Int; let power: String?
             if !query.isEmpty && !cells.contains(where: matches) {
                 HStack { Text("Nothing matches."); Button("Clear search") { query = "" }.buttonStyle(.desk) }
             } else {
-                LazyVGrid(columns: .init(repeating: GridItem(.flexible(minimum: 12, maximum: 68), spacing: genes ? 0 : 2), count: columns), alignment: .leading, spacing: 2) {
+                LazyVGrid(columns: .init(repeating: GridItem(.flexible(minimum: 12, maximum: genes ? 68 : 96), spacing: genes ? 0 : 2), count: columns), alignment: .leading, spacing: 2) {
                     ForEach(cells.indices, id: \.self) { i in
                         let c = cells[i], found = matches(c)
                         if found || genes {
@@ -284,9 +284,9 @@ struct BoardView: View { let cells: [Page.Cell], across: Int; let power: String?
         let size: CGFloat = genes ? 22 : 30
         return VStack(spacing: 2) {
             if c.icon.isEmpty { Monogram(name: c.name, size: size) } else { PixelIcon(rows: c.icon, size: size) }
-            Text(c.name).font(.buttonName).fontWidth(.condensed).foregroundStyle(god.ink).multilineTextAlignment(.center)
-                .lineLimit(2).minimumScaleFactor(0.9)
-        }.padding(.horizontal, 2).frame(maxWidth: .infinity, minHeight: 64, maxHeight: 64)
+            Text(c.name).font(.buttonName).foregroundStyle(god.ink).multilineTextAlignment(.center)
+                .lineLimit(nil).fixedSize(horizontal: false, vertical: true)
+        }.padding(.horizontal, 2).frame(maxWidth: .infinity, minHeight: 64)
             .background(c.glow > 0 && !genes ? god.good.opacity(0.22) : god.raised)
             .overlay {
                 if genes { edges(c) }
