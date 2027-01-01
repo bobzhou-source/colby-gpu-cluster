@@ -377,6 +377,24 @@ import XCTest
         XCTAssertLessThan(card.maxY - bottom.maxY, 20)
         XCTAssertLessThan(card.height, w.frame.height / 2)
     }
+    func testCompactCardPansTheSubjectOutFromBehindIt() {
+        let s = Sitting(), id = s.add(10, 10, .cat), g = s.session
+        let size = CGSize(width: 460, height: 390)
+        var cat = Page(.being(id), "Pip", "Cat", []); cat.place = [10, 10]
+        let page = cat
+        s.desk.mail.withLockUnchecked { $0.view.page = page }
+        g.refresh(); g.open(.being(id))
+        for x in [40, 220, 248, 400] {
+            let start = CGPoint(x: CGFloat(x), y: 160)
+            g.host.project = { _ in start }
+            let point = CGPoint(x: start.x + g.cardPan(in: size), y: start.y)
+            let card = CGRect(origin: SubjectCard.origin(for: point, in: size, height: 220), size: CGSize(width: 300, height: 220))
+            XCTAssertFalse(card.insetBy(dx: -20, dy: -20).contains(point))
+            XCTAssertTrue(CGRect(origin: .zero, size: size).contains(point))
+            g.host.project = { _ in point }
+            XCTAssertEqual(g.cardPan(in: size), 0)
+        }
+    }
     func testVariantsAndCardActions() throws {
         let s = Sitting(), id = s.add(10, 10)
         let g = GodSession(desk: s.desk, host: s.session.host, powers: Realm.powers, shelf: s.shelf, store: nil)

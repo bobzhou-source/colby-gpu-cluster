@@ -310,7 +310,7 @@ private func pinned<T>(_ dayFraction: Double, dayOfYear: Double = CityPalette.mi
             let surface = Surface(scape: scape, paths: paths, stages: p.densityStages, snapshot: snapshot, size: size, scale: scale)
             for (index, name) in g.views.enumerated() {
                 try autoreleasepool {
-                    let camera: CityCamera
+                    var camera: CityCamera
                     if name == "whole" { camera = whole }
                     else {
                         let point: SIMD3<Float>?
@@ -323,8 +323,11 @@ private func pinned<T>(_ dayFraction: Double, dayOfYear: Double = CityPalette.mi
                         guard let point else { throw ArgumentError("No \(name) to follow at year \(view.year)") }
                         camera = .centered(on: IsoProjection.project(point), scale: o.cameraScale ?? 6, in: size)
                     }
-                    if let state = g.state {
-                        try prepareDesk(state, session, camera, size, scale, residents, g.inspector, tick)
+                    if g.state != nil || g.inspector != nil {
+                        installLens(session, camera, size, scale)
+                        if let state = g.state { try prepareDesk(state, session, size, residents, g.inspector, tick) }
+                        let by = session.cardPan(in: size)
+                        if by != 0 { camera.translation.width += by; installLens(session, camera, size, scale) }
                     }
                     send(p, camera)
                     let plate = wild ? nil : CityGroundPlate.render(surface.request(at: camera, state: p.frame))
@@ -336,7 +339,6 @@ private func pinned<T>(_ dayFraction: Double, dayOfYear: Double = CityPalette.mi
                     let url = dir.appendingPathComponent(stem + ".png")
                     let image = stage.image(scene, time: time)
                     if g.state != nil || g.inspector != nil, let image {
-                        if g.state == nil { installLens(session, camera, size, scale) }
                         try save(withDesk(image, session, size, scale, light: o.flags.contains("--light")), to: url)
                     } else { try save(image, to: url) }
                     print("\(url.path) year \(view.year), \(view.counts["souls"] ?? 0) souls")
@@ -349,9 +351,8 @@ private func pinned<T>(_ dayFraction: Double, dayOfYear: Double = CityPalette.mi
         picture.presented(Camera(scale: camera.scale, translation: camera.translation, viewport: size, displayScale: scale), at: 0)
         session.host.project = picture.project
     }
-    private static func prepareDesk(_ state: GodOptions.DeskState, _ session: GodSession, _ camera: CityCamera, _ size: CGSize,
-                                    _ scale: CGFloat, _ residents: Residents?, _ inspector: String?, _ tick: (Int) -> Void) throws {
-        installLens(session, camera, size, scale)
+    private static func prepareDesk(_ state: GodOptions.DeskState, _ session: GodSession, _ size: CGSize,
+                                    _ residents: Residents?, _ inspector: String?, _ tick: (Int) -> Void) throws {
         if session.hasWheel { _ = session.key(Key(.escape)) }
         session.refresh()
         let desk = session.desk
