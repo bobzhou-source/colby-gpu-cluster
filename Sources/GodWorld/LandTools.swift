@@ -126,7 +126,7 @@ extension LandDomain {
         case "fire":
             let tiles = r.land.under(s.at, s.brush, salt: s.salt)
             guard let j = tiles.first(where: { Self.takesSpark(r.land[$0]) }) else { return under(s, r).isEmpty ? "will not burn" : "burns" }
-            let k = tinder(r.land[j], r)
+            let k = tinder(j, r.land[j], r)
             return k == 0 ? nil : k > 0.6 ? "burns like paper" : "burns"
         case "solder": return t.water > 30 ? "turns to slag and new ground" : nil; case "stamp": return kept.stamp == nil ? "Copy some land first." : nil
         default: if id.hasPrefix("seed."), !t.soil.isFertile, t.soil != .sand { return "needs soil" }; if id.hasPrefix("plant."), !(t.isOpen && t.soil.isFertile) { return "needs open soil" }; if id.hasPrefix("vent"), t.soil.isSea { return "needs dry ground" }; return nil } }
@@ -159,7 +159,7 @@ extension LandDomain {
         var spots: [Int: (tile: Int, fuel: Float)] = [:]
         for n in fires.list { let i = Int(n), t = r.land[i]; guard t.fire > 0 else { continue }
             let k = (i / r.land.width / 4) * r.land.width + i % r.land.width / 4
-            let fuel = Float(t.fire) / 255 * (0.2 + tinder(t, r)) * (t.growth == .tree ? 3 : 1)
+            let fuel = Float(t.fire) / 255 * (0.2 + tinder(i, t, r)) * (t.growth == .tree ? 3 : 1)
             if let old = spots[k], old.fuel > fuel || old.fuel == fuel && old.tile < i { continue }
             spots[k] = (i, fuel) }
         for (_, v) in spots.sorted(by: { ($1.value.fuel, $0.key) < ($0.value.fuel, $1.key) }).prefix(40) {

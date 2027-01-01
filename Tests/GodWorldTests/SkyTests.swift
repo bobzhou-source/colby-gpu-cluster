@@ -27,6 +27,25 @@ final class SkyTests: XCTestCase {
         return [Stat.loyalty, .pace, .sight, .haste, .fertility, .spark, .will].map { "\($0) \(s[$0])" } + ["warm \(t.r.warmth(5))", "grow \(a.climate.growth) \(a.climate.crops)"] + kinds }
     func testEachAgeChangesSomethingMeasurable() { let calm = mark(.morning); for a in Age.allCases where a != .morning { let m = mark(a); XCTAssertNotEqual(Array(m.prefix(7)), Array(calm.prefix(7)), "\(a): people"); XCTAssertNotEqual(Array(m[7..<9]), Array(calm[7..<9]), "\(a): land") } }
     func testAgesFollowTheOrderAndMorningFollowsTheYellowSign() { let t = Trial(side: 16); t.r.ages.slots = [.yellowSign, .smog, .greatRain]; t.r.ages.now = 0; t.r.setAge(.yellowSign); var seen: [Age] = [.yellowSign]; for _ in 0..<(60 * 60) { t.run(1); if t.r.age != seen.last { seen.append(t.r.age) } }; print("AGES \(seen)"); let clean = seen.filter { $0 != .smog || true }; let k = clean.firstIndex(of: .morning); XCTAssertNotNil(k); XCTAssertLessThanOrEqual(k ?? 9, 2); XCTAssertTrue(seen.contains(.smog)) }
+    /// Every age comes round in a new world; no two hard ones follow each other, and the first after Morning is mild.
+    func testANewWorldMeetsEveryAgeAndGetsItsBreathBack() {
+        let hard: Set<Age> = [.longNoon, .smog, .blackout, .overclock, .deepFreeze, .yellowSign]; var orders: Set<[Age]> = []
+        for seed in 1...20 as ClosedRange<UInt64> {
+            let t = Trial(side: 16, seed: seed), a = t.r.ages.slots; orders.insert(a)
+            XCTAssertEqual(a.first, t.r.age); XCTAssertEqual(Set(a), Set(Age.allCases)); XCTAssertFalse(hard.contains(a[1]))
+            for (k, x) in a.enumerated() where hard.contains(x) { XCTAssertFalse(hard.contains(a[(k + 1) % a.count]), "\(a)") }
+        }
+        XCTAssertGreaterThan(orders.count, 5)
+        XCTAssertEqual(Trial(side: 16, seed: 9).r.ages.slots, Trial(side: 16, seed: 9).r.ages.slots)
+    }
+    func testRainEndsADroughtAndIsNoticed() {
+        let t = Trial(side: 32), r = t.r, land = r.part(LandDomain.self); r.setLaw("sky.weather", false)
+        for i in r.land.tiles.indices { r.land.edit(i) { $0.biome = .meadow }; land.moist[i] = 10 }
+        let all = (0..<12).map { r.create("human", at: [Float(12 + $0 % 4 * 2), Float(13 + $0 / 4 * 2)])! }; for a in all { r.souls[a]!.hushed = Set(Lore.urges.map(\.id)) }; let i = 16 * 32 + 16, dry = land.yield(i, r)
+        r.part(SkyDomain.self).send("raincloud", at: [14, 16], r, seconds: 15, size: 6); var felt = false
+        for _ in 0..<15 { t.run(1); felt = felt || all.contains { a in (r.souls[a]?.thoughts ?? []).contains { $0.text.hasPrefix("Rain. Actual rain.") } } }
+        XCTAssertTrue(felt); XCTAssertGreaterThan(land.yield(i, r), dry * 1.2)
+    }
     func testHeldAgesStay() { let t = Trial(side: 16); t.wield("sky.hold", 0, 0); t.run(60 * 30); XCTAssertEqual(t.r.age, .morning) }
     func testEveryCloudChangesWhatIsBelow() { for k in SkyDomain.clouds.keys.sorted() { let t = Trial(); t.r.setLaw("sky.weather", false); t.r.setLaw("land.seeds", false); for i in 0..<t.r.land.tiles.count { t.r.land.edit(i) { $0.biome = .drywire } }; let a = t.r.land.tiles; t.wield("sky." + k, 30, 30); XCTAssertEqual(t.r.clouds.count, 1); t.run(15); XCTAssertNotEqual(t.r.land.tiles, a, k); t.run(60); XCTAssertEqual(t.r.clouds.count, 0, k) } }
     func testLightningHurtsChargesAndRunsAlongWater() { let t = Trial(); for x in 20..<30 { t.r.land.edit(30 * 64 + x) { $0.soil = .shallows; $0.rise = -1; $0.water = 85 } }; let a = t.r.create("human", at: [28.5, 30.5])!; t.r.souls[a]!.hushed = Set(Lore.urges.map(\.id)); t.r.part(SkyDomain.self).strike([24.5, 30.5], 1, t.r); XCTAssertLessThan(t.r.people.being(a)!.health, 1); XCTAssertGreaterThan(t.r.land[30 * 64 + 24].heat, 0) }
