@@ -1,7 +1,7 @@
 import GodWorld
 import SwiftUI
 
-/// Try progressively narrower faces, never smaller type or a clipped name.
+/// Use the full name whenever it fits. Tight grids get a shorter word in the same face.
 struct NamedPicture: View {
     let power: Power, name: String, height: CGFloat, walking: Bool
     var body: some View {
@@ -10,20 +10,30 @@ struct NamedPicture: View {
             PowerPicture(power, size: size, isWalking: walking).frame(width: size, height: size)
             ViewThatFits(in: .horizontal) {
                 Text(name).fixedSize()
-                Text(name).fontWidth(.condensed).fixedSize()
-                Text(name).fontWidth(.compressed).fixedSize()
-                Text(Self.shorter[name] ?? name).fontWidth(.compressed).fixedSize()
-            }.font(.system(size: 11, weight: .medium)).lineLimit(1).frame(height: 14)
+                Text(shortName).fixedSize()
+                Text(shortName).lineLimit(1).minimumScaleFactor(0.9)
+            }.font(.buttonName).frame(height: 14)
         }.frame(maxWidth: .infinity).frame(height: height)
     }
 
+    private var shortName: String {
+        if let word = Self.shorter[name] { return word }
+        if name.hasSuffix("folk") { return String(name.dropLast(4)) }
+        return name
+    }
     private static let shorter = [
         "Custom spawn": "Custom", "Mushroom man": "Mycel", "Memory stone": "Memory",
         "Draw shapes": "Shapes", "Between two": "Pair", "Temperature": "Heat & cold",
         "Mad thoughts": "Madness", "Random ruin": "Random", "Spawn group": "Groups",
         "Night curses": "Curses", "Change kind": "Turn into", "Living house": "House",
         "Small things": "Small", "Membership": "Groups", "Stamp square": "Stamp tile",
-        "City weather": "Weather", "Huge button": "Huge", "Raise undead": "Raise dead"
+        "City weather": "Weather", "Huge button": "Huge", "Raise undead": "Raise dead",
+        "Two kingdoms": "Diplomacy", "Foreign ties": "Relations", "Add wildlife": "Wildlife",
+        "Mushroom": "Fungus", "Townsperson": "Villager", "Firefighter": "Fire crew",
+        "Capybarafolk": "Capybara", "Scorpionfolk": "Scorpion", "Townsfolk": "Villager",
+        "Piranha folk": "Piranha", "Hippopotamus": "Hippo", "Blood moon": "Red moon",
+        "Infestations": "Pests", "Fire spirit": "Flame", "Plague doctor": "Doctor",
+        "Blacksmith": "Smith", "Earthquake": "Quake", "Night rider": "Rider"
     ]
 }
 
@@ -39,12 +49,12 @@ struct FamilyPicker: View {
         let others = order.dropFirst(crew.count)
         let rows = max(1, (others.count + columns - 1) / columns + (crew.isEmpty ? 0 : 1))
         let reserve: CGFloat = crew.isEmpty ? 52 : 64
-        let height = min(64, floor((available.height - reserve) / CGFloat(rows)) - 3)
+        let height = min(64, floor((available.height - reserve) / CGFloat(rows)) - 2)
         let width = min(available.width - 32, max(300, CGFloat(max(crew.count, columns)) * 72 - 4))
         VStack(spacing: 6) {
             HStack(spacing: 6) {
-                Text(family.name).font(.plain.weight(.semibold))
-                Text(session.gridName).foregroundStyle(god.ink).lineLimit(1).layoutPriority(1)
+                PixelTitle(family.name).fixedSize()
+                Text(session.gridName).foregroundStyle(god.ink).lineLimit(1)
                 Spacer(minLength: 0)
                 Text(session.typed.isEmpty ? "Type a name" : session.typed).font(.small).foregroundStyle(god.soft).lineLimit(1)
                 SignButton("xmark", "Close choices") { _ = session.back() }
@@ -58,11 +68,16 @@ struct FamilyPicker: View {
                 Divider().overlay(god.line)
             }
             if !others.isEmpty {
-                LazyVGrid(columns: .init(repeating: GridItem(.flexible(), spacing: 3), count: columns), spacing: 3) {
+                LazyVGrid(columns: .init(repeating: GridItem(.flexible(), spacing: 3), count: columns), spacing: 2) {
                     ForEach(others.compactMap(session.power(named:))) { q in cell(q, height: height) }
                 }
             }
-        }.frame(width: width).padding(8).plate(god).focusable().focused($focused).focusEffectDisabled()
+        }.frame(width: width).padding(8).plate(god)
+            .background {
+                // Only the key receiver is focused. Making the entire panel
+                // focusable gives that same focus ring to every child button.
+                Color.clear.frame(width: 1, height: 1).focusable().focused($focused).focusEffectDisabled()
+            }
             .onAppear { focused = true }
             .onKeyPress(phases: [.down, .repeat]) { k in
                 guard !k.modifiers.contains(.command), !k.modifiers.contains(.control) else { return .ignored }
@@ -114,6 +129,7 @@ struct QuickTools: View {
     @State private var targeted = false
     var body: some View {
         HStack(spacing: 3) {
+            if session.slots.count < 8 && !session.slots.isEmpty { Text("Pinned").font(.small).foregroundStyle(god.soft).padding(.trailing, 4) }
             ForEach(GodSession.pinOrder, id: \.self) { n in
                 if let p = session.slots[n].flatMap(session.power(named:)) {
                     shortcut(p, slot: n).dropDestination(for: String.self) { ids, _ in pin(ids, to: n) }
@@ -124,7 +140,8 @@ struct QuickTools: View {
                     .padding(.horizontal, 6).frame(height: 28).background(targeted ? god.brass.opacity(0.18) : god.raised)
                     .dropDestination(for: String.self) { ids, _ in pin(ids, to: free) } isTargeted: { targeted = $0 }
             }
-        }.padding(.vertical, 2).frame(maxWidth: .infinity)
+        }.padding(.vertical, 3).frame(maxWidth: .infinity)
+            .background(god.ground).padding(.horizontal, 8)
     }
     private func pin(_ ids: [String], to slot: Int) -> Bool {
         guard let p = ids.first.flatMap(session.power(named:)) else { return false }

@@ -17,11 +17,12 @@ struct NewsPortrait: View {
             case .houses: "towns.found"
             case .beliefs: "states.dust.faith"
             case .horrors: "hand.spawn.zombie"
-            case .disasters: "ruin.meteor"
+            case .disasters: Age.allCases.first { event.text.contains($0.title) }.map { "sky.age." + $0.rawValue } ?? "ruin.meteor"
             case .god: "hand.magnet"
             }
-            if let p = session.power(named: tool) { PowerPicture(p, size: size) }
-            else { PixelIcon(rows: Art.room(.chronicle), size: size) }
+            if let p = session.power(named: tool) {
+                PowerPicture(p, size: size == 40 ? 48 : size).frame(width: size, height: size)
+            } else { PixelIcon(rows: Art.room(.chronicle), size: size) }
         }
     }
 }

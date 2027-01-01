@@ -101,7 +101,12 @@ import XCTest
         if g.tab != f.tab { try w.press("tab.\(f.tab.rawValue)") }
         try w.press("power.\(g.variant(f).id)")
         XCTAssertEqual(w.ids("variant."), Set(f.members.map { "variant." + $0 }))
-        for id in w.ids("variant.") { XCTAssertTrue(bounds.contains(try XCTUnwrap(w.controls[id])), id) }
+        let tray = try XCTUnwrap(w.controls["tab.Search"])
+        for id in w.ids("variant.") {
+            let control = try XCTUnwrap(w.controls[id])
+            XCTAssertTrue(bounds.contains(control), id)
+            XCTAssertLessThanOrEqual(control.maxY, tray.minY, "\(id) covers the tray")
+        }
         let grid = GodSession.gridOrder(f), last = try XCTUnwrap(grid.last)
         try w.press("variant." + last)
         XCTAssertEqual(g.power?.id, last); XCTAssertTrue(w.ids("variant.").isEmpty)
@@ -349,6 +354,24 @@ import XCTest
         XCTAssertTrue(w.ids("event.").isSuperset(of: ["event.Places", "event.Wars"]))
         try w.press("filter.Wars")
         XCTAssertEqual(w.ids("event."), ["event.Wars"])
+    }
+    func testShortCardHugsItsContentsAndLeavesTheSubjectVisible() throws {
+        let s = Sitting(), who = s.add(10, 10, .cat), g = s.session
+        let target = CGPoint(x: 280, y: 224)
+        g.host.project = { _ in target }
+        var cat = Page(.being(who), "Pip", "Cat", [])
+        cat.place = [10, 10]; cat.portrait = .cat; cat.summary.kind = "Cat"
+        cat.summary.now = "Chasing a rabbit."
+        let page = cat
+        s.desk.mail.withLockUnchecked { $0.view.page = page }
+        g.refresh(); g.open(.being(who))
+        let w = host(g, large: true); defer { w.close() }
+        w.settle()
+        let card = try XCTUnwrap(w.controls["Subject card"])
+        let bottom = try XCTUnwrap(w.controls["action.More"])
+        XCTAssertFalse(card.contains(target)); XCTAssertTrue(card.contains(bottom))
+        XCTAssertLessThan(card.maxY - bottom.maxY, 20)
+        XCTAssertLessThan(card.height, w.frame.height / 2)
     }
     func testVariantsAndCardActions() throws {
         let s = Sitting(), id = s.add(10, 10)
@@ -607,10 +630,19 @@ import XCTest
         var v = s.desk.mail.withLockUnchecked { $0.view }; v.year = 42; v.hour = 17.4; v.canUndo = true; v.age = .greatRain; v.plan.name = "Maple Hollow"; v.width = 64
             v.ground = (0..<4096).map(Self.soil)
             v.zones = (0..<4096).map { [ground = v.ground] (i: Int) -> UInt32 in let g = ground[i]; if g == 0x2F5E8E || g == 0x4C8DB4 { return 0 }; if i % 64 < 30 { return 0xD1493F }; return i / 64 < 30 ? 0x3E7BD1 : 0xE88A3A }
-            v.marks = [Mark(.name, at: [22, 24, 0], text: "Maple Hollow", icon: ["y.y.y.y.", "yyyyyyy.", "yoyoyoy.", "yyyyyyy."], colour: 0xD1493F), Mark(.battle, at: [40, 22, 0], text: "12 against 9", colour: 0x3E7BD1), Mark(.speech, at: [31, 40, 0], text: "Has anybody seen my goat?", colour: 0xF4F1E6), Mark(.army, at: [44, 36, 0], text: "Third Umbrella Guard", colour: 0xE88A3A, to: [30, 30, 0])]
+            func town(_ id: Ref, _ p: SIMD3<Float>, _ name: String, _ kingdom: String, _ colour: UInt32, _ population: Int) -> Mark {
+                var mark = Mark(.name, at: p, text: name, icon: ["y.y.y.y.", "yyyyyyy.", "yoyoyoy.", "yyyyyyy."], colour: colour, village: id)
+                mark.kingdom = id + 3; mark.realmName = kingdom; mark.population = population
+                return mark
+            }
+            v.marks = [town(1, [18, 30, 0], "Maple Hollow", "Hollow Vale", 0xD1493F, 84),
+                       town(2, [39, 22, 0], "Birch Hill", "Low Bridges", 0x3E7BD1, 51),
+                       town(3, [36, 41, 0], "Treetop", "Orchard", 0xE88A3A, 29),
+                       Mark(.speech, at: [31, 40, 0], text: "Has anybody seen my goat?", colour: 0xF4F1E6),
+                       Mark(.army, at: [44, 36, 0], text: "Third Umbrella Guard", colour: 0xE88A3A, to: [30, 30, 0])]
             let told: [(Double, String, Happening.Section, UInt32)] = [(3, "Maple Hollow was founded beside a warm vent.", .places, 0x4E9A45), (9, "Ada Fennel was crowned. She had asked for a sandwich.", .rulers, 0xF3CF55), (17, "The Order of the Blinking Light began to preach.", .beliefs, 0xA35BC9), (21, "War over a bridge that neither side had built.", .wars, 0xD1493F), (30, "You dropped a piano on the market square.", .god, 0x5FC9D6), (38, "Something in the canal ate two rowing boats.", .horrors, 0x2C6140), (41, "The Great Rain began.", .disasters, 0x3E7BD1)]
             v.history = told.map { Happening(year: $0.0, text: $0.1, colour: $0.3, place: [20, 20], section: $0.2, subject: nil) }
-            v.history.append(Happening(year: 41.3, text: "Ada Fennel brought her dog home.", colour: 0x4E9A45, place: [22, 23], section: .favourites, subject: .being(ids[1]), portrait: BodyKind.civilian.rawValue))
+            v.history.append(Happening(year: 41.3, text: "Ada Fennel brought her cat home.", colour: 0x4E9A45, place: [22, 23], section: .favourites, subject: .being(ids[1]), portrait: BodyKind.elf.rawValue))
             v.sampleYears = (0..<40).map { Double($0 + 3) }
             v.ages.now = 2
             func wave(_ a: Int, _ b: Double) -> [Int] { (0..<40).map { (i: Int) -> Int in let x = Double(i), y: Double = 9 * sin(x / 3); return a + Int(x * b + y) } }; v.statistics = ["souls": wave(40, 3), "born": wave(12, 1.3), "died": wave(10, 0.7), "villages": wave(10, 0.2)]; v.counts = ["souls": 164, "born": 63, "died": 38, "villages": 5]
@@ -635,11 +667,16 @@ import XCTest
         let plain: [Page.Line] = [.init("Name", power: "x", control: .text("Ada Fennel")), .init("Age", power: "x", control: .number(34, 0...120)), .init("Speed", power: "x", control: .number(1.25, 0...3)), .init("Never hungry", "", power: "x", control: .toggle(true))]
         let more: [Page.Line] = [.init("Coat", power: "x", control: .colour(0x3E7BD1)), .init("Work", power: "x", control: .choice(jobs, now: ["b"], many: false)), .init("Moods", power: "x", control: .choice(moods, now: ["a", "d"], many: true)), .init("Copy", "Sheep and people alike.", power: "x", control: .button), .init("Crown", power: "x", control: .button, why: "Maple Hollow has a queen already.")]
         var p = Page(.being(id), "Ada Fennel", "Townsperson, 34 years old", [body, traits, .init("Change", tab: "Change", plain + more), .init("Genes", tab: "Genes", blocks: [.board(genes, across: 6, power: "x")]), .init("Over the years", tab: "Numbers", blocks: [.graph([(name: "Coins", colour: 0xE88A3A, points: coins), (name: "Friends", colour: 0x3E7BD1, points: friends)])])])
-        p.portrait = .civilian; p.isFavourite = true; p.place = [22, 23]
+        // Standalone tests have the realm wardrobe, not the live city's garments.
+        p.portrait = .elf; p.isFavourite = true; p.place = [22, 23]
         p.summary.age = 34; p.summary.kind = "Townsperson"; p.summary.home = Page.Line("Home", "Maple Hollow", link: .group(1))
         p.summary.now = "Picking the last of the wheat."; p.summary.wants = "Wants to open a small umbrella shop."
         p.summary.meters = [.init("Health", "82", bar: 0.82), .init("Food", "Peckish", bar: 0.55), .init("Mood", "Glad: found a coin +4", bar: 0.7)]
-        p.summary.links = [("Loves", "Pip"), ("Son", "Otto"), ("Sister", "Wren")].enumerated().map { i, pair in Page.Line(pair.0, pair.1, link: .being(BodyID(index: UInt32(i + 2), generation: 1))) }
+        p.summary.links = [("Loves", "Pip"), ("Son", "Otto"), ("Sister", "Wren")].enumerated().map { i, pair in
+            var line = Page.Line(pair.0, pair.1, link: .being(BodyID(index: UInt32(i + 2), generation: 1)))
+            line.picture = .being(i == 0 ? .dwarf : .elf, look: UInt16(i + 1), person: true, born: 10)
+            return line
+        }
         if case let .board(cells, _, _) = traits.blocks[0] { p.summary.traits = cells }
         return p }
 
@@ -700,18 +737,43 @@ import XCTest
         }
         for (n, t) in [("page", ""), ("page-change", "Change"), ("page-genes", "Genes"), ("page-numbers", "Numbers"), ("page-more", "More")] { try room(n) { s in Self.now.open(s.desk.view.page!.subject!, tab: t) } }
         try room("animal") { s in
-            let dog = Subject.being(BodyID(index: 0, generation: 1))
-            var p = Page(dog, "Pip", "Dog", [.init("Kind", [.init("Eats", "Meat")])])
-            p.portrait = .dog; p.place = [20, 24]; p.summary.kind = "Dog"; p.summary.age = 3
+            let cat = Subject.being(BodyID(index: 0, generation: 1))
+            var p = Page(cat, "Moss", "Cat", [.init("Kind", [.init("Eats", "Meat")])])
+            p.portrait = .cat; p.place = [20, 24]; p.summary.kind = "Cat"; p.summary.age = 3
             p.summary.now = "Chasing a rabbit."; p.summary.meters = [.init("Health", "91", bar: 0.91), .init("Food", "Full", bar: 0.96)]
-            let done = p; s.desk.mail.withLockUnchecked { $0.view.page = done }; Self.now.refresh(); Self.now.open(dog)
+            let done = p; s.desk.mail.withLockUnchecked { $0.view.page = done }; Self.now.refresh(); Self.now.open(cat)
         }
-        try room("village") { s in
-            var p = Page(.group(1), "Maple Hollow", "Village", [.init("Town", [.init("Name", "Maple Hollow", power: "hand.group.name", control: .text("Maple Hollow"))])])
-            p.banner = Banner(); p.place = [22, 24]; p.summary.kind = "Village"; p.summary.now = "84 people. Food is running out."
-            p.summary.meters = [.init("Food", "21 meals", bar: 0.25), .init("Wood", "47 logs", bar: 0.8)]
-            p.summary.links = [.init("Leader", "Ada Fennel", link: .being(BodyID(index: 1, generation: 1)))]
-            let done = p; s.desk.mail.withLockUnchecked { $0.view.page = done }; Self.now.refresh(); Self.now.open(.group(1))
+        for name in ["village", "kingdom", "house", "item", "chosen"] {
+            try room(name) { s in
+                s.beat(1)
+                guard let r = s.desk.realm, let person = r.create("elf", at: [22, 24], shape: { $0.name = "Ada Fennel" }) else {
+                    return XCTFail("No leader in the village")
+                }
+                let kingdom = r.found(.kingdom, "Hollow Vale", by: person)
+                let village = r.found(.village, "Maple Hollow", by: person) { g in
+                    g.parent = kingdom; g.goods[.grain] = 21; g.goods[.wood] = 47
+                }
+                r.groups[kingdom]?.seat = village
+                let people = [person] + (0..<4).compactMap { i in r.create(i < 2 ? "elf" : "dwarf", at: [22 + Float(i), 25]) }
+                for id in people { r.join(id, .kingdom, kingdom); r.join(id, .village, village) }
+                let subject: Subject
+                switch name {
+                case "kingdom": subject = .group(kingdom)
+                case "house":
+                    let id = r.ref()
+                    r.structures[id] = Structure(id: id, kind: "house", low: [20, 24], high: [22, 26])
+                    r.structures[id]?.group = village; r.structures[id]?.health = 0.72
+                    subject = .structure(id)
+                case "item":
+                    let id = r.ref()
+                    r.items[id] = Item(id: id, kind: "ring", slot: .ring, name: "Harvest ring", material: "gold", holder: .being(person))
+                    r.souls[person]?.items[.ring] = id; subject = .item(id)
+                case "chosen": s.desk.choose(people); subject = .being(person)
+                default: subject = .group(village)
+                }
+                Self.now.open(subject); s.beat(); Self.now.refresh()
+                XCTAssertEqual(Self.now.page?.subject, subject)
+            }
         }
         for (n, r) in [("list", GodSession.Room.list), ("chronicle", .chronicle), ("graphs", .graphs), ("laws", .laws), ("hatch", .hatch), ("ages", .ages), ("album", .album), ("maker", .maker), ("keys", .keys)] {
             try room(n) { s in
@@ -759,8 +821,11 @@ import XCTest
             Self.now.visit(.shelf)
         }
         try room("basket") { _ in if let p = Realm.powers.first(where: { $0.use == .basket && Realm.setUp($0.id, nil) != nil }) { Self.now.take(p) } else { Self.now.take(Sitting.powers[7]) } }
-        try room("driving") { s in s.desk.mail.withLockUnchecked { $0.view.driven = [BodyID(index: 1, generation: 1)] }; Self.now.refresh() }
-        try room("chosen") { s in s.desk.mail.withLockUnchecked { $0.view.chosen = (1...5).map { BodyID(index: $0, generation: 1) } }; Self.now.refresh() } }
+        try room("driving") { s in
+            guard case let .being(id)? = s.desk.view.page?.subject else { return XCTFail("Missing person") }
+            s.desk.mail.withLockUnchecked { $0.view.driven = [id] }; Self.now.refresh()
+        }
+    }
     private static var now: GodSession!
     /// Pin the production card to actual controls, with the same placement as a resting pointer.
     func testTooltips() throws {

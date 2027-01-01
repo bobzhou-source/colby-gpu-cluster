@@ -14,7 +14,11 @@ extension Realm {
         var c = Page.Summary()
         func person(_ id: BodyID?, _ role: String) -> Page.Line? {
             guard let id, let s = souls[id] else { return nil }
-            return Page.Line(role, s.displayName, link: .being(id))
+            var row = Page.Line(role, s.displayName, link: .being(id))
+            if let b = people.being(id) {
+                row.picture = .being(b.kind, look: b.look, person: Lore.species[s.species]?.isSapient == true, born: s.born)
+            }
+            return row
         }
         func group(_ id: Ref, _ role: String) -> Page.Line? {
             guard let g = groups[id] else { return nil }

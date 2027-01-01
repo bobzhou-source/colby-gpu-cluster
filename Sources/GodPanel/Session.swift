@@ -193,7 +193,7 @@ public enum BookTab: String, CaseIterable, Sendable {
     static func gridColumns(_ family: PowerFamily) -> Int {
         let crew = family.members.contains("hand.spawn.hazmat") ? cityCrew.count : 0
         let count = family.members.count - crew
-        let rows = crew == 0 ? 8 : 7
+        let rows = crew == 0 ? 8 : 6
         return min(family.members.count, max(5, (count + rows - 1) / rows))
     }
     /// These are the people of the live city, rather than the other peoples of a realm.

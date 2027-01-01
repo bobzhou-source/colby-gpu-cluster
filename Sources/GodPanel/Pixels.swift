@@ -121,7 +121,17 @@ struct PixelIcon: View { var rows: [String], size: CGFloat = 24
 struct FigureView: View { var kind: BodyKind, look: UInt16 = 0, size: CGFloat = 32, isWalking = false
     var coat: UInt32 = 0, metal: UInt32 = 0
     var body: some View { let n = Pictures.frames(kind, look: look); if isWalking, n > 1 { TimelineView(.periodic(from: .now, by: 0.14)) { t in still(Int(t.date.timeIntervalSinceReferenceDate / 0.14) % n) } } else { still(0) } }
-    @ViewBuilder private func still(_ f: Int) -> some View { if let i = Pictures.figure(kind, look: look, frame: f, coat: coat, metal: metal) { Image(decorative: i, scale: 1).interpolation(.high).resizable().aspectRatio(contentMode: .fit).frame(width: size, height: size) } } }
+    @ViewBuilder private func still(_ f: Int) -> some View {
+        if let i = Pictures.figure(kind, look: look, frame: f, coat: coat, metal: metal) {
+            Image(decorative: i, scale: 1).interpolation(.high).resizable().aspectRatio(contentMode: .fit).frame(width: size, height: size)
+        } else {
+            // City costumes arrive with the renderer. Standalone books and old
+            // saved stories still have the illustrated spawn tool for this kind.
+            let id = kind == .civilian ? "human" : String(describing: kind)
+            PixelIcon(rows: PowerArt.art["hand.spawn." + id] ?? Art.tab(.peoples), size: size).frame(width: size, height: size)
+        }
+    }
+}
 extension Power {
     var needsHold: Bool { id == "ruin.bigbutton" || id == "gifts.coin" || id == "city.crash" }
     var takesAmount: Bool { id.hasPrefix("hand.spawn.") || ["hand.made", "hand.kept", "hand.unpack"].contains(id) }
