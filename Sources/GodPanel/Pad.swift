@@ -15,6 +15,7 @@ public struct GodPad: NSViewRepresentable { let session: GodSession
         private enum Contact: Equatable { case button(Int), pan, pinch, wheel }
         private var contact: Contact?
         public override var isFlipped: Bool { true }
+        public override func layout() { super.layout(); session?.playSize = bounds.size }
         public override var acceptsFirstResponder: Bool { true }
         public override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
         public override func viewDidMoveToWindow() {
@@ -72,11 +73,11 @@ public struct GodPad: NSViewRepresentable { let session: GodSession
             return contact == kind
         }
         func pinch(at p: CGPoint, magnification: CGFloat, phase: NSEvent.Phase) {
-            guard accepts(.pinch, phase: phase), magnification != 0 else { return }
+            guard session?.hasWheel != true, accepts(.pinch, phase: phase), magnification != 0 else { return }
             session?.moved(p); zoom(1 + magnification, p)
         }
         func wheel(at p: CGPoint, delta: CGSize, precise: Bool, shift: Bool, phase: NSEvent.Phase, momentum: NSEvent.Phase) {
-            guard momentum.isEmpty else { return }
+            guard session?.hasWheel != true, momentum.isEmpty else { return }
             let kind: Contact = precise || shift ? .pan : .wheel
             guard accepts(kind, phase: phase), delta != .zero else { return }
             session?.moved(p, shift: shift)

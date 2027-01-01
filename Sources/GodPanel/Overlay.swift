@@ -320,7 +320,7 @@ public struct GodOverlay: View { let session: GodSession, theme: GodTheme
     private var isNeeded: Bool { !session.view.marks.isEmpty || session.pointerAt != nil || !session.trace.isEmpty || !session.view.chosen.isEmpty || !session.desk.aim.flying.isEmpty }
     public var body: some View {
         TimelineView(.animation(paused: !isNeeded)) { _ in
-            let frame = session.aimFrame()
+            let frame = session.hasWheel ? nil : session.aimFrame()
             Canvas { c, size in draw(&c, size, frame) }
         }.transaction { $0.disablesAnimations = true; $0.animation = nil }
             .allowsHitTesting(false).accessibilityHidden(true) }
@@ -342,6 +342,7 @@ public struct GodOverlay: View { let session: GodSession, theme: GodTheme
     }
     private func labels(_ c: inout GraphicsContext, _ size: CGSize) {
         let host = session.host, bounds = CGRect(origin: .zero, size: size)
+        session.villageLabels.removeAll(keepingCapacity: true)
         guard !session.view.marks.isEmpty, let o = host.project(.zero), let x = host.project([1, 0, 0]) else { return }
         let tile = hypot(x.x - o.x, x.y - o.y)
         var visible: [(Mark, CGPoint)] = []
@@ -356,6 +357,7 @@ public struct GodOverlay: View { let session: GodSession, theme: GodTheme
             let w = words?.measure(in: CGSize(width: 200, height: 60)) ?? .zero
             let width = (icon == nil ? 0 : 16) + (words == nil ? 0 : ceil(w.width) + (icon == nil ? 0 : 3))
             guard width > 0, let plate = layout.place(CGSize(width: width + 10, height: max(20, ceil(w.height) + 6)), near: p) else { continue }
+            if m.village != 0 { session.villageLabels.append((plate, m.village)) }
             var x = plate.minX + 5
             if words != nil { c.fill(Path(roundedRect: plate, cornerRadius: 5), with: .color(.black.opacity(0.62))); c.fill(Path(CGRect(x: x, y: plate.maxY - 2, width: width, height: 2)), with: .color(Color(rgb: m.colour))) }
             if let icon { c.withCGContext { g in g.interpolationQuality = .none; g.saveGState(); g.translateBy(x: x, y: plate.midY + 8); g.scaleBy(x: 1, y: -1); g.draw(icon, in: CGRect(x: 0, y: 0, width: 16, height: 16)); g.restoreGState() }; x += 19 }

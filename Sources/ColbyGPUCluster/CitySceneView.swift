@@ -1010,11 +1010,15 @@ private struct CitySceneWorld: View { let store: ClusterStore, palette: AppPalet
             if box == nil { interactionSurface(scape, viewport: viewport, date: date) }
             else if live, let session = box?.session { let theme = palette.god
                 GodPad(session) { factor, anchor in holdZoom(); zoom(by: factor, anchor: anchor, viewport: viewportSize) }
+                    .acceptGodDrop(session)
                 if !session.isHidden {
                     GodOverlay(session, theme: theme).onChange(of: session.view.zones, initial: true) { _, z in let v = session.view; feeder.veil = session.layer == .none || z.isEmpty ? nil : GroundVeil(origin: v.origin, width: v.width, zones: z) }
                         .onDisappear { feeder.veil = nil }
                 }
-                GameDesk(session: session, theme: theme, enlarge: door?.enlarge) }
+                GameDesk(session: session, theme: theme, enlarge: door?.enlarge)
+                    .allowsHitTesting(!session.hasWheel).accessibilityHidden(session.hasWheel)
+                if session.hasWheel { GodWheel(session, theme: theme) }
+            }
             else if let session = box?.session, runsHidden || session.isSaving {
                 Color.clear.allowsHitTesting(false).task {
                     while !Task.isCancelled { session.tick(0.2); try? await Task.sleep(for: .milliseconds(200)) }
