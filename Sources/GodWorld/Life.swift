@@ -10,7 +10,7 @@ public final class LifeDomain: Domain {
     public static let species: [Species] = Creature.all.map(\.s)
     public static let entries: [Entry] = Creature.all.map(\.e) + oddLore
     /// What somebody is about, for as long as one urge lasts.
-    struct Aim { var urge: UrgeID, until: Double, who: BodyID? = nil, at = SIMD2<Float>.zero, tile = -1, phase = 0, next = 0.0 }
+    struct Aim { var urge: UrgeID, until: Double, who: BodyID? = nil, at = SIMD2<Float>.zero, tile = -1, phase = 0, next = 0.0, near = Float.infinity }
     var aims: [BodyID: Aim] = [:], grudges: [BodyID: (who: BodyID, until: Double)] = [:], frights: [BodyID: SIMD2<Float>] = [:], lures: [BodyID: SIMD2<Float>] = [:], ready: [BodyID: Double] = [:]
     /// How many there are of each kind, and how many of each are something else for a while: their place is kept.
     var census: [String: Int] = [:], away: [String: Int] = [:], grounds: [Biome: [Int]] = [:], buried: Set<BodyID> = [], nectar: [Int: Int] = [:]
@@ -51,7 +51,8 @@ public final class LifeDomain: Domain {
     /// Nearest somebody who pleases, asleep or not.
     func nearest(_ id: BodyID, _ reach: Float, _ r: Realm, _ fits: (BodyID, Soul) -> Bool) -> BodyID? { guard let p = r.place(id) else { return nil }; var out: BodyID?, best = reach
         r.people.near(p, reach) { b in let d = simd_distance(SIMD2(b.place.x, b.place.y), p); if d < best, b.id != id, !b.isDead, let s = r.souls[b.id], fits(b.id, s) { best = d; out = b.id }; return true }; return out }
-    func aim(_ id: BodyID, _ urge: UrgeID, _ r: Realm, _ make: () -> Aim?) -> Aim? { if let a = aims[id], a.urge == urge { if r.time < a.until { return a }; aims[id] = nil; return nil }; aims[id] = make(); return aims[id] }
+    /// What somebody is after, kept until its time is up. Time is for those who are stuck: whoever still gets nearer, on however short legs, is not.
+    func aim(_ id: BodyID, _ urge: UrgeID, _ r: Realm, _ make: () -> Aim?) -> Aim? { if var a = aims[id], a.urge == urge { if a.who == nil, a.at != .zero, case let d = far(id, a.at, r), d < a.near - 0.05 { a.near = d; a.until = max(a.until, r.time + 3); aims[id] = a }; if r.time < a.until { return a }; aims[id] = nil; return nil }; aims[id] = make(); return aims[id] }
     func finish(_ id: BodyID, _ how: Pursuit = .done) -> Pursuit { aims[id] = nil; return how }
     /// Old quarrels and friendships by name, on top of what the shared words say.
     func liking(_ a: BodyID, _ b: BodyID, _ r: Realm) -> Float { guard let x = r.souls[a], let y = r.souls[b], let c = Creature.of[x.species] else { return 0 }; var n = r.regard(a, b); if x.species == y.species { n = max(n, 0.2) }; if c.friends.contains(y.species) { n += 0.6 }; if c.foes.contains(y.species) { n -= 0.7 }; return n }

@@ -22,6 +22,8 @@ extension LifeDomain {
 
     func graze(_ v: Life, _ r: Realm) -> Pursuit { let d = diet(v.id, r)
         guard var a = aim(v.id, v.urge, r, { let f = feet(v.s, v.c, r); return tile(near: v.p, 9, r, feet: f) { Self.worth($0, d) }.map { i in Aim(urge: v.urge, until: r.time + 9, at: r.land.middle(i), tile: i) } ?? onward(v, d, f, r) }) else { return .failed }
+        // On the way to better grass it stops at the first it comes across.
+        if a.phase == 9, let i = r.land.index(v.p), fits(v.c.s.habitat, r.land[i]), Self.worth(r.land[i], d) > 0, !shuns(v, i, r) { a = Aim(urge: v.urge, until: r.time + 9, at: r.land.middle(i), tile: i); aims[v.id] = a }
         if a.phase == 9 { return simd_distance(v.p, a.at) < 3 ? finish(v.id) : go(v.id, a.at, r) ? .going : finish(v.id, .failed) }
         if a.phase == 0 { if simd_distance(v.p, a.at) > 1.1 { return go(v.id, a.at, r) ? .going : finish(v.id, .failed) }; a.phase = 1; a.next = r.time + 1; aims[v.id] = a; r.people.order(v.id, .stay); return .going }
         if r.time < a.next { return .going }; let t = r.land[a.tile]; var n = Self.worth(t, d); guard n > 0 else { return finish(v.id, .failed) }
@@ -57,8 +59,8 @@ extension LifeDomain {
 
     /// The big ones keep out of villages, until hunger is worse than people.
     func shuns(_ v: Life, _ i: Int, _ r: Realm) -> Bool { r.land.owner[i] != 0 && v.c.s.rank >= 5 && v.s[.food] >= 0.25 && v.s[.village] == 0 && v.c.e.tags.contains(.beast) }
-    /// Shade, damp or something rotting: where a mushroom can stand.
-    static func isDank(_ t: Tile) -> Bool { t.biome == .toadstool || t.growth == .tree || t.growth == .mushroom || t.taint > 40 || t.water > 24 }
+    /// Shade or damp: where a mushroom can stand. Rot feeds it, but says nothing about the ground: whoever dies of spores leaves some anywhere.
+    static func isDank(_ t: Tile) -> Bool { t.biome == .toadstool || t.growth == .tree || t.growth == .mushroom || t.water > 24 }
 
     /// Smaller, edible, and not a friend.
     func isPrey(_ x: BodyID, _ o: Soul, _ v: Life, _ d: Diet, _ r: Realm) -> Bool { guard !r.held.contains(x), !buried.contains(x), let k = Creature.of[o.species] else { return false }; let isOwn = o.species == v.s.species, hunger = v.s[.food]

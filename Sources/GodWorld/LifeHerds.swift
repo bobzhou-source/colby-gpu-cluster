@@ -19,7 +19,7 @@ extension LifeDomain {
         if let danger { frights[id] = danger; r.souls[id]?[.safety] = isBad ? 0.2 : 0.3 } else if s[.safety] < 1 { r.souls[id]?[.safety] += 0.25 }
         if c.s.habitat == .water, !isWet(t) { r.harm(id, 3, .drowning); r.souls[id]?[.safety] = 0.1 }
         // A mushroom on legs lives on rot and uses it up. In the dry it withers.
-        if c.s.birth == .spores { if !Self.isDank(t) { r.souls[id]?[.food] -= 0.03 } else if t.taint > 40 { r.land.edit(i) { $0.taint -= 2 }; r.souls[id]?[.food] += 0.01 } }
+        if c.s.birth == .spores { if t.taint > 40 { r.land.edit(i) { $0.taint -= 2 }; r.souls[id]?[.food] += 0.01 } else if !Self.isDank(t) { r.souls[id]?[.food] -= 0.03 } }
         if let g = c.leaves, t.growth == .none, t.cover == .none, !t.isBuilt, !t.soil.isSea, s[.food] > 0.5, r.dice.roll() < 0.006 { r.land.edit(i) { $0.growth = g; $0.stage = 60 }; r.tell(Tiding(.discovered, by: id, at: p, word: "\(g)")) }
         if c.s.isHerd, r.isLaw("life.herds"), (r.steps / 60 + UInt64(id.index)) % 3 == 0 { gather(id, s, p, r) }
         if s.species == "rat", r.isLaw("life.plague"), r.dice.roll() < 0.02 { var n = 0; r.people.near(p, 5) { if r.souls[$0.id]?.species == "rat" { n += 1 }; return n < 13 }; if n >= 12 { r.afflict(id, "sick", for: 60) } }
