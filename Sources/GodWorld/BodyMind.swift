@@ -247,6 +247,8 @@ extension BodyDomain {
             if isKin { r.souls[id]![.food] += 0.7; r.gain(id, "cannibal"); r.tell(Tiding(.ate, id, by: b, at: q, word: s[.food] < 0.1 ? "famine" : "kin")); if !r.diet(id).contains(.ownKind) { muse(id, "cannibal", r) }; r.record("Hungry, \(name(id, s)) ate the remains of \(name(b, x)).", 0x8A2A2C, at: q, in: .horrors, of: .being(id), as: .first("ate.kin")) } else { feast(id, "meat", .meat, r) }; return .done
         case "body.sip": guard let (v, _) = partner(1.4) else { return .failed }; guard isNear(v, 1.4) else { return .going }; if a.since == 0 { a.since = now; r.people.order(id, .drink(v)) }; guard now - a.since > 2 else { return .going }; r.harm(v, r.stats(v)[.health] * 0.12, .drained, by: id); r.souls[id]![.blood] += 0.6; if r.isAlive(v) { muse(v, "sipped", r) }; r.tell(Tiding(.drained, v, by: id, at: p)); feast(id, "blood", .blood, r); return .done
         case "body.sleep", "body.doze", "body.hibernate", "body.nap": if a.stage == 1, !isAt(id, a.goal, 2.5, r) { return now - a.began > 30 ? { r.people.order(id, .sleep); a.stage = 0; return .going }() : .going }
+            // Whoever has no bed to walk to lies down where it is, and that takes a moment before the eyes close.
+            guard a.stage == 1 || now - a.began >= 1.5 else { return .going }
             if a.stage == 1 { more[id, default: More()].isHidden = true; r.people.hide(id, true) }; let long = r.isMade(id, "deepsleepers") || r.isMade(id, "onelongsleep") ? 1.7 : r.isMade(id, "naps") ? 0.6 : 1; r.people.order(id, .sleep); r.afflict(id, "asleep", for: u == "body.nap" ? 9 : u == "body.hibernate" ? 28 : (8 + Double(1 - s[.sleep]) * 28) * long); return .done
         case "body.court":
             if a.who == nil {

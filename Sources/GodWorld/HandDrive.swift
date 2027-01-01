@@ -32,9 +32,18 @@ extension HandDomain {
         let side = max(1, Int(Double(ids.count).squareRoot().rounded(.up))); for (n, id) in ids.enumerated() { let o = SIMD2(Float(n % side), Float(n / side)) - Float(side - 1) / 2; tell([id], Task(kind: .walk, goal: s.at + o * 0.7, until: r.time + 90), r); r.cheer(id, -0.03, "I had to go somewhere and forgot why.") }
         return ids.count == 1 ? "\(name(ids[0], r)) sets off." : "\(ids.count) set off." }
 
-    public func pursue(_ urge: UrgeID, _ id: BodyID, _ r: Realm) -> Pursuit { guard let p = r.place(id), var t = tasks[id] else { r.cure(id, urge == "hand.heed" ? "ordered" : "follower"); return .failed }
+    /// Whom to tag along with when nobody was named: whoever is not itself just now, or else the nearest one it does not mind.
+    private func company(_ id: BodyID, at p: SIMD2<Float>, _ r: Realm) -> Task? {
+        guard let until = r.souls[id]?.statuses["follower"], until > r.time else { return nil }
+        var all: [(far: Float, id: BodyID)] = []
+        r.people.near(p, 4) { b in if b.id != id { all.append((simd_distance_squared(SIMD2(b.place.x, b.place.y), p), b.id)) }; return all.count < 24 }
+        let fit = all.filter { r.isAlive($0.id) && r.has($0.id, tag: .person) && !r.has(status: "follower", $0.id) && !r.has(status: "asleep", $0.id) && r.regard(id, $0.id) > -0.3 }.sorted { ($0.far, $0.id) < ($1.far, $1.id) }
+        guard let x = fit.first(where: { r.has(status: "possessed", $0.id) }) ?? fit.first else { return nil }
+        return Task(kind: .follow, other: x.id, until: min(until, r.time + 120)) }
+
+    public func pursue(_ urge: UrgeID, _ id: BodyID, _ r: Realm) -> Pursuit { guard let p = r.place(id), var t = tasks[id] ?? (urge == "hand.tag" ? company(id, at: p, r) : nil) else { r.cure(id, urge == "hand.heed" ? "ordered" : "follower"); return .failed }
         func over(_ p: Pursuit) -> Pursuit { tasks[id] = nil; r.cure(id, "ordered"); r.cure(id, "follower"); r.people.order(id, nil); if t.kind == .kneel { r.renew(id) }; return p }
-        guard t.until > r.time else { return over(.done) }
+        guard t.until > r.time, urge != "hand.tag" || r.has(status: "follower", id) else { return over(.done) }
         if let way = answer(t, id, at: p, r) { return way == .going ? .going : over(way) }
         if t.kind == .walk || t.kind == .home { if simd_distance(p, t.goal) < 0.7 { return over(.done) }; guard let q = r.people.footing(near: t.goal) else { return over(.failed) }; if simd_distance(SIMD2(q.x, q.y), p) < 0.7 { return over(.done) }; r.people.order(id, .go(q, run: t.kind == .walk)); return .going }
         guard let o = t.other, r.isAlive(o), let q = r.place(o) else { return over(t.kind == .attack ? .done : .failed) }; let d = simd_distance(p, q)
