@@ -151,6 +151,8 @@ public struct Soul: Sendable, Codable {
     public var name = "", species = "human", sex = Sex.none
     /// What it was before it was turned, and when it turns back, in calendar units of `Realm.time`.
     public var was: String?, turnsBack: Double?
+    /// Animal growth stages also use the outfit byte. Keep the old outfit through a temporary shape.
+    var wasLook: UInt16?
     /// In years of the realm, see `Realm.year`.
     public var born = 0.0, generation = 0, isEgg = false, isGrown = true
     /// By `Need`.

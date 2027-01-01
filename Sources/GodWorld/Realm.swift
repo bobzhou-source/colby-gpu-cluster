@@ -60,6 +60,7 @@ public final class Realm {
     public var held: Set<BodyID> = []; public internal(set) var watched: Subject?, loop: [BodyID] = []
     public var news = CompanionNews()
     var giantArt: (any GiantArt)?, large: Set<BodyID> = []
+    let changes = Changes()
     /// Outfits whose figures were made already, see `Figures.dress`.
     var worn: Set<UInt32> = []
     /// How often each entry's rules came true: links that exist only on paper stay at nothing.
@@ -95,7 +96,7 @@ public final class Realm {
     public func isLaw(_ id: String) -> Bool { laws[id] ?? false }
     public func setLaw(_ id: String, _ on: Bool) { guard laws[id] != nil, laws[id] != on else { return }; heed(.world); laws[id] = on; tell(Tiding(.ruled, word: id)) }
     public func setAge(_ a: Age) { guard a != age else { return }; heed(.world); age = a; ages.left = part(SkyDomain.self).duration(a); builds.removeAll(keepingCapacity: true); tell(Tiding(.aged, word: a.rawValue)); record("\(a.title) begins.", 0xF3CF55, in: .disasters) }
-    public func tell(_ t: Tiding) { told.append(t) }
+    public func tell(_ t: Tiding) { told.append(t); if changes.enabled { changes.hear(t, self) } }
     public func record(_ text: String, _ colour: UInt32 = 0xF4F1E6, at p: SIMD2<Float>? = nil, in section: Happening.Section = .places, of subject: Subject? = nil) { let h = Happening(year: years, text: text, colour: colour, place: p, section: section, subject: subject); if before != nil {
             let position = historyBase + history.count
             onUndo { r in let i = position - r.historyBase; if r.history.indices.contains(i) { r.history.remove(at: i) } }
@@ -187,7 +188,9 @@ public final class Realm {
         // What was carried through life has its say at the end.
         for t in s.traits.sorted() { if let e = Lore.find(.trait, t), !e.ending.isEmpty { note(e.key); for x in e.ending { act(x, Moment(me: id, other: blow?.by, at: p, key: e.key)) } } } }
 
-    public func gain(_ id: BodyID, _ trait: TraitID) { guard souls[id] != nil, !souls[id]!.traits.contains(trait) else { return }; heed(.being(id)); for o in Lore.find(.trait, trait)?.against ?? [] { souls[id]!.traits.remove(o) }; souls[id]!.traits.insert(trait); renew(id) }
+    public func gain(_ id: BodyID, _ trait: TraitID) { guard souls[id] != nil, !souls[id]!.traits.contains(trait) else { return }; heed(.being(id)); for o in Lore.find(.trait, trait)?.against ?? [] { souls[id]!.traits.remove(o) }; souls[id]!.traits.insert(trait); renew(id)
+        if trait == "loyal" { changes.show(.oath, id, self) }
+        if trait == "vampirism", souls[id]?.species != "vampire" { changes.show(.vampire, id, self) } }
     public func lose(_ id: BodyID, _ trait: TraitID) { heed(.being(id)); if souls[id]?.traits.remove(trait) != nil { renew(id) } }
     /// Again: as long as the longer of the two. `for` 0 or less: until it is cured.
     public func afflict(_ id: BodyID, _ status: StatusID, for seconds: Double) { guard isAlive(id) else { return }; var duration = seconds
@@ -206,6 +209,7 @@ public final class Realm {
         }
         let against = Lore.byKind[.status]?[status]?.against ?? []
         let change = apply(&souls[id]!, against: against)
+        if change.new { changes.onset(status, id, self) }
         if change.cancelled { renew(id) } else if change.new { changeStatus(id, status, adding: true) }
     }
     /// Ends it early, without its ending.
@@ -214,7 +218,12 @@ public final class Realm {
     public func turn(_ id: BodyID, into species: String, forSeconds s: Double = 0, by other: BodyID? = nil) { guard let k = Lore.species[species], let was = souls[id]?.species, was != species, let b = people.being(id) else { return }; heed(.being(id))
         if GiantPose.usesRig(species) { large.insert(id) } else { large.remove(id) }
         if !dead.contains(id) { let life = part(LifeDomain.self); life.census[was, default: 0] -= 1; life.census[species, default: 0] += 1 }
-        people.turn(id, into: k.kind, look: b.look); souls[id]!.was = souls[id]!.was ?? was; souls[id]!.turnsBack = s > 0 ? time + s : nil; if souls[id]!.was == species { souls[id]!.was = nil }
+        changes.turn(b, into: k.kind, species, self)
+        if souls[id]!.was == nil { souls[id]!.was = was; souls[id]!.wasLook = b.look }
+        let back = souls[id]!.was == species
+        people.turn(id, into: k.kind, look: back ? souls[id]!.wasLook ?? b.look : b.look)
+        souls[id]!.turnsBack = s > 0 ? time + s : nil
+        if back { souls[id]!.was = nil; souls[id]!.wasLook = nil }
         for t in Lore.species[was]?.traits ?? [] where !k.traits.contains(t) { souls[id]!.traits.remove(t) }; souls[id]!.traits.formUnion(k.traits); souls[id]!.species = species; renew(id); tell(Tiding(.turned, id, by: other, at: place(id), word: was)) }
     public func remember(_ id: BodyID, _ m: Memory) { guard souls[id] != nil else { return }; heed(.being(id)); souls[id]!.memories.append(m); if souls[id]!.memories.count > 12, let i = souls[id]!.memories.indices.min(by: { souls[id]!.memories[$0].weight < souls[id]!.memories[$1].weight }) { souls[id]!.memories.remove(at: i) } }
     public func cheer(_ id: BodyID, _ change: Float, _ thought: String) {
@@ -368,6 +377,7 @@ public final class Realm {
             isDragged = false
             return "What you moved has changed. The lift can no longer be undone."
         }
+        changes.cancel()
         isDragged = false; if b.pendingStep == steps, b.pendingStart < b.pendingEnd, b.pendingEnd <= told.count { told.removeSubrange(b.pendingStart..<b.pendingEnd) }; for f in b.also.reversed() { f(self) }; if b.skipped != 0 { skip(-b.skipped) }
         for (i, t) in b.tiles.sorted(by: { $0.key < $1.key }) { land.edit(i) { $0 = t } }; for (i, o) in b.owners { land.owner[i] = o }
         let new = Set(b.born); for id in b.born { erase(id) }

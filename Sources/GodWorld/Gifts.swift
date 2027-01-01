@@ -52,6 +52,12 @@ public final class GiftsDomain: Domain {
         t.strength *= max(0.2, min(1, n[.accuracy])) * (1 + max(0, n[.critical]) * max(0, n[.criticalHit] - 1))
         if let i = s.items[.weapon].flatMap({ r.items[$0] }), i.wear > 0, let h = Things.handling[i.kind], let shot = h.shot { t.shot = shot; t.distance = h.range; t.strength *= Float(h.pellets).squareRoot() }
         for (k, colour, much, light) in [("frozen", 0x9FE4F2 as UInt32, 0.7 as Float, 0.1 as Float), ("burning", 0xE88A3A, 0.4, 0.8), ("poisoned", 0x9BD45A, 0.45, 0), ("cursed", 0x5D3387, 0.45, 0), ("sick", 0xB7C97A, 0.4, 0), ("infected", 0x6FA08A, 0.35, 0), ("raging", 0xD1493F, 0.5, 0.2), ("blessed", 0xF3CF55, 0.25, 0.5), ("charged", 0x5FC9D6, 0.3, 0.7), ("enchanted", 0xA35BC9, 0.25, 0.4), ("rusting", 0x9A6A43, 0.6, 0), ("invisible", 0xF4F1E6, 0.9, 0)] where s.statuses[k] != nil { t.tint = colour; t.tinted = much; t.glow = max(t.glow, light); break }
+        if t.tinted == 0 {
+            if s.statuses["coughing"] != nil { t.tint = 0x9AAB84; t.tinted = 0.32 }
+            else if s.statuses["feverish"] != nil { t.tint = 0xDE783E; t.tinted = 0.42 }
+            else if s.statuses["spored"] != nil { t.tint = 0xB2CD41; t.tinted = 0.4 }
+            else if s.statuses["echoing"] != nil { t.tint = 0x63C1C4; t.tinted = 0.4 }
+        }
         if s.statuses["shielded"] != nil { t.glow = max(t.glow, 0.5) }
         if let best = s.items.values.compactMap({ r.items[$0] }).max(by: { ($0.rarity.rawValue, $0.id) < ($1.rarity.rawValue, $1.id) }), best.rarity == .legendary { t.glow = max(t.glow, 0.25) } }
 
