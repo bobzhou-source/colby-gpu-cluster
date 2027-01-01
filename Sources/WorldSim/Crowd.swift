@@ -14,7 +14,10 @@ final class Footing {
     let view: View
     private(set) var revision = 0
     private let upperTiles: Int
-    private var upperUsed = 0
+    private var upperUsed = 0, nextUpper = 0
+    /// Per tile: roof cells in the base layer and live cells in the second layer.
+    /// Either makes clearance height-sensitive here and in the eight adjacent tiles.
+    private var levels: [SIMD2<UInt16>]
     private let raw: UnsafeMutablePointer<Int16>, queue: UnsafeMutablePointer<Int32>
     /// For the ways back: the roomy cell nearest in each cell's own column, scratch for one column, the span of columns that changed by row.
     private let nearestRow: UnsafeMutablePointer<Int16>, column, rowLow, rowHigh: UnsafeMutablePointer<Int32>
@@ -67,10 +70,11 @@ final class Footing {
 
     init(low: SIMD2<Float>, high: SIMD2<Float>, upperTiles: Int = 256) {
         self.low = low; self.upperTiles = upperTiles
-        tileCell = .allocate(capacity: upperTiles); tileCell.initialize(repeating: 0, count: upperTiles)
+        tileCell = .allocate(capacity: upperTiles); tileCell.initialize(repeating: -1, count: upperTiles)
         width = Int(((high.x - low.x) / Self.cell).rounded(.up)); depth = Int(((high.y - low.y) / Self.cell).rounded(.up))
         base = width * depth; nodes = base + upperTiles * 256
         let across = (width + 15) / 16, tiles = across * ((depth + 15) / 16)
+        levels = .init(repeating: .zero, count: tiles)
         view = View(low: low, width: width, depth: depth, base: base, tilesAcross: across, z: .allocate(capacity: nodes),
                     clear: .allocate(capacity: nodes), back: .allocate(capacity: base), upper: .allocate(capacity: tiles), high: .allocate(capacity: nodes))
         view.high.initialize(repeating: false, count: nodes)
@@ -84,12 +88,13 @@ final class Footing {
     }
     deinit { view.z.deallocate(); view.clear.deallocate(); view.back.deallocate(); view.upper.deallocate(); view.high.deallocate(); raw.deallocate(); queue.deallocate(); tileCell.deallocate(); nearestRow.deallocate(); column.deallocate(); rowLow.deallocate(); rowHigh.deallocate() }
 
-    var bytes: Int { nodes * (2 + 2 + 2 + 4 + 1) + base * 4 + depth * 12 }
+    var bytes: Int { nodes * (2 + 2 + 2 + 4 + 1) + base * 4 + depth * 12 + levels.count * 4 }
 
     func save(_ w: inout SurveyWriter) {
         let used = base + upperUsed * 256, tiles = view.tilesAcross * ((depth + 15) / 16)
         for v in [width, depth, upperTiles, upperUsed, farthest] { w.put(v) }
         w.put(view.z, used); w.put(view.clear, used); w.put(raw, used); w.put(view.high, used); w.put(view.back, base); w.put(nearestRow, base); w.put(view.upper, tiles); w.put(tileCell, upperUsed)
+        w.put(levels, tiles)
     }
     /// False leaves a footing nobody may use.
     func load(_ r: inout SurveyReader) -> Bool {
@@ -98,7 +103,9 @@ final class Footing {
         let used = base + more * 256
         guard r.get(view.z, used), r.get(view.clear, used), r.get(raw, used), r.get(UnsafeMutableRawPointer(view.high).assumingMemoryBound(to: UInt8.self), used), r.get(view.back, base), r.get(nearestRow, base), r.get(view.upper, tiles), r.get(tileCell, more) else { return false }
         for t in 0..<tiles { let u = Int(view.upper[t]); guard u == -1 || u == -2 || (u >= base && u + 256 <= used && (u - base) % 256 == 0) else { return false } }
-        for i in 0..<more where tileCell[i] < 0 || Int(tileCell[i]) >= base { return false }
+        guard r.get(&levels, tiles) else { return false }
+        for i in 0..<more where tileCell[i] < -1 || Int(tileCell[i]) >= base { return false }
+        while nextUpper < more && tileCell[nextUpper] >= 0 { nextUpper += 1 }
         for c in 0..<base where nearestRow[c] < -2 || Int(nearestRow[c]) >= depth { return false }
         upperUsed = more; farthest = far; revision += 1
         return true
@@ -129,8 +136,10 @@ final class Footing {
         let c0 = view.cellOf(a - 0.75), c1 = view.cellOf(b + 0.75)
         let x0 = c0 % width, y0 = c0 / width, x1 = c1 % width, y1 = c1 / width
         for y in y0...y1 { for x in x0...x1 {
-            let c = y * width + x; drop(c)
-            if let u = upperNode(c) { drop(u) }
+            let c = y * width + x, roof = view.high[c]; drop(c)
+            if let u = upperNode(c), view.z[u] > -.infinity {
+                drop(u); unmark(x, y, roof: roof, upper: u)
+            } else if roof { unmark(x, y, roof: true, upper: nil) }
         } }
         var count = 0
         func border(_ x: Int, _ y: Int) {
@@ -167,11 +176,38 @@ final class Footing {
     }
     private let tileCell: UnsafeMutablePointer<Int32>
 
-    /// Look carefully in and around this tile: its cells hold more than one height, or that of a roof and not of the street.
-    private func mark(_ cell: Int) {
-        let x = (cell % width) >> 4, y = (cell / width) >> 4
-        for v in max(0, y - 1)...min((depth - 1) >> 4, y + 1) { for u in max(0, x - 1)...min((width - 1) >> 4, x + 1)
-            where view.upper[v * view.tilesAcross + u] == -1 { view.upper[v * view.tilesAcross + u] = -2 } }
+    private func around(_ t: Int, _ visit: (Int) -> Void) {
+        let w = view.tilesAcross, x = t % w, y = t / w
+        for v in max(0, y - 1)...min((depth - 1) >> 4, y + 1) {
+            for u in max(0, x - 1)...min(w - 1, x + 1) { visit(v * w + u) }
+        }
+    }
+
+    private func mark(_ t: Int, upper: Bool) {
+        if levels[t] == .zero { around(t) { i in if view.upper[i] == -1 { view.upper[i] = -2 } } }
+        if upper { levels[t].y += 1 } else { levels[t].x += 1 }
+    }
+
+    /// An empty tile no longer changes clearance, even at its neighbours. Reuse its
+    /// slot without moving other tiles: their node numbers may still name roof seats.
+    private func unmark(_ x: Int, _ y: Int, roof: Bool, upper: Int?) {
+        let t = (y >> 4) * view.tilesAcross + (x >> 4)
+        if roof { levels[t].x -= 1 }
+        if let upper {
+            levels[t].y -= 1
+            if levels[t].y == 0 {
+                let slot = (upper - base) >> 8
+                tileCell[slot] = -1; nextUpper = min(nextUpper, slot)
+                while upperUsed > 0 && tileCell[upperUsed - 1] == -1 { upperUsed -= 1 }
+                view.upper[t] = -2
+            }
+        }
+        guard levels[t] == .zero else { return }
+        around(t) { i in
+            guard view.upper[i] == -2 else { return }
+            view.upper[i] = -1
+            around(i) { j in if levels[j] != .zero { view.upper[i] = -2 } }
+        }
     }
 
     /// Try to stand in `cell` near `height`; adds the node when the ground, water and headroom allow it.
@@ -192,14 +228,15 @@ final class Footing {
         if view.z[cell] > -.infinity {
             let x = cell % width, y = cell / width, t = (y >> 4) * view.tilesAcross + (x >> 4)
             if view.upper[t] < 0 {
-                guard upperUsed < upperTiles else { return nil }
-                view.upper[t] = Int32(base + upperUsed * 256); tileCell[upperUsed] = Int32((y & ~15) * width + (x & ~15)); upperUsed += 1
-                mark(cell)
+                guard nextUpper < upperTiles else { return nil }
+                view.upper[t] = Int32(base + nextUpper * 256); tileCell[nextUpper] = Int32((y & ~15) * width + (x & ~15))
+                nextUpper += 1; upperUsed = max(upperUsed, nextUpper)
+                while nextUpper < upperUsed && tileCell[nextUpper] >= 0 { nextUpper += 1 }
             }
             n = upperNode(cell)!
             guard view.z[n] == -.infinity else { return nil }
         }
-        if high { mark(cell) }
+        if high || n != cell { mark(((cell / width) >> 4) * view.tilesAcross + ((cell % width) >> 4), upper: n != cell) }
         view.high[n] = high; view.z[n] = Float16(s); raw[n] = Int16(max(-0.25, d) * 256)
         return n
     }

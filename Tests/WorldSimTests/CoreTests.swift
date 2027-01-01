@@ -286,6 +286,44 @@ final class CoreTests: XCTestCase {
         for _ in 0..<60 { first.step(SimInput(truth: truth(old, 2400))) }; XCTAssertFalse(first.survey().isEmpty)
     }
 
+    /// A vanished deck must stop affecting clearance, including on the street in the next tile.
+    /// A second deck stays up throughout: the two height-sensitive neighbourhoods overlap.
+    func testUpperStoreysLeaveNoTraceInAReusedSurvey() throws {
+        let high = SIMD2<Float>(40, 32), street = SIMD3<Float>(4, 4, 0)
+        func blank() -> Footing { Footing(low: .zero, high: high, upperTiles: 2) }
+        func city(_ deck: Bool) -> BoxWorld {
+            let box = BoxWorld(open: true)
+            box.place(low: [25, 10, 3], high: [30, 15, 4], material: .stone, instance: 6000)
+            if deck { box.place(low: [10, 10, 3], high: [15, 15, 4], material: .stone, instance: 6001) }
+            return box
+        }
+        func fresh(_ box: BoxWorld) -> Footing {
+            let f = blank(); f.bake(box, from: [street])
+            _ = f.extend(box, from: [[27, 12, 4], [12, 12, 4]], high: true)
+            return f
+        }
+        // The whole footing, including the private arrays of measured distances, nearest rows and tile indices.
+        func survey(_ f: Footing) -> Data {
+            var writer = SurveyWriter(reserve: 0); f.save(&writer); return writer.sealed(1)
+        }
+        var file = survey(fresh(city(true)))
+        for deck in [false, true, false] {
+            let box = city(deck), want = fresh(box), got = blank()
+            try file.withUnsafeBytes { bytes in
+                var reader = try XCTUnwrap(SurveyReader(bytes, key: 1))
+                XCTAssertTrue(got.load(&reader)); XCTAssertTrue(reader.isDone)
+            }
+            let cell = got.view.cellOf([12, 12])
+            XCTAssertEqual(got.view.node(cell, 4) >= 0, !deck)
+            got.rebake(box, low: [10, 10], high: [15, 15])
+            _ = got.extend(box, from: [[12, 12, 4]], high: true)
+            XCTAssertEqual(got.view.node(cell, 4) >= 0, deck)
+            XCTAssertEqual(got.view.upper[2 + got.view.tilesAcross], -2, "the other deck still needs this neighbour")
+            file = survey(got)
+            XCTAssertEqual(file, survey(want), "deck present: \(deck)")
+        }
+    }
+
     /// The file knows an island at one height, today it is at another, higher or lower.
     func testAnIslandThatMovedSinceTheSurveyIsAsIfSurveyedToday() {
         func city(_ z: Float) -> BoxWorld { let b = BoxWorld()
