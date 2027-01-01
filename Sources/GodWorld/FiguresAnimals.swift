@@ -217,7 +217,19 @@ enum FiguresAnimals {
             if act == .strike { // up on its hind legs, a paw raised
                 let d = Float(beat); s.pair(-4, 1, 0, 5, 3, 5, coat); s.pair(0, 1, 0, 3, 3, 1, second); s.mid(-5, 4, 8, 8, 12, coat); s.mid(3, 6, 1, 6, 8, second); s.mid(-2 + d * 2, 16, 6, 6, 6, coat); s.mid(4 + d * 2, 16, 2, 4, 3, second); s.mid(5 + d * 2, 18, 1, 2, 1, ink); s.pair(3 + d * 2, 2, 20, 1, 1, 1, ink); s.pair(-1 + d * 2, 2, 21, 2, 2, 2, coat)
                 s.put(1, -6, beat == 0 ? 14 : 8, 6 + d * 2, 3, 3, coat); s.put(7 + d * 2, -6, beat == 0 ? 15 : 8, 1, 3, 2, bone); s.put(1, 3, 10, 5, 3, 3, coat); s.put(6, 3, 10, 1, 3, 2, bone); return }
-            let a = Beast(leg: [5, 3], body: [17, 8, 8], neck: [-1, 3], head: [6, 6, 6], snout: [2, 4, 3], throat: 4, ears: .round, tail: .stub, sits: true).draw(&s, act, beat); if act != .sit { s.mid(a.front - 7, a.top, 5, 6, 2, coat) } },
+            let a = Beast(leg: [5, 3], body: [17, 8, 8], neck: [-1, 4], head: [6, 6, 6], snout: [2, 4, 3], throat: 4, ears: .none, tail: .stub, sits: true).draw(&s, act, beat)
+            let h = a.head
+            s.pair(h.x + 1, 2, h.y + 5, 3, 3, 3, coat)
+            s.pair(h.x + 2, 2, h.y + 8, 1, 2, 1, coat)
+            s.pair(h.x + 3, 3, h.y + 6, 1, 1, 2, second)
+            if act != .sit {
+                // Broad haunches, then a dip before the higher shoulder ruff.
+                s.mid(a.back + 1, a.z + 1, 5, 10, 6, coat)
+                s.mid(a.back + 1, a.top, 5, 6, 1, second)
+                s.mid(a.front - 7, a.z + 2, 6, 10, 6, coat)
+                s.mid(a.front - 7, a.top, 6, 8, 2, second)
+                s.mid(a.front - 6, a.top + 2, 4, 6, 1, second)
+            } },
         .init(kind: .rhino, cloth: [[0x8D8F9B, 0x686A78], [0xA79A8D, 0x7C6F68], [0x6F7F8C, 0x4B5865]]) { s, act, beat, _ in
             let a = Beast(leg: [5, 3], body: [20, 10, 9], neck: [-1, 1], head: [8, 6, 6], snout: [2, 6, 4], throat: 5, foot: second, muzzle: coat, nose: 0x51525E, ears: .side, tail: .thin(5), rams: true).draw(&s, act, beat)
             s.mid(a.front - 6, a.z + 1, 1, 10, 8, second); s.mid(a.back + 6, a.z + 1, 1, 10, 8, second); s.mid(a.front - 6, a.top, 4, 8, 2, coat)

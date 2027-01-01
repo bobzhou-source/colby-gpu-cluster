@@ -15,6 +15,7 @@ import WorldSim
     struct Sprite { let image: CGImage, offset: CGPoint }
     static var poses = Dictionary(Figures.costumes.map { (UInt16($0.kind) << 8 | UInt16($0.posture), $0) }, uniquingKeysWith: { a,_ in a })
     private static var cache: [String: Sprite] = [:]
+    private static var cutJoints: [ModelID: SIMD3<Float>] = [:]
     static func scale(_ b: CrowdBody) -> Float { b.size == 0 ? 1 : Float(b.size) / 32 }
     static func pose(_ b: CrowdBody) -> Pose? {
         guard let kind = BodyKind(rawValue: b.kind) else { return nil }
@@ -34,14 +35,16 @@ import WorldSim
         }
         let id = b.size == 0 ? model : "cut.\(b.size).\(model)"
         if b.size != 0, Pictures.models[id] == nil, let base = Pictures.models[model] {
-            Pictures.models[id] = FigureSize.cut(base, size: scale(b), joints: c.joints[model]).boxes
+            let cut = FigureSize.cut(base, size: scale(b), joints: c.joints[model])
+            Pictures.models[id] = cut.boxes
+            cutJoints[id] = cut.joints
         }
         guard let boxes = Pictures.models[id] else { return nil }
         var cloth = c.cloth.isEmpty ? SIMD2<UInt32>(0x6e7f99, 0x3e4657) : c.cloth[Int(b.look & 255) % c.cloth.count]
         if b.coat != 0 { cloth.x = b.coat & 0xffffff }
         let way = ((Int(b.yaw) + 8) >> 4) & 15
         let lost = b.flags & 63
-        let visible = lost == 0 ? boxes : carved(boxes, lost, c.joints[model])
+        let visible = lost == 0 ? boxes : carved(boxes, lost, cutJoints[id] ?? c.joints[model])
         return Pose(key: "\(id):\(way):\(cloth.x):\(cloth.y):\(b.metal):\(lost)", boxes: visible, way: way, cloth: cloth, metal: b.metal)
     }
     // Subtract the half-open regions used by TraceCrowd.partBox. A box may cross a
@@ -148,7 +151,7 @@ import WorldSim
                     for x in Int(ceil(lo.x))..<(Int(floor(hi.x))+1) {
                         let key = SIMD2(x,y), d = (SIMD2<Float>(key) - origin) / step
                         guard let hit = ray.hit(box, ray.origin(d.x,d.y)) else { continue }
-                        let z = feet.z + hit.min() * Self.scale(body) / 36
+                        let z = feet.z + hit.min() / 36
                         if z > (front[key]?.1 ?? -.infinity) { front[key] = (index,z) }
                     }
                 }
