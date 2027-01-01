@@ -10,7 +10,7 @@ enum Moves {
         switch urge {
         case "body.hitback", "body.fight", "body.tantrum", "states.fight", "towns.hunter",
              "life.defend", "life.guard", "life.hunt", "life.mad", "life.feud", "life.raid",
-             "horror.moon", "horror.prowl", "horror.hunt", "horror.frenzy", "horror.stalk": true
+             "horror.moon", "horror.prowl", "horror.hunt", "horror.frenzy", "horror.stalk", "horror.guard": true
         case "hand.heed": r.part(HandDomain.self).tasks[id]?.kind == .attack
         default: false
         }
