@@ -4413,7 +4413,10 @@ final class CityEngineFeed {
     let n = min(48, max(1, Int((simd_distance(a, b) / 0.12).rounded(.up))))
     for i in 0...n { spark(name, i, a + (b - a) * (Float(i) / Float(n)), i.isMultiple(of: 2) ? color : second ?? color, texels: 2, glow: 0) } }
   private func plume(_ name: String, _ index: Int, _ kind: Plume.Kind, _ base: SIMD3<Float>, _ reach: SIMD3<Float>, _ r0: Double, _ r1: Double, strength: Double, rate: Double, color: UInt32 = 0, age: Double = -1) {
-    guard strength > 0.015 else { return }
+    if let p = Self.effect(Self.id(name, index), kind, base, reach, r0, r1, strength: strength, rate: rate, color: color, age: age) { plumes.append(p) }
+  }
+  static func effect(_ id: UInt64, _ kind: Plume.Kind, _ base: SIMD3<Float>, _ reach: SIMD3<Float>, _ r0: Double, _ r1: Double, strength: Double, rate: Double, color: UInt32 = 0, age: Double = -1) -> Plume? {
+    guard strength > 0.015 else { return nil }
     // Coarse steps: a plume that breathes by a hair is not a change.
     func q(_ v: Double, _ n: Double) -> Float { Float((v * n).rounded() / n) }
     return .init(id: id, kind: kind, base: base, reach: reach, radius: .init(q(r0, 64), q(r1, 64)), strength: q(min(1, strength), 32), rate: q(rate, 32), color: color, age: age < 0 ? -1 : Float(age)) }
