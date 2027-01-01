@@ -149,7 +149,7 @@ struct PowerPicture: View { let power: Power, size: CGFloat, isWalking: Bool
         default: nil
         }
     }
-    private var subjectID: String {
+    var subjectID: String {
         if let citySubject { return "hand.spawn." + citySubject }
         return power.id
     }
