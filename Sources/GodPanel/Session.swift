@@ -956,7 +956,7 @@ public enum BookTab: String, CaseIterable, Sendable {
         if room != nil || tab != nil || isSearching { close(); tab = nil; isSearching = false; showsMap = true }
         else { showsMap.toggle() }
     }
-    func show(_ l: Layer) {
+    public func show(_ l: Layer) {
         layer = l; desk.show(l)
         if let i = mapGroup { lastLayers[i] = l; showsMap = true }
     }

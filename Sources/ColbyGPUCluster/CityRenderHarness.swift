@@ -45,7 +45,7 @@ private func pinned<T>(_ dayFraction: Double, dayOfYear: Double = CityPalette.mi
                 sample: sample, fantasyShowcase: fantasy) }
         init(_ args: [String], command: String) throws {
             let switches = Set(["titan", "camp", "port", "kaiju", "ufo", "balloon", "fantasy", "hospital", "ambulance"]
-                .map { "--city-focus-" + $0 } + ["--city-healthy", "--city-frame-log"])
+                .map { "--city-focus-" + $0 } + ["--city-healthy", "--city-frame-log"] + (command == "--render-god" ? ["--desk", "--light"] : []))
             var params = [String: String](), iterator = args.makeIterator()
             while let key = iterator.next() { guard key.hasPrefix("--"), !switches.contains(key) else { continue }
                 guard let value = iterator.next(), !value.hasPrefix("--") else { throw ArgumentError("\(key) requires a value") }
@@ -117,11 +117,34 @@ private func pinned<T>(_ dayFraction: Double, dayOfYear: Double = CityPalette.mi
     /// --render-god DIR [--kept FILE | --seed N --side N --shape islands] [--years Y --steps N --hour H --city-date EPOCH]
     /// [--law id=on|off ...] [--at-step N --radius R --amount N --power id@x,y ...]
     /// [--view whole|x,y[,z]|village|fight|boat ...] [--layer kingdoms] [--inspect Body]
+    /// [--desk] [--desk-state map|world|tray:Land|card:nearest|card:NAME|wheel:nearest] [--light]
     /// [--frames N --step N --city-size WxH --city-scale N --city-camera-scale N --city-scenario colby]
     /// Positions are world coordinates, not tile indices. An explicit hour pins the lighting, not the simulation.
     private struct GodOptions {
         var plan = WorldPlan(), views = [String](), strokes = [Int: [Stroke]](), layer = Layer.none
         var inspector: String?
+        enum DeskState {
+            case plain, map, world, tray(PowerTab), card(String), wheel
+            var needsResidents: Bool {
+                switch self { case .card(let who): return who.lowercased() == "nearest"; case .wheel: return true; default: return false }
+            }
+            init(_ value: String) throws {
+                let parts = value.split(separator: ":", maxSplits: 1, omittingEmptySubsequences: false)
+                let rest = parts.count == 2 ? String(parts[1]) : ""
+                switch value.lowercased() {
+                case "map": self = .map
+                case "world": self = .world
+                case "wheel:nearest": self = .wheel
+                case let s where s.hasPrefix("card:") && !rest.isEmpty: self = .card(rest)
+                case let s where s.hasPrefix("tray:"):
+                    let name = ["hand": "chosen", "people": "peoples"][rest.lowercased()] ?? rest.lowercased()
+                    guard let tab = PowerTab.allCases.first(where: { $0.rawValue.lowercased() == name }) else { throw ArgumentError("Unknown tray group: \(rest)") }
+                    self = .tray(tab)
+                default: throw ArgumentError("Expected map, world, tray:GROUP, card:NAME, card:nearest or wheel:nearest")
+                }
+            }
+        }
+        var state: DeskState?
         var laws: [(String, Bool)] = []
         let city: Options, frames, step, advance: Int, hour: Double?
         static func point(_ text: String) throws -> SIMD3<Float> {
@@ -153,6 +176,7 @@ private func pinned<T>(_ dayFraction: Double, dayOfYear: Double = CityPalette.mi
                 case "--amount": amount = try integer(key, value, 1...100)
                 case "--at-step": at = try integer(key, value, 0...100000000)
                 case "--inspect": inspector = value
+                case "--desk-state": state = try DeskState(value)
                 case "--power":
                     let pair = value.split(separator: "@")
                     guard pair.count == 2, Realm.powers.contains(where: { $0.id == pair[0] }) else { throw ArgumentError("Expected a known God Box power id@x,y: \(value)") }
@@ -167,6 +191,8 @@ private func pinned<T>(_ dayFraction: Double, dayOfYear: Double = CityPalette.mi
                 }
             }
             if views.isEmpty { views = ["whole"] }
+            if inspector != nil, let state { guard case .card = state else { throw ArgumentError("--inspect needs a card") } }
+            if state == nil, o.flags.contains("--desk") { state = .plain }
             if o.values["--city-scenario"] != nil { plan.shape = .city }
             guard let years = Double(o.values["--years"] ?? "0"), (0...10000).contains(years),
                   (1...8192).contains(o.size.width * o.renderScale), (1...8192).contains(o.size.height * o.renderScale),
@@ -222,7 +248,7 @@ private func pinned<T>(_ dayFraction: Double, dayOfYear: Double = CityPalette.mi
         let whole = CityCamera.fitting(worldScreenBounds: ground.projected, in: size, margin: 16)
         let tracking = g.views.contains("village") || g.views.contains("boat")
         feed.populate(stage.world); feed.life.show(); defer { feed.life.hide() }
-        desk.show(g.layer)
+        session.show(g.layer)
         for (id, on) in g.laws { desk.setLaw(id, on) }
         for group in g.strokes.values {
             for s in group where ground.land.index(s.at) == nil { throw ArgumentError("\(s.at) outside \(ground.bounds)") }
@@ -263,14 +289,15 @@ private func pinned<T>(_ dayFraction: Double, dayOfYear: Double = CityPalette.mi
                 applyPowers()
             }
             var subjects: Subjects?
-            if tracking || g.inspector != nil {
+            var residents: Residents?
+            if tracking || g.inspector != nil || g.state?.needsResidents == true {
                 desk.requestSave(); tick(0)
                 guard let data = desk.takeSaved() else { throw ArgumentError("World unavailable for inspection") }
                 let decoder = PropertyListDecoder()
                 if tracking { subjects = try decoder.decode(Subjects.self, from: data) }
-                if let tab = g.inspector {
-                    let residents = try decoder.decode(Residents.self, from: data)
-                    guard let person = residents.beings.first(where: { $0.health > 0 }) else { throw ArgumentError("Nobody to inspect") }
+                if g.state?.needsResidents == true || (g.inspector != nil && o.values["--desk-state"] == nil) { residents = try decoder.decode(Residents.self, from: data) }
+                if let tab = g.inspector, g.city.values["--desk-state"] == nil {
+                    guard let person = residents?.beings.first(where: { $0.health > 0 }) else { throw ArgumentError("Nobody to inspect") }
                     session.open(.being(person.id), tab: tab)
                     for _ in 0..<8 where desk.view.page?.subject != session.subject { tick(0) }
                     session.refresh()
@@ -296,6 +323,9 @@ private func pinned<T>(_ dayFraction: Double, dayOfYear: Double = CityPalette.mi
                         guard let point else { throw ArgumentError("No \(name) to follow at year \(view.year)") }
                         camera = .centered(on: IsoProjection.project(point), scale: o.cameraScale ?? 6, in: size)
                     }
+                    if let state = g.state {
+                        try prepareDesk(state, session, camera, size, scale, residents, g.inspector, tick)
+                    }
                     send(p, camera)
                     let plate = wild ? nil : CityGroundPlate.render(surface.request(at: camera, state: p.frame))
                     let scene = EngineScene(frame: p.frame, date: p.date, colors: p.palette, skySample: p.skySample, stages: p.densityStages,
@@ -305,23 +335,82 @@ private func pinned<T>(_ dayFraction: Double, dayOfYear: Double = CityPalette.mi
                     let stem = "\(index + 1)-\(name)" + (g.frames > 1 ? String(format: "-%05d", frame) : "")
                     let url = dir.appendingPathComponent(stem + ".png")
                     let image = stage.image(scene, time: time)
-                    if g.inspector != nil, let image {
-                        let content = ZStack {
-                            Image(decorative: image, scale: scale)
-                            GameDesk(session: session, theme: AppTheme.graphite.palette.god)
-                        }.frame(width: size.width, height: size.height).environment(\.displayScale, scale).environment(\.colorScheme, .dark)
-                        let host = NSHostingView(rootView: content)
-                        host.frame = CGRect(origin: .zero, size: size)
-                        host.layoutSubtreeIfNeeded()
-                        guard let rep = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: image.width, pixelsHigh: image.height, bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true, isPlanar: false, colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0) else { throw ArgumentError("Inspector bitmap unavailable") }
-                        rep.size = size
-                        host.cacheDisplay(in: host.bounds, to: rep)
-                        try save(rep.cgImage, to: url)
+                    if g.state != nil || g.inspector != nil, let image {
+                        if g.state == nil { installLens(session, camera, size, scale) }
+                        try save(withDesk(image, session, size, scale, light: o.flags.contains("--light")), to: url)
                     } else { try save(image, to: url) }
                     print("\(url.path) year \(view.year), \(view.counts["souls"] ?? 0) souls")
                 }
             }
         }
+    }
+    private static func installLens(_ session: GodSession, _ camera: CityCamera, _ size: CGSize, _ scale: CGFloat) {
+        var picture = GodPicture()
+        picture.presented(Camera(scale: camera.scale, translation: camera.translation, viewport: size, displayScale: scale), at: 0)
+        session.host.project = picture.project
+    }
+    private static func prepareDesk(_ state: GodOptions.DeskState, _ session: GodSession, _ camera: CityCamera, _ size: CGSize,
+                                    _ scale: CGFloat, _ residents: Residents?, _ inspector: String?, _ tick: (Int) -> Void) throws {
+        installLens(session, camera, size, scale)
+        if session.hasWheel { _ = session.key(Key(.escape)) }
+        session.refresh()
+        let desk = session.desk
+        func nearest() throws -> (AimWorld.Face, CGPoint) {
+            let world = desk.aim, bounds = CGRect(origin: .zero, size: size)
+            var best: (AimWorld.Face, CGPoint)?, distance = CGFloat.infinity
+            for person in residents?.beings ?? [] where person.health > 0 {
+                guard let f = world.face(person.id), !f.dead, !f.indoors, let p = session.host.project(f.place), bounds.contains(p) else { continue }
+                let d = hypot(p.x - bounds.midX, p.y - bounds.midY)
+                if d < distance || (d == distance && best.map({ person.id < $0.0.id }) == true) { best = (f, p); distance = d }
+            }
+            guard let best else { throw ArgumentError("No living being in this view") }
+            return best
+        }
+        switch state {
+        case .plain: break
+        case .map: session.showsMap = true
+        case .world: session.book = .story
+        case let .tray(tab): session.tab = tab
+        case let .card(name):
+            let target: Subject
+            if name.lowercased() == "nearest" { target = .being(try nearest().0.id) }
+            else {
+                let matches = desk.aim.matchingNames(name)
+                guard let subject = matches.first?.link else { throw ArgumentError("No person or place named \(name)") }
+                target = subject
+            }
+            session.open(target, tab: inspector ?? "")
+            for _ in 0..<8 where desk.view.page?.subject != target { tick(0) }
+            session.refresh()
+            guard session.view.page?.subject == target else { throw ArgumentError("Card unavailable for \(name)") }
+        case .wheel:
+            let (face, p) = try nearest()
+            let seat = Usher.Seat(row: Int(face.id.index), generation: UInt8(truncatingIfNeeded: face.id.generation))
+            session.host.spot = { _ in Spot(ground: [face.place.x, face.place.y], seat: seat, height: face.place.z) }
+            session.rightDown(p)
+            guard session.hasWheel else { throw ArgumentError("Could not open the wheel") }
+        }
+    }
+    private static func withDesk(_ image: CGImage, _ session: GodSession, _ size: CGSize, _ scale: CGFloat, light: Bool) throws -> CGImage? {
+        let theme: GodTheme = light ? .parchment : .walnut
+        let content = ZStack {
+            Image(decorative: image, scale: scale)
+            GodOverlay(session, theme: theme)
+            GodDirections(session, theme: theme)
+            GameDesk(session: session, theme: theme)
+            GodWheel(session, theme: theme)
+        }.frame(width: size.width, height: size.height).environment(\.displayScale, scale).environment(\.colorScheme, light ? .light : .dark)
+        let host = NSHostingView(rootView: content)
+        host.frame = CGRect(origin: .zero, size: size)
+        // Keep the window off screen. Two layout passes let cards measure and labels avoid the resulting HUD rectangles.
+        let window = NSWindow(contentRect: host.frame, styleMask: .borderless, backing: .buffered, defer: true)
+        window.isReleasedWhenClosed = false; window.appearance = NSAppearance(named: light ? .aqua : .darkAqua)
+        window.contentView = host
+        defer { window.close() }
+        host.layoutSubtreeIfNeeded(); RunLoop.main.run(until: .now + 0.25); host.layoutSubtreeIfNeeded(); host.displayIfNeeded()
+        guard let rep = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: image.width, pixelsHigh: image.height, bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true, isPlanar: false, colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0) else { throw ArgumentError("Desk bitmap unavailable") }
+        rep.size = size; host.cacheDisplay(in: host.bounds, to: rep)
+        return rep.cgImage
     }
     private static func audio(_ args: [String]) throws -> Int32 {
         typealias Sound = CitySoundscape
