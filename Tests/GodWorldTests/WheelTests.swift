@@ -103,6 +103,16 @@ import XCTest
         t.desk.undo(); publish(t, s); XCTAssertEqual(r.souls[id]?.items[.weapon], k)
         t.desk.undo(); publish(t, s); XCTAssertNil(r.souls[id]?.items[.weapon]); XCTAssertEqual(r.items[k]?.holder, .ground(99))
     }
+    func testGivingToAnArmedWearerRestoresBothWeaponsOnUndo() throws {
+        let (t, s, r, id) = try world(), g = r.part(GiftsDomain.self)
+        let old = try XCTUnwrap(g.forge("axe", of: "gold", for: .being(id), r))
+        let new = try XCTUnwrap(g.forge("sword", of: "copper", for: .ground(99), r))
+        s.give(.item(new), to: .being(id), at: [23,19]); publish(t, s)
+        XCTAssertEqual(r.souls[id]?.items[.weapon], new); XCTAssertEqual(r.items[old]?.holder, .ground(19 * 64 + 23))
+        s.desk.undo(); publish(t, s)
+        XCTAssertEqual(r.souls[id]?.items[.weapon], old); XCTAssertEqual(r.items[old]?.holder, .being(id))
+        XCTAssertEqual(r.items[new]?.holder, .ground(99))
+    }
     func testDoubleClickOnlyLivingSameKindInViewAndShiftTogglesOne() throws {
         let (t, s, r, id) = try world()
         let other = try XCTUnwrap(r.create("human", at: [32,26]))

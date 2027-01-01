@@ -244,7 +244,8 @@ extension GiftsDomain {
                 if what == "give", case let .being(id)? = s.from {
                     guard r.isAlive(id), canHold(id, i, r) else { return "They cannot wear that." }
                     if i.holder == .being(id) { return "They have it already." }
-                    swap(id, k, r)
+                    // The swap puts down their old gear before give records the wearer.
+                    r.heed(.being(id)); swap(id, k, r)
                 } else {
                     if what == "give", case let .tile(t)? = s.from, r.land.tiles.indices.contains(t) {
                         lay(k, .ground(t), r)
