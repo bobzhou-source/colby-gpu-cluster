@@ -494,8 +494,9 @@ extension StatesDomain {
             }
             let have = max(0, r.groups[k]!.money), sum = min(have, max(4, have / 3))
             if sum > 0 { r.groups[k]!.money -= sum; r.groups[o]!.money += sum; continue }
-            guard let v = villages(of: k, r).max(by: { (spare($0, food: true, r), $1) < (spare($1, food: true, r), $0) }) else { continue }
-            haul(min(10, spare(v, food: true, r)), from: v, to: r.groups[o]!.seat, r) { $0.isFood }
+            let to = r.groups[o]!.seat
+            guard let v = villages(of: k, r).max(by: { (spare($0, food: true, for: to, r), $1) < (spare($1, food: true, for: to, r), $0) }) else { continue }
+            haul(min(10, spare(v, food: true, for: to, r)), from: v, to: to, r, isFair: true) { $0.isFood }
         }
     }
     /// Old enough to hold a spear, well enough and willing to.
@@ -563,19 +564,33 @@ extension StatesDomain {
         if let what { r.record("\(voice(id, r)) \(what)", want > 0 ? 0xE88A3A : 0x9FD8CB, at: middle(k, r), in: .rulers, of: .group(k), as: .first(want > 0 ? "taxes.up" : "taxes.down")) }
     }
 
-    /// What a village can give away without going short itself.
-    private func spare(_ v: Ref, food: Bool, _ r: Realm) -> Int {
-        if food { return isHungry(v, r) ? 0 : max(0, r.part(TownsDomain.self).food(v, r) - (r.members[v]?.count ?? 0) * 3 / 2) }
-        let goods = r.groups[v]?.goods ?? [:]; return max(0, (goods[.wood] ?? 0) + (goods[.stone] ?? 0) - 36)
+    /// What a village can give away to another without going short itself. Of what its own people eat it keeps a supper for everybody; what only the others eat can all go.
+    func spare(_ v: Ref, food: Bool, for w: Ref, _ r: Realm) -> Int {
+        let goods = r.groups[v]?.goods ?? [:]
+        guard food else { return max(0, (goods[.wood] ?? 0) + (goods[.stone] ?? 0) - 36) }
+        let (own, guests) = tables(v, w, r); var idle = 0, shared = 0
+        for (g, n) in goods where g.isFood && n > 0 && TownsDomain.share(g, guests) > 0 { if TownsDomain.share(g, own) > 0 { shared += n } else { idle += n } }
+        return idle + min(shared, surplus(v, own, r))
     }
-    /// Moves goods from store to store; returns what really fitted in.
-    @discardableResult func haul(_ n: Int, from u: Ref, to v: Ref, _ r: Realm, where fits: (Good) -> Bool) -> Int {
-        let towns = r.part(TownsDomain.self); var left = n
-        for g in Good.allCases where left > 0 && fits(g) {
-            let have = r.groups[u]!.goods[g] ?? 0, before = r.groups[v]!.goods[g] ?? 0; guard have > 0 else { continue }
-            towns.stock(v, g, min(left, have), r)
+    /// Who eats at either end, by what they can eat.
+    private func tables(_ u: Ref, _ v: Ref, _ r: Realm) -> (own: [Diet: Int], guests: [Diet: Int]) {
+        let towns = r.part(TownsDomain.self); return (towns.eaters(towns.people(u, r), r), towns.eaters(towns.people(v, r), r))
+    }
+    private func surplus(_ v: Ref, _ own: [Diet: Int], _ r: Realm) -> Int { isHungry(v, r) ? 0 : max(0, r.part(TownsDomain.self).meals(v, own, r) - own.values.reduce(0, +) * 3 / 2) }
+    /// Moves goods from store to store; returns what really fitted in. Fair: first what the givers cannot eat themselves, never their own supper, and nothing the others would leave on the plate. A victor does not ask.
+    @discardableResult func haul(_ n: Int, from u: Ref, to v: Ref, _ r: Realm, isFair: Bool = false, where fits: (Good) -> Bool) -> Int {
+        let towns = r.part(TownsDomain.self); var left = n, goods = Good.allCases.filter(fits), own: [Diet: Int] = [:], most = Int.max
+        if isFair {
+            let all = tables(u, v, r); own = all.own; most = surplus(u, own, r)
+            goods.removeAll { $0.isFood && TownsDomain.share($0, all.guests) == 0 }
+            goods = goods.filter { TownsDomain.share($0, own) == 0 } + goods.filter { TownsDomain.share($0, own) > 0 }
+        }
+        for g in goods where left > 0 {
+            let have = r.groups[u]!.goods[g] ?? 0, before = r.groups[v]!.goods[g] ?? 0, isSupper = g.isFood && TownsDomain.share(g, own) > 0
+            let n = min(left, have, isSupper ? most : .max); guard n > 0 else { continue }
+            towns.stock(v, g, n, r)
             let came = (r.groups[v]!.goods[g] ?? 0) - before; guard came > 0 else { continue }
-            r.groups[u]!.goods[g] = have - came; left -= came
+            r.groups[u]!.goods[g] = have - came; left -= came; if isSupper, isFair { most -= came }
         }
         return n - left
     }
@@ -584,16 +599,16 @@ extension StatesDomain {
         let p = middle(v, r)
         return all(.village).filter { u in
             let o = r.groups[u]!.parent
-            return u != v && (isBought ? o != k && o != 0 && !r.isAtWar(o, k) : o == k) && spare(u, food: food, r) >= 6 && canReach(u, v, r)
+            return u != v && (isBought ? o != k && o != 0 && !r.isAtWar(o, k) : o == k) && spare(u, food: food, for: v, r) >= 6 && canReach(u, v, r)
         }.min { (simd_distance(middle($0, r), p), $0) < (simd_distance(middle($1, r), p), $1) }
     }
     private func supply(_ v: Ref, _ n: Int, food: Bool, by k: Ref, _ r: Realm) -> (from: Ref, count: Int)? {
         let fits: (Good) -> Bool = food ? { $0.isFood } : { $0 == .wood || $0 == .stone }
         if let u = source(for: v, food: food, k, isBought: false, r) {
-            let got = haul(min(n, spare(u, food: food, r)), from: u, to: v, r, where: fits); return got > 0 ? (from: u, count: got) : nil
+            let got = haul(min(n, spare(u, food: food, for: v, r)), from: u, to: v, r, isFair: food, where: fits); return got > 0 ? (from: u, count: got) : nil
         }
         guard r.isLaw("towns.trade"), r.groups[k]!.money >= 6, let u = source(for: v, food: food, k, isBought: true, r) else { return nil }
-        let got = haul(min(n, spare(u, food: food, r), r.groups[k]!.money), from: u, to: v, r, where: fits); guard got > 0 else { return nil }
+        let got = haul(min(n, spare(u, food: food, for: v, r), r.groups[k]!.money), from: u, to: v, r, isFair: food, where: fits); guard got > 0 else { return nil }
         r.groups[k]!.money -= got; r.groups[u]!.money += got; return (from: u, count: got)
     }
     /// One of the king's own villages starves or lies in pieces.

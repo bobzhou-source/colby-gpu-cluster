@@ -170,7 +170,8 @@ public final class BodyDomain: Domain {
             more[id]?.due = nil; more[id]?.sire = nil; for k in ["pregnant", "budding", "rooting"] { r.cure(id, k) }; r.join(id, .make, 0) }
         case .hurt, .bitten: if isBody { scare(id, t, r) }
             guard isBody, let by = t.other, by != id, r.souls[by] != nil, ![Wound.hunger, .age, .sickness, .drowning, .hand].contains(t.cause) else { if isBody, t.cause == .burn { r.souls[id]![.safety] -= 0.2; if r.dice.roll() < 0.02 { r.gain(id, "singed") } }; return }
-            r.souls[id]![.safety] -= 0.25; more[id, default: More()].foe = by; more[id]!.foeUntil = r.time + 12; r.feel(id, for: by, -0.12, isBlow: true); if r.has(status: "asleep", id) { r.cure(id, "asleep") }
+            // A shot meant for somebody else hurts and annoys, but it makes no enemy.
+            r.souls[id]![.safety] -= 0.25; if !r.part(GiftsDomain.self).wasAccident(id, by: by, r) { more[id, default: More()].foe = by; more[id]!.foeUntil = r.time + 12; r.feel(id, for: by, -0.12, isBlow: true) }; if r.has(status: "asleep", id) { r.cure(id, "asleep") }
             if t.cause != .burn { learn(by, 0.4, r); if t.amount > 0.05 { if r.dice.roll() < 0.006 { r.gain(id, "limping") } else if r.dice.roll() < 0.004 { r.gain(id, "oneeyed") } } }
             if r.has(id, tag: .person) { muse(id, "hurt", r) }
         case .died: fell(id, by: t.other, r)

@@ -193,7 +193,10 @@ extension TownsDomain {
         if d.body == nil { guard simd_distance(p, r.groups[t.id]!.middle) < 45 else { return .failed }; let mine = might(id, r), game = near(p, 22, r).filter { o in r.has(o, tag: .beast) && r.souls[o]?[.village] ?? 0 == 0 && r.souls[o]?.isGrown == true && r.regard(id, o) < 0.3 && !r.souls[o]!.isFavourite }.filter { mine > might($0, r) * 0.6 }.sorted { a, b in (simd_distance(r.place(a) ?? p, p), a) < (simd_distance(r.place(b) ?? p, p), b) }
             d.body = game.first { !isSpared($0, r) } ?? (t.needed.contains("hunter") ? game.first : nil)
             guard d.body != nil else { if r.groups[t.id]!.numbers["game"] != nil { r.groups[t.id]!.numbers["game"] = nil; r.cheer(id, -0.05, "No tracks but mine. We have eaten this place quiet.") }; return .failed }; r.groups[t.id]!.numbers["game"] = r.years }
-        let prey = d.body!; func bag() { t.got += Self.feeds(Lore.species[r.souls[prey]?.species ?? ""]?.drops ?? [:]) }; guard r.isAlive(prey), let q = r.place(prey) else { bag(); return .done }; r.people.order(id, .attack(prey)); let isBow = r.stats(id)[.warfare] > 12; guard simd_distance(p, q) < (isBow ? 5 : 1.3) else { return r.time - d.began > 40 ? .failed : .going }; if d.until > r.time { return .going }; d.until = r.time + Realm.duration(0.9)
+        let prey = d.body!; func bag() { t.got += Self.feeds(Lore.species[r.souls[prey]?.species ?? ""]?.drops ?? [:]) }; guard r.isAlive(prey), let q = r.place(prey) else { bag(); return .done }; r.people.order(id, .attack(prey))
+        // Whoever carries a bow shoots with that one, and waits for a clear line. A second arrow out of thin air would not.
+        let hasBow = r.souls[id]?.items[.weapon].flatMap { r.items[$0] }.map { $0.wear > 0 && Things.handling[$0.kind]?.shot != nil } ?? false, isBow = r.stats(id)[.warfare] > 12
+        guard simd_distance(p, q) < (hasBow ? 8 : isBow ? 5 : 1.3) else { return r.time - d.began > 40 ? .failed : .going }; if hasBow || d.until > r.time { return .going }; d.until = r.time + Realm.duration(0.9)
         let damage = max(8, r.stats(id)[.damage])
         if isBow { r.send(.arrow, by: id, at: prey, effect: .arrow(damage)) }
         else { r.harm(prey, damage, .bite, by: id) }
