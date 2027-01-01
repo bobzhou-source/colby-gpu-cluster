@@ -234,8 +234,38 @@ struct MapPlate: View { let session: GodSession, width: CGFloat, compact: Bool; 
             .deskTip(title, check ? (on ? "Hide these signs." : "Show these signs.") : "Colour the land by this layer.")
     }
 }
-struct DrivePlate: View { let session: GodSession; @Environment(\.god) private var god
-    var body: some View { VStack(spacing: 8) { Text(session.view.driven.count == 1 ? "You are walking in somebody's shoes." : "You lead \(session.view.driven.count) of them.").font(.plain).foregroundStyle(god.ink); Flow { ForEach([("Strike", Drive.Deed.strike), ("Shoot", .shoot), ("Jump", .jump), ("Dash", .dash), ("Spring back", .back), ("Talk", .talk), ("Take", .take), ("Shout", .shout), ("Spell", .spell)], id: \.0) { n, d in Button(n) { session.act(d) }.buttonStyle(.desk) }; if let id = session.view.driven.first { Button("Inspect") { session.open(.being(id), tab: "Who") }.buttonStyle(.desk) }; Button("Leave them") { session.act(.leave) }.buttonStyle(.desk(isOn: true)) } } } }
+struct DrivePlate: View {
+    let session: GodSession
+    @Environment(\.god) private var god
+    private static let moves: [(String, String, Drive.Deed)] = [
+        ("Strike", "Click", .strike), ("Shoot", "V", .shoot), ("Jump", "Space", .jump), ("Dash", "F", .dash),
+        ("Back", "C", .back), ("Talk", "T", .talk), ("Take", "E", .take), ("Shout", "Q", .shout), ("Spell", "R", .spell)
+    ]
+    var body: some View {
+        if let id = session.view.driven.first {
+            let face = session.desk.aim.face(id)
+            let page = session.view.page.flatMap { $0.subject == .being(id) ? $0 : nil }
+            let health = face?.health ?? page?.summary.meters.first?.bar
+            VStack(spacing: 6) {
+                HStack(spacing: 8) {
+                    if let kind = face?.kind ?? page?.portrait { FigureView(kind: kind, look: face?.look ?? 0, size: 40) }
+                    let extra = session.view.driven.count - 1
+                    Text((face?.name ?? page?.title ?? "Leading") + (extra == 0 ? "" : " and \(extra) more")).font(.head).lineLimit(1)
+                    if let health { VStack(spacing: 1) { Text("Health \(Int(100 * health))").font(.small); Meter(health, colour: health < 0.3 ? god.bad : god.good) }.frame(width: 84) }
+                    Spacer(minLength: 0)
+                    Button("Leave  Esc") { session.act(.leave) }.buttonStyle(.desk)
+                }
+                Flow(gap: 4) {
+                    ForEach(Self.moves, id: \.0) { name, key, deed in
+                        Button { session.act(deed) } label: {
+                            HStack(spacing: 4) { Text(name); Text(key).foregroundStyle(god.soft).font(.small) }.fixedSize()
+                        }.buttonStyle(PixelButton(height: 24, inset: 6))
+                    }
+                }
+            }.padding(.horizontal, 4)
+        }
+    }
+}
 
 /// Hover, the hand and its variants share a single line above two rows of pictures.
 struct PowerDesk: View {
@@ -305,7 +335,7 @@ struct PowerDesk: View {
         return VStack(spacing: 0) {
             if session.choosing == nil {
                 HStack(spacing: 6) {
-                SearchField(hint: "Find a power", text: $session.query, takesKeys: true)
+                SearchField(hint: "Find anything", text: $session.query, takesKeys: true)
                     .frame(width: isLarge ? 220 : 145)
                     .onSubmit { session.chooseResult() }
                     .onExitCommand { _ = session.back() }
@@ -329,8 +359,13 @@ struct PowerDesk: View {
                 }
                 }.padding(.horizontal, 10).padding(.bottom, 3)
             }
-            powerGrid(session.suggestions(matches), group: session.searchTab, reset: session.showCatalogue)
-                .id([session.query, session.searchTab ?? ""])
+            if !session.places.isEmpty && session.searchTab == nil {
+                WorldMatches(session: session, power: matches.first).padding(.horizontal, 8)
+            }
+            if !matches.isEmpty || session.places.isEmpty || session.searchTab != nil {
+                powerGrid(session.suggestions(matches), group: session.searchTab, reset: session.showCatalogue)
+                    .id([session.query, session.searchTab ?? ""])
+            }
         }
     }
     private func powerGrid(_ powers: [Power], group: String?, reset: @escaping () -> Void) -> some View {
@@ -417,7 +452,12 @@ private struct PowerGrid: View {
         return Button {
             if let f { session.take(f) } else { session.take(q) }
         } label: {
-            NamedPicture(power: q, name: f?.name ?? Families.short(q), height: height, walking: hover)
+            VStack(spacing: 0) {
+                NamedPicture(power: q, name: f?.name ?? Families.short(q), height: height - (session.isSearching ? 14 : 0), walking: hover)
+                if session.isSearching {
+                    Text(q.tab == .chosen ? "Hand" : q.tab.rawValue).font(.buttonName).foregroundStyle(god.soft).frame(height: 14)
+                }
+            }
                 .overlay(alignment: .topTrailing) {
                     if let slot = session.slots.first(where: { $0.value == q.id })?.key { Text("\(slot)").font(.small).padding(2) }
                     else if f?.single == false { Image(systemName: "chevron.up").font(.system(size: 9, weight: .bold)).padding(3).foregroundStyle(god.soft) }
