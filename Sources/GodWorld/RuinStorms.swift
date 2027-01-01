@@ -73,7 +73,31 @@ extension RuinDomain {
                 } } }
             else if rule.when == .to(.disaster) { for b in everybody(p, 8, r).prefix(40) { r.follow(rule, Moment(me: b.id, other: who, at: SIMD2(b.place.x, b.place.y), key: e.key)) } } }
         kept.drawn[id, default: 0] += 1; if kept.seen.last != id { kept.seen.append(id); if kept.seen.count > 12 { kept.seen.removeFirst() } }
-        r.tell(Tiding(.disaster, by: who, at: p, word: id)); r.record("\(e.name)\(near(r, p)). \(e.line)", 0xE88A3A, at: p, in: .disasters); return true }
+        r.tell(Tiding(.disaster, by: who, at: p, word: id))
+        let event: String = switch id {
+        case "quake": "An earthquake shook the ground"
+        case "heatwave": "A heatwave began"
+        case "meteor", "reader": "A meteor fell"
+        case "whirl": "A tornado touched down"
+        case "bandits": "Ash bandits arrived through the smog"
+        case "slumber": "Slumber moss spread its sleeping spell"
+        case "dragon": "A dragon arrived from afar"
+        case "hexer": "A wild mage appeared"
+        case "gourd": "A giant gourd took root"
+        case "interns": "Interns emerged from underground"
+        case "frost": "Frostlings brought a cold snap"
+        case "madthoughts": "Madness broke out"
+        case "necromancer": "A necromancer arrived with a skeleton escort"
+        case "snowmen": "Snowmen came to life"
+        case "saucers": "Flying saucers arrived to survey the land"
+        case "embers": "Emberlings scorched the ground"
+        case "tangle": "The Tangle took root and flesh beasts emerged"
+        case "cinders": "The scorched ground stirred with fire magic"
+        case "innerfire": "A burst of wild magic threatened to turn the angry into emberlings"
+        case "coldchild": "Frost magic threatened to turn the frozen into frostlings"
+        default: e.name
+        }
+        r.record("\(event)\(near(r, p)).", 0xE88A3A, at: p, in: .disasters); return true }
 
     /// Rites of the faithful end here.
     func rite(_ word: String, _ p: SIMD2<Float>, _ r: Realm) { switch word {
@@ -148,5 +172,5 @@ extension RuinDomain {
     func fly(_ r: Realm) { guard !kept.sleighs.isEmpty else { return }; for k in kept.sleighs.indices.reversed() { kept.sleighs[k].at.x += kept.sleighs[k].way * 5 / 30; let s = kept.sleighs[k]
         guard r.land.index(s.at) != nil else { if s.picture != 0 { r.news.scene.append(.remove(s.picture)) }; kept.sleighs.remove(at: k); continue }
         show(&kept.sleighs[k].picture, "ruin.sleigh", SIMD3(s.at, floor(s.at, r) + 9), yaw: s.way > 0 ? 0 : 8, r); if r.time >= s.next { kept.sleighs[k].next = r.time + Realm.duration(0.5 + Double(r.dice.roll())); drop("present", at: SIMD3(s.at, floor(s.at, r) + 8.5), velocity: SIMD3(s.way * 2, 0, 0), r) } } }
-    func crash(_ k: Int, _ r: Realm) { let s = kept.sleighs.remove(at: k); if s.picture != 0 { r.news.scene.append(.remove(s.picture)) }; detonate("parcel", at: s.at, r); r.create("giftbot", at: s.at); r.record("The sleigh came down\(near(r, s.at)). The parcels are fine. The parcels were never the problem.", 0xE88A3A, at: s.at, in: .disasters) }
+    func crash(_ k: Int, _ r: Realm) { let s = kept.sleighs.remove(at: k); if s.picture != 0 { r.news.scene.append(.remove(s.picture)) }; detonate("parcel", at: s.at, r); r.create("giftbot", at: s.at); r.record("The sleigh crashed\(near(r, s.at)) and a parcel exploded.", 0xE88A3A, at: s.at, in: .disasters) }
 }

@@ -145,7 +145,7 @@ struct GraphView: View {
     private func axis(_ first: Double, _ last: Double, _ width: CGFloat) -> some View {
         func stamp(_ year: Double) -> String {
             if last - first >= 1 { return "Year \(Int(year))" }
-            return "\(Month.names[Int(year * 12) % 12]), \(Int(year))"
+            return "Year \(Int(year)), month \(Int(year * 12) % 12 + 1)"
         }
         let slots = max(1, Int(width / 28))
         let buckets = Dictionary(grouping: events.filter { $0.year >= first && $0.year <= last }) { event in

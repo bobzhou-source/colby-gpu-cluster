@@ -271,7 +271,7 @@ extension HorrorDomain {
                   guard let s = r.souls[other], r.isAlive(other) else { return false }
                   return ghoul ? Self.eaters.contains(s.species) && (risen[other]?.stage == 0 || s[.food] < 0.65) : s.species == "ghoul"
               })?.id else { return nil }
-        if (r.souls[id]?.feelings[rival] ?? 0) >= 0 { r.feel(id, for: rival, -1); r.feel(rival, for: id, -1); r.record("\(r.say(id)) and \(r.say(rival)) disagree about whose supper it was.", 0x9BD45A, at: p, in: .horrors) }
+        if (r.souls[id]?.feelings[rival] ?? 0) >= 0 { r.feel(id, for: rival, -1); r.feel(rival, for: id, -1); r.record("\(r.say(id)) and \(r.souls[rival]?.displayName ?? "another ghoul") became enemies over a meal.", 0x9BD45A, at: p, in: .horrors) }
         return fight(id, p, rival, "Quarrelling over supper", r)
     }
     private func fight(_ id: BodyID, _ p: SIMD2<Float>, _ foe: BodyID, _ task: String, _ r: Realm) -> Pursuit {

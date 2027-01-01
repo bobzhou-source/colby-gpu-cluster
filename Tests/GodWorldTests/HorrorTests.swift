@@ -52,7 +52,7 @@ final class HorrorTests: XCTestCase {
         }
         let old = try XCTUnwrap(h.veins[v], "\(r.counts.filter { $0.key.hasPrefix("died") }); \(r.history.suffix(6).map { $0.text })"); XCTAssertTrue(r.isAlive(v)); XCTAssertGreaterThan(old.meals, 1)
         XCTAssertTrue(folk.contains { r.isAlive($0) && h.veins[$0] == nil })
-        XCTAssertFalse(r.history.contains { $0.text.contains("was found in the morning, very white") })
+        XCTAssertEqual(r.counts["died.drained", default: 0], 0, "Old Rose should not drain a villager to death")
     }
     func testAStarvingYoungVampireRisksWitnesses() {
         let t = Trial(), r = t.r, h = horror(t), v = person(t, 24, 20, "Young Rose")

@@ -116,7 +116,7 @@ public final class TownsDomain: Domain {
         // Whatever fell to ruin here before belongs to them now.
         var old = false; for s in all { if let x = r.structures[s], isMine(x), r.groups[x.group]?.ended != nil || x.group == 0, let i = r.land.index(x.middle), r.land.owner[i] == v { r.heed(.structure(s)); r.structures[s]!.group = v; towns[v]!.builds.append(s); old = true } }
         if let f = raise("fire", c, v, done: 1, r) { towns[v]!.builds.append(f) }; if let founder { r.join(founder, .village, v) }; survey(towns[v]!, r)
-        let who = founder.flatMap { r.souls[$0]?.name }.flatMap { $0.isEmpty ? nil : $0 } ?? "Somebody"; r.record(old ? "\(who) lit a fire among old ruins and called it \(r.groups[v]!.name)." : "\(who) lit a fire and called the place \(r.groups[v]!.name).", 0xF3CF55, at: p, in: .places, of: .group(v)); return v }
+        let who = founder.flatMap { r.souls[$0]?.name }.flatMap { $0.isEmpty ? nil : $0 } ?? "Somebody"; r.record(old ? "\(who) founded the village of \(r.groups[v]!.name) among old ruins." : "\(who) lit the first fire in a new village, \(r.groups[v]!.name).", 0xF3CF55, at: p, in: .places, of: .group(v)); return v }
 
     // MARK: Building
     /// Puts up a building at its low corner, or only its first stones if `done` is 0. Nil: no room.
@@ -132,7 +132,7 @@ public final class TownsDomain: Domain {
     func fall(_ s: Ref, _ by: BodyID?, _ r: Realm) { guard var x = r.structures[s] else { return }; if boats[s] != nil { sink(s, r); return }; guard isMine(x), x.numbers["fell"] == nil else { return }
         for id in occupants[s]?.sorted() ?? [] { leave(id, r); r.harm(id, 25, .crush, by: by) }
         for id in x.residents where r.isAlive(id) { r.souls[id]!.home = 0; r.cheer(id, -0.3, "We lost the house.") }
-        if x.done >= 1, x.kind == "store" || x.kind == "hall", r.groups[x.group] != nil { for g in Good.allCases { if let n = r.groups[x.group]!.goods[g] { r.groups[x.group]!.goods[g] = n * 3 / 4 } }; r.record("The \(x.kind) of \(r.groups[x.group]!.name) is gone, and a quarter of everything with it.", 0xD1493F, at: x.middle, in: .disasters, of: .group(x.group)) }
+        if x.done >= 1, x.kind == "store" || x.kind == "hall", r.groups[x.group] != nil { for g in Good.allCases { if let n = r.groups[x.group]!.goods[g] { r.groups[x.group]!.goods[g] = n * 3 / 4 } }; r.record("\(r.groups[x.group]!.name) lost its \(x.kind) and a quarter of its supplies.", 0xD1493F, at: x.middle, in: .disasters, of: .group(x.group)) }
         x.residents = []; x.health = 0; x.fire = 0; x.isAwake = false; x.numbers["open"] = nil; x.numbers["fell"] = r.years; r.structures[s] = x }
     /// Taken away without a trace.
     func clear(_ s: Ref, _ r: Realm) { guard let x = r.structures[s] else { return }; r.heed(.structure(s)); // Ghosts and impersonators can inherit a home without taking a bed.

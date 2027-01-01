@@ -665,6 +665,7 @@ import XCTest
                        Mark(.army, at: [44, 36, 0], text: "Third Umbrella Guard", colour: 0xE88A3A, to: [30, 30, 0])]
             let told: [(Double, String, Happening.Section, UInt32)] = [(3, "Maple Hollow was founded beside a warm vent.", .places, 0x4E9A45), (9, "Ada Fennel was crowned. She had asked for a sandwich.", .rulers, 0xF3CF55), (17, "The Order of the Blinking Light began to preach.", .beliefs, 0xA35BC9), (21, "War over a bridge that neither side had built.", .wars, 0xD1493F), (30, "You dropped a piano on the market square.", .god, 0x5FC9D6), (38, "Something in the canal ate two rowing boats.", .horrors, 0x2C6140), (41, "The Great Rain began.", .disasters, 0x3E7BD1)]
             v.history = told.map { Happening(year: $0.0, text: $0.1, colour: $0.3, place: [20, 20], section: $0.2, subject: nil) }
+            v.history.append(Happening(year: 41.2, text: "A thousand births. Achievement: Cradle to cradle.", colour: 0xF3CF55, place: nil, section: .god, subject: nil))
             v.history.append(Happening(year: 41.3, text: "Ada Fennel brought her cat home.", colour: 0x4E9A45, place: [22, 23], section: .favourites, subject: .being(ids[1]), portrait: BodyKind.elf.rawValue))
             v.sampleYears = (0..<40).map { Double($0 + 3) }
             v.ages.now = 2

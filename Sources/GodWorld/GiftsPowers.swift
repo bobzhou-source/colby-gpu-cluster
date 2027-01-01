@@ -94,7 +94,7 @@ extension GiftsDomain {
         for id in chosen { for g in GroupKind.allCases { if let l = r.souls[id]?[g], l != 0, r.groups[l]?.leader == id { r.heed(.group(l)); r.groups[l]!.leader = nil } }; r.erase(id) }
         // Those who stay feel it.
         for id in pool { guard let s = r.souls[id] else { continue }; r.heed(.being(id)); r.people.launch(id, [0, 0, 1.5]); if s.lover.map({ ghosts[$0] != nil }) == true || s.friend.map({ ghosts[$0] != nil }) == true { r.afflict(id, "mourning", for: 60); r.cheer(id, -0.4, "Where did everybody go?") } else { r.cheer(id, -0.15, "The plates are still warm.") } }
-        r.counts["sent elsewhere", default: 0] += chosen.count; r.record("The coin falls: \(chosen.count) are elsewhere, \(pool.count) look at the empty chairs.", 0xA35BC9, in: .god); return "\(chosen.count) are elsewhere now." }
+        r.counts["sent elsewhere", default: 0] += chosen.count; r.record("Your coin toss made \(chosen.count) vanish. \(pool.count) stayed behind.", 0xA35BC9, in: .god); return "\(chosen.count) are elsewhere now." }
     func callBack(_ r: Realm) { let back = away; r.onUndo { [unowned self] r in away = back; for a in back { for item in a.items { if case let .being(o)? = r.items[item.id]?.holder, r.souls[o]?.items[item.slot] == item.id { r.souls[o]?.items[item.slot] = nil; r.renew(o) }; r.items[item.id] = nil } } }; away = []; var now: [BodyID: BodyID] = [:]
         for a in back { guard let kind = BodyKind(rawValue: a.kind), let id = r.people.reopen(kind, at: a.at, look: a.look, health: a.health) else { away.append(a); continue }; now[a.ghost] = id; if let w = a.was { now[w] = id } }
         for k in away.indices { let s = away[k].soul; away[k].soul = s.naming { now[$0] ?? $0 } }
@@ -104,6 +104,6 @@ extension GiftsDomain {
         // Hearts that were waiting find each other again.
         for (id, s) in r.souls.sorted(by: { $0.key < $1.key }) where s.lover.flatMap({ now[$0] }) != nil || s.friend.flatMap({ now[$0] }) != nil || s.mother.flatMap({ now[$0] }) != nil || s.father.flatMap({ now[$0] }) != nil || s.feelings.keys.contains(where: { now[$0] != nil }) || s.memories.contains(where: { $0.other.flatMap { now[$0] } != nil }) { r.heed(.being(id)); r.souls[id] = s.naming { now[$0] ?? $0 } }
         for a in back { guard let id = now[a.ghost], let s = r.souls[id] else { continue }; if let l = s.lover { r.heed(.being(l)) }; if let f = s.friend { r.heed(.being(f)) }; if let l = s.lover, r.souls[l] != nil, r.souls[l]!.lover == nil { r.souls[l]!.lover = id }; if let l = s.lover, r.souls[l]?.lover == id { r.cure(l, "mourning"); r.cheer(l, 0.6, "You are late. You are so late.") }; if let f = s.friend, r.souls[f] != nil, r.souls[f]!.friend == nil { r.souls[f]!.friend = id } }
-        r.record("\(back.count - away.count) come back from elsewhere and ask what year it is.", 0xF3CF55, in: .god) }
+        r.record("Your call brought back \(back.count - away.count) of those who vanished.", 0xF3CF55, in: .god) }
 }
 private extension Rule.Then { static var cheer: Rule.Then { .mood(0.15, "Somebody up there likes me.") } }

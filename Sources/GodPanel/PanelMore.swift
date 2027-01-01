@@ -21,11 +21,22 @@ extension View {
 struct RoomScroll<Content: View>: View {
     @ViewBuilder let content: () -> Content
     @State private var height: CGFloat?
+    @State private var continues = false
+    @Environment(\.god) private var god
     var body: some View {
         ScrollView { content() }
             .scrollBounceBehavior(.basedOnSize)
             .onScrollGeometryChange(for: CGFloat.self) { $0.contentSize.height.rounded(.up) } action: { _, h in
                 height = h > 0 ? h : nil
+            }
+            .onScrollGeometryChange(for: Bool.self) { $0.visibleRect.maxY < $0.contentSize.height - 1 } action: { _, more in
+                continues = more
+            }
+            .overlay(alignment: .bottom) {
+                if continues {
+                    LinearGradient(colors: [god.surface.opacity(0), god.surface], startPoint: .top, endPoint: .bottom)
+                        .frame(height: 14).allowsHitTesting(false).accessibilityHidden(true)
+                }
             }
             .frame(maxHeight: height)
     }

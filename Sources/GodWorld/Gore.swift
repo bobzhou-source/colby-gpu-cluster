@@ -154,7 +154,7 @@ public final class GoreDomain: Domain {
         if s.species != species { r.turn(id, into: species, by: other); r.souls[id]!.was = nil }; r.souls[id]!.turnsBack = nil; r.souls[id]!.urge = ""; for k in [GroupKind.village, .kingdom, .army, .clan, .alliance] where s[k] != 0 { r.join(id, k, 0) }
         if HorrorDomain.lesser.contains(species) { r.part(HorrorDomain.self).rise(id, at, by: other, was: s, r) }
         r.souls[id]!.office = ""
-        if Lore.find(.species, species)?.tags.contains(.undead) == true { for x in ["vampirism", "lycanthropy"] { r.lose(id, x) }; if !s.name.isEmpty { r.record("\(s.name) got up again. It is not quite \(s.name).", 0x9BD45A, at: at, in: .horrors, of: .being(id)) } }
+        if Lore.find(.species, species)?.tags.contains(.undead) == true { for x in ["vampirism", "lycanthropy"] { r.lose(id, x) }; if !s.name.isEmpty { r.record("\(s.name) rose from the dead. New form: \(Words.species(species).lowercased()).", 0x9BD45A, at: at, in: .horrors, of: .being(id)) } }
         stirs.removeAll { $0.body == id }; remains.removeAll { $0.body == id }; return true }
     func remap(_ old: BodyID, _ new: BodyID) {
         for j in remains.indices { if remains[j].body == old { remains[j].body = new }; if remains[j].killer == old { remains[j].killer = new } }

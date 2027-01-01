@@ -29,7 +29,7 @@ struct BookView: View {
                 } else {
                     ForEach(Self.tabs, id: \.self) { tab in
                         let active = tab == session.book
-                        ToolCell(tab == .who && !wide ? "Who & what" : tab.rawValue, isOn: active, action: {
+                        ToolCell(tab.rawValue, isOn: active, action: {
                             if !active { session.book = tab }
                         }) {
                             PixelIcon(rows: tab == .album ? Art.tab(.chosen) : tab == .who ? Art.tab(.peoples) : Art.room(tab.room), size: 48)
@@ -583,9 +583,17 @@ struct ChronicleRoom: View {
             Rectangle().fill(god.line).frame(height: 2)
         }.padding(.vertical, 4).accessibilityAddTraits(.isHeader)
     }
+    static func season(_ year: Double) -> String {
+        switch Int(year * 12) % 12 {
+        case 2...4: "Spring"
+        case 5...7: "Summer"
+        case 8...10: "Autumn"
+        default: "Winter"
+        }
+    }
     private func dateline(_ h: Happening) -> String {
-        let when = Month.names[Int(floor(h.year * 12)) % 12]
-        guard let place = h.place else { return "\(h.section.rawValue) · \(when)" }
+        let when = Self.season(h.year)
+        guard let place = h.place else { return when }
         var nearest: Mark?, distance: Float = 24 * 24
         for mark in session.view.marks where mark.kind == .name && !mark.text.isEmpty {
             let dx = place.x - mark.at.x, dy = place.y - mark.at.y
@@ -593,27 +601,33 @@ struct ChronicleRoom: View {
                 distance = dx * dx + dy * dy; nearest = mark
             }
         }
-        guard let nearest else { return "\(h.section.rawValue) · \(when)" }
-        return (distance > 100 ? "Near " : "") + nearest.text + " · " + when
+        guard let nearest else { return when }
+        // Map labels carry today's headcount, not the population when the event happened.
+        let count = " \(nearest.population)"
+        let village = nearest.text.hasSuffix(count) ? nearest.text.dropLast(count.count) : nearest.text[...]
+        return (distance > 100 ? "Near " : "") + String(village) + " · " + when
     }
     private func event(_ h: Happening) -> some View {
         let linked = h.place != nil || h.subject != nil
-        return Button { h.visit(in: session) } label: {
-            HStack(spacing: 12) {
-                NewsPortrait(session: session, event: h, size: 40).frame(width: 40, height: 40).accessibilityHidden(true)
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(h.text).font(.plain.weight(.semibold)).foregroundStyle(god.ink)
-                    Text(dateline(h)).font(.small).foregroundStyle(god.soft)
-                }.multilineTextAlignment(.leading).fixedSize(horizontal: false, vertical: true)
-                Spacer(minLength: 0)
-                if linked {
-                    Text(h.place == nil ? "Look" : "Go there").foregroundStyle(god.ink)
-                        .frame(width: 76, height: 28).background(god.raised)
-                        .overlay(Rectangle().strokeBorder(god.edge, lineWidth: 2))
-                }
-            }.padding(.vertical, 6).frame(minHeight: 56).contentShape(.rect)
-        }.buttonStyle(.plain).disabled(!linked).deskID("event.\(h.section.rawValue)")
-            .accessibilityHint(linked ? "Go to this event" : "")
+        let row = HStack(spacing: 12) {
+            NewsPortrait(session: session, event: h, size: 40).frame(width: 40, height: 40).accessibilityHidden(true)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(h.text).font(.plain.weight(.semibold)).foregroundStyle(god.ink)
+                Text(dateline(h)).font(.small).foregroundStyle(god.soft)
+            }.multilineTextAlignment(.leading).fixedSize(horizontal: false, vertical: true)
+            Spacer(minLength: 0)
+            if linked {
+                Text(h.place == nil ? "Look" : "Go there").foregroundStyle(god.ink)
+                    .frame(width: 76, height: 28).background(god.raised)
+                    .overlay(Rectangle().strokeBorder(god.edge, lineWidth: 2))
+            }
+        }.padding(.vertical, 6).frame(minHeight: 56).contentShape(.rect)
+        return Group {
+            if linked {
+                Button { h.visit(in: session) } label: { row }.buttonStyle(.plain)
+                    .accessibilityHint(h.place == nil ? "Open the card" : "Go to this event")
+            } else { row.accessibilityElement(children: .combine) }
+        }.deskID("event.\(h.section.rawValue)")
             .overlay(alignment: .bottom) { god.line.frame(height: 1) }
     }
 }

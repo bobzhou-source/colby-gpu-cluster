@@ -18,7 +18,7 @@ extension RuinDomain {
             guard s.isFirst || r.dice.below(3) == 0 else { return }; s.cluster(seed: r.plan.seed, makes) }
         switch id {
         case "popper", "thumper", "hermit", "shower": each { drop(id, at: SIMD3($0, floor($0, r) + 12), r) }; return nil
-        case "eraser", "button", "bigbutton": drop(id, at: SIMD3(p, floor(p, r) + 16), r); if id != "eraser" { r.record("The god pressed a \(id == "button" ? "big" : "bigger") red button.", 0xD1493F, at: p, in: .god) }; return id == "eraser" ? nil : "You pressed it."
+        case "eraser", "button", "bigbutton": drop(id, at: SIMD3(p, floor(p, r) + 16), r); if id != "eraser" { r.record("You pressed the \(id == "button" ? "big" : "bigger") red button and dropped a bomb.", 0xD1493F, at: p, in: .god) }; return id == "eraser" ? nil : "You pressed it."
         case "parcel", "clock", "squeaker", "bath", "wick", "rockets": guard let c: Cover = ["parcel": .parcel, "clock": .clock, "squeaker": .squeaker, "bath": .bath, "wick": .wick, "rockets": .rockets][id] else { return nil }; var n = 0
             for i in r.land.under(p, id == "wick" ? Brush(radius: 0) : s.brush) where isPlaceable(i, r) && r.land[i].cover != c { kept.creep[i] = nil; r.land.edit(i) { $0.cover = c; $0.depth = c == .clock ? 30 : 1; $0.isTouched = true }; n += 1 }; return n == 0 && s.isFirst ? "It cannot lie here." : nil
         case "bitrot": var n = 0; for i in r.land.under(p, Brush(radius: max(0, s.brush.radius - 1), shape: s.brush.shape)) where isPlaceable(i, r) { kept.creep[i] = nil; r.land.edit(i) { $0.cover = .bitrot; $0.depth = 6; $0.isTouched = true }; n += 1 }; return !s.isFirst ? nil : bare(r) ? "The ground is unbreakable by law: it will not spread." : n == 0 ? "It cannot live here." : nil

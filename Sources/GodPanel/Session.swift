@@ -95,7 +95,7 @@ public struct Key: Equatable, Sendable { public enum Code: Equatable, Sendable {
     public init(_ code: Code, shift: Bool = false, control: Bool = false, option: Bool = false, command: Bool = false) { (self.code, self.shift, self.control, self.option, self.command) = (code, shift, control, option, command) } }
 
 public enum BookTab: String, CaseIterable, Sendable {
-    case story = "Story", who = "Who and what", numbers = "Numbers", rules = "Rules"
+    case story = "Story", who = "Lists", numbers = "Numbers", rules = "Rules"
     case ages = "Ages", album = "Album", worlds = "Worlds", newWorld = "New world"
 
     var room: GodSession.Room {

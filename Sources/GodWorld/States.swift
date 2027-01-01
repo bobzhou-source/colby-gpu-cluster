@@ -219,7 +219,7 @@ public final class StatesDomain: Domain {
         if let v = r.souls[id]?[.village], r.groups[v]?.leader == id { r.groups[v]!.leader = nil }
         r.join(id, .kingdom, k); let seat = r.groups[k]!.seat; if seat != 0, r.souls[id]![.village] != seat { r.join(id, .village, seat) }
         r.groups[k]!.leader = id; if r.groups[k]!.heir == id { r.groups[k]!.heir = nil; set(k, "heirByGod", nil, r) }; office(id, "king", r); set(k, "crowned", r.years, r); set(k, "vacant", nil, r); christen(id, r)
-        if r.souls[id]![.clan] == 0 { newClan(id, r) }; let c = r.souls[id]![.clan], was = Ref(num(k, "clan", r)); if c != was { set(k, "clan", Double(c), r); if was != 0 { r.record("\(title(c, r)) now rules \(title(k, r)); \(title(was, r)) has moved to the smaller rooms.", 0xF3CF55, at: middle(k, r), in: .houses, of: .group(k)) } }
+        if r.souls[id]![.clan] == 0 { newClan(id, r) }; let c = r.souls[id]![.clan], was = Ref(num(k, "clan", r)); if c != was { set(k, "clan", Double(c), r); if was != 0 { r.record("House \(title(c, r)) took the throne of \(title(k, r)) from House \(title(was, r)).", 0xF3CF55, at: middle(k, r), in: .houses, of: .group(k)) } }
         rulers[k, default: []].append("\(r.souls[id]!.name), year \(Int(r.years))"); r.tell(Tiding(.crowned, id, at: r.place(id), word: r.souls[id]!.name, subject: .group(k)))
         r.record(r.dice.pick(["\(r.souls[id]!.name) \(how) in \(title(k, r)). The hat fits.", "\(title(k, r)) has a new king: \(r.souls[id]!.name).", "\(r.souls[id]!.name) \(how). \(title(k, r)) claps."])!, 0xF3CF55, at: middle(k, r), in: .rulers, of: .group(k)) }
     func isHere(_ id: BodyID, _ r: Realm) -> Bool { r.isAlive(id) }
@@ -240,7 +240,7 @@ public final class StatesDomain: Domain {
     func newKingdom(_ v: Ref, _ r: Realm) { let grown = adults(v, r).filter { thinks($0, r) }; guard let id = ruler(v, r).flatMap({ grown.contains($0) ? $0 : nil }) ?? merit(grown, r) else { return }
         for k in [GroupKind.culture, .language] where r.souls[id]![k] == 0 { think(up: k, by: id, r) }
         let k = r.found(.kingdom, name(.kingdom, by: id, r), by: id) { $0.seat = v }; r.groups[v]!.parent = k; isListed = false; list(r); complete(k, r); adoptWays(k, of: id, r); adoptWays(v, of: id, r)
-        for x in r.members[v] ?? [] { r.join(x, .kingdom, k); sync(x, r) }; crown(id, k, r, "puts on a hat and calls it a crown"); r.record("\(title(k, r)) begins at \(title(v, r)).", r.groups[k]!.banner.colour, at: middle(v, r), in: .places, of: .group(k)) }
+        for x in r.members[v] ?? [] { r.join(x, .kingdom, k); sync(x, r) }; crown(id, k, r, "puts on a hat and calls it a crown"); r.record("The kingdom of \(title(k, r)) was founded in \(title(v, r)).", r.groups[k]!.banner.colour, at: middle(v, r), in: .places, of: .group(k)) }
     /// A daughter village: the mother kingdom's ways, its settlers' subjects.
     private func settle(_ v: Ref, _ r: Realm) { let k = r.groups[v]!.parent; guard lives(k, r) else { r.groups[v]!.parent = 0; return newKingdom(v, r) }; for x in [GroupKind.culture, .language, .religion] { set(v, "\(x)", Double(official(x, of: k, r)), r) }; set(v, "joined", r.years, r); if let id = r.groups[v]!.leader, r.souls[id]?.office != "king" { appoint(id, v, r) }; for x in r.members[v] ?? [] { sync(x, r) } }
     func adoptWays(_ g: Ref, of id: BodyID, _ r: Realm) { guard let s = r.souls[id] else { return }; for x in [GroupKind.culture, .language, .religion] where s[x] != 0 && s[x] != Ref(num(g, "\(x)", r)) { set(g, "\(x)", Double(s[x]), r) } }
@@ -267,11 +267,11 @@ public final class StatesDomain: Domain {
         if let h = heir(of: k, r) { let clan = Ref(num(k, "clan", r)), heirs = (r.members[clan] ?? []).filter { isAdult($0, r) && r.souls[$0]?[.kingdom] == k && $0 != h }
             crown(h, k, r, "inherits the crown"); set(k, "heirByGod", nil, r); if ways.contains("splitbrain"), mayBreak, vs.count > 1, !heirs.isEmpty { shatter(k, heirs, r) }; return }
         let leaders = vs.compactMap { ruler($0, r) }
-        if vs.count == 1 || ways.contains("unbroken") || !mayBreak { if let id = merit(leaders, r) ?? merit(adults(k, r).filter { thinks($0, r) }, r) { crown(id, k, r, "is found under the hat") }; return }
+        if vs.count == 1 || ways.contains("unbroken") || !mayBreak { if let id = merit(leaders, r) ?? merit(adults(k, r).filter { thinks($0, r) }, r) { crown(id, k, r, "was chosen as king") }; return }
         // Nobody of the old house is left and nobody agrees who comes next: every village for itself.
         r.record("\(title(k, r)) has no king and no heir. It comes apart like wet bread.", 0xD1493F, at: middle(k, r), in: .places, of: .group(k)); let seat = r.groups[k]!.seat; for v in vs where v != seat { breakAway([v], from: k, by: nil, r) }; if let id = ruler(seat, r) ?? merit(adults(seat, r).filter { thinks($0, r) }, r) { crown(id, k, r, "keeps the empty throne company") } }
     /// The heirs share it out: a village each, the old crown keeps at least as many as any of them.
-    private func shatter(_ k: Ref, _ heirs: [BodyID], _ r: Realm) { let seat = r.groups[k]!.seat; var free = villages(of: k, r).filter { $0 != seat }, shares: [(BodyID, [Ref])] = []; r.record("The children of \(title(Ref(num(k, "clan", r)), r)) share out \(title(k, r)).", 0xE88A3A, at: middle(k, r), in: .places, of: .group(k))
+    private func shatter(_ k: Ref, _ heirs: [BodyID], _ r: Realm) { let seat = r.groups[k]!.seat; var free = villages(of: k, r).filter { $0 != seat }, shares: [(BodyID, [Ref])] = []; r.record("The heirs of House \(title(Ref(num(k, "clan", r)), r)) divided the kingdom of \(title(k, r)).", 0xE88A3A, at: middle(k, r), in: .places, of: .group(k))
         for h in heirs.prefix(4) where !free.isEmpty { let own = free.firstIndex { r.groups[$0]?.leader == h || r.souls[h]?[.village] == $0 } ?? 0; shares.append((h, [free.remove(at: own)])) }
         var n = 0, kept = 1; while !free.isEmpty, !shares.isEmpty { if kept <= (shares.map(\.1.count).max() ?? 0) { kept += 1; free.removeFirst(); continue }; shares[n % shares.count].1.append(free.removeFirst()); n += 1 }; for (h, vs) in shares { breakAway(vs, from: k, by: h, r) } }
     /// These villages leave as one new kingdom.

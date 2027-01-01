@@ -63,7 +63,7 @@ extension StatesDomain {
     func drop(_ g: Ref, _ why: String, _ r: Realm) { guard lives(g, r) else { return }; for id in r.members[g] ?? [] { r.cure(id, "scheming") }; r.groups[g]!.motto = why; r.end(g); isListed = false }
     /// Somebody heard it through the wall.
     func caught(_ g: Ref, by who: BodyID?, _ r: Realm) { guard let id = r.groups[g]?.leader, let p = Schemes.plan[r.groups[g]!.text] else { return }; let k = r.groups[g]!.parent, king = ruler(k, r), v = r.souls[id]?[.village] ?? 0, name = r.groups[g]!.name; drop(g, "Found out by \(called(who, r))", r); if let who { r.tell(Tiding(.discovered, id, by: who, at: r.place(id), word: p.id, subject: .group(k))); r.cheer(who, 0.2, "I heard it through the wall."); r.souls[who]!.renown += 5; if let king { r.feel(king, for: who, 0.3) } }
-        r.tell(Tiding(.foiled, id, by: who, at: r.place(id), word: p.id, subject: .group(k))); r.record("\"\(name)\" by \(called(id, r)) has been found out\(who.map { ": \(called($0, r)) heard it through the wall" } ?? "").", 0xB58CFF, at: r.place(id), in: .rulers, of: .group(k))
+        r.tell(Tiding(.foiled, id, by: who, at: r.place(id), word: p.id, subject: .group(k))); r.record("\(called(id, r))’s plot “\(name)” was exposed\(who.map { ": \(called($0, r)) heard it through the wall" } ?? "").", 0xB58CFF, at: r.place(id), in: .rulers, of: .group(k))
         guard p.isSecret else { return }; if let king { r.feel(king, for: id, -0.8); r.feel(id, for: king, -0.3) }; if p.id == "lies" { for o in allEnemies(k, r) { grudge(o, against: k, "wrote those letters", r) } }
         // The leader loses his chair, a would-be usurper his country.
         if r.souls[id]?.office == "leader" { r.groups[v]?.leader = nil }; if r.souls[id]?.office == "heir" { r.groups[k]?.heir = nil }; if r.souls[id]?.office != "king" { office(id, "", r) }; if p.id == "usurp" { r.join(id, .kingdom, 0); r.join(id, .village, 0); r.cheer(id, -0.6, "They have thrown my trunk after me.") } }
@@ -79,12 +79,12 @@ extension StatesDomain {
         case "usurp": overthrow(k, by: id, r); case "lies": set(t, "letters", r.years + 8, r); if let l = ruler(t, r), let king = ruler(r.groups[t]!.parent, r) { r.feel(l, for: king, -0.8) }; rebel(t, by: ruler(t, r), r)
         case "culture", "religion", "language": think(up: p.id == "culture" ? .culture : p.id == "religion" ? .religion : .language, by: id, r); if r.souls[id]!.office == "king" { adoptWays(k, of: id, r) }; adoptWays(v, of: id, r)
         case "culturesplit", "languagesplit", "schism": think(up: p.id == "schism" ? .religion : p.id == "culturesplit" ? .culture : .language, by: id, from: t, r); adoptWays(v, of: id, r)
-        case "ascend": ascend(t, r); case "book": write(id, v, r); case "brew", "shield": r.record("\(e.name) in \(title(v, r)).", 0xB58CFF, at: there, in: .beliefs, of: .group(v)); default: break } }
+        case "ascend": ascend(t, r); case "book": write(id, v, r); default: break } }
     private func rebel(_ v: Ref, by id: BodyID?, _ r: Realm) { let k = r.groups[v]!.parent; guard lives(k, r), r.groups[k]!.seat != v else { return }; let own = armyOf[v].flatMap { r.members[$0]?.count } ?? 0
         // Others who have had enough come along.
         let more = villages(of: k, r).filter { $0 != v && $0 != r.groups[k]!.seat && num($0, "loyalty", r) < 0 && (armyOf[$0].flatMap { r.members[$0]?.count } ?? 0) <= own + 2 && (isNear(v, $0, r) || r.dice.roll() < 0.4) }; let n = breakAway([v] + more, from: k, by: id, r); guard n != 0 else { return }; set(k, "shaken", r.years, r); r.tell(Tiding(.rebelled, ruler(n, r), by: ruler(k, r), at: middle(v, r), subject: .group(n))); spread(.rebelled, to: [k], by: false, r); spread(.rebelled, to: [n], by: true, r)
-        r.record("\(title(v, r)) has slammed the door on \(title(k, r))\(more.isEmpty ? "" : ", and \(Wording.list(more.map { title($0, r) })) went along").", 0xE88A3A, at: middle(v, r), in: .wars, of: .group(n)); attack(n, on: k, "rebellion", r) }
-    private func overthrow(_ k: Ref, by id: BodyID, _ r: Realm) { guard let king = ruler(k, r) else { return }; let h = heir(of: k, r); r.record("Something was in the soup of \(called(king, r)), king of \(title(k, r)).", 0xD1493F, at: r.place(king), in: .rulers, of: .group(k)); r.harm(king, 99_999, .sickness, by: id); grudge(k, against: k, "remember the soup", r); if h == id || r.dice.roll() < 0.6 { r.groups[k]!.leader = nil; crown(id, k, r, "steps over the soup and is crowned") } }
+        r.record("\(title(v, r)) rebelled against \(title(k, r))\(more.isEmpty ? "" : ", and \(Wording.list(more.map { title($0, r) })) went along").", 0xE88A3A, at: middle(v, r), in: .wars, of: .group(n)); attack(n, on: k, "rebellion", r) }
+    private func overthrow(_ k: Ref, by id: BodyID, _ r: Realm) { guard let king = ruler(k, r) else { return }; let h = heir(of: k, r); r.record("\(called(id, r)) poisoned the soup of King \(called(king, r)) of \(title(k, r)).", 0xD1493F, at: r.place(king), in: .rulers, of: .group(k)); r.harm(king, 99_999, .sickness, by: id); grudge(k, against: k, "remember the soup", r); if h == id || r.dice.roll() < 0.6 { r.groups[k]!.leader = nil; crown(id, k, r, "steps over the soup and is crowned") } }
 
     // MARK: Rites
     /// Doors open, clouds gather. Disasters are carried out by whoever owns them, on hearing the word.
@@ -92,6 +92,23 @@ extension StatesDomain {
         if let (kind, n) = Self.summoned[p.id] { for i in 0..<n { let a = Float(i) / Float(n) * 2 * .pi, spot = home + SIMD2(cos(a), sin(a)) * 3; guard r.people.footing(near: spot) != nil, let b = r.create(kind, at: spot) else { continue }; r.join(b, .kingdom, k); if let a = armyOf[v], lives(a, r) { r.join(b, .army, a) } } }
         if p.id == "harvest" { var left = min(24, 90 - r.souls.values.filter { $0.species == "walkingTree" }.count); for i in r.land.owner.indices where left > 0 && r.land.owner[i] == t && [.tree, .bush, .wheat, .fruit].contains(r.land[i].growth) { if let b = r.create("walkingTree", at: r.land.middle(i)) { r.land.edit(i) { $0.growth = .none }; r.join(b, .kingdom, k); left -= 1 } } }
         if r.isLaw("states.terra"), f != 0, let b = r.groups[f]!.traits.sorted().compactMap({ Customs.terra[$0] }).first, let i = r.land.index(at) { var left = 30; for j in r.land.owner.indices where left > 0 && simd_distance(r.land.middle(j), r.land.middle(i)) < 4 && !r.land[j].soil.isSea { r.land.edit(j) { $0.biome = b }; left -= 1 } }
-        r.record("\(lore("plot." + p.id)!.name) is called down \(t != 0 && r.groups[t]?.kind == .village ? "on \(title(t, r))" : "by \(called(id, r))").", 0xB58CFF, at: at, in: .beliefs, of: f == 0 ? .being(id) : .group(f)) }
-    private func ascend(_ c: Ref, _ r: Realm) { for t in Lore.all(.clan).filter({ $0.tags.contains(.cursed) }).map(\.id) { r.setTrait(c, t, false) }; r.setTrait(c, "ascended", true); for id in folk(c, r) { r.gain(id, "sparkgift"); r.renew(id); r.cheer(id, 0.8, "I have been improved.") }; r.record("The house of \(title(c, r)) woke up as the next version.", 0xF3CF55, in: .houses, of: .group(c)) }
+        let effect: String = switch p.id {
+        case "mad": "spread madness in \(title(t, r))"
+        case "slow": "slowed the enemy soldiers"
+        case "lies": "sowed distrust in \(title(t, r))"
+        case "quake": "called down an earthquake on \(title(t, r))"
+        case "embers": "called down a shower of embers on \(title(t, r))"
+        case "meteor": "called down a meteor on \(title(t, r))"
+        case "storm", "thunder": "summoned a storm over \(title(t, r))"
+        case "edges": "called for edgelings to defend \(title(v, r))"
+        case "demons": "called for emberlings to defend \(title(v, r))"
+        case "bones": "called for skeletons to defend \(title(v, r))"
+        case "harvest": "called the trees of \(title(t, r)) to arms"
+        case "shield": "cast a shield over the soldiers of \(title(k, r))"
+        case "brew": "gave the people of \(title(v, r)) a potion of speed"
+        case "ascend": "blessed House \(title(t, r))"
+        default: "performed the rite of \(lore("plot." + p.id)!.name)"
+        }
+        r.record("\(called(id, r)) \(effect).", 0xB58CFF, at: at, in: .beliefs, of: f == 0 ? .being(id) : .group(f)) }
+    private func ascend(_ c: Ref, _ r: Realm) { for t in Lore.all(.clan).filter({ $0.tags.contains(.cursed) }).map(\.id) { r.setTrait(c, t, false) }; r.setTrait(c, "ascended", true); for id in folk(c, r) { r.gain(id, "sparkgift"); r.renew(id); r.cheer(id, 0.8, "I have been improved.") }; r.record("The house of \(title(c, r)) shed its curses and gained the gift of magic.", 0xF3CF55, in: .houses, of: .group(c)) }
 }

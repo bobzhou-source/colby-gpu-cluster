@@ -101,7 +101,7 @@ public final class Realm {
     // MARK: Telling
     public func isLaw(_ id: String) -> Bool { laws[id] ?? false }
     public func setLaw(_ id: String, _ on: Bool) { guard laws[id] != nil, laws[id] != on else { return }; heed(.world); laws[id] = on; tell(Tiding(.ruled, word: id)) }
-    public func setAge(_ a: Age) { guard a != age else { return }; heed(.world); age = a; ages.left = part(SkyDomain.self).duration(a); builds.removeAll(keepingCapacity: true); tell(Tiding(.aged, word: a.rawValue)); record("\(a.title) begins.", 0xF3CF55, in: .disasters) }
+    public func setAge(_ a: Age) { guard a != age else { return }; heed(.world); age = a; ages.left = part(SkyDomain.self).duration(a); builds.removeAll(keepingCapacity: true); tell(Tiding(.aged, word: a.rawValue)); record("A new age began: \(a.title).", 0xF3CF55, in: .disasters) }
     public func tell(_ t: Tiding) { told.append(t); if changes.enabled { changes.hear(t, self) } }
     public func record(_ text: String, _ colour: UInt32 = 0xF4F1E6, at p: SIMD2<Float>? = nil, in section: Happening.Section = .places, of subject: Subject? = nil) {
         var h = Happening(year: years, text: text, colour: colour, place: p, section: section, subject: subject)
