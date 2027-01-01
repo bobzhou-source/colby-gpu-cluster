@@ -49,7 +49,7 @@ extension BodyDomain {
     private func favourite(_ id: BodyID, _ r: Realm) -> Good? { let d = r.diet(id); return r.dice.pick(Good.allCases.filter { BodyFoods.worth[$0.rawValue] != nil && $0 != .manure && BodyFoods.suits($0, d) }) }
 
     // MARK: Traits of somebody new
-    private static let inborn = Lore.all(.trait).filter { $0.inborn > 0 }, temper = Lore.all(.trait).filter { ["Heart", "Wits"].contains($0.group) && $0.inborn > 0 }
+    private static let inborn = Lore.all(.trait).filter { $0.inborn > 0 }
     /// Whether a trait goes with these, whichever of the two names the other as its opposite.
     static func fits(_ t: TraitID, _ all: Set<TraitID>) -> Bool { guard !all.contains(t), let e = Lore.find(.trait, t) else { return false }; return !e.against.contains { all.contains($0) } && !all.contains { Lore.find(.trait, $0)?.against.contains(t) ?? false } }
     private func drawn(from: Set<TraitID>, _ much: Float, _ r: Realm) -> Set<TraitID> { var t = from; for e in Self.inborn where r.dice.roll() < e.inborn * much && Self.fits(e.id, t) { t.insert(e.id) }; return t }
@@ -80,7 +80,7 @@ extension BodyDomain {
         case .egg: hatch(id, r)
         case .belly: guard r.has(status: "pregnant", id) else { return }; r.cure(id, "pregnant")
             if let until = more[id]?.lastBirth, until > r.time { r.afflict(id, "afterglow", for: until - r.time) }
-            young(id, sire, brood(id, r), r); r.harm(id, r.stats(id)[.health] * 0.05, .hand); muse(id, "birth", r); if let sire { muse(sire, "birth", r) }
+            young(id, sire, brood(id, r), r); r.harm(id, r.stats(id)[.health] * 0.05, .hand); muse(id, "birth", r); if let sire, sire != id { muse(sire, "birth", r) }
         case .bud: guard r.has(status: "budding", id) else { return }; r.cure(id, "budding"); young(id, nil, 1, r); muse(id, "birth", r)
         case .root: guard r.has(status: "rooting", id) else { return }; r.cure(id, "rooting"); young(id, nil, brood(id, r) + 1, r); muse(id, "birth", r)
         case .marked, .swapped: guard let s = sire.flatMap({ r.souls[$0] }), let was = r.souls[id]?.species, was != s.species else { return }; let g = s[.make]; r.turn(id, into: s.species, by: sire); r.join(id, .make, r.groups[g]?.ended == nil ? g : 0); r.gain(id, "changed"); if kind == .swapped { for p in [r.souls[id]?.mother, r.souls[id]?.father] { if let p { muse(p, "changeling", r) } } } } }
@@ -105,7 +105,9 @@ extension BodyDomain {
         r.join(id, .make, g); if g == 0 { welcome(id, r) }; for x in [GroupKind.village, .kingdom] where m[x] != 0 { r.join(id, x, m[x]) }
         r.souls[id]!.favouriteFood = r.dice.roll() < 0.4 ? m.favouriteFood : favourite(id, r); r.souls[mother]!.children += 1; if let father { r.souls[father]?.children += 1 }; more[id] = More(); crowd[m.species, default: 0] += 1
         if isEgg { let e = make?.traits.sorted().lazy.compactMap { BodyMakes.egg[$0] }.first; more[id]!.due = r.time + (e?.months ?? 3) * Realm.month; more[id]!.kind = .egg; r.people.order(id, .stay) } else { bless(id, r) }
-        r.feel(mother, for: id, 0.8); r.feel(id, for: mother, 0.8); if let father { r.feel(father, for: id, 0.7); r.feel(id, for: father, 0.7) }; return id }
+        r.feel(mother, for: id, 0.8); r.feel(id, for: mother, 0.8); if let father { r.feel(father, for: id, 0.7); r.feel(id, for: father, 0.7) }
+        for parent in [mother, father] { if let parent, r.has(parent, tag: .person), r.can(parent, .memory) { r.remember(parent, r.souls[id]!.name.isEmpty ? "Had a child" : "Had a child, \(r.souls[id]!.name)", about: id, at: p, weight: 0.8) } }
+        return id }
     /// What comes with the first breath.
     private func bless(_ id: BodyID, _ r: Realm) { guard let make = r.souls[id].flatMap({ r.groups[$0[.make]] })?.traits else { return }; if make.contains("parentalcare") { r.afflict(id, "shielded", for: 12) }; if make.contains("hotbirths") { r.afflict(id, "burning", for: 3) } }
     func hatch(_ id: BodyID, _ r: Realm) { guard r.souls[id]?.isEgg == true else { return }; r.souls[id]!.isEgg = false; more[id]?.due = nil; r.renew(id); r.people.order(id, nil); let p = r.place(id); r.tell(Tiding(.hatched, id, at: p)); bless(id, r)
@@ -124,11 +126,33 @@ extension BodyDomain {
         settle(new, r); r.tell(Tiding(.evolved, mother, at: r.place(mother), word: "make", subject: .group(new))); if r.has(mother, tag: .person) || was.isFavourite { r.record("A child of \(was.name) was born with a new bloodline: \(r.groups[new]!.name).", colour, at: r.place(mother), of: .group(new)) }; return new }
 
     // MARK: Growing up, and the end
-    func growUp(_ id: BodyID, _ r: Realm) { r.souls[id]!.isGrown = true; if r.can(id, .feeling) || r.can(id, .reason) { for _ in 0..<2 where r.dice.roll() < 0.5 { if let e = r.dice.pick(Self.temper), Self.fits(e.id, r.souls[id]!.traits) { r.souls[id]!.traits.insert(e.id) } } }
-        r.renew(id); r.tell(Tiding(.grew, id, at: r.place(id))); if r.has(id, tag: .person) { muse(id, "grownup", r) } }
+    func growUp(_ id: BodyID, _ r: Realm) { r.souls[id]!.isGrown = true; r.renew(id); r.tell(Tiding(.grew, id, at: r.place(id)))
+        let past = more[id]?.past ?? Past(); more[id]?.past = nil
+        guard r.has(id, tag: .person) else { return }; muse(id, "grownup", r)
+        guard r.can(id, .feeling) || r.can(id, .reason), let s = r.souls[id] else { return }
+        // Who somebody becomes is what their childhood was: the two things that weighed most. An ordinary one leaves them as they were born.
+        let lived: [(weight: Float, traits: [TraitID], why: String)] = [
+            (past.hungry / 20, ["secondhelpings", "greedy", "generous"], "Went hungry as a child"),
+            (past.lost, ["gloomy", "strongminded", "kindhearted"], "Lost somebody as a child"),
+            (past.scared / 10, ["coward", "brave", "suspicious"], "Was often afraid as a child"),
+            (past.played / Float(max(1, (r.years - s.born) * Realm.year / 3)), ["sunny", "quickhands", "trusting"], "Played a whole childhood long"),
+            (past.lonely / 60, ["shy", "bookish"], "Was alone a lot as a child")]
+        for x in lived.filter({ $0.weight >= 1 }).sorted(by: { $0.weight > $1.weight }).prefix(2) { if leave(id, x.traits, x.why, r) != nil, r.can(id, .memory) { r.remember(id, x.why, about: nil, at: nil, weight: 0.8) } }
+        // Years of handing over the hammer.
+        let trades = [s.mother, s.father].compactMap { $0.flatMap(calling) }
+        if let trade = r.dice.pick(trades) { practise(id, trade, 1, r); if r.dice.roll() < 0.5, let t = Self.stamps[trade] { leave(id, [t], "Grew up with a \(Self.title(trade))", r) } } }
     /// Old age. A few makes have other plans for it.
     func expire(_ id: BodyID, _ r: Realm) { guard let s = r.souls[id] else { return }; let make = r.groups[s[.make]]?.traits ?? []
-        if let x = make.sorted().first(where: { BodyMakes.reborn[$0] != nil }), let into = BodyMakes.reborn[x], into.isEmpty || Lore.species[into] != nil { r.souls[id]!.born = r.years; r.souls[id]!.isGrown = !into.isEmpty; r.souls[id]!.children = 0; more[id] = More(); if !into.isEmpty { r.turn(id, into: into); r.souls[id]!.born = r.years - 1; r.gain(id, "changed") }; r.renew(id); r.mend(id, 1e4); r.record("\(s.displayName) was reborn instead of dying of old age.", 0x9BD45A, at: r.place(id), in: .horrors, of: .being(id)); return }
+        if let x = make.sorted().first(where: { BodyMakes.reborn[$0] != nil }), let into = BodyMakes.reborn[x], into.isEmpty || Lore.species[into] != nil { r.souls[id]!.born = r.years; r.souls[id]!.isGrown = !into.isEmpty; r.souls[id]!.children = 0
+            // What it knew and liked stays with it. A spouse and an office do not go with a child.
+            var fresh = More(); fresh.trades = more[id]?.trades; fresh.preference = more[id]?.preference; more[id] = fresh; acts[id] = nil; paused[id] = nil
+            if into.isEmpty {
+                if let l = s.lover { if r.souls[l]?.lover == id { r.souls[l]!.lover = nil; r.cure(l, "inlove"); r.cheer(l, -0.3, "I was married. Now I am a babysitter."); r.remember(l, "Saw \(r.say(id)) start over", about: id, at: r.place(id), weight: 0.9) }; r.souls[id]!.lover = nil; r.cure(id, "inlove") }
+                if s[.army] != 0 { r.join(id, .army, 0) }; r.part(StatesDomain.self).demob(id, r)
+                if !(r.souls[id]?.office ?? "").isEmpty { _ = r.part(HandDomain.self).abdicate(id, r) }
+                r.part(TownsDomain.self).leave(id, r); r.souls[id]!.job = ""; r.souls[id]!.urge = ""
+            }
+            if !into.isEmpty { r.turn(id, into: into); r.souls[id]!.born = r.years - 1; r.gain(id, "changed") }; r.renew(id); r.mend(id, 1e4); r.record("\(s.displayName) was reborn instead of dying of old age.", 0x9BD45A, at: r.place(id), in: .horrors, of: .being(id)); return }
         if s.level >= 3 || s.renown > 20 { r.counts["elders", default: 0] += 1 }; r.harm(id, max(1, r.stats(id)[.health]) * 1000, .age) }
 
     /// Close family, who do not court each other.

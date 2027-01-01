@@ -50,6 +50,12 @@ final class Build {
         if loud { tags.insert(.loud) } else { tags.bits &= ~Tags(arrayLiteral: .loud).bits }
     }
     var arts: [String] = []
+    /// How old for its kind: 0 until three quarters of a life are over, 1 at the end of it.
+    var old: Float = 0
+    /// The worst it can think of a stranger for what that one is.
+    fileprivate var enmity: Float = 0
+    /// What it set aside for the wish it just chose.
+    fileprivate var runners: [UrgeID] = []
     var alerted = true
     var previousNeeds = SIMD8<Float>(repeating: 1)
 }
@@ -58,6 +64,8 @@ final class Build {
 /// looking at the terrain or rolling dice. Keep the book's order within each cost class.
 final class Wish: Sendable {
     let urge: Urge, fixed, tests: [Rule.If], needsPlace: Bool
+    /// Whether looking at the being itself is enough to know if it applies.
+    let isPlain: Bool
     private static func needsTile(_ c: Rule.If) -> Bool {
         switch c { case .ground, .biome: true; case let .not(inner): needsTile(inner); default: false }
     }
@@ -68,13 +76,14 @@ final class Wish: Sendable {
             case .me(.loud), .stat(.charm, _): 1
             case .me, .trait, .belongs, .age, .law, .stat: 0
             case .need, .mood, .night: 1
-            case .status: 2
+            case .status, .single, .paired, .grudge: 2
             case .chance: 4
             case let .not(inner): rank(inner)
             default: 3
             }
         }
         needsPlace = u.ifs.contains { Self.needsTile($0) }
+        isPlain = u.ifs.allSatisfy { rank($0) < 3 }
         fixed = u.ifs.filter { rank($0) == 0 }
         tests = u.ifs.filter { rank($0) != 0 }.sorted { rank($0) < rank($1) }
     }
@@ -156,8 +165,13 @@ extension Realm {
             for (t, v) in source.likes { likes[t, default: 0] += v }
         }
         b.regard = likes.sorted { $0.key.rawValue < $1.key.rawValue }.map { ($0.key, $0.value) }
+        for (_, v) in b.regard where v < 0 { b.enmity += v }
         let grown: Float = s.isGrown ? 1 : 0.55, level = Float(s.level - 1); add[Stat.health.rawValue] += level * 6; add[Stat.damage.rawValue] += level * 0.8
         b.stats.all = (b.stats.all + add) * times; b.stats.all.replace(with: 0, where: b.stats.all .< 0); if !Figures.hasYoung(Lore.species[s.species]?.kind ?? .civilian) { b.stats[.size] *= grown }; b.stats[.damage] *= grown; b.stats[.pace] = max(0.05, b.stats[.pace])
+        if s.isGrown, s.turnsBack == nil, let k = Lore.species[s.species], k.birth != .made, k.birth != .none, !b.tags.contains(.undead), !s.traits.contains("immortal") {
+            b.old = max(0, min(1, (Float(years - s.born) / max(1, b.stats[.lifespan]) - 0.75) * 4))
+            if b.old > 0 { b.tags.insert(.elder); b.stats[.pace] *= 1 - 0.25 * b.old; b.stats[.damage] *= 1 - 0.35 * b.old; b.stats[.puff] *= 1 - 0.3 * b.old }
+        }
         if GiantPose.usesRig(s.species) { b.stats[.size] = 1 }
         for x in [Stat.loyalty, .charm, .diplomacy, .stealth, .will] { b.stats[x] = add[x.rawValue] * times[x.rawValue] }
         if !s.isGrown { b.tags.insert(.child) }; if ["king", "heir"].contains(s.office) { b.tags.insert(.royal) }; if s.renown >= 100 { b.tags.insert(.famous) }; if s.money >= 500 { b.tags.insert(.wealthy) }
@@ -203,13 +217,17 @@ extension Realm {
         for e in Lore.entries { for r in e.rules { if case let .seen(event) = r.when { events.insert(event) } } }
         return events
     }()
+    /// What is worth knowing here is whom it happened to. Of everything else one remembers who did it.
+    private static let suffered: Set<Event> = [.hurt, .died, .killed, .bitten, .drained, .maimed, .turned, .healed, .buried, .possessed]
+    /// Done alone: whoever it is told of is also the one who did it.
+    private static let alone: Set<Event> = [.built, .learned, .discovered]
     private static let worldwide: Set<Event> = [.dawn, .dusk, .fullMoon, .bloodMoon, .aged, .year], quiet: Set<Event> = [.left, .month, .ate, .slept, .woke, .talked]
     private func react() { for t in tidings where !t.isReaction {
         if Self.worldwide.contains(t.event) || t.event == .ruled { for b in rota { for id in b {
             if t.event != .ruled { run(t.event, .to(t.event), id, nil, t) }
             if t.event == .bloodMoon || t.event == .ruled { run(t.event, .seen(t.event), id, nil, t) }
         } }; continue }
-        if let w = t.who { builds[w]?.alerted = true; run(t.event, .to(t.event), w, t.other, t) }; if let o = t.other { run(t.event, .by(t.event), o, t.who, t) }
+        if let w = t.who { builds[w]?.alerted = true; run(t.event, .to(t.event), w, t.other, t) }; if let o = t.other { run(t.event, .by(t.event), o, t.who, t) } else if let w = t.who, Self.alone.contains(t.event) { run(t.event, .by(t.event), w, nil, t) }
         guard Self.witnessed.contains(t.event), !Self.quiet.contains(t.event), let p = t.at else { continue }
         if t.event == .hurt {
             guard let victim = t.who, let striker = t.other, victim != striker, time >= (nextWitness[victim] ?? 0), souls[victim] != nil else { continue }
@@ -219,7 +237,14 @@ extension Realm {
         }
         let sound: Float = t.event == .blast ? 14 : 6; var n = 0, saw: [BodyID] = []
         people.near(p, sound) { b in if b.id != t.who, b.id != t.other, isAlive(b.id) { saw.append(b.id); n += 1 }; return n < 12 }
-        for id in saw { builds[id]?.alerted = true; run(t.event, .seen(t.event), id, t.event == .hurt ? t.who : t.other ?? t.who, t); if let o = t.other ?? t.who, Self.remembered.contains(t.event) { remember(id, Memory(event: t.event, other: o, name: souls[o]?.name ?? "", year: years, weight: 0.5 + abs(regard(id, t.who ?? o)))) } } } }
+        let about = Self.suffered.contains(t.event) ? t.who : t.other ?? t.who
+        // A death by somebody's hand is told twice; what sticks is who did it to whom.
+        let killer = t.other.flatMap { souls[$0] == nil || $0 == t.who ? nil : $0 }, sticks = Self.remembered.contains(t.event) && (t.event != .died || killer == nil)
+        for id in saw { builds[id]?.alerted = true; run(t.event, .seen(t.event), id, about, t)
+            guard sticks, let o = about else { continue }
+            var m = Memory(event: t.event, other: o, name: souls[o]?.name ?? "", year: years, weight: 0.5 + abs(regard(id, t.who ?? o)))
+            if t.event == .killed, let killer { m.what = "Saw \(say(killer)) kill \(say(o))"; m.at = p }
+            remember(id, m) } } }
     private func run(_ e: Event, _ way: Rule.When, _ id: BodyID, _ other: BodyID?, _ t: Tiding) { guard souls[id] != nil, let rules = build(id)?.on[e] else { return }; for (key, r) in rules where r.when == way { follow(r, Moment(me: id, other: other, at: t.at ?? place(id), key: key, reactingToHurt: e == .hurt)) } }
     func follow(_ r: Rule, _ m: Moment) { let start = profileMind == nil ? 0 : DispatchTime.now().uptimeNanoseconds
         defer { profileMind?("rule." + m.key, DispatchTime.now().uptimeNanoseconds - start) }
@@ -268,7 +293,20 @@ extension Realm {
         case let .need(n, x): (souls[m.me]?[n] ?? 1) < x; case let .ground(f, x): (m.at.flatMap(land.index).map { level(f, at: $0) } ?? 0) > x; case let .biome(b): m.at.flatMap(land.index).map { land[$0].biome == b } ?? false
         case let .law(l): isLaw(l); case let .age(a): age == a; case .night: isNight; case .indoors: people.being(m.me)?.isIndoors ?? false
         case let .stat(s, x): stats(m.me)[s] > x; case let .mood(below: x): (souls[m.me]?.mood ?? 0) < x; case let .healthBelow(x): (people.being(m.me)?.health ?? 1) < x; case .likesOther: m.other.map { regard(m.me, $0) > 0.2 } ?? false; case .hatesOther: m.other.map { regard(m.me, $0) < -0.2 } ?? false
-        case let .sameGroup(k): m.other.map { souls[m.me]?[k] != 0 && souls[m.me]?[k] == souls[$0]?[k] } ?? false; case let .belongs(k): (souls[m.me]?[k] ?? 0) != 0; case let .chance(x): dice.roll() < x; case let .not(x): !holds(x, m) } }
+        case let .sameGroup(k): m.other.map { souls[m.me]?[k] != 0 && souls[m.me]?[k] == souls[$0]?[k] } ?? false; case let .belongs(k): (souls[m.me]?[k] ?? 0) != 0; case let .chance(x): dice.roll() < x; case let .not(x): !holds(x, m)
+        case .single: souls[m.me].map(isSingle) ?? false; case .paired: souls[m.me].map(isPaired) ?? false; case .grudge: souls[m.me].map { bearsGrudge(m.me, $0) } ?? false } }
+    private func isSingle(_ s: Soul) -> Bool { s.lover == nil && (s.statuses["mourning"] ?? 0) <= time }
+    private func isPaired(_ s: Soul) -> Bool {
+        guard let l = s.lover, let x = souls[l] else { return false }
+        func rests(_ s: Soul) -> Bool { (s.statuses["pregnant"] ?? 0) > time || (s.statuses["afterglow"] ?? 0) > time }
+        return !rests(s) && !rests(x)
+    }
+    /// Whether anybody could be hated enough to fight: for what they did, for what they are, or for the flag they stand under.
+    private func bearsGrudge(_ id: BodyID, _ s: Soul) -> Bool {
+        var worst = (s.feelings.values.min() ?? 0) + (build(id)?.enmity ?? 0); let k = s[.kingdom]
+        if k != 0, worst >= -0.6, wars.contains(where: { $0.x == k || $0.y == k }) { worst -= 0.8 }
+        return worst < -0.6
+    }
     func act(_ t: Rule.Then, _ m: Moment) { let id = m.me; switch t {
         case let .need(n, x): if souls[id] != nil { souls[id]![n] += x }
         case let .health(x, w): if x < 0 { let damage = w == .sickness ? -x * (1.35 - 1.15 * resistance(id)) : -x; harm(id, damage, w, by: m.other, isReaction: m.reactingToHurt) } else if isAlive(id) { mend(id, x) }
@@ -279,6 +317,8 @@ extension Realm {
         case let .turn(s, x): turn(id, into: s, forSeconds: Double(x), by: m.other); case let .spawn(s): if let p = m.at { create(s, at: p) }
         case let .drop(g, n): if let v = souls[id]?[.village], groups[v] != nil { groups[v]!.goods[g, default: 0] += n }
         case let .tell(e): tell(Tiding(e, id, by: m.other, at: m.at)); case let .renown(n): souls[id]?.renown += n; case let .money(n): if let x = souls[id]?.money { souls[id]!.money = max(0, x + n) }
+        case let .pocket(n): if let o = m.other, o != id, souls[id] != nil, let purse = souls[o]?.money, purse > 0 {
+            let coins = min(n, purse); heed(.being(o)); heed(.being(id)); souls[o]!.money -= coins; souls[id]!.money += coins; tell(Tiding(.stole, o, by: id, at: m.at)) }
         case let .other(x): if let o = m.other, souls[o] != nil { act(x, Moment(me: o, other: id, at: place(o) ?? m.at, key: m.key, reactingToHurt: m.reactingToHurt)) }
         case let .near(tag, radius, effect):
             guard let p = m.at else { return }
@@ -352,7 +392,26 @@ extension Realm {
         defer { profileMind?("pursue." + urge, DispatchTime.now().uptimeNanoseconds - start) }
         return pursuing[urge]?.pursue(urge, id, self) ?? .failed
     }
-    private func begin(_ u: Urge, _ id: BodyID) { souls[id]?.urge = u.id; souls[id]?.task = u.name; if pursue(u.id, id) != .going { if souls[id] != nil { souls[id]!.rests[u.id] = time + Double(u.rest) }; souls[id]?.urge = "" } else { note("urge." + u.id) } }
+    /// A wish takes over only once it is really under way. If nothing can be done about it, or it is done on the spot, whoever had it goes on with what it was doing.
+    private func begin(_ u: Urge, _ id: BodyID) {
+        guard let was = souls[id]?.urge, let task = souls[id]?.task else { return }
+        let runners = builds[id]?.runners ?? []
+        souls[id]!.urge = u.id; souls[id]!.task = u.name
+        let step = pursue(u.id, id)
+        guard souls[id] != nil else { return }
+        if step != .going {
+            souls[id]!.rests[u.id] = time + Double(u.rest)
+            guard souls[id]!.urge == u.id else { return }
+            if was.isEmpty || has(status: "asleep", id) { souls[id]!.urge = "" } else {
+                souls[id]!.urge = was; souls[id]!.task = task; part(BodyDomain.self).acts[id]?.isOut = true
+            }
+            if step == .failed { return }
+        } else { note("urge." + u.id) }
+        // What was dropped for it comes first among the things it nearly did.
+        var nearly = was.isEmpty || was == u.id || souls[id]!.urge == was ? [] : [was]
+        for x in runners where nearly.count < 3 && !nearly.contains(x) { nearly.append(x) }
+        if nearly != souls[id]!.nearly { souls[id]!.nearly = nearly }
+    }
 
     static let wishes = Urge.Layer.allCases.reversed().flatMap { layer in
         Lore.urges.filter { $0.layer == layer }.map(Wish.init)
@@ -385,6 +444,9 @@ extension Realm {
             case let .stat(k, x): b.stats[k] > x
             case .night: isNight
             case let .chance(x): dice.roll() < x
+            case .single: isSingle(s)
+            case .paired: isPaired(s)
+            case .grudge: bearsGrudge(id, s)
             default: holds(c, Moment(me: id, other: nil, at: location, key: ""))
             }
         }
@@ -432,20 +494,25 @@ extension Realm {
         var first: Choice?, second: Choice?, third: Choice?
         func ahead(_ w: Choice, _ old: Choice?) -> Bool {
             guard let old else { return true }
+            if w.wish.urge.layer != old.wish.urge.layer { return w.wish.urge.layer.rawValue > old.wish.urge.layer.rawValue }
             return w.weight == old.weight ? w.wish.urge.id < old.wish.urge.id : w.weight > old.weight
         }
-        for w in eligible where w.wish !== won.wish {
+        func line(_ w: Choice) {
             if ahead(w, first) { third = second; second = first; first = w }
             else if ahead(w, second) { third = second; second = w }
             else if ahead(w, third) { third = w }
         }
-        if first != nil || !s.nearly.isEmpty {
-            func store(_ next: inout [String]) {
-                next.removeAll(keepingCapacity: true)
-                if let first { next.append(first.wish.urge.id) }; if let second { next.append(second.wish.urge.id) }; if let third { next.append(third.wish.urge.id) }
+        for w in eligible where w.wish !== won.wish && w.wish.urge.id != s.urge { line(w) }
+        // Work left standing for a nap counts too. Idling does not: nobody gives that up.
+        if third == nil, let top = layer?.rawValue, top > Urge.Layer.daily.rawValue {
+            for w in b.ladder! where w.wish.urge.layer.rawValue < top {
+                let u = w.wish.urge
+                if u.layer.rawValue < Urge.Layer.daily.rawValue { break }
+                if w.wish.isPlain, u.id != s.urge, !s.hushed.contains(u.id), (s.rests[u.id] ?? 0) <= time, w.wish.tests.allSatisfy(fitsWish) { line(w) }
             }
-            store(&souls[id]!.nearly)
         }
+        b.runners.removeAll(keepingCapacity: true)
+        if let first { b.runners.append(first.wish.urge.id) }; if let second { b.runners.append(second.wish.urge.id) }; if let third { b.runners.append(third.wish.urge.id) }
         return won.wish.urge
     }
 }

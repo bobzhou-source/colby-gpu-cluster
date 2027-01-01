@@ -72,6 +72,94 @@ struct HumanHazards {
     }
 }
 
+/// What a life leaves behind, and what it is good for. Everybody in here is held by the hand, so that no other wish gets in between.
+final class BodyLivesTests: XCTestCase {
+    private func people(_ t: Trial, _ at: SIMD2<Float>...) throws -> [BodyID] {
+        t.r.setLaw("towns.found", false)
+        let all = try at.map { try XCTUnwrap(t.r.create("human", at: $0)) }
+        t.r.driven = all; t.run(1)
+        for id in all { t.r.join(id, .make, 0); t.r.souls[id]!.traits = []; t.r.souls[id]!.isGrown = true; t.r.souls[id]!.born = t.r.years - 30; t.r.souls[id]!.memories = []; t.r.cure(id, "asleep"); t.r.renew(id) }
+        return all
+    }
+    private func pursue(_ urge: UrgeID, _ id: BodyID, _ t: Trial, most: Int = 60) { for _ in 0..<most { let x = t.r.part(BodyDomain.self).pursue(urge, id, t.r); t.run(1.0 / 3); if x != .going { return } } }
+
+    func testAWishThatCannotBeginLeavesTheOldOneAlone() throws {
+        let t = Trial(), a = try people(t, [9, 9])[0], body = t.r.part(BodyDomain.self)
+        for _ in 0..<3 { XCTAssertEqual(body.pursue("body.mourn", a, t.r), .going); t.run(1.0 / 3) }
+        let since = try XCTUnwrap(body.acts[a]?.since); XCTAssertGreaterThan(since, 0)
+        XCTAssertEqual(body.pursue("body.mate", a, t.r), .failed, "there is nobody to be with")
+        XCTAssertEqual(body.acts[a]?.urge, "body.mourn"); XCTAssertEqual(body.acts[a]?.since, since)
+    }
+    func testSomethingHalfDoneIsPickedUpAgain() throws {
+        let t = Trial(), a = try people(t, [9, 9])[0], body = t.r.part(BodyDomain.self)
+        for _ in 0..<9 { XCTAssertEqual(body.pursue("body.mourn", a, t.r), .going); t.run(1.0 / 3) }
+        XCTAssertEqual(body.pursue("body.stand", a, t.r), .going); t.run(5)
+        XCTAssertEqual(body.pursue("body.mourn", a, t.r), .going)
+        let act = try XCTUnwrap(body.acts[a]); XCTAssertEqual(act.stage, 1, "it does not start to cry all over again")
+        XCTAssertGreaterThan(t.r.time - act.since, 2); XCTAssertLessThan(t.r.time - act.since, 4, "the time away does not count")
+    }
+    func testTheOldAreSlowerAndTeachTheYoung() throws {
+        let t = Trial(), all = try people(t, [9, 9], [10, 9]), (a, c) = (all[0], all[1]), r = t.r
+        let pace = r.stats(a)[.pace]; XCTAssertFalse(r.has(a, tag: .elder))
+        r.souls[a]!.born = r.years - Double(r.stats(a)[.lifespan]) * 0.95; r.setLaw("body.age", false); r.souls[a]!.skills = [0, 0, 6, 0]; r.renew(a)
+        r.souls[c]!.isGrown = false; r.souls[c]!.born = r.years - 1; r.souls[c]!.skills = [0, 0, 0, 0]; r.renew(c)
+        XCTAssertTrue(r.has(a, tag: .elder)); XCTAssertLessThan(r.stats(a)[.pace], pace)
+        pursue("body.tell", a, t); XCTAssertGreaterThan(r.souls[c]!.skills[2], 0)
+    }
+    func testAChildhoodShowsInTheGrownUp() throws {
+        let t = Trial(), all = try people(t, [9, 9], [20, 20]), r = t.r, body = r.part(BodyDomain.self)
+        for id in all { r.souls[id]!.isGrown = false; body.more[id]!.past = nil }
+        body.more[all[0]]!.past = BodyDomain.Past(hungry: 60)
+        for id in all { body.growUp(id, r) }
+        let trait = try XCTUnwrap(r.souls[all[0]]!.traits.first); XCTAssertTrue(["secondhelpings", "greedy", "generous"].contains(trait))
+        XCTAssertEqual(r.traitReason(all[0], trait), "Went hungry as a child")
+        XCTAssertEqual(r.souls[all[1]]!.traits, [], "nothing happened to this one")
+    }
+    func testYearsAtATradeMakeAMaster() throws {
+        let t = Trial(), a = try people(t, [9, 9])[0], r = t.r, before = r.knack(a, "smith")
+        XCTAssertNil(r.calling(a)); for _ in 0..<84 { r.practise(a, "smith", 1.0 / 12) }
+        XCTAssertGreaterThan(r.knack(a, "smith"), before + 0.2); XCTAssertEqual(r.calling(a), "smith")
+        XCTAssertTrue(r.souls[a]!.memories.contains { $0.what?.hasPrefix("Worked for years as a") == true })
+        XCTAssertNotNil(r.traitReason(a, "strong"))
+    }
+    func testTheFedAndSafeMendAndTheBleedingDoNot() throws {
+        let t = Trial(), all = try people(t, [9, 9], [25, 25]), r = t.r
+        for id in all { r.harm(id, r.stats(id)[.health] * 0.3, .hand) }; t.run(1); r.cure(all[0], "bleeding"); r.afflict(all[1], "bleeding", for: 60)
+        func health(_ id: BodyID) -> Float { r.people.being(id)?.health ?? 0 }
+        let was = all.map(health); for _ in 0..<10 { for id in all { for n in [Need.food, .safety, .warmth, .sleep] { r.souls[id]![n] = 1 } }; t.run(1) }
+        XCTAssertLessThan(was[0], 1); XCTAssertGreaterThan(health(all[0]), was[0]); XCTAssertLessThanOrEqual(health(all[1]), was[1])
+    }
+    func testACloseCallIsNotForgotten() throws {
+        let t = Trial(), all = try people(t, [9, 9], [10, 9]), (a, b) = (all[0], all[1]), r = t.r
+        for _ in 0..<40 where (r.people.being(a)?.health ?? 0) >= 0.25 { r.harm(a, r.stats(a)[.health] * 0.08, .claw, by: b); t.run(0.1) }
+        XCTAssertTrue(r.isAlive(a)); let m = try XCTUnwrap(r.souls[a]!.memories.first { $0.what == "Nearly died here" }); XCTAssertEqual(m.other, b); XCTAssertNotNil(m.at)
+    }
+    func testMournersGoToTheGrave() throws {
+        let t = Trial(), all = try people(t, [9, 9], [10, 9]), (a, b) = (all[0], all[1]), r = t.r, body = r.part(BodyDomain.self)
+        body.pair(a, b, r); r.harm(b, 1e6, .age); t.run(0.2)
+        XCTAssertTrue(r.has(status: "mourning", a)); XCTAssertTrue(r.souls[a]!.memories.contains { $0.what?.hasPrefix("Lost the one it loved") == true })
+        r.tell(Tiding(.buried, b, at: [20, 20])); t.run(0.2); XCTAssertEqual(body.more[a]?.grave, SIMD2(20, 20))
+        r.cure(a, "asleep"); XCTAssertEqual(body.pursue("body.mourn", a, r), .going); XCTAssertEqual(body.acts[a]?.goal, SIMD2(20, 20))
+    }
+    func testWhoStartsOverIsNobodysHusband() throws {
+        let t = Trial(), all = try people(t, [9, 9], [10, 9]), (a, b) = (all[0], all[1]), r = t.r, body = r.part(BodyDomain.self)
+        let c = try XCTUnwrap(r.create("human", at: [14, 14])); t.run(2.2); let make = r.souls[c]![.make]; XCTAssertNotEqual(make, 0)
+        r.groups[make]!.traits = ["rebornself"]; r.join(a, .make, make); body.pair(a, b, r); body.practise(a, "smith", 2, r)
+        body.expire(a, r)
+        XCTAssertTrue(r.isAlive(a)); XCTAssertFalse(r.souls[a]!.isGrown); XCTAssertNil(r.souls[a]!.lover); XCTAssertNil(r.souls[b]!.lover); XCTAssertEqual(r.practice(a, "smith"), 2, "the hands remember")
+    }
+    func testWhoBuiltIsGladOfIt() throws {
+        let t = Trial(), a = try XCTUnwrap(t.r.create("human", at: [9, 9])), r = t.r; r.driven = [a]; t.run(2.2)
+        let make = r.souls[a]![.make]; XCTAssertNotEqual(make, 0); r.groups[make]!.traits = ["quickbuilders"]; r.renew(a)
+        r.tell(Tiding(.built, a, at: [9, 9])); t.run(0.2); XCTAssertTrue(r.souls[a]!.thoughts.contains { $0.text == "Done. What is next?" })
+    }
+    func testAnOldOpinionFades() throws {
+        let t = Trial(), all = try people(t, [9, 9], [50, 50]), (a, b) = (all[0], all[1]), r = t.r
+        r.setLaw("body.hunger", false); r.souls[a]!.feelings = [b: 0.5]; t.run(Realm.year + 2)
+        let now = try XCTUnwrap(r.souls[a]?.feelings[b]); XCTAssertLessThan(now, 0.5); XCTAssertGreaterThan(now, 0.35)
+    }
+}
+
 final class BodyTests: XCTestCase {
     /// A meadow with bushes in fruit. TEST DATA.
     private func garden(_ side: Int = 40, seed: UInt64 = 1) -> Trial { let t = Trial(side: side, seed: seed); fruit(t); return t }
