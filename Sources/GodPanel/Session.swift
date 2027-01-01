@@ -333,7 +333,6 @@ public enum BookTab: String, CaseIterable, Sendable {
     private enum Gesture { case none, press(CGPoint, Spot?), pan(CGPoint), carry, paint, loop, sling(Spot), pair(CGPoint), inspect(Spot?) }
     private(set) var grip: Spot?
     @ObservationIgnored var playSize = CGSize(width: 460, height: 390)
-    @ObservationIgnored var villageLabels: [(CGRect, Ref)] = []
     var wheel: ActionWheel? {
         didSet {
             if oldValue?.subject != wheel?.subject {

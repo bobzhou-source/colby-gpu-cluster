@@ -196,7 +196,7 @@ extension GodSession {
         if let seat = spot?.seat { return aim.face(row: seat.row, generation: seat.generation).map { .being($0.id) } }
         if let loose = spot?.loose { return loose }
         if let spot, let site = aim.site(at: spot.ground) { return .structure(site.id) }
-        if let label = villageLabels.first(where: { $0.0.contains(at) }) { return .group(label.1) }
+        if let label = labelHits.first(where: { $0.0.contains(at) }), aim.village(label.1) != nil { return .group(label.1) }
         guard let spot, let i = aim.land.index(spot.ground) else { return nil }
         let owner = aim.land.owner[i]
         if layer != .none, owner != 0, aim.village(owner) != nil { return .group(owner) }
