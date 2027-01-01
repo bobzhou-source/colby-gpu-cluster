@@ -88,7 +88,7 @@ extension BodyDomain {
             young(id, sire, brood(id, r), r); r.harm(id, r.stats(id)[.health] * 0.05, .hand); muse(id, "birth", r); if let sire, sire != id { muse(sire, "birth", r) }
         case .bud: guard r.has(status: "budding", id) else { return }; r.cure(id, "budding"); young(id, nil, 1, r); muse(id, "birth", r)
         case .root: guard r.has(status: "rooting", id) else { return }; r.cure(id, "rooting"); young(id, nil, brood(id, r) + 1, r); muse(id, "birth", r)
-        case .marked, .swapped: guard let s = sire.flatMap({ r.souls[$0] }), let was = r.souls[id]?.species, was != s.species else { return }; let g = s[.make]; r.turn(id, into: s.species, by: sire); r.join(id, .make, r.groups[g]?.ended == nil ? g : 0); r.gain(id, "changed"); if kind == .swapped { for p in [r.souls[id]?.mother, r.souls[id]?.father] { if let p { muse(p, "changeling", r) } } } } }
+        case .marked, .swapped: guard let s = sire.flatMap({ r.souls[$0] }), let was = r.souls[id]?.species, was != s.species, let k = Lore.species[s.species], r.hasRoom(for: k) else { return }; let g = s[.make]; r.turn(id, into: s.species, by: sire); r.join(id, .make, r.groups[g]?.ended == nil ? g : 0); r.gain(id, "changed"); if kind == .swapped { for p in [r.souls[id]?.mother, r.souls[id]?.father] { if let p { muse(p, "changeling", r) } } } } }
     @discardableResult func young(_ mother: BodyID, _ father: BodyID?, _ n: Int, _ r: Realm, isEgg: Bool = false) -> [BodyID] { (0..<n).compactMap { _ in child(mother, father, r, isEgg: isEgg) } }
     @discardableResult func child(_ mother: BodyID, _ father: BodyID?, _ r: Realm, isEgg: Bool = false, sex: Sex? = nil) -> BodyID? { guard let m = r.souls[mother], let p = r.place(mother), let k = Lore.species[m.species], crowd[m.species, default: 0] < k.limit else { return nil }; let f = father.flatMap { r.souls[$0] }, line = m[.make] != 0 ? m[.make] : f?[.make] ?? 0, change = r.stats(mother)[.mutation]
         let g = splitOff(line, change, mother, r) ?? line, make = r.groups[g], isTwin = make?.traits.contains("mirror") ?? false
@@ -148,7 +148,7 @@ extension BodyDomain {
         if let trade = r.dice.pick(trades) { practise(id, trade, 1, r); if r.dice.roll() < 0.5, let t = Self.stamps[trade] { leave(id, [t], "Grew up with a \(Self.title(trade))", r) } } }
     /// Old age. A few makes have other plans for it.
     func expire(_ id: BodyID, _ r: Realm) { guard let s = r.souls[id] else { return }; let make = r.groups[s[.make]]?.traits ?? []
-        if let x = make.sorted().first(where: { BodyMakes.reborn[$0] != nil }), let into = BodyMakes.reborn[x], into.isEmpty || Lore.species[into] != nil { r.souls[id]!.born = r.years; r.souls[id]!.isGrown = !into.isEmpty; r.souls[id]!.children = 0
+        if let x = make.sorted().first(where: { BodyMakes.reborn[$0] != nil }), let into = BodyMakes.reborn[x], into.isEmpty || into == s.species || Lore.species[into].map({ r.hasRoom(for: $0) }) == true { r.souls[id]!.born = r.years; r.souls[id]!.isGrown = !into.isEmpty; r.souls[id]!.children = 0
             // What it knew and liked stays with it. A spouse and an office do not go with a child.
             var fresh = More(); fresh.trades = more[id]?.trades; fresh.preference = more[id]?.preference; more[id] = fresh; acts[id] = nil; paused[id] = nil
             if into.isEmpty {

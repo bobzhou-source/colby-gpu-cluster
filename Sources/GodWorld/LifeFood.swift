@@ -40,7 +40,7 @@ extension LifeDomain {
     /// Nothing left to eat here. Whoever leads, or has nobody, or is too hungry to wait, goes looking further off; the others go where the leader goes.
     private func onward(_ v: Life, _ d: Diet, _ f: Feet, _ r: Realm) -> Aim? { let g = v.s[.family], l = r.isLaw("life.herds") && herds.contains(g) ? r.groups[g]?.leader : nil
         if let l, l != v.id, r.isAlive(l), let a = aims[l], a.urge == v.urge, a.phase == 9, a.until > r.time { return Aim(urge: v.urge, until: a.until, at: about(a.at, 2, r), phase: 9) }
-        guard v.s[.food] < (l == nil || l == v.id ? 0.6 : 0.3), let i = tile(near: v.p, 45, r, tries: 40, beyond: 9, feet: f, worth: { fits(v.c.s.habitat, $0) ? Self.worth($0, d) : 0 }) else { return nil }; let q = r.land.middle(i)
+        guard v.s[.food] < (l == nil || l == v.id ? 0.6 : 0.3), let i = tile(near: v.p, 45, r, tries: 40, beyond: 9, feet: f, worth: { fits(v.c.s.habitat, $0) ? Self.worth($0, d) : 0 }), !shuns(v, i, r) else { return nil }; let q = r.land.middle(i)
         if l == v.id { leftBare(v, d, g, r) }
         return Aim(urge: v.urge, until: r.time + 10 + Double(simd_distance(v.p, q)), at: q, phase: 9) }
 
@@ -55,6 +55,11 @@ extension LifeDomain {
         r.record("\(who.prefix(1).uppercased())\(who.dropFirst()) ate \(village.name) bare and moved on. No forwarding address.", 0x8FB36A, at: v.p, in: .places, of: .group(owner))
     }
 
+    /// The big ones keep out of villages, until hunger is worse than people.
+    func shuns(_ v: Life, _ i: Int, _ r: Realm) -> Bool { r.land.owner[i] != 0 && v.c.s.rank >= 5 && v.s[.food] >= 0.25 && v.s[.village] == 0 && v.c.e.tags.contains(.beast) }
+    /// Shade, damp or something rotting: where a mushroom can stand.
+    static func isDank(_ t: Tile) -> Bool { t.biome == .toadstool || t.growth == .tree || t.growth == .mushroom || t.taint > 40 || t.water > 24 }
+
     /// Smaller, edible, and not a friend.
     func isPrey(_ x: BodyID, _ o: Soul, _ v: Life, _ d: Diet, _ r: Realm) -> Bool { guard !r.held.contains(x), !buried.contains(x), let k = Creature.of[o.species] else { return false }; let isOwn = o.species == v.s.species, hunger = v.s[.food]
         if isOwn { return hunger < 0.12 && d.contains(.ownKind) && !(o[.family] != 0 && o[.family] == v.s[.family]) }
@@ -65,16 +70,19 @@ extension LifeDomain {
         if !o.isEgg, census[o.species] ?? 9 < 5 { return Dice.hash(UInt64(x.index), UInt64(r.time / 20)) % 8 == 0 }; return true }
 
     func hunt(_ v: Life, _ r: Realm) -> Pursuit { let d = diet(v.id, r)
-        guard let a = aim(v.id, v.urge, r, { let f = feet(v.s, v.c, r); func isOpen(_ x: BodyID) -> Bool { r.place(x).flatMap(r.land.index).map { Self.ill(r.land[$0], f) < 0.9 } ?? false }
-            if let x = nearest(v.id, r.stats(v.id)[.sight], r, { isPrey($0, $1, v, d, r) && isOpen($0) }) { r.tell(Tiding(.hunted, x, by: v.id, at: v.p)); return Aim(urge: v.urge, until: r.time + 14, who: x) }
+        guard let a = aim(v.id, v.urge, r, { let f = feet(v.s, v.c, r); func isOpen(_ x: BodyID) -> Bool { r.place(x).flatMap(r.land.index).map { Self.ill(r.land[$0], f) < 0.9 && !shuns(v, $0, r) } ?? false }
+            func game(_ people: Bool) -> BodyID? { nearest(v.id, r.stats(v.id)[.sight], r) { (Lore.species[$1.species]?.isSapient == true) == people && isPrey($0, $1, v, d, r) && isOpen($0) } }
+            // People are the last thing anybody hunts: they come back with friends.
+            if let x = game(false) ?? (v.s[.food] < 0.25 ? game(true) : nil) { r.tell(Tiding(.hunted, x, by: v.id, at: v.p)); return Aim(urge: v.urge, until: r.time + 14, who: x) }
             // Nothing in sight: it follows the tracks to where the game went.
             guard v.s[.food] < 0.4, let x = nearest(v.id, 40, r, { x, o in Lore.species[o.species]?.isSapient == false && isPrey(x, o, v, d, r) && isOpen(x) }), let q = r.place(x) else { return nil }; return Aim(urge: v.urge, until: r.time + 10, at: q, phase: 9) }) else { return .failed }
         if a.phase == 9 { return simd_distance(v.p, a.at) < 5 ? finish(v.id) : go(v.id, a.at, r) ? .going : finish(v.id, .failed) }
         guard let prey = a.who, let q = r.place(prey) else { return finish(v.id, .failed) }
         if a.phase == 1 { if r.time < a.next { r.people.order(v.id, .feed(prey)); return .going }; return finish(v.id) }
-        guard r.isAlive(prey) else { return finish(v.id, .failed) }
-        if simd_distance(v.p, q) > 1 && !go(v.id, q, run: true, r) { return finish(v.id, .failed) }; r.people.order(v.id, .attack(prey)); let rank = Float(creature(prey, r)?.s.rank ?? 1)
-        guard strike(v, prey, r) else { return .going }; if r.isAlive(prey) { r.souls[v.id]?[.food] += 0.04; return .going }
+        // Its body bites by itself as well. What that kills is its meal too.
+        guard r.isAlive(prey) || r.lastBlow[prey]?.by == v.id else { return finish(v.id, .failed) }; let rank = Float(creature(prey, r)?.s.rank ?? 1)
+        if r.isAlive(prey) { if simd_distance(v.p, q) > 1 && !go(v.id, q, run: true, r) { return finish(v.id, .failed) }; r.people.order(v.id, .attack(prey))
+            guard strike(v, prey, r) else { return .going }; if r.isAlive(prey) { r.souls[v.id]?[.food] += 0.04; return .going } }
         ate(v.id, 0.35 + rank * 0.15, creature(prey, r)?.e.tags.contains(.fish) == true ? .fish : .meat, by: prey, r)
         // The pack eats with whoever caught it.
         if r.isLaw("life.herds"), v.s[.family] != 0 { for x in r.members[v.s[.family]] ?? [] where x != v.id && r.isAlive(x) && far(x, q, r) < 7 && r.diet(x).contains(.meat) { ate(x, 0.15 + rank * 0.08, .meat, r) } }

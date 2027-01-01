@@ -41,7 +41,8 @@ struct Impact: Codable {
         case .snow:
             if let hit { r.afflict(hit, "slowed", for: 8); r.cheer(hit, -0.03, "It throws very well.") }
         case .brew:
-            guard let hit, let by else { return }; let n = r.dice.below(6)
+            guard let hit, let by else { return }; var n = r.dice.below(6)
+            if n == 0, let frog = Lore.species["frog"], !r.hasRoom(for: frog) { n = 1 }
             if n == 0 { r.turn(hit, into: "frog", forSeconds: 25, by: by); r.cheer(hit, -0.2, "I was a frog. It was fine. It was not fine.") }
             else { r.afflict(hit, ["slowed", "confused", "asleep", "hasty", "cursed"][n - 1], for: 12) }
             r.tell(Tiding(.spell, hit, by: by, at: point, word: "potion"))

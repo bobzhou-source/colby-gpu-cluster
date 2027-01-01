@@ -126,7 +126,7 @@ extension HorrorDomain {
             return scent(id, v, taste, r)
         } touch: { drink(id, $0, cruel: cruel, indoors: false, r) }
         if found == .failed { if r.take(.blood, 1, from: s[.village]) { r.souls[id]![.blood] += 0.5; r.cheer(id, -0.02, "From a bottle. How modern."); return .done }; if isWild, let v = r.around(p, 8).first(where: { $0.id != id && hasBlood($0.id, r) }) { aim[id] = v.id; return .going } }
-        else if found == .going, let v = aim[id] { let d = r.far(id, v); if d < 6, s.species != "vampire", s.species != "bat" { r.turn(id, into: "vampire", forSeconds: 14); suspect(id, 0.12, at: p, r) } else if d > 11, s.species != "bat", Lore.species["bat"] != nil, r.dice.roll() < 0.05 { r.turn(id, into: "bat", forSeconds: 6) } }
+        else if found == .going, let v = aim[id] { let d = r.far(id, v); if d < 6, s.species != "vampire", s.species != "bat" { r.turn(id, into: "vampire", forSeconds: 14); suspect(id, 0.12, at: p, r) } else if d > 11, s.species != "bat", let bat = Lore.species["bat"], r.hasRoom(for: bat), r.dice.roll() < 0.05 { r.turn(id, into: "bat", forSeconds: 6) } }
         return found }
     /// Someone who likes it, alone at home, in the same place.
     private func invited(_ id: BodyID, _ r: Realm) -> BodyID? { guard r.dice.roll() < 0.1 else { return nil }; for (o, f) in r.souls[id]!.feelings.filter({ $0.value > 0.1 }).sorted(by: { $0.key < $1.key }) where f > 0.1 { if r.isAlive(o), (r.souls[o]!.feelings[id] ?? 0) > 0.2, hasBlood(o, r), r.people.being(o)?.isIndoors == true, r.far(id, o) < 4 { return o } }; return nil }

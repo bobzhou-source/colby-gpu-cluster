@@ -381,7 +381,9 @@ extension Realm {
                         guard souls[id]?.urge == current else { continue }
                         if souls[id] != nil { souls[id]!.rests[current] = time + Double(Lore.urge[current]?.rest ?? 5) }
                         souls[id]?.urge = ""
-                        if combatOnly { people.order(id, nil); continue }
+                        // A fight that is over leaves nobody swinging.
+                        if combatOnly || current == "gifts.fight" || Moves.inCombat(current, id, self) { people.order(id, nil) }
+                        if combatOnly { continue }
                     }
                 }
                 if let u = choose(id, above: nil) { begin(u, id) } else { people.order(id, nil) }

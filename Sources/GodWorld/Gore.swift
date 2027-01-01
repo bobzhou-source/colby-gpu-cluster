@@ -137,7 +137,9 @@ public final class GoreDomain: Domain {
         // Whoever comes back from old age as something new is the life part's.
         if cause == .age, k?.reborn != nil { return nil }
         guard r.isLaw("gore.risen"), !r.has(status: "blessed", id) else { return nil }
-        if r.has(status: "spored", id), Lore.species["mycel"] != nil { for (o, _) in r.around(p, 3) where o != id && r.has(o, tag: .living) { r.afflict(o, "spored", for: 0); if r.dice.roll() < 0.34 { break } }; return "mycel" }
+        if r.has(status: "spored", id), Lore.species["mycel"] != nil { for (o, _) in r.around(p, 3) where o != id && r.has(o, tag: .living) { r.afflict(o, "spored", for: 0); if r.dice.roll() < 0.34 { break } }
+            // It takes a body to walk in, and ground a mushroom can stand on.
+            if !b.tags.meets([.tiny, .insect]), r.land.index(p).map({ LifeDomain.isDank(r.land[$0]) }) == true { return "mycel" } }
         if r.has(status: "infected", id) { return k?.undead ?? "zombie" }
         if r.has(status: "cursed", id), b.tags.contains(.person) { return "skeleton" }
         if b.tags.contains(.person), r.has(status: "raging", id) { return "emberling" }

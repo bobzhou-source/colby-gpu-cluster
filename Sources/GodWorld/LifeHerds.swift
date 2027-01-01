@@ -18,6 +18,8 @@ extension LifeDomain {
             let q = SIMD2(b.place.x, b.place.y); if o.urge == "horror.dead" && (o.statuses["mindless"] != nil || o[.food] < 0.65) && k.e.tags.contains(.infected) || o.urge == "life.hunt" || o.urge == "life.raid" || (k.s.rank > c.s.rank + 1 && k.s.diet.contains(.meat) && !k.s.isSapient && simd_distance(q, p) < 2) { danger = q; return false }; return true } }
         if let danger { frights[id] = danger; r.souls[id]?[.safety] = isBad ? 0.2 : 0.3 } else if s[.safety] < 1 { r.souls[id]?[.safety] += 0.25 }
         if c.s.habitat == .water, !isWet(t) { r.harm(id, 3, .drowning); r.souls[id]?[.safety] = 0.1 }
+        // A mushroom on legs lives on rot and uses it up. In the dry it withers.
+        if c.s.birth == .spores { if !Self.isDank(t) { r.souls[id]?[.food] -= 0.03 } else if t.taint > 40 { r.land.edit(i) { $0.taint -= 2 }; r.souls[id]?[.food] += 0.01 } }
         if let g = c.leaves, t.growth == .none, t.cover == .none, !t.isBuilt, !t.soil.isSea, s[.food] > 0.5, r.dice.roll() < 0.006 { r.land.edit(i) { $0.growth = g; $0.stage = 60 }; r.tell(Tiding(.discovered, by: id, at: p, word: "\(g)")) }
         if c.s.isHerd, r.isLaw("life.herds"), (r.steps / 60 + UInt64(id.index)) % 3 == 0 { gather(id, s, p, r) }
         if s.species == "rat", r.isLaw("life.plague"), r.dice.roll() < 0.02 { var n = 0; r.people.near(p, 5) { if r.souls[$0.id]?.species == "rat" { n += 1 }; return n < 13 }; if n >= 12 { r.afflict(id, "sick", for: 60) } }
@@ -37,7 +39,7 @@ extension LifeDomain {
 
     func wander(_ v: Life, _ r: Realm) -> Pursuit { if let a = aims[v.id], a.urge == v.urge, r.time < a.until { return simd_distance(v.p, a.at) < 1 ? finish(v.id) : .going }
         if aims[v.id]?.urge == v.urge { return finish(v.id) }; let d = diet(v.id, r), leads = r.isLaw("life.herds") && r.groups[v.s[.family]]?.leader == v.id, f = feet(v.s, v.c, r)
-        for _ in 0..<4 { var q = about(v.p, leads ? 11 : 6, r); if leads, let i = tile(near: v.p, 14, r, tries: 10, feet: f, worth: { Self.worth($0, d) }) { q = r.land.middle(i) }; if let i = r.land.index(q), case let ill = Self.ill(r.land[i], f), ill < Self.unbearable, ill == 0 || r.dice.roll() > ill, go(v.id, q, r) { aims[v.id] = Aim(urge: v.urge, until: r.time + 6, at: q); return .going } }; return .failed }
+        for _ in 0..<4 { var q = about(v.p, leads ? 11 : 6, r); if leads, let i = tile(near: v.p, 14, r, tries: 10, feet: f, worth: { Self.worth($0, d) }) { q = r.land.middle(i) }; if let i = r.land.index(q), case let ill = Self.ill(r.land[i], f), ill < Self.unbearable, ill == 0 || r.dice.roll() > ill, !shuns(v, i, r) || r.land.index(v.p).map({ r.land.owner[$0] != 0 }) == true, go(v.id, q, r) { aims[v.id] = Aim(urge: v.urge, until: r.time + 6, at: q); return .going } }; return .failed }
     func follow(_ v: Life, _ r: Realm) -> Pursuit { guard r.isLaw("life.herds"), let l = r.groups[v.s[.family]]?.leader, l != v.id, let q = r.place(l), r.isAlive(l) else { return .failed }; let d = simd_distance(v.p, q); if d > 60, herds.contains(v.s[.family]) { r.join(v.id, .family, 0) }; if d < 3.5 || d > 60 { return .failed }; if let a = aims[v.id], a.urge == v.urge { if r.time > a.until { return finish(v.id) } } else { aims[v.id] = Aim(urge: v.urge, until: r.time + 8) }; let to = about(q, 1.5, r); guard let i = r.land.index(to), Self.ill(r.land[i], feet(v.s, v.c, r)) < Self.unbearable else { return finish(v.id, .failed) }; return go(v.id, to, run: d > 10, r) ? .going : finish(v.id, .failed) }
     func homeward(_ v: Life, _ r: Realm) -> Pursuit { guard let i = r.land.index(v.p), !v.c.s.biomes.contains(r.land[i].biome) else { return finish(v.id, .failed) }
         guard let a = aim(v.id, v.urge, r, { let f = feet(v.s, v.c, r); var best: Aim?, near: Float = 90; for b in v.c.s.biomes { for _ in 0..<12 { if let i = r.dice.pick(grounds[b] ?? []), Self.ill(r.land[i], f) < Self.unbearable { let q = r.land.middle(i), d = simd_distance(q, v.p); if d < near, spot(q, v.id, r) != nil { near = d; best = Aim(urge: v.urge, until: r.time + 25, at: q) } } } }; return best }) else { return .failed }; if simd_distance(v.p, a.at) < 1 { return finish(v.id) }; return go(v.id, a.at, r) ? .going : finish(v.id, .failed) }
@@ -127,29 +129,46 @@ extension LifeDomain {
     /// The dead and the raving neither tire nor take a hint.
     private func hasHeart(_ v: Life) -> Bool { !v.c.e.tags.contains(.undead) && v.s.statuses["mindless"] == nil && v.s.statuses["mad"] == nil }
     private func isRunning(_ id: BodyID, _ r: Realm) -> Bool { r.souls[id].map { $0.statuses["afraid"] != nil || Self.flights.contains($0.urge) } ?? false }
+    /// On the ground, and who put it there is satisfied.
+    private func isDown(_ x: BodyID, by id: BodyID, _ r: Realm) -> Bool { r.lastBlow[x]?.by == id && r.has(status: "stunned", x) }
+    private func heals(_ v: Life) -> Bool { v.c.e.urges["life.heal"] != nil }
+    private func isFoul(_ x: BodyID, _ r: Realm) -> Bool { r.has(x, tag: .undead) || r.has(x, tag: .monster) }
     private func calm(_ id: BodyID, _ r: Realm) { grudges[id] = nil; r.part(GiftsDomain.self).fights[id] = nil; r.cure(id, "angry"); r.cure(id, "fighting") }
     /// Had enough: away from there, and nobody is followed.
     private func retreat(_ v: Life, from q: SIMD2<Float>, _ r: Realm) -> Pursuit { calm(v.id, r); frights[v.id] = q; aims[v.id] = Aim(urge: v.urge, until: r.time + 5, phase: 2)
         if let out = wayOut(v, q, r) { go(v.id, out, run: true, r) } else { r.people.order(v.id, .flee(SIMD3(q, r.people.being(v.id)?.place.z ?? 0))) }; return .going }
     func grudge(_ id: BodyID, _ by: BodyID, _ r: Realm) { grudges[id] = (by, r.time + 9); r.afflict(id, "angry", for: 9) }
     func defend(_ v: Life, _ r: Realm) -> Pursuit { if let a = aims[v.id], a.urge == v.urge, a.phase == 2 { return r.time < a.until ? .going : finish(v.id) }
-        guard r.has(status: "angry", v.id), let g = grudges[v.id], g.until > r.time, r.isAlive(g.who), let q = r.place(g.who), simd_distance(q, v.p) < 16 else { grudges[v.id] = nil; return .failed }
-        if hasHeart(v) { if health(v.id, r) < Self.beaten { return retreat(v, from: q, r) }
+        guard r.has(status: "angry", v.id), beasts[v.id] == nil else { grudges[v.id] = nil; return .failed }
+        // Angry at nobody in particular: whoever it likes least will do, until that one has felt it.
+        guard let g = grudges[v.id] else { let isPeace = r.isLaw("life.peace"); return quarrel(v, r, sight: 9, isPetty: true) { [self] x, o in isPeace && Lore.species[o.species]?.isSapient == true ? 0 : max(0, -0.2 - liking(v.id, x, r)) } }
+        // The one it was angry at is dead or gone, and the anger with it.
+        guard g.until > r.time, r.isAlive(g.who), let q = r.place(g.who), simd_distance(q, v.p) < 16 else { calm(v.id, r); return .done }
+        // Whoever mends people does not break them: it takes itself elsewhere.
+        if hasHeart(v) { if health(v.id, r) < Self.beaten || heals(v) && !isFoul(g.who, r) { return retreat(v, from: q, r) }
             // Whoever runs has understood. And those who were not hit themselves only came to show that there are many of them.
-            if isRunning(g.who, r) || health(g.who, r) < 0.4 && r.lastBlow[v.id]?.by != g.who { calm(v.id, r); return .done } }
+            if isRunning(g.who, r) || isDown(g.who, by: v.id, r) || health(g.who, r) < 0.4 && r.lastBlow[v.id]?.by != g.who { calm(v.id, r); return .done } }
         if simd_distance(v.p, q) > 1, v.c.shot == nil, !go(v.id, q, run: true, r) { return .failed }; r.people.order(v.id, .attack(g.who)); strike(v, g.who, r); return r.isAlive(g.who) ? .going : .done }
-    /// Goes for whoever scores highest by nearness and dislike, until that one runs or it has had enough itself. A petty one is settled once the other has felt it, unless it hates.
+    /// Goes for whoever scores highest by nearness and dislike, until that one runs or it has had enough itself. A petty one is settled once the other has felt it, unless it hates; whoever would not survive being hit is only charged at.
     func quarrel(_ v: Life, _ r: Realm, sight: Float, seconds: Double = 10, isPetty: Bool = false, _ dislike: (BodyID, Soul) -> Float) -> Pursuit { let heart = hasHeart(v); if let a = aims[v.id], a.urge == v.urge, a.phase == 2 { return r.time < a.until ? .going : finish(v.id) }
         guard let a = aim(v.id, v.urge, r, { var out: BodyID?, most: Float = 0; r.people.near(v.p, sight) { b in if b.id != v.id, !b.isDead, let o = r.souls[b.id], !o.isEgg { let n = dislike(b.id, o) * (1.2 - simd_distance(SIMD2(b.place.x, b.place.y), v.p) / sight); if n > most, !(heart && isRunning(b.id, r)) { most = n; out = b.id } }; return true }; return out.map { Aim(urge: v.urge, until: r.time + seconds, who: $0) } }), let x = a.who else { return .failed }
         guard r.isAlive(x), let q = r.place(x), simd_distance(q, v.p) < sight * 2 else { return finish(v.id) }
-        if heart { if health(v.id, r) < Self.beaten { return retreat(v, from: q, r) }; let like = isPetty ? liking(v.id, x, r) : 0, hasFelt = isPetty && like > -0.6 && health(x, r) < 0.4
-            if isRunning(x, r) || hasFelt && r.lastBlow[x]?.by == v.id { calm(v.id, r)
+        if heart { if health(v.id, r) < Self.beaten { return retreat(v, from: q, r) }; let like = isPetty ? liking(v.id, x, r) : 0, isMild = isPetty && like > -0.6
+            // Two rounds, and in each the jaws and the body both hit.
+            let isFrail = isMild && health(x, r) * r.stats(x)[.health] <= r.stats(v.id)[.damage] * 4, hasFelt = isMild && r.lastBlow[x]?.by == v.id && (isFrail || health(x, r) < 0.7 || isDown(x, by: v.id, r)), isBluff = isFrail && !hasFelt && simd_distance(q, v.p) < 2
+            if isBluff { r.afflict(x, "afraid", for: 4); if r.has(x, tag: .person) { r.cheer(x, -0.05, "It stopped right in front of me. I have understood.") } }
+            if isRunning(x, r) || hasFelt || isBluff { calm(v.id, r)
                 // That settles it between these two, until one of them starts again.
-                if isPetty, like < -0.2 { r.feel(v.id, for: x, -0.2 - like) }; return finish(v.id) } }
+                if isPetty, like < -0.2 { r.feel(v.id, for: x, -0.2 - like) }; return finish(v.id) }
+            // Up to there it only runs at it. The body would hit as soon as it is told to attack.
+            if isFrail { return go(v.id, q, run: true, r) ? .going : finish(v.id, .failed) } }
         if simd_distance(q, v.p) > (v.c.shot == nil ? 1 : 6), !go(v.id, q, run: true, r) { return finish(v.id, .failed) }; r.people.order(v.id, .attack(x)); strike(v, x, r); return .going }
-    func feud(_ v: Life, _ r: Realm, _ sight: Float) -> Pursuit { let isPeace = r.isLaw("life.peace"), isWhole = isFit(v, r), heals = v.c.e.urges["life.heal"] != nil; return quarrel(v, r, sight: sight, isPetty: true) { [self] x, o in guard isWhole, let k = Creature.of[o.species], k.s.rank <= v.c.s.rank + 2, !(isPeace && k.s.isSapient) else { return 0 }
+    func feud(_ v: Life, _ r: Realm, _ sight: Float) -> Pursuit { let isPeace = r.isLaw("life.peace"), isWhole = isFit(v, r), isHealer = heals(v)
+        // Whoever lives on grass wants room, not a fight: only what comes close. And nobody big minds what it could step on, unless the two are old enemies.
+        let reach = v.c.s.diet.contains(.grass) && !v.c.s.diet.contains(.meat) ? min(sight, 5) : sight
+        return quarrel(v, r, sight: reach, isPetty: true) { [self] x, o in guard isWhole, let k = Creature.of[o.species], k.s.rank <= v.c.s.rank + 2, k.s.rank + 4 > v.c.s.rank || v.c.foes.contains(o.species), !(isPeace && k.s.isSapient) else { return 0 }
         // Whoever mends people frowns at some of them, and fights only what cannot be mended.
-        if heals, !k.e.tags.contains(.undead), !k.e.tags.contains(.monster) { return 0 }; let n = liking(v.id, x, r); return n < -0.4 ? -n : 0 } }
+        if isHealer, !k.e.tags.contains(.undead), !k.e.tags.contains(.monster) { return 0 }; let n = liking(v.id, x, r); return n < -0.4 ? -n : 0 } }
     /// Nobody starts anything with a leg missing.
     private func isFit(_ v: Life, _ r: Realm) -> Bool { !hasHeart(v) || health(v.id, r) > 0.5 }
     /// Into a village, for somebody it has a score to settle with or for something that lies there, and out again. Without either it has no business there.

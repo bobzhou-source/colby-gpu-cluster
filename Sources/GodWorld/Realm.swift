@@ -144,7 +144,7 @@ public final class Realm {
     private var simulating = false
     /// You are setting somebody down: it arrives, and no mother had it.
     var placing = false
-    func hasRoom(for species: Species) -> Bool { !simulating || part(LifeDomain.self).census[species.id, default: 0] < species.limit }
+    func hasRoom(for species: Species) -> Bool { guard simulating else { return true }; let life = part(LifeDomain.self); return life.census[species.id, default: 0] + life.away[species.id, default: 0] < species.limit }
     /// Brings a new being to life with its soul; the usual way to make anybody. Nil where nobody can stand or the world is full.
     @discardableResult public func create(_ species: String, at p: SIMD2<Float>, shape: ((inout Soul) -> Void)? = nil) -> BodyID? {
         create(species, at: p, arrival: nil, shape: shape)
@@ -265,6 +265,8 @@ public final class Realm {
         let back = souls[id]!.was == species
         people.turn(id, into: k.kind, look: back ? souls[id]!.wasLook ?? b.look : b.look)
         souls[id]!.turnsBack = s > 0 ? time + s : nil
+        // Whoever comes back finds its place free. The next headcount is too late for that, so it counts at once.
+        if s > 0, !dead.contains(id), let own = souls[id]!.was { part(LifeDomain.self).away[own, default: 0] += 1 }
         if back { souls[id]!.was = nil; souls[id]!.wasLook = nil }
         for t in Lore.species[was]?.traits ?? [] where !k.traits.contains(t) { souls[id]!.traits.remove(t) }; souls[id]!.traits.formUnion(k.traits); souls[id]!.species = species; renew(id); _ = build(id); tell(Tiding(.turned, id, by: other, at: place(id), word: was)) }
     public func remember(_ id: BodyID, _ m: Memory) { guard souls[id] != nil else { return }; heed(.being(id)); souls[id]!.memories.append(m); if souls[id]!.memories.count > 12, let i = souls[id]!.memories.indices.min(by: { souls[id]!.memories[$0].weight < souls[id]!.memories[$1].weight }) { souls[id]!.memories.remove(at: i) } }

@@ -22,6 +22,8 @@ struct Creature: Sendable { var s: Species, e: Entry
         if e.tags.contains(.hot) { e.rules.append(Rule(.always, if: [.age(.greatRain), .not(.indoors)], .health(-2, .drowning))) }
         if diet.contains(.sunlight) { e.rules.append(Rule(.always, if: [.not(.night)], .need(.food, 0.03))) }
         if !s.isSapient, !Self.workers.contains(s.id) { for x in ["wander", "defend", "mad", "shun"] { u["life." + x] = 1 }; if e.tags.contains(.living) { u["life.rest"] = 1; u["life.warm"] = 1 }; if isTimid { u["life.flee"] = 1 }
+            // An animal has its own rules for a fight and knows when one is over. The blind hitting back is for people.
+            u["gifts.fight"] = 0
             if diet.meets(Self.browse) { u["life.graze"] = 1 }; if diet.meets([.meat, .fish, .insects, .ownKind]) { u["life.hunt"] = 1 }; if diet.contains(.fish) { u["life.fish"] = 1 }; if diet.contains(.carrion) { u["life.scavenge"] = 1 }
             if diet.contains(.current) { u["life.charge"] = 1 }; if diet.contains(.dreams) { u["life.dream"] = 1 }
             if [.live, .eggs, .budding, .division, .spores].contains(s.birth) { u["life.mate"] = 1 }; if s.isHerd { u["life.follow"] = 1 }; if !s.biomes.isEmpty { u["life.home"] = 1 }; if s.habitat == .water { u["life.gasp"] = 1 } }

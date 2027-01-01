@@ -12,7 +12,8 @@ public final class LifeDomain: Domain {
     /// What somebody is about, for as long as one urge lasts.
     struct Aim { var urge: UrgeID, until: Double, who: BodyID? = nil, at = SIMD2<Float>.zero, tile = -1, phase = 0, next = 0.0 }
     var aims: [BodyID: Aim] = [:], grudges: [BodyID: (who: BodyID, until: Double)] = [:], frights: [BodyID: SIMD2<Float>] = [:], lures: [BodyID: SIMD2<Float>] = [:], ready: [BodyID: Double] = [:]
-    var census: [String: Int] = [:], grounds: [Biome: [Int]] = [:], buried: Set<BodyID> = [], nectar: [Int: Int] = [:]
+    /// How many there are of each kind, and how many of each are something else for a while: their place is kept.
+    var census: [String: Int] = [:], away: [String: Int] = [:], grounds: [Biome: [Int]] = [:], buried: Set<BodyID> = [], nectar: [Int: Int] = [:]
     var beasts: [BodyID: Beast] = [:], walks: [BodyID: Walk] = [:], glows: [(Plume, Double)] = [], month = 0
     /// Kinds with a pair left that can still have young; where the last few of a kind are; kinds that once did well here, and when the last of one died.
     var paired: Set<String> = [], few: [String: [BodyID]] = [:], thrived: Set<String> = [], lost: [String: Double] = [:]
@@ -54,7 +55,7 @@ public final class LifeDomain: Domain {
     func finish(_ id: BodyID, _ how: Pursuit = .done) -> Pursuit { aims[id] = nil; return how }
     /// Old quarrels and friendships by name, on top of what the shared words say.
     func liking(_ a: BodyID, _ b: BodyID, _ r: Realm) -> Float { guard let x = r.souls[a], let y = r.souls[b], let c = Creature.of[x.species] else { return 0 }; var n = r.regard(a, b); if x.species == y.species { n = max(n, 0.2) }; if c.friends.contains(y.species) { n += 0.6 }; if c.foes.contains(y.species) { n -= 0.7 }; return n }
-    func count(_ r: Realm) { census.removeAll(keepingCapacity: true); for (id, s) in r.souls where !r.dead.contains(id) { census[s.species, default: 0] += 1; enrol(id, s, r) } }
+    func count(_ r: Realm) { census.removeAll(keepingCapacity: true); away.removeAll(keepingCapacity: true); for (id, s) in r.souls where !r.dead.contains(id) { census[s.species, default: 0] += 1; if s.turnsBack != nil, let was = s.was { away[was, default: 0] += 1 }; enrol(id, s, r) } }
     /// Where each biome lies: a few hundred tiles of each are enough.
     func survey(_ r: Realm) { grounds.removeAll(keepingCapacity: true); let n = r.land.tiles.count, by = max(1, n / 8000); for i in stride(from: Int(r.steps % UInt64(by)), to: n, by: by) { let t = r.land[i]; if t.biome != .none, !t.isBuilt { grounds[t.biome, default: []].append(i) } } }
     private func tidy(_ r: Realm) { func here(_ id: BodyID) -> Bool { r.souls[id] != nil }; aims = aims.filter { here($0.key) }; grudges = grudges.filter { here($0.key) && $0.value.until > r.time }; frights = frights.filter { here($0.key) }; lures = lures.filter { here($0.key) }; ready = ready.filter { $0.value > r.time }; buried = buried.filter(here); walks = walks.filter { here($0.key) }; if nectar.count > 2000 { nectar = [:] }

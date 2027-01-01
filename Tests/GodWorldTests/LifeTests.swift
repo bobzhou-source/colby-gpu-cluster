@@ -71,6 +71,20 @@ final class LifeTests: XCTestCase {
     private func bystander(_ t: Trial, at p: SIMD2<Float>) -> BodyID { t.r.create("human", at: p) { $0.hushed = Set(Lore.urges.map(\.id)) }! }
     func testAPettyQuarrelIsNoMurder() { let t = field(), r = t.r, life = r.part(LifeDomain.self), man = bystander(t, at: [34, 32]), beast = r.create("inkbeast", at: [32, 32])!
         XCTAssertTrue(wait(t, 120) { r.lastBlow[man]?.by == beast }); t.run(30); XCTAssertTrue(r.isAlive(man)); XCTAssertGreaterThan(life.liking(beast, man, r), -0.4) }
+    func testARhinoOnlyBluffs() { let t = field(), r = t.r, life = r.part(LifeDomain.self), man = bystander(t, at: [35, 32]), rhino = r.create("rhino", at: [32, 32])!; r.souls[rhino]![.food] = 0.9; r.souls[rhino]!.feelings[man] = -0.5
+        XCTAssertTrue(wait(t, 120) { r.has(status: "afraid", man) }); t.run(10); XCTAssertNotEqual(r.lastBlow[man]?.by, rhino); XCTAssertGreaterThan(life.liking(rhino, man, r), -0.4) }
+    func testAnAngryAnimalDoesNotGoThroughTheHerd() { let t = field(), r = t.r, rhino = r.create("rhino", at: [32, 32])!, hens = (0..<4).map { r.create("hen", at: [33, 30 + Float($0)])! }; r.afflict(rhino, "raging", for: 30); r.afflict(rhino, "angry", for: 30)
+        t.run(30); XCTAssertFalse(hens.contains { r.lastBlow[$0]?.by == rhino }) }
+    func testAUnicornLeavesInsteadOfHittingBack() { let t = field(), r = t.r, man = bystander(t, at: [33, 32]), unicorn = r.create("unicorn", at: [32, 32])!; r.part(LifeDomain.self).grudge(unicorn, man, r)
+        XCTAssertTrue(wait(t, 15) { simd_distance(r.place(unicorn)!, [33, 32]) > 5 }); XCTAssertNotEqual(r.lastBlow[man]?.by, unicorn) }
+    func testWhatTheBodyKilledIsEatenToo() { let t = field(), r = t.r, life = r.part(LifeDomain.self), wolf = r.create("wolf", at: [32, 32])!, hen = r.create("hen", at: [32.5, 32])!; r.souls[wolf]![.food] = 0.3; while r.isAlive(hen) { r.harm(hen, 1000, .bite, by: wolf) }
+        r.souls[wolf]!.urge = "life.hunt"; life.aims[wolf] = LifeDomain.Aim(urge: "life.hunt", until: r.time + 14, who: hen); _ = life.pursue("life.hunt", wolf, r); XCTAssertGreaterThan(r.souls[wolf]![.food], 0.5) }
+    func testMushroomWalkersRiseOnlyWhereItIsDamp() { for isDamp in [false, true] { let t = field { _, tile in if isDamp { tile.biome = .toadstool } }, r = t.r, man = bystander(t, at: [32, 32]); r.afflict(man, "spored", for: 900); r.harm(man, 9999, .claw); t.run(8)
+        XCTAssertEqual(r.souls[man]?.species == "mycel", isDamp) } }
+    func testAPlaceIsKeptForWhoeverComesBack() { let t = field(), r = t.r, most = Lore.species["butterfly"]!.limit, all = (0..<most).map { r.create("butterfly", at: [Float(8 + $0 % 8 * 6), Float(8 + $0 / 8 * 6)])! }
+        // Old fairies become butterflies, while one butterfly is a frog for a moment.
+        let fairies = (0..<3).map { r.create("fairy", at: [Float(20 + $0 * 4), 50])! }; t.run(0.5); for x in fairies { r.souls[x]!.born = -1000 }; r.turn(all[0], into: "frog", forSeconds: 20)
+        XCTAssertTrue(wait(t, 18) { !fairies.contains { r.isAlive($0) } }); for _ in 0..<5 { t.run(1); XCTAssertLessThanOrEqual(r.souls.filter { $0.value.species == "butterfly" && r.isAlive($0.key) }.count, most) } }
     func testABeatenWolfLetsGo() { let t = field(), r = t.r, man = bystander(t, at: [35, 32]), wolf = r.create("wolf", at: [32, 32])!; r.souls[wolf]![.food] = 0.9; t.hamlet.hurt(wolf, 0.7, push: .zero, cause: .crush)
         r.part(LifeDomain.self).grudge(wolf, man, r); XCTAssertTrue(wait(t, 15) { simd_distance(r.place(wolf)!, [35, 32]) > 7 }); XCTAssertNil(r.lastBlow[man]?.by) }
     func testWhoeverRaidsComesForSomethingAndGoesAgain() { let t = field(), r = t.r; r.setLaw("towns.found", false); let man = bystander(t, at: [58, 32]), v = r.found(.village, "Tinfield", by: man) { $0.middle = [44, 32]; $0.goods = [.copper: 9] }; r.join(man, .village, v)

@@ -195,7 +195,7 @@ extension RuinDomain {
             // They tear up what they stand on.
             if let i = r.land.index(p), r.land[i].cover.isCreep, !bare(r), r.dice.roll() < 0.15 { kept.creep[i] = nil; r.land.edit(i) { $0.cover = .none; $0.depth = 0 } }
             return hurt()
-        case "ruin.homing": guard r.has(status: "plugged", id), let s = nearest(id, r, { $0.kind == "tangle" }) else { r.cure(id, "plugged"); return .failed }
+        case "ruin.homing": guard r.has(status: "plugged", id), let beast = Lore.species["fleshbeast"], r.hasRoom(for: beast), let s = nearest(id, r, { $0.kind == "tangle" }) else { r.cure(id, "plugged"); return .failed }
             guard walk(to: s, run: false) else { return .going }; r.cure(id, "plugged"); r.souls[id]?.maker = s.id; r.turn(id, into: "fleshbeast"); return .done
         case "ruin.shift": guard r.has(status: "hired", id), let s = nearest(id, r, { $0.kind == "foundry" }) else { r.cure(id, "hired"); return .failed }
             guard walk(to: s, run: false) else { return .going }; r.people.order(id, .strike(SIMD3(s.middle, floor(p, r)))); r.structures[s.id]!.health = min(1, s.health + 0.001); r.souls[id]?[.sleep] -= 0.004; return .going
