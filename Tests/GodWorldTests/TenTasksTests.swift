@@ -194,7 +194,7 @@ import WorldSim
     func testReadWhyAVillageVanished() throws {
         try play("Read why a village vanished") { p in
             let id = try p.id("Ada"), v = try XCTUnwrap(p.world.souls[id]?[.village])
-            p.world.harm(id, 80, .crush) // A healthy person gets away from one fire.
+            p.world.harm(id, 80, .burn) // A healthy person gets away from one fire.
             try p.search("Fire"); p.click(p.ada)
             for _ in 0..<1200 {
                 if p.world.groups[v]?.ended != nil { break }
