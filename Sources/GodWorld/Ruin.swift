@@ -9,32 +9,39 @@ public final class RuinDomain: Domain {
     public static let name = "ruin"
     /// What is kept with the world.
     struct Kept: Codable { var falling: [Faller] = [], due: [Due] = [], whirls: [Whirl] = [], troubles: [Trouble] = [], sleighs: [Sleigh] = [], nests: [Ref: Nest] = [:], creep: [Int: Ref] = [:]
-        var memories: [Ref: Memories] = [:], flock: [BodyID: Follower] = [:], next = 3.0, drawn: [String: Int] = [:], ratKing = -9.0, seen: [String] = [] }
+        var memories: [Ref: Memories] = [:], flock: [BodyID: Follower] = [:], next = 3.0, drawn: [String: Int] = [:], ratKing = -9.0, seen: [String] = []
+        /// Disasters that are not over yet; and charges laid by hand, by tile, with the deed they belong to.
+        var woes: [Woe]?, laid: [Int: Int]? }
     var kept = Kept()
     /// Only for the eye: bursts that fade, and whether the models are known to the picture.
     struct Flash { var id: UInt64, at: SIMD3<Float>, radius: Float, born, lasts: Double, colour: UInt32, kind: Plume.Kind }
     var flashes: [Flash] = [], isModelled = false, nextFlash: UInt64 = 0
     /// Nests, irresistible things and fallen stars, so that nobody has to look through all houses for them.
     var ours: [Ref] = []
+    /// Who is on the way to tear down which nest. Never saved: whoever sent them sends them again.
+    var errands: [BodyID: (nest: Ref, until: Double)] = [:]
     public init() {}
 
     public func step(_ r: Realm) {
         now = r.seconds; listen(r); physics(r); scan(r); grow(r); tempt(r); remember(r)
-        if r.years >= kept.next { draw(r) }; if r.steps % 30 == 7 { silent(r) }
+        if r.years >= kept.next { draw(r) }; if r.steps % 30 == 7 { silent(r) }; if r.steps % 30 == 19 { attend(r) }
     }
     func physics(_ r: Realm) { now = r.seconds; fall(r); fuses(r); blow(r); shake(r); fly(r)
         flashes.removeAll { now - $0.born > $0.lasts } }
 
     /// What others told.
-    private func listen(_ r: Realm) { for t in r.tidings { switch t.event {
+    private func listen(_ r: Realm) { for t in r.tidings { r.inYourName(t.deed) { hear(t, r) } } }
+    private func hear(_ t: Tiding, _ r: Realm) { switch t.event {
         case .blast: explode(t, r)
         case .struck: if t.who == nil, let p = t.at { struck(p, r) }
         case .rite: if let p = t.at { rite(t.word, p, r) }
-        case .ruined: if case let .structure(s)? = t.subject { fell(s, by: t.who, r) }
+        case .ruined: lose(t, r); if case let .structure(s)? = t.subject { fell(s, by: t.who, r) }
+        case .died: toll(t, r)
+        case .hurt, .bitten: suffer(t, r)
         case .killed: rage(t, r)
         case .learned: if let w = t.who, let p = t.at, r.has(w, "unlucky") || r.has(status: "cursed", w), r.isLaw("ruin.other"), r.dice.roll() < 0.05 { call("reader", at: p, r) }
         case .born: if let w = t.who, let p = t.at { bornOnCreep(w, p, r) }
-        default: break } } }
+        default: break } }
 
     private var claimed: [Ref: Int] = [:]
     var rotSeen = false
@@ -63,7 +70,9 @@ public final class RuinDomain: Domain {
         for i in kept.falling.indices { kept.falling[i].stroke = 0; kept.falling[i].picture = 0; kept.falling[i].by = now(kept.falling[i].by) }; for i in kept.sleighs.indices { kept.sleighs[i].stroke = 0; kept.sleighs[i].picture = 0 }
         for i in kept.whirls.indices { kept.whirls[i].stroke = 0 }; for i in kept.troubles.indices { kept.troubles[i].stroke = 0 }
         flashes = []; claimed = [:]; rotSeen = false; indexStructures(r)
-        for k in kept.nests.keys { kept.nests[k]!.brood = kept.nests[k]!.brood.compactMap(now) }; kept.flock = Dictionary(uniqueKeysWithValues: kept.flock.compactMap { k, v in now(k).map { ($0, v) } }) }
+        for k in kept.nests.keys { kept.nests[k]!.brood = kept.nests[k]!.brood.compactMap(now); kept.nests[k]!.seen = kept.nests[k]!.seen?.compactMap(now) }; errands = [:]
+        for k in kept.woes?.indices ?? 0..<0 { let w = kept.woes![k]; kept.woes![k].stroke = 0; kept.woes![k].there = w.there.compactMap(now); kept.woes![k].guests = w.guests.compactMap(now)
+            kept.woes![k].helpers = Dictionary(uniqueKeysWithValues: w.helpers.compactMap { k, v in now(k).map { ($0, v) } }) }; kept.flock = Dictionary(uniqueKeysWithValues: kept.flock.compactMap { k, v in now(k).map { ($0, v) } }) }
 
     // MARK: Helpers of all its files
     /// Runs an entry's rules at a place where nobody stands: only what they do to the ground, or bring, comes true.

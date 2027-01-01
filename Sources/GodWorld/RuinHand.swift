@@ -9,7 +9,7 @@ extension RuinDomain {
     /// What is on its way because of a stroke is called back with it; what has landed is time gone by.
     public func wield(_ s: Stroke, _ r: Realm) -> String? { strokes += 1; stroke = strokes; defer { stroke = 0 }; let mine = strokes
         r.onUndo { [weak self] r in guard let me = self else { return }; for p in me.kept.falling.filter({ $0.stroke == mine }).map(\.picture) + me.kept.sleighs.filter({ $0.stroke == mine }).map(\.picture) where p != 0 { r.news.scene.append(.remove(p)) }
-            me.kept.falling.removeAll { $0.stroke == mine }; me.kept.sleighs.removeAll { $0.stroke == mine }; me.kept.whirls.removeAll { $0.stroke == mine }; me.kept.troubles.removeAll { $0.stroke == mine } }
+            me.kept.falling.removeAll { $0.stroke == mine }; me.kept.sleighs.removeAll { $0.stroke == mine }; me.kept.whirls.removeAll { $0.stroke == mine }; me.kept.troubles.removeAll { $0.stroke == mine }; me.kept.woes?.removeAll { $0.stroke == mine } }
         return act(s, r) }
     private func act(_ s: Stroke, _ r: Realm) -> String? { let id = String(s.power.dropFirst(5)), p = s.at
         if id == "fate" { let bag = Calamity.all.filter { $0.side <= max(r.land.width, r.land.depth) }; for _ in 0..<8 { if let c = r.dice.pick(bag), call(c.id, r) { return Lore.find(.disaster, c.id)?.name } }; return "Nothing comes. That is suspicious." }
@@ -18,21 +18,21 @@ extension RuinDomain {
             guard s.isFirst || r.dice.below(3) == 0 else { return }; s.cluster(seed: r.plan.seed, makes) }
         switch id {
         case "popper", "thumper", "hermit", "shower": each { drop(id, at: SIMD3($0, floor($0, r) + 12), r) }; return nil
-        case "eraser", "button", "bigbutton": drop(id, at: SIMD3(p, floor(p, r) + 16), r); if id != "eraser" { r.record("You pressed the \(id == "button" ? "big" : "bigger") red button and dropped a bomb.", 0xD1493F, at: p, in: .god) }; return id == "eraser" ? nil : "You pressed it."
+        case "eraser", "button", "bigbutton": drop(id, at: SIMD3(p, floor(p, r) + 16), r); return id == "eraser" ? nil : "You pressed it."
         case "parcel", "clock", "squeaker", "bath", "wick", "rockets": guard let c: Cover = ["parcel": .parcel, "clock": .clock, "squeaker": .squeaker, "bath": .bath, "wick": .wick, "rockets": .rockets][id] else { return nil }; var n = 0
-            for i in r.land.under(p, id == "wick" ? Brush(radius: 0) : s.brush) where isPlaceable(i, r) && r.land[i].cover != c { kept.creep[i] = nil; r.land.edit(i) { $0.cover = c; $0.depth = c == .clock ? 30 : 1; $0.isTouched = true }; n += 1 }; return n == 0 && s.isFirst ? "It cannot lie here." : nil
+            for i in r.land.under(p, id == "wick" ? Brush(radius: 0) : s.brush) where isPlaceable(i, r) && r.land[i].cover != c { kept.creep[i] = nil; r.land.edit(i) { $0.cover = c; $0.depth = c == .clock ? 30 : 1; $0.isTouched = true }; if let deed = r.deed { kept.laid = kept.laid ?? [:]; kept.laid![i] = deed }; n += 1 }; return n == 0 && s.isFirst ? "It cannot lie here." : nil
         case "bitrot": var n = 0; for i in r.land.under(p, Brush(radius: max(0, s.brush.radius - 1), shape: s.brush.shape)) where isPlaceable(i, r) { kept.creep[i] = nil; r.land.edit(i) { $0.cover = .bitrot; $0.depth = 6; $0.isTouched = true }; n += 1 }; return !s.isFirst ? nil : bare(r) ? "The ground is unbreakable by law: it will not spread." : n == 0 ? "It cannot live here." : nil
-        case "tangle", "slumber", "gourd", "foundry": guard let ref = settle(id, at: p, r) else { return "It needs nine free tiles of dry land." }; r.structures[ref]!.isGodmade = true; r.record("\(Lore.find(.landmark, id)!.name) has settled\(near(r, p)).", 0xE88A3A, at: p, in: .god); return Lore.find(.landmark, id)!.name + " has settled."
+        case "tangle", "slumber", "gourd", "foundry": guard let ref = settle(id, at: p, r) else { return "It needs nine free tiles of dry land." }; r.structures[ref]!.isGodmade = true; return Lore.find(.landmark, id)!.name + " has settled."
         case "backup": guard let ref = erect(id, at: p, side: 1, r) else { return "It cannot stand here." }; r.structures[ref]!.isGodmade = true; let all = r.land.under(p, Brush(radius: 8)); kept.memories[ref] = Memories(places: all, ground: all.map { r.land[$0] }); return "The land has been remembered."
         case "egg", "harp", "mould", "screen": if r.structures.values.contains(where: { $0.kind == id }) { return "There is one already, and one is plenty." }; guard let ref = erect(id, at: p, side: 2, r) else { return "It cannot stand here." }; r.structures[ref]!.isGodmade = true; return Lore.find(.landmark, id)!.line
         case "gust": guard s.isLast else { return nil }; blowOut(p, 3 + 2 * min(3, s.held), by: nil, r); return nil
         case "marble": guard s.isLast else { return nil }; guard let velocity = s.marbleVelocity else { return "Pull back, then let go." }; drop("marble", at: SIMD3(p, floor(p, r) + 2), velocity: velocity, r); return nil
         case "glass": focus(here, held: s.held, s, r); return nil
-        case "sleigh": let isEast = p.x < r.land.origin.x + Float(r.land.width) / 2; kept.sleighs.append(Sleigh(at: SIMD2(isEast ? r.land.origin.x + 0.5 : r.land.origin.x + Float(r.land.width) - 0.5, p.y), way: isEast ? 1 : -1, next: r.time + 0.6, stroke: stroke)); return "Something jingles."
+        case "sleigh": let isEast = p.x < r.land.origin.x + Float(r.land.width) / 2; kept.sleighs.append(Sleigh(at: SIMD2(isEast ? r.land.origin.x + 0.5 : r.land.origin.x + Float(r.land.width) - 0.5, p.y), way: isEast ? 1 : -1, next: r.time + 0.6, stroke: stroke, deed: r.deed)); return "Something jingles."
         case "wake": return wake(s, here, r)
 
         case "ratking": guard let rat = everybody(p, 8, r).first(where: { r.souls[$0.id]?.species == "rat" }), crown(rat.id, r) else { return "It takes eight rats to elect one." }; return "Long live."
-        default: if id == "gourd" { return nil }; return call(id, at: p, r) ? Lore.find(.disaster, id)?.line : "It cannot happen here." } }
+        default: if id == "gourd" { return nil }; return call(id, at: p, r) ? (["quake", "whirl", "meteor"].contains(id) ? "A big one. " : "") + (Lore.find(.disaster, id)?.line ?? "") : "It cannot happen here." } }
 
     /// Throws whoever is near, and harms nobody. Big bodies stay; small storms do not.
     func blowOut(_ p: SIMD2<Float>, _ radius: Float, by id: BodyID?, _ r: Realm) { let e = Lore.find(.power, "gust")

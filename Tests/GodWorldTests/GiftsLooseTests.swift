@@ -35,16 +35,24 @@ final class GiftsLooseTests: XCTestCase {
         let t = Trial(), r = t.r, g = r.part(GiftsDomain.self), land = r.part(LandDomain.self)
         let k = try XCTUnwrap(g.forge("sword", of: "copper", for: .ground(10), r))
         land.draw(r); let id = try XCTUnwrap(puts(r).first?.0)
-        for _ in 0..<3000 { g.tidy(r, age: true) }
-        XCTAssertEqual(r.items[k]?.wear, 1)
+        // A year and a half in the grass.
+        for _ in 0..<90 { g.tidy(r, age: true) }
+        XCTAssertEqual(r.items[k]?.wear ?? 0, 0.75, accuracy: 0.01)
         r.land.edit(10) { $0.cover = .etchant; $0.depth = 3 }
         g.tidy(r, age: true); land.draw(r)
-        XCTAssertEqual(r.items[k]?.wear, 0.75); XCTAssertNotNil(g.loose.bounds[k])
+        XCTAssertEqual(r.items[k]?.wear ?? 0, 0.5, accuracy: 0.01); XCTAssertNotNil(g.loose.bounds[k])
         for _ in 0..<3 { g.tidy(r, age: true) }
         land.draw(r)
         XCTAssertNil(r.items[k]); XCTAssertNil(g.loose.bounds[k])
-        XCTAssertTrue(r.history.contains { $0.text.contains("dissolved in etchant") })
+        XCTAssertEqual(r.counts["dissolved in etchant"], 1)
         XCTAssertTrue(r.news.scene.contains { if case .remove(id) = $0 { return true }; return false })
+    }
+
+    func testWhatNobodyTakesWeathersAwayAndALegendDoesNot() throws {
+        let t = Trial(), r = t.r, g = r.part(GiftsDomain.self)
+        let k = try XCTUnwrap(g.forge("sword", of: "copper", for: .ground(10), r)), old = try XCTUnwrap(g.forge("hammer", of: "moonstone", for: .ground(12), qualities: ["heavy": 5], r))
+        for _ in 0..<400 { g.tidy(r, age: true) }
+        XCTAssertNil(r.items[k]); XCTAssertEqual(r.counts["weathered away"], 1); XCTAssertEqual(r.items[old]?.wear, 1)
     }
 
     func testPileShowsTheLegendAndMakesRoomAfterPickup() throws {
