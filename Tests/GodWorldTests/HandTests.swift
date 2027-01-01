@@ -230,6 +230,54 @@ final class HandTests: XCTestCase {
         XCTAssertNotEqual(pan, after); XCTAssertEqual(zooms, 1)
     }
 
+    private func drawn(_ prefix: String, _ r: Realm) -> [Instance] {
+        Picture().draw(r)
+        return r.news.scene.compactMap { change in
+            if case let .put(_, x) = change, x.model.hasPrefix(prefix) { return x }
+            return nil
+        }
+    }
+    func testBuildingGhostMatchesLevelledAndUnlevelledSlopes() throws {
+        for id in ["towns.raise.house", "life.place.anthill"] {
+            let t = Trial(), r = t.r, p = SIMD2<Float>(20.5,20.5)
+            for y in 18...23 { for x in 18...23 where x != 20 { r.land.edit(y * 64 + x) { $0.rise = 3 } } }
+            let stroke = Stroke(id, at: p)
+            let ghost = try XCTUnwrap(AimWorld(r, names: nil).preview(stroke, style: .ghost).ghosts.first)
+            XCTAssertNil(ghost.failure)
+            _ = r.wield(stroke)
+            let built = try XCTUnwrap(drawn("god.house.", r).first)
+            XCTAssertEqual(ghost.place, built.position, id)
+            if id == "life.place.anthill" { XCTAssertEqual(built.position.z, 0.75) }
+        }
+    }
+    func testThinnedGrassAndFlowersPromiseOnlyDrawnPlants() throws {
+        for g in [Growth.grass, .flower] {
+            let t = Trial(), r = t.r
+            let stroke = Stroke("land.plant.\(g)", at: [32,32], brush: Brush(radius: 8))
+            let shown = AimWorld(r, names: nil).preview(stroke, style: .ghost)
+            _ = r.wield(stroke)
+            let plants = drawn("god.plant.", r)
+            XCTAssertFalse(plants.isEmpty); XCTAssertFalse(shown.cells.isEmpty)
+            XCTAssertEqual(shown.number, plants.count)
+            XCTAssertEqual(shown.ghosts.count, min(12, plants.count))
+            for ghost in shown.ghosts { XCTAssertTrue(plants.contains { $0.position == ghost.place }) }
+        }
+    }
+    func testStampedTreeUsesResultingNeighbourHeightsAndStrain() throws {
+        for tool in ["land", "hand"] {
+            let t = Trial(), r = t.r
+            for y in 9...11 { for x in 9...11 { r.land.edit(y * 64 + x) { $0.rise = 4 } } }
+            r.land.plant(10 * 64 + 10, .tree, stage: 210, strain: .meadow)
+            _ = r.wield(Stroke(tool + ".copy", at: [10.5,10.5], brush: Brush(radius: 1, shape: .square)))
+            let stroke = Stroke(tool + ".stamp", at: [30.5,30.5])
+            let ghost = try XCTUnwrap(AimWorld(r, names: nil).preview(stroke, style: .ghost).ghosts.first)
+            _ = r.wield(stroke)
+            let actual = try XCTUnwrap(drawn("god.plant.tree.", r).first { $0.position.x > 20 })
+            XCTAssertEqual(ghost.place, actual.position)
+            XCTAssertEqual(ghost.place.z, 1); XCTAssertEqual(ghost.plant?.biome, .meadow)
+        }
+    }
+
     func testSpawnHoverNeverPointsToAWanderingMember() throws {
         let t = Trial(), r = t.r, hand = r.part(HandDomain.self)
         let a = try XCTUnwrap(r.create("sheep", at: [12,12]))

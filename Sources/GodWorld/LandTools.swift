@@ -3,6 +3,16 @@ import simd
 import VoxelEngine
 import WorldSim
 
+extension Tile {
+    mutating func plantWithBrush(_ g: Growth, stage: UInt8) {
+        plant(g, stage: stage)
+        if g == .wheat { cover = .field }
+    }
+    var stamped: Tile {
+        var copy = self; copy.isBuilt = false; copy.isTouched = true; return copy
+    }
+}
+
 // What the god does to the ground, and what it reads there.
 extension LandDomain {
     private static func block(_ a: String, _ b: String, _ c: String? = nil) -> [String] { let l = { (x: String) in String(repeating: x, count: 8) }; let t = c ?? "."; return [".." + String(repeating: t, count: 4) + "..", "." + String(repeating: t, count: 6) + ".", l(a), l(a), l(a), l(b), l(b), l(b)] }
@@ -31,7 +41,7 @@ extension LandDomain {
     public func wield(_ s: Stroke, _ r: Realm) -> String? { let id = String(s.power.dropFirst(5))
         if id.hasPrefix("plant."), let g = Self.plants.first(where: { "\($0.0)" == id.dropFirst(6) })?.0 {
             let (stage, places) = s.planting(g, on: SpawnGround(r), seed: r.plan.seed)
-            for i in places { r.land.plant(i, g, stage: stage); if g == .wheat { r.land.edit(i) { $0.cover = .field } } }
+            for i in places { r.land.edit(i) { $0.plantWithBrush(g, stage: stage) } }
             return nil
         }
         let all = r.land.under(s.at, s.brush, salt: s.salt), free = all.filter { !r.land[$0].isBuilt }
@@ -47,7 +57,7 @@ extension LandDomain {
         case "stir": for i in free { if let j = r.dice.pick(free) { let a = r.land[i], b = r.land[j]; r.land.edit(i) { $0 = b; $0.isTouched = true }; r.land.edit(j) { $0 = a; $0.isTouched = true }; wake(i, r) } }
         case "copy": let k = s.brush.radius, w = 2 * k + 1; guard let c = r.land.index(s.at) else { return nil }; let x = c % r.land.width, y = c / r.land.width; var t: [Tile] = []; for dy in -k...k { for dx in -k...k { let a = x + dx, b = y + dy; t.append(a >= 0 && b >= 0 && a < r.land.width && b < r.land.depth ? r.land[b * r.land.width + a] : Tile()) } }; kept.stamp = Stamp(width: w, depth: w, tiles: t.withUnsafeBytes { Data($0) }); return "Copied \(w) by \(w). Now stamp it."
         case "stamp": guard let m = kept.stamp, let c = r.land.index(s.at) else { return "Copy some land first." }; let t = m.tiles.withUnsafeBytes { Array($0.bindMemory(to: Tile.self)) }, x = c % r.land.width - m.width / 2, y = c / r.land.width - m.depth / 2
-            for k in t.indices { let a = x + k % m.width, b = y + k / m.width; guard a >= 0, b >= 0, a < r.land.width, b < r.land.depth else { continue }; let i = b * r.land.width + a; if !r.land[i].isBuilt { r.land.edit(i) { $0 = t[k]; $0.isBuilt = false; $0.isTouched = true }; wake(i, r) } }
+            for k in t.indices { let a = x + k % m.width, b = y + k / m.width; guard a >= 0, b >= 0, a < r.land.width, b < r.land.depth else { continue }; let i = b * r.land.width + a; if !r.land[i].isBuilt { r.land.edit(i) { $0 = t[k].stamped }; wake(i, r) } }
         case "sponge": for i in all { r.land.edit(i) { t in t.char = 0; t.taint = 0; t.blood = 0; t.magic = 0; if [.slag, .etched, .bitrot, .saltsand].contains(t.cover) { t.cover = .none; t.depth = 0 }; if t.growth == .bones { t.growth = .none } } }
         case "sickle": for i in free where r.land[i].growth.isPlant && r.land[i].growth != .tree { r.land.edit(i) { $0.growth = .none; $0.stage = 0 } }
         case "axe": for i in free where r.land[i].growth == .tree { r.land.edit(i) { $0.growth = .none; $0.stage = 0 } }

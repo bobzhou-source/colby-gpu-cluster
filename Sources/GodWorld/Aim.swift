@@ -104,15 +104,15 @@ extension Stroke {
 public struct Ghost: Sendable {
     public var place: SIMD3<Float>, yaw: Float = 0, size: Float = 1, failure: String? = nil
     public var kind: BodyKind?, look: UInt16 = 0
-    var house: Houses.Look?, plant: (Growth, Biome, Int, Int)?
+    var house: Houses.Look?, plant: Picture.Plant?
     public var key: String {
         if let h = house { return "\(h.kind).\(h.tier).\(h.people).\(h.w).\(h.d).\(h.stage).\(h.wear).\(h.seed).\(h.extra)" }
-        if let (g,b,v,s) = plant { return "plant.\(g).\(b).\(v).\(s)" }
+        if let p = plant { return "plant.\(p.growth).\(p.biome).\(p.variant).\(p.stage).\(p.condition)" }
         return "\(kind?.rawValue ?? 0).\(look)"
     }
     public func boxes() -> [Box] {
         if let house { return Houses.model(house).boxes }
-        if let (g,b,v,s) = plant { return Plants.model(g,b,v,s).boxes }
+        if let plant { return plant.model().boxes }
         return []
     }
     public static func clothes(_ k: BodyKind, look: UInt16) -> [SceneChange] { FiguresPeoples.define(k, look: look) }
@@ -135,9 +135,11 @@ public struct AimWorld: Sendable {
     var next: Ref = 1, towns: [(Ref, SIMD2<Float>, Double)] = []
     var names: [Int: (UInt8, String)] = [:], kept: Value?, cut: [SIMD2<Int32>: Tile]?
     var stamp: (Int, Int, Data)?, basket: [(BodyKind, UInt16)] = []
+    private var city = false
     init(_ land: Land, seed: UInt64) { ground = SpawnGround(land: land, seed: seed); self.seed = seed }
     init(_ r: Realm, names previous: [Int: (UInt8, String)]?) {
         ground = SpawnGround(r); seed = r.plan.seed; next = r.nextRef
+        city = r.plan.shape == .city
         if let previous, previous.count == r.souls.count { names = previous } else {
             names.reserveCapacity(r.souls.count)
             for (id, soul) in r.souls { names[Int(id.index)] = (UInt8(truncatingIfNeeded: id.generation), soul.name) }
@@ -150,13 +152,16 @@ public struct AimWorld: Sendable {
     public func name(row: Int, generation: UInt8) -> String? {
         guard let (g, name) = names[row], generation == g, !name.isEmpty else { return nil }; return name
     }
-    public func heights(_ i: Int) -> SIMD4<Float> {
-        let l = land, w = l.width
-        let cells = GroundCells(l[i], fresh: false) { dx, dy in
+    private func surface(_ i: Int, _ tile: Tile, neighbors: (Int) -> Tile) -> GroundCells {
+        let w = land.width, d = land.depth
+        return GroundCells(tile, fresh: false) { dx, dy in
             let x = i % w + dx, y = i / w + dy
-            guard x >= 0, y >= 0, x < w, y < l.depth else { return nil }
-            let t = l[y * w + x]; return t.water >= 8 || t.soil == .summit || t.cover.isWall ? nil : Int(t.rise)
+            guard x >= 0, y >= 0, x < w, y < d else { return nil }
+            let t = neighbors(y * w + x); return t.water >= 8 || t.soil == .summit || t.cover.isWall ? nil : Int(t.rise)
         }
+    }
+    public func heights(_ i: Int) -> SIMD4<Float> {
+        let cells = surface(i, land[i]) { land[$0] }
         return simd_max(cells.heights, SIMD4(repeating: cells.water))
     }
     public func point(_ p: SIMD2<Float>) -> SIMD3<Float> { SIMD3(p, land.index(p).map { heights($0).sum() * 0.25 } ?? 0) }
@@ -180,9 +185,13 @@ public struct AimWorld: Sendable {
                 }
             } else if id.hasPrefix("land.plant."), let g = Growth.allCases.first(where: { "\($0)" == kind }) {
                 let (stage, indices) = s.planting(g, on: ground, seed: seed)
-                for j in indices.prefix(12) { out.add(plant(g, at: j, stage: stage, tile: land[j])) }
-                out.number = indices.count
-                if indices.isEmpty { var model = plant(g, at: i, stage: stage, tile: land[i]); model.failure = "Needs open, fertile ground"; out.add(model) }
+                for j in indices {
+                    var t = land[j]; t.plantWithBrush(g, stage: stage)
+                    let key = Picture.plantKey(t, j)
+                    if key == 0 { out.cells.append((j, t.colour)) }
+                    else { plant(t, key, at: j, into: &out) { land[$0] } }
+                }
+                if indices.isEmpty { out.why = "Needs open, fertile ground" }
             } else if id == "life.stock" {
                 guard let (c, plans) = s.stocking(on: ground) else { out.why = "Nothing wild belongs to this ground"; return out }
                 for plan in plans {
@@ -266,16 +275,16 @@ public struct AimWorld: Sendable {
         if id.hasPrefix("ruin.") { return !t.soil.isSea && !t.isBuilt && !t.isBarred }
         return !id.hasPrefix("land.") || !t.isBuilt
     }
-    private func plant(_ g: Growth, at i: Int, stage: UInt8, tile t: Tile) -> Ghost {
-        let v = Int(Dice.hash(UInt64(i), 77) % 3), turn = g == .wheat ? 0 : Int(Dice.hash(UInt64(i), 91) >> 16 & 3)
-        let b: Biome = g == .stone ? t.biome : g.isOre || g == .wheat || g == .bones || g == .coral ? .none : t.biome
-        let n = g.isOre || g == .bones ? 2 : stage < 70 ? 0 : stage < 150 ? 1 : 2
-        let p = land.middle(i) + Picture.plantOffset(g, i)
-        return Ghost(place: SIMD3(p, heights(i).sum() / 4), yaw: Float(turn) * .pi / 2, size: Picture.plantScale(g, n), plant: (g,b,v,n))
+    private func plant(_ t: Tile, _ key: UInt32, at i: Int, into out: inout Footprint, neighbors: (Int) -> Tile) {
+        guard out.ghosts.count < 12 else { out.number += 1; return }
+        let model = Picture.Plant(key, i), p = land.middle(i) + Picture.plantOffset(t.growth, i)
+        let original = city && t.rise == 0 && t.water == 0 && t.cover != .solder && t.cover != .etchant
+        let z: Float = original ? 0 : surface(i, t, neighbors: neighbors).heights.sum() * 0.25
+        out.add(Ghost(place: SIMD3(p, z), yaw: Float(model.yaw) * .pi / 128, size: Picture.plantScale(t.growth, model.stage), plant: model))
     }
     private func building(_ kind: String, _ here: Int, _ s: Stroke) -> Ghost {
         let l = land, p = l.middle(here)
-        var low = p - 0.5, high = p + 0.5, why: String?, side = 0, people = 0.0, z = Float(l[here].rise) / 4
+        var low = p - 0.5, high = p + 0.5, why: String?, side = 0, people = 0.0, level: Int?
         if let b = Blueprint.all[kind], s.power.hasPrefix("towns.") {
             let size = SIMD2(Float(b.size.x), Float(b.size.y))
             let fit = s.site(in: l, here: here, size: b.size, shore: b.place == .shore) { c, sea in
@@ -284,7 +293,7 @@ public struct AimWorld: Sendable {
                     let t = l[c + y * l.width + x]; guard t.takesHouse else { return false }; rise += Int(t.rise)
                 } }
                 guard ground.isFree(a, a + size) else { return false }
-                side = sea ?? 0; z = kind == "dock" ? -0.02 : Float(rise / (b.size.x * b.size.y)) / 4; return true
+                side = sea ?? 0; level = rise / (b.size.x * b.size.y); return true
             }
             if let fit { low = l.middle(fit) - 0.5 } else { low = p - size / 2; why = b.place == .shore ? "Needs a dry shore" : "Needs \(b.size.x) by \(b.size.y) free, dry tiles" }
             high = low + size
@@ -293,12 +302,11 @@ public struct AimWorld: Sendable {
             if let town, town.0 == l.owner[here] || simd_distance(town.1,s.at) < 12 { people = town.2 }
         } else if s.power.hasPrefix("ruin.") {
             let n = kind == "backup" ? 1 : RuinDomain.desires.contains(kind) ? 2 : 3
-            low = floor(s.at - Float(n - 1) / 2); high = low + Float(n); z = -9
+            low = floor(s.at - Float(n - 1) / 2); high = low + Float(n)
             if !ground.isFree(low, high) { why = "Needs free ground" }
             for y in 0..<n { for x in 0..<n {
                 guard let i = l.index(low + SIMD2(Float(x), Float(y)) + 0.5), accepts("ruin." + kind, l[i]) else { why = "Needs \(n) by \(n) dry tiles"; continue }
-                z = max(z, Float(l[i].rise) / 4)
-            } }; if z < -8 { z = 0 }
+            } }
         } else {
             if s.power.hasPrefix("life.") {
                 if kind != "beehive", !kind.hasSuffix("Lamp") { low = p - 1; high = p + 1 }
@@ -307,17 +315,36 @@ public struct AimWorld: Sendable {
             if l[here].isBuilt || l[here].soil.isSea { why = "Needs free dry ground" }
         }
         var x = Structure(id: next, kind: kind, low: low, high: high); x.numbers["sea"] = Double(side); x.numbers["people"] = people
-        return Ghost(place: SIMD3(x.middle, z), failure: why, house: Picture.look(x))
+        return Ghost(place: SIMD3(x.middle, Picture.foot(l, x, level: level)), failure: why, house: Picture.look(x))
     }
     private func printStamp(_ s: Stroke, _ c: Int, _ out: inout Footprint) {
-        func put(_ x: Int, _ y: Int, _ t: Tile) {
+        let w = land.width, cx = c % w, cy = c / w
+        func put(_ x: Int, _ y: Int, _ t: Tile, source: (Int, Int) -> Tile?) {
             guard let i = land.index(land.middle(c) + SIMD2(Float(x),Float(y))), !land[i].isBuilt else { return }
-            out.cells.append((i, t.colour)); if t.growth != .none { out.add(plant(t.growth, at: i, stage: t.stage, tile: t)) }
+            let stamped = t.stamped
+            out.cells.append((i, stamped.colour))
+            let key = Picture.plantKey(stamped, i)
+            guard key != 0 else { return }
+            plant(stamped, key, at: i, into: &out) { j in
+                if land[j].isBuilt { return land[j] }
+                return source(j % w - cx, j / w - cy)?.stamped ?? land[j]
+            }
         }
         if s.power == "hand.stamp", let cut {
-            for (key,t) in cut.sorted(by: { ($0.key.y,$0.key.x) < ($1.key.y,$1.key.x) }) { put(Int(key.x), Int(key.y), t) }
-        } else if s.power == "land.stamp", let (w,d,data) = stamp {
-            data.withUnsafeBytes { raw in for (i,t) in raw.bindMemory(to: Tile.self).enumerated() { put(i % w - w/2, i / w - d/2, t) } }
+            for (key,t) in cut.sorted(by: { ($0.key.y,$0.key.x) < ($1.key.y,$1.key.x) }) {
+                put(Int(key.x), Int(key.y), t) { cut[SIMD2(Int32($0), Int32($1))] }
+            }
+        } else if s.power == "land.stamp", let (width,depth,data) = stamp {
+            data.withUnsafeBytes { raw in
+                let tiles = raw.bindMemory(to: Tile.self)
+                for (i,t) in tiles.enumerated() {
+                    put(i % width - width/2, i / width - depth/2, t) { dx,dy in
+                        let x = dx + width/2, y = dy + depth/2
+                        guard x >= 0, x < width, y >= 0, y < depth else { return nil }
+                        return tiles[y * width + x]
+                    }
+                }
+            }
         } else { out.why = "Copy some land first"; return }
         if out.cells.isEmpty { out.why = "No free ground here" }
     }
