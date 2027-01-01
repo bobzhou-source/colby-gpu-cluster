@@ -1,7 +1,7 @@
 #include "Layout.h"
 // Over the ground: what the clouds shade, whose land it is, and the small things that burn, bubble and glow on it. After Volumes.metal, whose fx helpers it uses.
 struct FxShade { float4 box; uint4 run; float4 body; }; // projected bounds | first lump, count | towards the sun per height, the cloud's height in texels, how dark
-struct FxVeil { float4 place; uint4 size; float4 brush; }; // origin in world units, strength | columns, rows, 1 = a brush | its colour
+struct FxVeil { float4 place; uint4 size; float4 brush; }; // origin, strength, projected units per point | columns, rows, brush, continuous | brush colour
 struct FxEmber { float4 at; uint4 what; }; // middle in world texels, strength | what, colour, seed
 struct FxFlat { float4 at [[position]]; uint one [[flat]]; };
 
@@ -18,16 +18,35 @@ fragment float4 fxShadeFragment(FxFlat in [[stage_in]], constant Frame& F [[buff
   float a = C.body.w * (k > 0.7 ? 1 : 0.5); return float4(float3(22, 26, 58) / 255 * a, a); }
 
 vertex FxFlat fxVeilVertex(uint v [[vertex_id]]) { return { float4(v == 1 ? 3 : -1, v == 2 ? 3 : -1, 0, 1), 0 }; }
-fragment float4 fxVeilFragment(FxFlat in [[stage_in]], constant Frame& F [[buffer(0)]], device const Ray* kept [[buffer(2)]], device const Ray* layer [[buffer(3)]], device const ushort* tiles [[buffer(4)]], constant FxAir& A [[buffer(5)]], constant FxVeil& U [[buffer(6)]], device const uint* zones [[buffer(7)]]) {
+fragment float4 fxVeilFragment(FxFlat in [[stage_in]], float4 ground [[color(0)]], constant Frame& F [[buffer(0)]], device const Ray* kept [[buffer(2)]], device const Ray* layer [[buffer(3)]], device const ushort* tiles [[buffer(4)]], constant FxAir& A [[buffer(5)]], constant FxVeil& U [[buffer(6)]], device const uint* zones [[buffer(7)]]) {
   uint2 P = uint2(int2(in.at.xy) * F.origin.z + F.origin.xy); Ray r = seenAt(P, F, kept, layer, tiles); if (r.s < -1e8) discard_fragment(); bool solid = isVoxel(r);
   float2 w = (groundOf(projectedOf(P, F)) + r.s) / TEXELS - U.place.xy - (solid ? 0 : ((r.info & 7) == 1 ? float2(0.02, 0) : (r.info & 7) == 2 ? float2(0, 0.02) : float2(0))); int2 n = int2(U.size.xy), c = int2(floor(w)); if (any(c < 0) || any(c >= n)) discard_fragment();
-  uint z = zones[c.y * n.x + c.x]; float2 f = w - float2(c); float pixel = fxPitch(F) / 5.5, line = max(0.055, pixel * 1.3), thick = max(0.075, pixel * 1.6), edge = 9, round_ = 9; const int2 way[4] = {int2(-1, 0), int2(1, 0), int2(0, -1), int2(0, 1)}; float off[4] = {f.x, 1 - f.x, f.y, 1 - f.y};
-  for (int i = 0; i < 4; i++) { int2 e = c + way[i]; uint o = all(e >= 0) && all(e < n) ? zones[e.y * n.x + e.x] : 0; if ((o & 0x1FFFFFF) != (z & 0x1FFFFFF)) edge = min(edge, off[i]); if ((o ^ z) & (1u << 25)) round_ = min(round_, off[i]); }
-  float3 tint = fxRGB(z); float a = 0; float3 col = tint;
-  if (z & (1u << 24)) {
-    float ink = min(line, 0.18);
-    if (!solid) a = edge < ink ? 1.0 : U.place.z;
+  uint z = zones[c.y * n.x + c.x], mask = U.size.w == 0 ? 0x1FFFFFFu : 1u << 24;
+  // Both diagonals of a tile have this same screen-normal pitch (see groundOf).
+  const float pitch = 0.1729; // length(float2(0.5 / 5.5, 0.5 / 3.4))
+  float pixel = fxPitch(F) * pitch, line = max(pixel, 2 * U.place.w * pitch);
+  float thick = max(0.075, pixel * 1.6), edge = 1e5, round_ = 1e5;
+  float2 f = w - float2(c); float off[4] = {f.x, 1 - f.x, f.y, 1 - f.y};
+  const int2 way[4] = {int2(-1, 0), int2(1, 0), int2(0, -1), int2(0, 1)};
+  bool owned = (z & (1u << 24)) != 0;
+  for (int i = 0; i < 4; i++) {
+    float reach = owned ? line : pixel;
+    if ((z & (1u << 25)) != 0) reach = max(reach, thick);
+    for (int j = 1; j <= max(n.x, n.y) && off[i] + (j - 1) < reach; j++) {
+      float d = off[i] + (j - 1);
+      int2 e = c + way[i] * j;
+      uint o = all(e >= 0) && all(e < n) ? zones[e.y * n.x + e.x] : 0;
+      if ((o ^ z) & mask) edge = min(edge, d);
+      if ((o ^ z) & (1u << 25)) round_ = min(round_, d);
+      if (edge < reach && U.size.z == 0) break;
+    }
   }
+  float a = 0; float3 col = fxRGB(z);
+  if (!owned) {
+    float grey = dot(ground.rgb, float3(0.2126, 0.7152, 0.0722));
+    col = !solid && edge < pixel ? float3(0.12, 0.09, 0.07) : 0.88 * mix(ground.rgb, float3(grey), 0.60);
+    a = 1;
+  } else if (!solid) a = edge < line ? 1.0 : U.place.z;
   if (z & (1u << 25)) { float breath = 0.72 + 0.28 * sin(A.clock.x * 4), b = round_ < thick ? breath * (solid ? 0.5 : 1) : solid ? 0.04 : 0.13; float3 x = U.brush.rgb; col = (col * a * (1 - b) + x * b) / max(0.001, a * (1 - b) + b); a = a * (1 - b) + b; }
   if (a <= 0) discard_fragment(); return float4(col * a, a); }
 

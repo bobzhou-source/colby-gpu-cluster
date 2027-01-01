@@ -94,6 +94,10 @@ struct NoMatches: View {
 extension GodSession {
     static let markPowers: [Mark.Kind: String] = [.name: "names", .mood: "moods", .task: "tasks", .species: "kinds", .status: "statuses", .favourite: "lights", .arrow: "threads", .family: "threads", .love: "threads"]
     func displays(_ m: Mark) -> Bool {
+        if m.kind == .name && m.village != 0 {
+            if layer == .kingdoms { return m.kingdom != 0 }
+            if layer == .villages { return true }
+        }
         if m.kind == .arrow, m.text.isEmpty, power != nil { return true }
         if m.kind == .status, m.text == "?", view.switches.contains("unknown") { return true }
         return marksShown.contains(m.kind)

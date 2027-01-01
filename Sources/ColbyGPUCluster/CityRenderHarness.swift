@@ -278,7 +278,7 @@ private func pinned<T>(_ dayFraction: Double, dayOfYear: Double = CityPalette.mi
                 }
             }
             let view = desk.view, time = clock.withLock { $0 }, p = publish(o.date + Double(frame * g.step) * SimDriver.dt)
-            feed.veil = g.layer == .none || view.zones.isEmpty ? nil : GroundVeil(origin: view.origin, width: view.width, zones: view.zones)
+            feed.veil = view.veil
             _ = stage.lay(feed.veil)
             let surface = Surface(scape: scape, paths: paths, stages: p.densityStages, snapshot: snapshot, size: size, scale: scale)
             for (index, name) in g.views.enumerated() {

@@ -234,6 +234,10 @@ struct MapPlate: View { let session: GodSession, width: CGFloat, compact: Bool; 
                         }
                     }
                 }.padding(.horizontal, 8).frame(height: 36).plate(god, corners: false)
+                if session.layer == .kingdoms && !session.view.hasKingdoms {
+                    Text("No kingdoms yet. They form when a village crowns someone.")
+                        .font(.small).foregroundStyle(god.ink).padding(.horizontal, 10).padding(.vertical, 6).plate(god, corners: false)
+                }
             }
         }.frame(maxWidth: width, alignment: .trailing).fixedSize(horizontal: !compact, vertical: true)
     }

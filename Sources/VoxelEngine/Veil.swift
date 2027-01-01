@@ -5,10 +5,12 @@ import simd
 /// Colour laid over the land in whole world units: whose it is, what it is like, where the brush would touch it. It covers ground, not what stands on it.
 public struct GroundVeil: Sendable, Equatable {
     public var origin: SIMD2<Float>, width: Int
-    /// Row-major from `origin`, 0xRRGGBB; 0 is nobody's and stays clear.
+    /// Row-major from `origin`, 0xRRGGBB; 0 is outside the layer and goes quiet.
     public var zones: [UInt32]
     /// How much of the ground the colours hide, 0...1. Borders between two zones stay crisp at any strength.
     public var strength: Float
+    /// A continuous scale (temperature, population) has no internal frontiers.
+    public var continuous = false
     /// Indices into the same grid; a breathing line runs round them.
     public var brush: Set<Int> = []
     public var brushColour: UInt32 = 0xFFF4C8
@@ -50,6 +52,7 @@ final class GroundPass: EnginePass {
     private struct Veil { var place: SIMD4<Float>, size: SIMD4<UInt32>, brush: SIMD4<Float> }
     private struct Shade { var box: SIMD4<Float>, run: SIMD4<UInt32>, body: SIMD4<Float> }
     var veil: GroundVeil? { didSet { if veil != oldValue { zones = nil } } }
+    var zoom: Float = 1
     var isMoving: Bool { veil.map { !$0.brush.isEmpty } ?? false }
     private let device: MTLDevice, cover: MTLRenderPipelineState, shade: MTLRenderPipelineState
     private var zones: MTLBuffer?, clouds: [Plume] = []
@@ -71,7 +74,7 @@ final class GroundPass: EnginePass {
             let a = device.buffer(quads), b = device.buffer(lumps); EffectPipes.bind(c, e); e.setRenderPipelineState(shade); e.setVertexBuffer(a, offset: 0, index: 6); e.setFragmentBuffer(a, offset: 0, index: 6); e.setFragmentBuffer(b, offset: 0, index: 7); e.drawPrimitives(type: .triangleStrip, vertexStart: 0, vertexCount: 4, instanceCount: quads.count) }
         guard let v = veil, v.width > 0, !v.zones.isEmpty else { return }
         if zones == nil { var words = v.zones.map { $0 & 0xFFFFFF == 0 ? 0 : $0 & 0xFFFFFF | 1 << 24 }; for k in v.brush where words.indices.contains(k) { words[k] |= 1 << 25 }; zones = device.buffer(words) }
-        var k = Veil(place: SIMD4<Float>(v.origin.x, v.origin.y, v.strength, 0), size: SIMD4(UInt32(v.width), UInt32(v.zones.count / v.width), v.brush.isEmpty ? 0 : 1, 0), brush: SIMD4(Float(v.brushColour >> 16 & 255), Float(v.brushColour >> 8 & 255), Float(v.brushColour & 255), 255) / 255)
+        var k = Veil(place: SIMD4<Float>(v.origin.x, v.origin.y, v.strength, 1 / zoom), size: SIMD4(UInt32(v.width), UInt32(v.zones.count / v.width), v.brush.isEmpty ? 0 : 1, v.continuous ? 1 : 0), brush: SIMD4(Float(v.brushColour >> 16 & 255), Float(v.brushColour >> 8 & 255), Float(v.brushColour & 255), 255) / 255)
         EffectPipes.bind(c, e); e.setRenderPipelineState(cover); e.setFragmentBytes(&k, length: MemoryLayout<Veil>.stride, index: 6); e.setFragmentBuffer(zones, offset: 0, index: 7); e.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 3) }
 }
 

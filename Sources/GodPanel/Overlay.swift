@@ -281,14 +281,14 @@ struct MapLabels {
         default: 3
         }
     }
-    func ordered(_ visible: [(Mark, CGPoint)]) -> [(Mark, CGPoint)] {
+    func ordered(_ visible: [(Mark, CGPoint)], namesFirst: Bool = false) -> [(Mark, CGPoint)] {
         var villages: [Ref: String] = [:]
         for (m, _) in visible where m.kind == .name && m.village != 0 { villages[m.village] = m.text }
         var combined = Set<Ref>()
         var result: [(Mark, CGPoint)] = []
         for (m, p) in visible where m.kind == .king {
             var king = m
-            if let name = villages[m.village], combined.insert(m.village).inserted { king.text = name + "\n" + m.text }
+            if !namesFirst, let name = villages[m.village], combined.insert(m.village).inserted { king.text = name + "\n" + m.text }
             result.append((king, p))
         }
         for (m, p) in visible where m.kind != .king {
@@ -297,6 +297,10 @@ struct MapLabels {
         }
         func distance(_ p: CGPoint) -> CGFloat { let x = p.x - bounds.midX, y = p.y - bounds.midY; return x * x + y * y }
         result.sort { a, b in
+            if namesFirst {
+                let lhs = a.0.kind == .name && a.0.village != 0, rhs = b.0.kind == .name && b.0.village != 0
+                if lhs != rhs { return lhs }
+            }
             let x = priority(a.0.kind), y = priority(b.0.kind)
             if x != y { return x < y }
             if a.0.population != b.0.population { return a.0.population > b.0.population }
@@ -304,12 +308,12 @@ struct MapLabels {
         }
         return result
     }
-    mutating func place(_ size: CGSize, near p: CGPoint) -> CGRect? {
+    mutating func place(_ size: CGSize, near p: CGPoint, required: Bool = false) -> CGRect? {
         let x = max(bounds.minX, min(bounds.maxX - size.width, p.x - size.width / 2))
         let base = CGRect(x: x, y: p.y - size.height / 2, width: size.width, height: size.height)
-        for step in 0...(far ? 0 : 2) {
+        for step in 0...(required ? 6 : far ? 0 : 2) {
             let dy = max(size.height, 36) + 4
-            let rect = base.offsetBy(dx: 0, dy: step == 0 ? 0 : step == 1 ? -dy : dy)
+            let rect = base.offsetBy(dx: 0, dy: CGFloat((step + 1) / 2) * (step.isMultiple(of: 2) ? dy : -dy))
             guard bounds.contains(rect), !occupied.contains(where: { $0.intersects(rect) }) else { continue }
             occupied.append(rect.insetBy(dx: far ? -46 : -4, dy: far ? -36 : -3))
             return rect
@@ -374,7 +378,8 @@ public struct GodOverlay: View { let session: GodSession, theme: GodTheme
         var layout = MapLabels(bounds: bounds, tile: tile, avoiding: session.panelRects)
         let showKingdoms = session.layer == .kingdoms || (tile < 8 && session.layer != .villages)
         var named = Set<Ref>()
-        for (mark, p) in layout.ordered(visible) {
+        let namesFirst = session.layer == .kingdoms || session.layer == .villages
+        for (mark, p) in layout.ordered(visible, namesFirst: namesFirst) {
             var m = mark
             let realm = showKingdoms && mark.kind == .name && mark.kingdom != 0
             if realm {
@@ -385,7 +390,15 @@ public struct GodOverlay: View { let session: GodSession, theme: GodTheme
             let icon = Pictures.icon(m.icon), words = m.text.isEmpty || letters != nil ? nil : c.resolve(Text(m.text).font(.small.weight(.medium)).foregroundStyle(.white))
             let w = letters.map { CGSize(width: $0.1, height: 14) } ?? words?.measure(in: CGSize(width: 200, height: 60)) ?? .zero
             let width = (icon == nil ? 0 : 16) + (w.width == 0 ? 0 : ceil(w.width) + (icon == nil ? 0 : 3))
-            guard width > 0, let plate = layout.place(CGSize(width: width + 10, height: max(20, ceil(w.height) + 6)), near: p) else { continue }
+            let required = namesFirst && m.kind == .name && m.village != 0
+            let labelAt = required ? CGPoint(x: p.x, y: p.y - 18) : p
+            guard width > 0, let plate = layout.place(CGSize(width: width + 10, height: max(20, ceil(w.height) + 6)), near: labelAt, required: required) else { continue }
+            if required, abs(plate.midY - p.y) > 24 {
+                let start = plate.midY < p.y ? plate.maxY : plate.minY
+                let stem = CGRect(x: p.x.rounded(), y: min(start, p.y), width: 2, height: abs(start - p.y))
+                c.fill(Path(stem.insetBy(dx: -1, dy: -1)), with: .color(theme.edge))
+                c.fill(Path(stem), with: .color(Color(rgb: m.colour)))
+            }
             if realm { named.insert(m.kingdom) }
             if m.village != 0 && (m.kind == .name || m.kind == .king) {
                 session.labelHits.append((plate, realm ? m.kingdom : m.village))

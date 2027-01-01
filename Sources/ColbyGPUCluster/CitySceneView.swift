@@ -1047,7 +1047,7 @@ private struct CitySceneWorld: View { let store: ClusterStore, palette: AppPalet
                 GodPad(session) { factor, anchor in holdZoom(); zoom(by: factor, anchor: anchor, viewport: viewportSize) }
                     .acceptGodDrop(session)
                 if !session.isHidden {
-                    GodOverlay(session, theme: theme).onChange(of: session.view.zones, initial: true) { _, z in let v = session.view; feeder.veil = session.layer == .none || z.isEmpty ? nil : GroundVeil(origin: v.origin, width: v.width, zones: z) }
+                    GodOverlay(session, theme: theme).onChange(of: session.layer == session.view.layer ? session.view.veil : nil, initial: true) { _, veil in feeder.veil = veil }
                         .onDisappear { feeder.veil = nil }
                 }
                 GodDirections(session, theme: theme)

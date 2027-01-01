@@ -90,7 +90,14 @@ public final class EngineRenderer: VoxelRenderer {
     private var lampRuns: (start: MTLBuffer, lamps: MTLBuffer, bins: ObjectIdentifier)?, land: GroundCopies, landStale = false
     private let veiling: GroundPass
     /// Coloured zones, borders and the brush over the land; nil draws nothing.
-    public var veil: GroundVeil? { get { veiling.veil } set { veiling.veil = newValue } }
+    public var veil: GroundVeil? {
+        get { veiling.veil }
+        set {
+            // On the map, quiet the ground fire along with the ground, before drawing the figures.
+            if (veiling.veil == nil) != (newValue == nil) { passes.swapAt(1, 2) }
+            veiling.veil = newValue
+        }
+    }
     private nonisolated(unsafe) var lastGPU = 0.0, perTile = 0.004, fixed = 1.5
     private var levelsFor: (View, Int)?, again = false
     /// Changes whose tiles are still to be marked. Until then those tiles keep their last picture.
@@ -339,11 +346,13 @@ public final class EngineRenderer: VoxelRenderer {
         func drawPicture(_ e: MTLRenderCommandEncoder) { e.setRenderPipelineState(self.over); e.setFragmentBytes(&F, length: MemoryLayout<FrameConstants>.stride, index: 0); var k = sharp; e.setFragmentBytes(&k, length: 4, index: 1); e.setFragmentTexture(picture, index: 0); e.setFragmentTexture(bolt, index: 1); e.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 3) }
         // People stand over the lit picture and the water, under smoke and rain. Their poses are traced on their own, so no tile is retraced for them.
         var crowdMissing = false
-        if PassClock.shared != nil { over("picture", drawPicture); lay(passes[0]); lay(passes[1]); if gore.isLive { over("gore") { gore.paint(context, $0, world.table) } }; crowdMissing = crowdPass.draw(context, v, world: world, table: world.table, into: target, block, among: among); passes.dropFirst(2).forEach(lay) }
+        let groundCount = veiling.veil == nil ? 2 : 3
+        veiling.zoom = v.zoom
+        if PassClock.shared != nil { over("picture", drawPicture); passes.prefix(groundCount).forEach(lay); if gore.isLive { over("gore") { gore.paint(context, $0, world.table) } }; crowdMissing = crowdPass.draw(context, v, world: world, table: world.table, into: target, block, among: among); passes.dropFirst(groundCount).forEach(lay) }
         else if crowd.isEmpty, !gore.isLive { over("picture") { e in drawPicture(e); for p in passes { p.overPicture(context, e) } } }
-        else { over("picture") { e in drawPicture(e); for p in passes.prefix(2) { p.overPicture(context, e) }; gore.paint(context, e, world.table) }
+        else { over("picture") { e in drawPicture(e); for p in passes.prefix(groundCount) { p.overPicture(context, e) }; gore.paint(context, e, world.table) }
             crowdMissing = crowdPass.draw(context, v, world: world, table: world.table, into: target, block, among: among)
-            over("air") { e in for p in passes.dropFirst(2) { p.overPicture(context, e) } } }
+            over("air") { e in for p in passes.dropFirst(groundCount) { p.overPicture(context, e) } } }
         phase("encode")
         // 7. Learn what a tile costs, so the next frame can keep its budget.
         let tileCount = traced.count + sunned.count / 2, arena = arena; commands.addCompletedHandler { [weak self] c in arena.give(block); guard let self else { return }; let ms = (c.gpuEndTime - c.gpuStartTime) * 1000; self.lock.withLock { self.lastGPU = ms; if tileCount > 64 { let each = max(0.0005, (ms - self.fixed) / Double(tileCount)); self.perTile = min(0.05, max(each, self.perTile * 0.85 + each * 0.15)) } else { self.fixed = min(12, max(0.3, self.fixed * 0.8 + (ms - Double(tileCount) * self.perTile) * 0.2)) } } }

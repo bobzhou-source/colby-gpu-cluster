@@ -207,6 +207,10 @@ import XCTest
         let moved = labels.place(size, near: CGPoint(x: 265, y: 148))
         XCTAssertNotNil(moved)
         XCTAssertFalse(map.intersects(moved ?? .zero))
+        var whole = MapLabels(bounds: labels.bounds, tile: 3, avoiding: [map])
+        let realm = whole.place(size, near: CGPoint(x: 235, y: 95), required: true)
+        XCTAssertNotNil(realm)
+        XCTAssertFalse(map.intersects(realm ?? .zero))
     }
     func testSearchTakesAnExactBookOrLawBeforeLoosePowerMatches() throws {
         let s = Sitting(), g = s.session
@@ -628,6 +632,7 @@ import XCTest
     /// A village's worth of sample words for the windows. TEST DATA.
     static func fill(_ s: Sitting) -> [BodyID] { let ids = (0..<24).map { (i: Int) -> BodyID in let x = 20 + Float(i % 6) * 3, y = 22 + Float(i / 6) * 4, kind: BodyKind = i % 5 == 0 ? .dog : .civilian; return s.add(x, y, kind) }
         var v = s.desk.mail.withLockUnchecked { $0.view }; v.year = 42; v.hour = 17.4; v.canUndo = true; v.age = .greatRain; v.plan.name = "Maple Hollow"; v.width = 64
+            v.hasKingdoms = true
             v.ground = (0..<4096).map(Self.soil)
             v.zones = (0..<4096).map { [ground = v.ground] (i: Int) -> UInt32 in let g = ground[i]; if g == 0x2F5E8E || g == 0x4C8DB4 { return 0 }; if i % 64 < 30 { return 0xD1493F }; return i / 64 < 30 ? 0x3E7BD1 : 0xE88A3A }
             func town(_ id: Ref, _ p: SIMD3<Float>, _ name: String, _ kingdom: String, _ colour: UInt32, _ population: Int) -> Mark {
@@ -718,6 +723,10 @@ import XCTest
         try room("drawer-chosen") { s in Self.now.open(s.desk.view.page!.subject!) }
         try room("drawer-Hand") { _ in Self.now.tab = .chosen }
         try room("map-layers") { _ in Self.now.show(.families) }
+        try room("map-empty") { s in
+            s.desk.mail.withLockUnchecked { $0.view.hasKingdoms = false; $0.view.marks = [] }
+            Self.now.refresh(); Self.now.show(.kingdoms)
+        }
         for l in GodSession.colours where l != .none { try room("map-" + l.rawValue) { _ in Self.now.show(l) } }
         try room("city-crew") { _ in
             Self.now.tab = .life

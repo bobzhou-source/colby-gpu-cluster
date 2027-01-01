@@ -105,8 +105,20 @@ public final class StatesDomain: Domain {
             var flag = Heraldry.new(beside: Array(flying.suffix(40)), &r.dice)
             if x.kind == .kingdom {
                 let colours: [UInt32] = [0xD9574A, 0xE3B23C, 0x4C8FD9, 0xA873D1, 0x5FB87A, 0xE58BB0, 0x46B8B8, 0xB98A5A]
+                let ground = r.land.index(middle(g, r)).map { i in
+                    var local = [LandDomain.colour(r.land[i])]
+                    r.land.around(i) { local.append(LandDomain.colour(r.land[$0])) }
+                    return local
+                } ?? []
                 let recent = flying.suffix(colours.count - 1)
-                flag.colour = colours.filter { !recent.contains($0) }.min { Heraldry.apart($0, flag.colour) < Heraldry.apart($1, flag.colour) }!
+                // Prefer a fresh colour, but never at the cost of losing it in the terrain.
+                func score(_ c: UInt32) -> Float {
+                    let contrast = ground.lazy.map { Heraldry.apart(c, $0) }.min() ?? 1
+                    let last = recent.lastIndex(of: c)
+                    let novelty = last.map { Float(recent.endIndex - $0 - 1) / Float(colours.count) } ?? 1
+                    return min(0.38, contrast) + min(contrast / 0.30, 1) * 0.12 * novelty - Heraldry.apart(c, flag.colour) * 0.04
+                }
+                flag.colour = colours.max { score($0) < score($1) }!
                 if Heraldry.apart(flag.colour, flag.second) < 0.25 { flag.second = 0x2A211C }
             }
             r.groups[g]!.banner = flag

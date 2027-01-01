@@ -44,6 +44,13 @@ public final class Desk: Companion, @unchecked Sendable { // `realm` belongs to 
             }
         }
         public var zones: [UInt32] = [], origin = SIMD2<Float>.zero, width = 0
+        public var layer = Layer.none, hasKingdoms = false
+        public var veil: GroundVeil? {
+            guard layer != .none, !zones.isEmpty else { return nil }
+            var v = GroundVeil(origin: origin, width: width, zones: zones)
+            v.continuous = layer == .warmth || layer == .crowds
+            return v
+        }
         public var counts: [String: Int] = [:], statistics: [String: [Int]] = [:], failure: String?; public init() {} }
     /// A history command closes an input batch. An undo followed by painting in
     /// the same tick must take back the old stroke, not the paint just applied.
@@ -278,6 +285,7 @@ public final class Desk: Companion, @unchecked Sendable { // `realm` belongs to 
                     b.view.foretold = foretold; b.view.hoverFact = fact
                 }
                 b.chosen.removeAll { r.souls[$0] == nil }; b.view.chosen = b.chosen; b.view.list = list; b.view.zones = zones; b.view.marks = marks
+                b.view.layer = m.layer; b.view.hasKingdoms = !r.part(StatesDomain.self).all(.kingdom).isEmpty
                 b.view.switches = switches; b.view.chosenPlaces = places; b.view.setups = setups
                 b.view.wind = SIMD2(cos(angle), sin(angle) * 0.6)
                 b.view.origin = r.land.origin; b.view.width = r.land.width; b.view.counts = counts
