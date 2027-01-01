@@ -11,11 +11,12 @@ enum Change: UInt8, CaseIterable {
     case revolt, forge, hunger, meal, chat, touch, brood, smile, struggle, scrap, fold, unfold, claim
 
     var duration: UInt64 { switch self {
-    case .face, .unmask, .vampire, .wolf, .undead, .monster, .stone, .crumble: 42
+    case .face, .drink, .undead: 66
+    case .unmask, .vampire, .wolf, .monster, .stone, .crumble: 42
     case .illness, .soul, .curse, .blessing, .secret: 54
     case .scrap: 120
     case .struggle: 14
-    case .fold, .unfold: 10
+    case .fold, .unfold: 14
     case .chat, .meal, .touch, .forge: 18
     default: 30
     } }
@@ -150,6 +151,18 @@ final class Changes {
             return i
         }
         func place(_ b: CrowdBody) -> SIMD3<Float> { SIMD3(Float(b.x), Float(b.y), Float(b.z)) }
+        func dress(_ actor: inout CrowdBody, _ pose: ChangeBody) {
+            if actor.coat == 0, let k = BodyKind(rawValue: actor.kind) {
+                let dye = Int(actor.look & 255)
+                if let cloth = FiguresPeoples.byKind[k]?.cloth { actor.coat = cloth[dye % cloth.count].x }
+                else if let c = city.first(where: { $0.kind == actor.kind && !$0.cloth.isEmpty }) { actor.coat = c.cloth[dye % c.cloth.count].x }
+            }
+            actor.kind = BodyKind.shapeshifter.rawValue; actor.posture = ChangeBody.posture
+            actor.look = UInt16(pose.rawValue) << 8; actor.stands = 0; actor.phase = 0
+        }
+        func shift(_ actor: inout CrowdBody, _ x: Float, _ y: Float) {
+            actor.x = Int16(clamping: Int(actor.x) + Int(x)); actor.y = Int16(clamping: Int(actor.y) + Int(y))
+        }
         func put(_ sign: Change, _ p: SIMD3<Float>, _ phase: UInt8, _ generation: UInt8, yaw: UInt8 = 0, size: UInt8 = 0) {
             guard n < rows.count else { return }
             var v = CrowdBody(x: Int16(clamping: Int(p.x)), y: Int16(clamping: Int(p.y)), z: Int16(clamping: Int(p.z)), yaw: yaw, phase: phase, kind: ChangeArt.kind, look: UInt16(sign.rawValue) << 8, generation: generation)
@@ -182,56 +195,98 @@ final class Changes {
                 body.kind = old.kind.rawValue; body.look = old.look; body.tint = 0; body.coat = beat.coat; body.size = beat.size
                 if sign == .face { body.posture = Posture.standing.rawValue }
             }
-            let pulse = 1 - abs(2 * t - 1)
+            let pulse = 1 - abs(2 * t - 1), stage = min(5, Int(6 * t))
+            var yaw: UInt8 = 0
             if sign == .fold || sign == .unfold {
-                let f = sign == .fold ? t : 1 - t
-                if body.kind == BodyKind.vampire.rawValue { body.posture = f < 0.5 ? Posture.standing.rawValue : Posture.running.rawValue }
-                if f < 0.5 {
-                    let size = Float(body.size == 0 ? 32 : body.size)
-                    body.size = UInt8(max(1, size * (1 - f)))
-                    body.z = Int16(clamping: Int(body.z) + Int(f * 24))
+                let frame = sign == .fold ? stage : 5 - stage
+                switch frame {
+                case 0: body.posture = Posture.standing.rawValue
+                case 1, 2, 3:
+                    dress(&body, frame == 1 ? .wrap : frame == 2 ? .closed : .bundle)
+                    body.z = Int16(clamping: Int(baseZ) + (frame - 1) * 2)
+                default:
+                    if body.kind == BodyKind.vampire.rawValue { body.posture = Posture.running.rawValue }
+                    body.phase = frame == 4 ? 128 : 0
+                    body.z = Int16(clamping: Int(baseZ) + (frame == 4 ? 4 : 14))
                 }
-            } else if sign == .struggle, let o = beat.other.flatMap(row) {
-                let d = place(body) - place(rows[o]), pull = (simd_length_squared(d) > 1 ? simd_normalize(d) : SIMD3<Float>(1, 0, 0)) * (pulse * 10)
-                body.posture = Posture.grabbed.rawValue; body.phase = t < 0.5 ? 0 : 140
-                body.x = Int16(clamping: Int(body.x) + Int(pull.x)); body.y = Int16(clamping: Int(body.y) + Int(pull.y))
-                guard rows[o].kind == BodyKind.shapeshifter.rawValue, rows[o].posture != Posture.dead.rawValue,
-                      r.has(status: "held", beat.who), simd_length_squared(d) < 96 * 96 else { continue }
-                rows[o].posture = r.gore == .off ? Posture.walking.rawValue : Posture.striking.rawValue
-                rows[o].phase = UInt8(t * 255)
-                rows[o].yaw = UInt8(truncatingIfNeeded: Int(atan2(d.y, d.x) * 128 / .pi))
-                rows[o].x = Int16(clamping: Int(rows[o].x) + Int(pull.x * 0.55))
-                rows[o].y = Int16(clamping: Int(rows[o].y) + Int(pull.y * 0.55))
+            } else if sign == .struggle {
+                guard let o = beat.other.flatMap(row), rows[o].kind == BodyKind.shapeshifter.rawValue,
+                      rows[o].posture != Posture.dead.rawValue, r.has(status: "held", beat.who) else { continue }
+                let d = place(body) - place(rows[o])
+                guard simd_length_squared(d) < 96 * 96 else { continue }
+                let direction = simd_length_squared(d) > 1 ? simd_normalize(d) : SIMD3<Float>(1, 0, 0)
+                var thief = rows[o]
+                dress(&body, .struggle); dress(&thief, .grasp)
+                thief.yaw = UInt8(truncatingIfNeeded: Int(atan2(d.y, d.x) * 128 / .pi)); body.yaw = thief.yaw &+ 128
+                let delta = direction * (22 + pulse * 4) - d
+                shift(&thief, -delta.x * 0.5, -delta.y * 0.5); shift(&body, delta.x * 0.5, delta.y * 0.5)
+                rows[o] = thief
+            } else if sign == .face {
+                if stage < 3 {
+                    dress(&body, stage == 0 ? .grasp : stage == 1 ? .thief : .straighten)
+                    body.yaw = 224; body.tint = 0x32FFF6DF
+                    shift(&body, Float(stage - 2) * 6, Float(2 - stage) * 6)
+                } else {
+                    body.posture = Posture.standing.rawValue
+                    body.yaw = stage == 4 ? 16 : 32; body.phase = stage == 4 ? 192 : 0
+                    if stage == 5 { put(.smile, place(body) - [0, 0, 24], 128, 15, yaw: body.yaw) }
+                }
+            } else if sign == .illness {
+                yaw = body.yaw
+                if stage == 1 || stage == 3 {
+                    if body.kind == BodyKind.civilian.rawValue || body.kind == BodyKind.elf.rawValue { dress(&body, stage == 1 ? .cough : .coughAgain) }
+                    else { body.posture = Posture.feeding.rawValue }
+                } else if stage == 2 { body.posture = Posture.staggered.rawValue }
+                body.tint = UInt32(min(100, stage * 24)) << 24 | 0xB7C97A
+            } else if sign == .undead {
+                switch stage {
+                case 0: body.posture = Posture.sleeping.rawValue
+                case 1: dress(&body, .twitch)
+                case 2: dress(&body, .halfUp)
+                case 3: body.posture = Posture.staggered.rawValue
+                case 4: body.posture = Posture.striking.rawValue; body.phase = 92
+                default: body.posture = Posture.standing.rawValue
+                }
+                body.tint = UInt32(126 * pulse) << 24 | 0xAFCCAD
             } else if beat.before != nil || sign == .stone || sign == .crumble || sign == .vampire {
-                body.edge = UInt8(215 * pulse)
+                body.edge = UInt8(70 * pulse)
                 if sign == .stone || sign == .crumble { body.tint = UInt32(153 * (sign == .stone ? t : 1 - t)) << 24 | 0x9A9A92 }
                 else if pulse > 0.35 { body.tint = UInt32(200 * (pulse - 0.35)) << 24 | ChangeArt.colour(sign) }
             }
             var p = place(body)
-            if sign == .drink || sign == .gift || sign == .theft {
-                if let o = beat.other.flatMap(row) {
-                    let q = place(rows[o])
-                    if simd_distance_squared(q, p) < 192 * 192 { p = q + (p - q) * t }
-                    else if sign == .drink { continue }
-                } else if sign == .drink { continue }
-                if sign == .drink {
-                    if r.gore == .off {
-                        sign = .breath
-                        if body.kind == BodyKind.vampire.rawValue { body.posture = Posture.aiming.rawValue }
+            if sign == .drink {
+                guard let o = beat.other.flatMap(row) else { continue }
+                var victim = rows[o]
+                let d = place(victim) - p
+                guard simd_length_squared(d) < 128 * 128 else { continue }
+                let direction = simd_length_squared(d) > 1 ? simd_normalize(d) : SIMD3<Float>(1, 0, 0)
+                yaw = UInt8(truncatingIfNeeded: Int(atan2(d.y, d.x) * 128 / .pi))
+                if r.gore == .off { sign = .breath }
+                if stage < 5 {
+                    let spacing: Float = stage == 0 ? 21 : stage == 4 ? 24 : 16
+                    let delta = direction * spacing - d
+                    shift(&body, -delta.x * 0.5, -delta.y * 0.5); shift(&victim, delta.x * 0.5, delta.y * 0.5)
+                    if body.kind == BodyKind.vampire.rawValue || body.kind == BodyKind.civilian.rawValue {
+                        dress(&body, stage == 0 || stage == 4 ? .lean : .drink)
                     }
-                    else { body.tint = UInt32(130 * pulse) << 24 | 0xD5364C }
-                }
+                    body.yaw = yaw
+                    if victim.posture != Posture.dead.rawValue {
+                        if stage >= 2 && (victim.kind == BodyKind.civilian.rawValue || victim.kind == BodyKind.elf.rawValue) { dress(&victim, .limp) }
+                        else { victim.posture = Posture.grabbed.rawValue }
+                        victim.yaw = yaw; victim.tint = UInt32(stage * 33) << 24 | 0xD7DCE7
+                    }
+                    rows[o] = victim; p = place(victim)
+                } else if body.kind == BodyKind.vampire.rawValue || body.kind == BodyKind.civilian.rawValue { dress(&body, .wipe); p = place(victim) }
+            } else if sign == .gift || sign == .theft, let o = beat.other.flatMap(row) {
+                let q = place(rows[o])
+                if simd_distance_squared(q, p) < 192 * 192 { p = q + (p - q) * t }
             }
             rows[i] = body
             // No fake shadow under a spark: the costume's origin is below ground.
-            if sign == .fold || sign == .unfold {
-                p.z = Float(baseZ)
-                if rows[i].kind == BodyKind.bat.rawValue { p.z -= 24 }
-                body.size = 0
-            }
+            if sign == .fold || sign == .unfold { p.z = Float(baseZ) }
             let scale = body.size == 0 ? Float(1) : Float(body.size) / 32
             p.z -= 24 * scale
-            put(sign, p, UInt8(t * 255), beat.serial, size: body.size)
+            put(sign, p, UInt8(t * 255), beat.serial, yaw: yaw, size: body.size)
         }
         scraps.removeAll { now < $0.start || now >= $0.start + Change.scrap.duration }
         for i in scraps.indices where n < rows.count {
@@ -239,7 +294,7 @@ final class Changes {
             if scrap.colour == nil, let c = city.first(where: { $0.kind == scrap.kind && !$0.cloth.isEmpty }) {
                 scraps[i].colour = c.cloth[scrap.dye % c.cloth.count].x
             }
-            put(.scrap, scrap.at, UInt8((now - scrap.start) * 255 / Change.scrap.duration), scrap.serial)
+            put(.scrap, scrap.at, UInt8((now - scrap.start) * 255 / Change.scrap.duration), scrap.serial, yaw: 96)
             rows[n - 1].coat = scraps[i].colour ?? 0
         }
         // A beat late, as if remembering that this face was meant to smile.

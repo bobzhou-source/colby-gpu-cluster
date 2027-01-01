@@ -27,7 +27,8 @@ final class BecomingTests: XCTestCase {
             r.changes.cancel(); r.tell(Tiding(event, a, by: b))
             let v = try XCTUnwrap(rows(t).dropFirst(t.hamlet.rows).first, "\(event)")
             XCTAssertEqual(v.look >> 8, UInt16(expected.rawValue), "\(event)")
-            XCTAssertEqual(v.x, event == .gave || event == .discovered ? 704 : 640, "\(event)")
+            if event == .drained { XCTAssertEqual(v.x, rows(t)[Int(a.index)].x) }
+            else { XCTAssertEqual(v.x, event == .gave || event == .discovered ? 704 : 640, "\(event)") }
         }
         r.changes.cancel(); r.join(a, .army, r.found(.army, "Guard")); XCTAssertEqual(signs(t), [.oath])
         r.changes.cancel(); r.setLaw("gore.off", true); r.tell(Tiding(.drained, a, by: b)); XCTAssertEqual(signs(t), [.breath])
@@ -48,8 +49,8 @@ final class BecomingTests: XCTestCase {
             let t = Trial(), r = t.r, a = r.create("human", at: [8, 8])!, was = rows(t)[Int(a.index)]
             r.turn(a, into: species); let actual = r.people.being(a)!.kind.rawValue
             XCTAssertNotEqual(actual, was.kind); XCTAssertEqual(rows(t)[Int(a.index)].kind, was.kind); XCTAssertEqual(signs(t), [expected])
-            r.steps += 12; XCTAssertEqual(rows(t)[Int(a.index)].kind, actual)
-            r.steps += 12; XCTAssertEqual(signs(t), [])
+            r.steps += expected.duration / 4 + 1; XCTAssertEqual(rows(t)[Int(a.index)].kind, actual)
+            r.steps += expected.duration / 4 + 1; XCTAssertEqual(signs(t), [])
         }
     }
     func testStolenLifeWearsTheRightFaceAndChangesClothes() {
@@ -65,7 +66,7 @@ final class BecomingTests: XCTestCase {
         }
         _ = h.pursue("horror.prowl", a, r); Figures.dress(a, &tuning, r)
         XCTAssertEqual(signs(t), [.face, .scrap]); XCTAssertEqual(rows(t)[Int(a.index)].kind, BodyKind.shapeshifter.rawValue)
-        r.steps += 15; XCTAssertEqual(rows(t)[Int(a.index)].look, look); XCTAssertNil(r.people.being(v))
+        r.steps += 20; XCTAssertEqual(rows(t)[Int(a.index)].look, look); XCTAssertNil(r.people.being(v))
         r.souls[a]!.job = "fisher"; Figures.dress(a, &tuning, r); XCTAssertNotEqual(r.people.being(a)!.look, look)
         r.steps = 78; XCTAssertTrue(signs(t).contains(.smile)); h.unmask(a, found: true, r); XCTAssertEqual(signs(t), [.unmask, .scrap])
         r.steps += 24; XCTAssertEqual(r.people.being(a)!.look, own); XCTAssertEqual(signs(t), [])
@@ -82,7 +83,7 @@ final class BecomingTests: XCTestCase {
         let t = Trial(), r = t.r, id = r.create("vampire", at: [8, 8])!, k = Int(id.index)
         r.part(HorrorDomain.self).veins[id] = .init(sire: nil, made: 0); r.steps = 60; r.changes.cancel()
         XCTAssertEqual(signs(t), []); t.hamlet.bodies[k].b.posture = .running; XCTAssertEqual(signs(t), [.fold])
-        r.steps += 6; t.hamlet.bodies[k].b.posture = .standing; XCTAssertEqual(signs(t), [])
+        r.steps += 8; t.hamlet.bodies[k].b.posture = .standing; XCTAssertEqual(signs(t), [])
         r.steps += 45; t.hamlet.bodies[k].b.posture = .running; XCTAssertEqual(signs(t), [.fold])
         r.steps += 45; t.hamlet.bodies[k].b.posture = .standing; XCTAssertEqual(signs(t), [.unfold])
         r.turn(id, into: "bat"); XCTAssertEqual(signs(t), [.fold]); r.turn(id, into: "vampire"); XCTAssertEqual(signs(t), [.unfold])

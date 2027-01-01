@@ -8,7 +8,7 @@ import WorldSim
 
 /// Three instants of the presentation pass at normal zoom, beside a bystander.
 final class BecomingPictures: XCTestCase {
-    private func scene(_ sign: Change, _ frame: Int) -> [CrowdBody] {
+    private func scene(_ sign: Change, _ frame: Int, _ frames: Int) -> [CrowdBody] {
         let t = Trial(), r = t.r, a = r.create("human", at: [8, 8])!, b = r.create("human", at: [7.6, 8.4])!
         let k = Int(a.index), o = Int(b.index), n = t.hamlet.rows
         var rows = [CrowdBody](repeating: CrowdBody(), count: n + 3)
@@ -17,7 +17,9 @@ final class BecomingPictures: XCTestCase {
         rows[o] = CrowdBody(x: -27, y: 27, yaw: 239, kind: actor.rawValue, look: 1, generation: 1)
         var was: BodyKind?
         switch sign {
-        case .face: was = .shapeshifter
+        case .face:
+            was = .shapeshifter
+            rows[o].x = -43; rows[o].y = 43
         case .unmask: was = actor; rows[k].kind = BodyKind.shapeshifter.rawValue
         case .undead: was = actor; rows[k].kind = BodyKind.skeleton.rawValue
         case .wolf: was = actor; rows[k].kind = BodyKind.werewolf.rawValue
@@ -34,9 +36,14 @@ final class BecomingPictures: XCTestCase {
             return Array(rows.prefix(n + 1))
         }
         r.changes.cancel(); r.changes.show(sign == .breath ? .drink : sign, a, r, other: b, before: was.map { ($0, 0) })
-        r.steps += [0, sign.duration / 4 + 1, (sign.duration - 1) / 2][frame]
+        if sign == .face {
+            var lost = r.people.being(a)!; lost.place = .zero; lost.kind = actor; lost.look = 0
+            r.changes.lost(lost, r)
+        }
+        if frames == 6 && sign == .fold { r.steps += [0, 2, 3, 4, 5, 6][frame] }
+        else { r.steps += UInt64(frame) * ((sign.duration - 1) / 2) / UInt64(frames - 1) }
         let end = rows.withUnsafeMutableBufferPointer { r.changes.draw($0, n, r) }
-        XCTAssertEqual(end, n + 1, "\(sign)"); return Array(rows.prefix(end))
+        XCTAssertGreaterThan(end, n, "\(sign)"); return Array(rows.prefix(end))
     }
 
     @MainActor func testContactSheets() throws {
@@ -49,7 +56,8 @@ final class BecomingPictures: XCTestCase {
         let queue = try XCTUnwrap(device.makeCommandQueue())
         let hero: [Change] = [.face, .drink, .illness, .undead, .fold]
         let picks = env["CGC_FIRST"] == "1" ? hero : Change.allCases
-        let cw = 152, ch = 118, cols = 3, W = cw * 3 * cols, H = ch * ((picks.count + cols - 1) / cols)
+        let frames = picks.count == hero.count ? 6 : 3, cols = frames == 6 ? 1 : 3
+        let cw = 152, ch = 118, W = cw * frames * cols, H = ch * ((picks.count + cols - 1) / cols)
         let scale: CGFloat = 6, size = CGSize(width: CGFloat(W) / 2, height: CGFloat(H) / 2)
         let camera = Camera(scale: scale, translation: CGSize(width: size.width / 2, height: size.height / 2), viewport: size, displayScale: 2)
         var sky = Sky(); sky.sun = simd_normalize(SIMD3(0.4, -0.5, 0.7)); sky.shadow = SIMD2(-0.6, 0.7); sky.shadowOpacity = 0.3; sky.local = 1
@@ -66,11 +74,11 @@ final class BecomingPictures: XCTestCase {
         func proj(_ x: Float, _ y: Float) -> SIMD2<Float> { let p = SIMD3(x, y, 0) * texels; return Extent(low: p, high: p).projected.low }
         let origin = proj(0, 0), ex = proj(1, 0) - origin, ey = proj(0, 1) - origin, det = ex.x * ey.y - ex.y * ey.x
         var bodies: [CrowdBody] = []
-        for (i, sign) in picks.enumerated() { for frame in 0..<3 {
-            let x = (i % cols * 3 + frame) * cw + 94, y = (i / cols) * ch + 91
+        for (i, sign) in picks.enumerated() { for frame in 0..<frames {
+            let x = (i % cols * frames + frame) * cw + 94, y = (i / cols) * ch + 91
             let q = SIMD2(Float(x - W / 2), Float(y - H / 2)) / Float(scale * 2) - origin
             let u = Int16((q.x * ey.y - q.y * ey.x) / det * 64), v = Int16((ex.x * q.y - ex.y * q.x) / det * 64)
-            for var body in scene(sign, frame) { body.x += u; body.y += v; bodies.append(body) }
+            for var body in scene(sign, frame, frames) { body.x += u; body.y += v; bodies.append(body) }
         } }
         _ = engine.crowd.step(capacity: bodies.count, at: 0, duration: 0) { r in for i in bodies.indices { r[i] = bodies[i] }; return bodies.count }
         let d = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .bgra8Unorm, width: W, height: H, mipmapped: false)
@@ -88,7 +96,7 @@ final class BecomingPictures: XCTestCase {
             let g = CGContext(data: m.baseAddress, width: W, height: H, bitsPerComponent: 8, bytesPerRow: W * 4, space: CGColorSpace(name: CGColorSpace.sRGB)!, bitmapInfo: CGImageAlphaInfo.noneSkipFirst.rawValue | CGBitmapInfo.byteOrder32Little.rawValue)!
             let grid = g.makeImage()!
             for (i, sign) in picks.enumerated() {
-                let rect = CGRect(x: i % cols * 3 * cw, y: i / cols * ch, width: 3 * cw, height: ch)
+                let rect = CGRect(x: i % cols * frames * cw, y: i / cols * ch, width: frames * cw, height: ch)
                 let crop = try XCTUnwrap(grid.cropping(to: rect)), png = try XCTUnwrap(NSBitmapImageRep(cgImage: crop).representation(using: .png, properties: [:]))
                 try png.write(to: URL(fileURLWithPath: folder).appendingPathComponent("\(sign).png"))
             }

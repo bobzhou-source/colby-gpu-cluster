@@ -36,47 +36,32 @@ enum ChangeArt {
             for j in -radius...radius { dot(u + Float(j) * 1.4, z, c) }
         }
         func sweep(_ v: Float) {
-            let h = 2 + v * 22
-            line(0, h - 1, 3, colour(sign)); line(0, h + 1, 2, 0xFFF9ED)
+            let h = 1 + v * 21
+            for j in -3...3 { dot(Float(j) * 1.4, h, j == 0 ? cream : colour(sign), 1, 1, 4, 115) }
         }
         switch sign {
         case .face, .unmask:
-            let v = sign == .face ? t : 1 - t, z = 16 + 5 * v + 3 * hump
-            sweep(v)
-            // Two pieces of a porcelain face meet. Cutouts stay dark in daylight.
-            for side in sides {
-                let u = side * (2 + (1 - v) * 7)
-                for j in 0..<3 {
-                    let x = u + side * Float(j - 1) * 1.4
-                    dot(x, z - 4, 0x359A96, 2, j == 2 ? 6 : 8, 5, 60)
-                    dot(x, z - (j == 2 ? 2 : 3), cream, 2, j == 2 ? 5 : 7, 6)
-                }
-                dot(u + side * 0.6, z, dark, 2, 2, 7, 0)
-                dot(u - side, z - 2, 0xAC5352, 2, 1, 7, 10)
-                dot(u + side, z - 1, 0xAC5352, 1, 1, 7, 10)
-                dot(side * (5 + v * 5), 8 + 11 * v, 0x7DFFEB, 1, 3)
-            }
+            sweep(sign == .face ? t : 1 - t)
+            for side in sides { dot(side * (2 + t * 3), 1 + (1 - t) * 6, 0x73A9A6, 1, 1, 1, 40) }
         case .struggle:
-            for side in sides {
-                for j in 0..<3 { dot(side * (6 + hump * 4 + Float(j)), 15 + Float(j) * 3, j == 1 ? cream : 0xEC843C, 2, 2) }
-                dot(side * (6 + 5 * t), 3 + 4 * hump, 0xE7BB81, 3, 2, 1, 25)
-            }
+            for side in sides { dot(side * (2 + 4 * t), 1 + 2 * hump, 0xD9B27E, 1, 1, 1, 10) }
         case .smile:
             let w: Float = frame == 0 || frame == 7 ? 2 : 4
             s.put(3, -w / 2, 32, 2, w, 2, dark)
             s.put(5, -w / 2, 33, 1, w, 1, 0xE2FFDC, glow: 160)
             if frame > 2 && frame < 6 { for side in sides { s.put(4, side * 2, 34, 2, 1, 1, 0x7EFFD3, glow: 235) } }
         case .scrap:
+            if frame <= 3 {
+                s.boxes = (frame == 0 ? ChangeBody.blank : frame == 1 ? .kneel : .fallen).boxes
+                s.shift(frame < 2 ? 0 : 5, 14, y: -2)
+            }
             let z = max(0, 11 - 5 * Float(frame)), w: Float = frame < 6 ? 6 : frame == 6 ? 4 : 2
             s.put(-3, -2, z + 14, w, 4, 1, CrowdCostume.coat)
             s.put(-2, -1, z + 15, w - 1, 2, 1, CrowdCostume.coat)
             if frame < 7 { s.put(-3, 0, z + 15, 1, 1, 1, cream); s.put(0, 1, z + 15, 2, 2, 1, CrowdCostume.coat) }
         case .fold, .unfold:
             let f = sign == .fold ? t : 1 - t
-            for side in sides { for j in 0..<3 {
-                let u = side * (5 - 3 * f + Float(j) * (1 - f)), h = 2 + (14 + Float(j)) * (1 - f)
-                dot(u, 14 - h / 2, j == 0 ? 0xC21F32 : 0x322A42, 2, h, 4, 30)
-            } }
+            for side in sides { dot(side * (3 + f * 4), 1 + hump * 2, sign == .fold ? 0xAB815A : 0xB89365, 1, 1, 0, 0) }
         case .vampire:
             sweep(t)
             for side in sides {
@@ -92,11 +77,8 @@ enum ChangeArt {
                 dot(u, z, 0x405173, 3, 4, 2, 25); dot(u, z + 3, 0xC9EAFF, 2, 2 + k, 3)
             } }
         case .undead:
-            sweep(t)
-            for side in sides { let u = side * (8 - 2 * t), z = 1 + 18 * t
-                dot(u, z - 1, 0x408568, 3, 5, 3, 55)
-                for j in 0..<3 { dot(u + Float(j - 1) * 1.5, z + 3, 0xB9F886, 1, j == 1 ? 5 : 3, 4) }
-            }
+            sweep(t * t)
+            for side in sides { dot(side * (3 + 3 * t), 2 + 4 * hump, 0x969280, 1, 1, 1, 20) }
         case .monster:
             sweep(t)
             for side in sides { for j in 0..<3 {
@@ -111,16 +93,16 @@ enum ChangeArt {
                 dot(u, z, 0x717482, 3, 3, 2, 5); dot(u, z + 3, 0xCED1CF, 3, 1, 2, 35)
             } }
         case .drink, .breath:
+            let dye: UInt32 = sign == .drink ? 0xAA1834 : 0xC5C0CE
             for j in 0..<3 {
-                let u = Float(j - 1) * 4, z = 14 + 8 * hump + (j == 1 ? 2 : -2)
-                dot(u, z - 1, sign == .drink ? 0x841636 : 0x533783, 3, 4, 5, 45)
-                dot(u, z, sign == .drink ? 0xFF3D50 : 0xBDA0FF, 2, 4, 6); dot(u, z + 3, cream, 1, 1, 7)
+                let y = Float(j), v = min(1, max(0, (t - y * 0.12) * 1.7))
+                if v > 0 || j == 0 { s.put(2 + y, 3, 14 + 13 * (1 - v * v), v == 1 ? 2 : 1, 1, v == 1 ? 1 : 2, dye, glow: 35) }
             }
         case .illness:
-            for j in 0..<4 {
-                let v = t + Float(j) * 0.18, w: Float = j == 0 ? 4 : 3
-                let u = (j % 2 == 0 ? 1 : -1) * (5 + 5 * sin(v * 3)), z = 11 + v * 14
-                dot(u, z, 0x568733, w, w, 4, 35); dot(u, z + 1, 0xC4EC4E, w - 1, w - 1); dot(u, z + w - 1, 0xF4FFAE, 1, 1, 6)
+            let v = Float(frame % 4) / 3
+            for j in 0..<3 {
+                let k = Float(j)
+                s.put(8 + k + v * 4, k - 1, 14 + 13 * (1 - v * v) - k, 1, 1, 1, 0x8FA943, glow: 50)
             }
         case .possession, .release:
             let v = sign == .possession ? t : 1 - t

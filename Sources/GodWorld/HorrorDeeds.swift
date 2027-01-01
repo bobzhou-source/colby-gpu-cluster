@@ -210,7 +210,7 @@ extension HorrorDomain {
     /// It hides its life somewhere near and tells nobody.
     func box(at p: SIMD2<Float>, _ r: Realm) -> Ref { let q = p + SIMD2(r.dice.roll() - 0.5, r.dice.roll() - 0.5) * 24, i = r.land.index(q).flatMap { r.land[$0].soil.isSea ? nil : $0 } ?? r.land.index(p) ?? 0, n = r.ref(); var x = Item(id: n, kind: "soulcase", slot: .amulet, name: "Soul case", material: "gold", holder: .ground(i)); x.made = r.years; x.isEverlasting = true; r.items[n] = x; return n }
     /// Moves into a life: name, job, house and all who knew it.
-    func takeFace(_ id: BodyID, _ v: BodyID, _ r: Realm) { guard let s = r.souls[v], let face = r.people.being(v), let own = r.people.being(id) else { return }
+    private func takeFace(_ id: BodyID, _ v: BodyID, _ r: Realm) { guard let s = r.souls[v], let face = r.people.being(v), let own = r.people.being(id) else { return }
         // Borrow the dress, not the powers or ownership of the things that made it.
         let weapon = s.items[.weapon].flatMap { r.items[$0] }, armour = (s.items[.armour] ?? s.items[.helmet]).flatMap { r.items[$0] }
         let mask = Mask(name: s.name.isEmpty ? "the neighbour" : s.name, until: r.time + 260, ownLook: own.look, weapon: weapon?.kind, armour: armour != nil, material: (weapon ?? armour)?.material)
