@@ -133,7 +133,9 @@ extension TownsDomain {
 
     /// Towers shoot at enemies at war and at whatever hunts people.
     private func watch(_ t: Town, _ r: Realm) { let k = r.groups[t.id]!.parent; for s in t.builds { guard let x = r.structures[s], x.kind == "tower", x.done >= 1, x.health > 0, x.fire == 0 else { continue }
-        guard let o = near(x.middle, 9, r).first(where: { o in let y = r.souls[o]!; return y[.kingdom] != 0 && k != 0 && r.isAtWar(y[.kingdom], k) || y[.village] != t.id && r.has(o, tag: .monster) && !y.isFavourite }) else { continue }
+        // A neighbour who has turned into a wolf is a wolf, unless he had himself tied up for the night.
+        guard let o = near(x.middle, 9, r).first(where: { o in let y = r.souls[o]!; if y[.kingdom] != 0, k != 0, r.isAtWar(y[.kingdom], k) { return true }
+            return (y[.village] != t.id || y.species == "werewolf") && r.has(o, tag: .monster) && !r.has(status: "tethered", o) && !y.isFavourite }) else { continue }
         let top = SIMD3(x.middle, (r.people.footing(near: x.middle)?.z ?? 0) + 2.6)
         r.send(.arrow, by: nil, at: o, from: top, camp: k, effect: .arrow(14)) }
         guard k != 0 else { return }; for b in t.boats { guard let x = r.structures[b], x.health > 0.3, boats[b]?.kind != "fishingBoat", let foe = boats.keys.sorted().first(where: { o in guard let y = r.structures[o], y.health > 0, let q = r.groups[y.group]?.parent, q != 0 else { return false }; return r.isAtWar(k, q) && simd_distance(y.middle, x.middle) < 7 }) else { continue }

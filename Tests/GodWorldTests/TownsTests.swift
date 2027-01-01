@@ -185,6 +185,14 @@ final class TownsTests: XCTestCase {
         for _ in 0..<40 where r.items[sword]?.holder != .group(v) { _ = d.pursue("towns.cleaner", id, r); t.run(0.5) }
         XCTAssertEqual(r.items[sword]?.holder, .group(v))
     }
+    func testATowerShootsANeighbourWhoTurnedIntoAWolf() throws {
+        let (t, v, _) = shores(), r = t.r, d = towns(t), town = try XCTUnwrap(d.towns[v]); d.survey(town, r)
+        let tower = try XCTUnwrap(d.raise("tower", try XCTUnwrap(d.spot("tower", town, r)), v, done: 1, r)), id = try XCTUnwrap(d.people(v, r).last)
+        live(t, 3); XCTAssertFalse(t.hamlet.shots.contains { $0.0 == .arrow }, "it shot at neighbours")
+        r.turn(id, into: "werewolf", forSeconds: 60); XCTAssertEqual(r.souls[id]?[.village], v)
+        let p = d.door(tower, r); for _ in 0..<3 { r.people.place(id, at: SIMD3(p, 0)); live(t, 1) }
+        XCTAssertTrue(t.hamlet.shots.contains { $0.0 == .arrow }, "the tower looked away")
+    }
     func testThePageSaysWhatIsMissing() throws {
         let (t, v, _) = shores(), r = t.r, d = towns(t); r.groups[v]!.goods = [:]; func line() -> String? { d.lack(d.towns[v]!, r) }
         XCTAssertEqual(line()?.hasPrefix("Food"), true); r.groups[v]!.goods = [.bread: 300]; XCTAssertNotEqual(line()?.hasPrefix("Food"), true)
