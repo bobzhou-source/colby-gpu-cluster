@@ -203,6 +203,21 @@ final class NightFolkTests: XCTestCase {
         func crying() -> Bool { r.souls.values.contains { $0.species == "banshee" } }
         XCTAssertTrue(until(t, 2) { crying() }); t.run(12); XCTAssertTrue(crying(), "not before the burial"); t.wield("gore.bury", 30, 30, radius: 1); XCTAssertTrue(until(t, 12) { !crying() })
     }
+    /// Casts until it works once; the caster is rested each time.
+    func encore(_ t: Trial, by a: BodyID) { let was = t.r.tally["spell.skeleton"] ?? 0; for _ in 0..<60 where (t.r.tally["spell.skeleton"] ?? 0) == was { t.r.cure(a, "spent"); t.r.souls[a]!.spark = 1; _ = t.r.part(GiftsDomain.self).cast("skeleton", by: a, on: nil, t.r) }; XCTAssertGreaterThan(t.r.tally["spell.skeleton"] ?? 0, was) }
+    func testTheDeadAreAskedBackOnceAndDoNotAskOthers() {
+        let t = quiet(), r = t.r, a = person(t, 20, 20, "Ada"), b = person(t, 22, 20, "Ben"), v = r.found(.village, "Hollow") { $0.middle = [20, 20] }, faith = r.found(.religion, "The Second Shift")
+        for x in [a, b] { r.join(x, .village, v) }; r.join(a, .religion, faith); r.harm(b, 9999, .claw); t.run(0.2); encore(t, by: a)
+        XCTAssertTrue(r.isAlive(b)); XCTAssertEqual(r.souls[b]!.species, "skeleton"); XCTAssertEqual(horror(t).risen[b]?.master, a); XCTAssertEqual(r.souls[b]![.village], 0, "not a neighbour"); XCTAssertEqual(r.souls[b]![.religion], 0, "nor a believer")
+        let c = person(t, 21, 21, "Cleo"); r.harm(c, 9999, .claw); t.run(0.2); encore(t, by: b); XCTAssertFalse(r.isAlive(c), "a skeleton raised somebody"); r.erase(c)
+        r.harm(b, 9999, .claw); t.run(0.2); encore(t, by: a); XCTAssertFalse(r.isAlive(b), "twice")
+    }
+    func testSkeletonsOfOneBandKeepThePeace() {
+        let t = quiet(), r = t.r, a = person(t, 30, 30, "Ada"), x = r.create("skeleton", at: [31, 30])!, y = r.create("skeleton", at: [30, 31])!; for s in [x, y] { horror(t).bind(s, to: a, at: [30, 30], r) }
+        for _ in 0..<8 { r.harm(x, 2, .claw, by: y) }; XCTAssertLessThan(r.people.being(x)!.health, 1); t.run(0.2); XCTAssertNil(horror(t).risen[x]?.foe)
+        let guardID = r.create("skeleton", at: [50, 50])!, other = r.create("skeleton", at: [51, 50]) { $0.traits.insert("greedy") }!; r.renew(other); XCTAssertTrue(r.has(other, tag: .thief)); t.run(5)
+        XCTAssertEqual(r.people.being(guardID)!.health, 1, accuracy: 0.01); XCTAssertEqual(r.people.being(other)!.health, 1, accuracy: 0.01)
+    }
     func testTheRidersVictimDoesNotBecomeTheNextRider() {
         let t = quiet(visitors: true), r = t.r, a = person(t, 15, 15, "Ada"); for k in 0..<9 { _ = person(t, 50 + Float(k % 3), 50 + Float(k / 3), "P\(k)") }
         let x = r.create("headlessRider", at: [16, 15])!; r.harm(a, 9999, .claw, by: x); gore(t).cut(a, .head, by: x, r); r.erase(x)

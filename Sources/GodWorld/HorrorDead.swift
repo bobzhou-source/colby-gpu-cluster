@@ -29,6 +29,8 @@ extension HorrorDomain {
         risen[id]?.leader = nil; risen[id]?.foe = nil
         r.feel(id, for: lord, 1); r.cheer(id, 0, "I know that voice. I must stand by it.")
     }
+    /// How many stand by this voice, wherever they are.
+    func band(of lord: BodyID) -> Int { risen.values.reduce(0) { $0 + ($1.master == lord ? 1 : 0) } }
     func tidyDead(_ r: Realm) {
         for id in risen.keys.sorted() where !r.isAlive(id) || !Self.lesser.contains(r.souls[id]!.species) { risen[id] = nil }
         for id in alarms.keys.sorted() where !r.isAlive(id) || !r.has(status: "nightwatch", id) { alarms[id] = nil }
@@ -46,7 +48,8 @@ extension HorrorDomain {
         case .hurt:
             guard let id = t.who, t.amount > 0, r.isAlive(id) else { return }
             if var d = risen[id] {
-                if let by = t.other, by != d.master, by != id { d.foe = by }
+                // Two who stand by the same voice do not fall out over an elbow.
+                if let by = t.other, by != d.master, by != id, d.master == nil || risen[by]?.master != d.master { d.foe = by }
                 if t.amount > 0.06, t.cause != .hunger { d.wounded = true }
                 risen[id] = d
             }
@@ -292,12 +295,12 @@ extension HorrorDomain {
         } else { risen[id]?.foe = nil }
         if let lord = d.master, r.isAlive(lord), let q = r.place(lord) {
             if simd_distance(p, q) > 2.5 { task(id, "Standing by \(r.say(lord))", r); walkDead(id, p, to: q, r); return .going }
-            if let foe = aim[lord], foe != id, r.isAlive(foe), r.far(id, foe) < 6, risen[foe]?.master != lord { return fight(id, p, foe, "Guarding \(r.say(lord))", r) }
+            if let foe = aim[lord] ?? r.part(GiftsDomain.self).fights[lord]?.foe, foe != id, r.isAlive(foe), r.far(id, foe) < 6, risen[foe]?.master != lord { return fight(id, p, foe, "Guarding \(r.say(lord))", r) }
             if !hungry || s[.food] > 0.1 { r.people.order(id, .stay); task(id, "Guarding \(r.say(lord))", r); return .going }
         }
         if !eater {
             let home = r.structures[s.home]?.middle ?? d.post
-            if let x = r.around(home, 4).first(where: { v, _ in v != id && r.isAlive(v) && (r.has(v, tag: .thief) || r.souls[v]?.species == "ghoul") }) { return fight(id, p, x.id, "Guarding the tomb", r) }
+            if let x = r.around(home, 4).first(where: { v, _ in v != id && r.isAlive(v) && (r.souls[v]?.species == "ghoul" || risen[v] == nil && r.has(v, tag: .thief)) }) { return fight(id, p, x.id, "Guarding the tomb", r) }
             if r.souls[id] != nil { r.souls[id]!.task = s.job.isEmpty ? "Keeping watch" : "Back on duty: \(s.job)" }
             if simd_distance(p, home) > 1.5 { walkDead(id, p, to: home, run: false, r) } else { r.people.order(id, .stay) }; return .going
         }

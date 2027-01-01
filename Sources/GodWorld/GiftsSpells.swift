@@ -68,20 +68,29 @@ extension GiftsDomain {
     private func jump(_ id: BodyID, _ r: Realm) { guard let p = r.place(id) else { return }; var to = p; if let f = fights[id]?.foe { let w = apart(id, f, r); to = p + w * 9 } else if let m = r.structures[r.souls[id]?.home ?? 0]?.middle { to = m } else { let a = r.dice.roll() * 6.28; to = p + SIMD2(cos(a), sin(a)) * 8 }
         guard let q = r.people.footing(near: to) ?? r.people.footing(near: p + (p - to) * 0.7) else { return }; poof(p, .dust, 0xA35BC9, r); r.people.place(id, at: q); poof(SIMD2(q.x, q.y), .dust, 0xA35BC9, r); fights[id] = nil }
     /// One of the dead gets up, on the caster's side. Five at most follow one caster.
-    private func encore(_ id: BodyID, _ at: SIMD2<Float>, _ r: Realm) { var corpse: Being?, band = 0; r.people.near(at, 5) { b in if b.isDead { if corpse == nil, r.souls[b.id] != nil { corpse = b } } else if r.regard(b.id, id) > 0.8, r.has(b.id, tag: .undead) { band += 1 }; return true }
-        guard band < 5, let c = corpse, r.part(GoreDomain.self).raise(c.id, into: "skeleton", by: id, r) else { return }
-        for k in GroupKind.allCases where k != .family { r.join(c.id, k, r.souls[id]![k]) }
+    private func encore(_ id: BodyID, _ at: SIMD2<Float>, _ r: Realm) {
+        // It follows the one who asked. It does not move into the village, join the army or learn the hymns, and with them this spell.
+        guard let c = late(for: id, near: at, 5, r), r.part(GoreDomain.self).raise(c.id, into: "skeleton", by: id, r) else { return }
         r.souls[c.id]!.friend = id; r.souls[c.id]!.feelings = [id: 1]; r.afflict(c.id, "encore", for: 240) }
+
+    /// Somebody who can be asked back: had bones, and has not been back before. Whoever was asked back does not ask others.
+    private func late(for id: BodyID, near p: SIMD2<Float>, _ far: Float, _ r: Realm) -> Being? {
+        let dead = r.part(HorrorDomain.self); guard dead.risen[id] == nil, dead.band(of: id) < 5 else { return nil }; var found: Being?
+        r.people.near(p, far) { b in
+            guard b.isDead, !r.held.contains(b.id), let s = r.souls[b.id], let tags = Lore.find(.species, s.species)?.tags,
+                  tags.contains(.living), !tags.meets([.undead, .spirit, .plant, .machine, .mechanical, .stone, .tiny]) else { return true }
+            found = b; return false }
+        return found }
 
     /// In a fight: the first spell of his that helps now.
     func castInAnger(_ id: BodyID, _ foe: BodyID, _ d: Float, _ arts: [String], _ r: Realm) -> Bool { guard r.souls[id]?.statuses["spent"] == nil else { return false }; let health = r.people.being(id)?.health ?? 1
-        let open = arts.filter { a in guard let x = Spells.all[a], x.inFights, d <= x.range || !x.isHostile else { return false }; switch a { case "teleport": return health < 0.35; case "bloodrain", "cure": return health < 0.6; case "shield": return health < 0.8; case "lamp": return r.has(foe, tag: .undead) || r.has(foe, tag: .monster); case "silence": return !spells(of: foe, r).isEmpty; case "curse": return !r.has(status: "cursed", foe); default: return true } }
+        let open = arts.filter { a in guard let x = Spells.all[a], x.inFights, d <= x.range || !x.isHostile else { return false }; switch a { case "teleport": return health < 0.35; case "bloodrain", "cure": return health < 0.6; case "shield": return health < 0.8; case "lamp": return r.has(foe, tag: .undead) || r.has(foe, tag: .monster); case "silence": return !spells(of: foe, r).isEmpty; case "curse": return !r.has(status: "cursed", foe); case "skeleton": return r.place(id).flatMap { late(for: id, near: $0, 5, r) } != nil; default: return true } }
         guard let a = r.dice.pick(open) else { return false }; return cast(a, by: id, on: Spells.all[a]!.isHostile ? foe : a == "cure" || a == "bloodrain" ? id : nil, r) }
     /// In peace: whatever here could do with a little help. Nil: nothing.
     func errand(for id: BodyID, _ r: Realm) -> (spell: String, on: BodyID?, at: SIMD2<Float>)? { guard let p = r.place(id), let s = r.souls[id], s.spark > 0.4 else { return nil }
         for a in spells(of: id, r) { switch a {
             case "cure", "bloodrain": var who: BodyID?; r.people.near(p, 7) { b in guard !b.isDead, r.isAlive(b.id) else { return true }; if a == "cure" ? r.has(b.id, tag: .infected) : b.health < 0.6, b.id == id || r.regard(id, b.id) > -0.1 { who = b.id }; return who == nil }; if let who { return (a, who, r.place(who) ?? p) }
-            case "skeleton": if r.isNight { var at: SIMD2<Float>?; r.people.near(p, 7) { if $0.isDead { at = SIMD2($0.place.x, $0.place.y) }; return at == nil }; if let at { return (a, nil, at) } }
+            case "skeleton": if r.isNight, let x = late(for: id, near: p, 7, r) { return (a, nil, SIMD2(x.place.x, x.place.y)) }
             case "seedlings", "grass": if let i = r.land.index(p) { let t = r.land[i]; if t.isOpen, t.soil.isFertile, t.cover == .none, a == "grass" ? t.biome == .none || t.char > 80 : t.biome != .none && t.growth == .none { return (a, nil, p) } }
             case "lamp": if let i = r.land.index(p), r.land[i].taint > 90 { return (a, nil, p) }; case "teleport": if r.isNight, let m = r.structures[s.home]?.middle, simd_distance(m, p) > 14 { return (a, nil, p) }
             default: break } }
