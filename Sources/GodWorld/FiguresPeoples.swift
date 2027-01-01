@@ -38,8 +38,8 @@ enum FiguresPeoples {
     /// Many outfits look alike in many postures: who sleeps shows no weapon. They share a figure, and so its name and its memory.
     static func name(_ p: Folk, _ w: Wear, _ act: Act, _ beat: Int) -> ModelID { let v = seen(p, w, act); return "folk.\(p.kind.rawValue).\(v.dress.rawValue)\(v.style)\(v.weapon.rawValue)\(v.tool.map { "\($0.rawValue)" } ?? "").\(act)\(beat)" }
     private static func seen(_ p: Folk, _ w: Wear, _ act: Act) -> Wear { var v = w; v.style = w.style % p.styles; if act != .work { v.tool = nil }; if !act.shows { v.weapon = .none }
-        if act == .run, v.weapon != .none, v.weapon != .bow { v.weapon = .sword }; if act == .work { if v.tool == nil { v.tool = .hammer }; v.dress = v.dress == .child ? .child : .plain }
-        if v.weapon == .none, act == .aim { v.weapon = .none }; return v }
+        if act == .work { if v.tool == nil { v.tool = .hammer }; v.dress = v.dress == .child ? .child : .plain }
+        return v }
     // Clothing and weapons do not change the length of a leg. Childhood does.
     static let steps: [BodyKind: [SIMD2<Float>]] = Dictionary(uniqueKeysWithValues: folk.map { p in
         (p.kind, [Wear(), Wear(dress: .child)].map { w in

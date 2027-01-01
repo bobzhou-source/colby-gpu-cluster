@@ -40,6 +40,24 @@ final class CityCastTests: XCTestCase {
             XCTAssertNotEqual(try costume(.dog, p).frames, try costume(.dog, .standing).frames)
         }
     }
+    func testRunningKeepsTheAxeAndSpearOnBothBodies() throws {
+        let town = try costume(.civilian, .running)
+        let elf = try XCTUnwrap(FiguresPeoples.byKind[.elf])
+        func running(_ weapon: FiguresPeoples.Weapon) throws -> ([Box], [Box]) {
+            let w = FiguresPeoples.Wear(weapon: weapon)
+            let id = FiguresPeoples.name(elf, w, .run, 0)
+            for case let .define(key, body) in FiguresPeoples.define(.elf, look: UInt16(w.byte) << 8) where key == id {
+                return (try boxes(town.frames[Int(w.byte)][0]), body)
+            }
+            return try XCTUnwrap(nil as ([Box], [Box])?, "Missing elf pose \(id)")
+        }
+        let sword = try running(.sword)
+        for weapon in [FiguresPeoples.Weapon.axe, .spear] {
+            let held = try running(weapon)
+            XCTAssertNotEqual(held.0, sword.0)
+            XCTAssertNotEqual(held.1, sword.1)
+        }
+    }
     func testFineCrownSwordAndSpearKeepTheirMetalAndTheRifleIsCarved() throws {
         let town = try costume(.civilian, .standing)
         for w in [FiguresPeoples.Wear(weapon: .sword), .init(weapon: .spear), .init(dress: .crown), .init(dress: .crown, weapon: .sword)] {

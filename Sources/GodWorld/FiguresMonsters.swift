@@ -37,7 +37,7 @@ enum FiguresMonsters {
                 return act == .stand ? [ids[0], ids[0], ids[0], ids[1], ids[0], ids[1], ids[1], ids[0]] : act == .strike ? [ids[0], ids[1], ids[2], ids[2]] : ids } }
             if a.lacks.contains(.run) { for i in lengths.indices { lengths[i].y = lengths[i].x } }
             steps[a.kind] = lengths
-            if a.neck != 255, !giants.contains(where: { $0.kind == a.kind }), !boats.contains(where: { $0.kind == a.kind }) {
+            if a.neck != 255, !giants.contains(where: { $0.kind == a.kind }) {
                 let rest = (0..<a.builds).map { build -> [ModelID] in
                     let id = "realm.monsters.\(a.kind).\(build).sleep"
                     var s = Clay(); a.shape(&s, .stand, 0, build); s.lay()
