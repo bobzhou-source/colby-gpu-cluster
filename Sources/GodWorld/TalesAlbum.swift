@@ -28,7 +28,7 @@ extension TalesDomain {
         page = (found.count, s); return s }
 
     // MARK: The chronicle and the graphs
-    func history(_ r: Realm) -> [Page.Section] { Happening.Section.allCases.compactMap { s in let a = r.history.filter { $0.section == s }.suffix(60); return a.isEmpty ? nil : Page.Section(s.rawValue, tab: "Chronicle", a.reversed().map { h in Page.Line(h.text, Words.date(h.year), colour: h.colour, link: h.subject ?? h.place.flatMap(r.land.index).map { .tile($0) }) }) } }
+    func history(_ r: Realm) -> [Page.Section] { Happening.Section.allCases.compactMap { s in let a = r.history.filter { $0.isNews && $0.section == s }.suffix(60); return a.isEmpty ? nil : Page.Section(s.rawValue, tab: "Chronicle", a.reversed().map { h in Page.Line(h.text, Words.date(h.year), colour: h.colour, link: h.subject ?? h.place.flatMap(r.land.index).map { .tile($0) }) }) } }
     func numbers(_ r: Realm) -> Page.Section { Page.Section("Over the years", tab: "Numbers", blocks: [.lines([("Souls", r.souls.count), ("Ever born", r.counts["event.born"] ?? 0), ("Ever died", r.counts["died"] ?? 0), ("Wars fought", r.counts["event.warBegan"] ?? 0), ("Houses standing", r.structures.values.reduce(0) { $0 + ($1.health > 0 ? 1 : 0) })].map { Page.Line($0, "\($1)") }
         + r.counts.filter { $0.key.hasPrefix("died.") }.sorted { ($0.value, $1.key) > ($1.value, $0.key) }.prefix(12).map { Page.Line("Died of \(Words.plain(String($0.key.dropFirst(5))))", "\($0.value)", bar: Float($0.value) / Float(max(1, r.counts["died"] ?? 1))) })] + Self.series.map { s in .graph(s.lines.map { ($0.name, $0.colour, world[$0.id] ?? []) }) }) }
 

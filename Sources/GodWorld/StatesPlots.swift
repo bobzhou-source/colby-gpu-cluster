@@ -114,9 +114,9 @@ extension StatesDomain {
         case "harvest": "called the trees of \(title(t, r)) to arms"
         case "shield": "cast a shield over the soldiers of \(title(k, r))"
         case "brew": "gave the people of \(title(v, r)) a potion of speed"
-        case "ascend": "blessed House \(title(t, r))"
+        case "ascend": "blessed \(house(t, r))"
         default: "performed the rite of \(lore("plot." + p.id)!.name)"
         }
         r.record("\(called(id, r)) \(effect)\(because).", 0xB58CFF, at: at, in: .beliefs, of: f == 0 ? .being(id) : .group(f)); aftermath(p, id, on: t, r) }
-    private func ascend(_ c: Ref, _ r: Realm) { for t in Lore.all(.clan).filter({ $0.tags.contains(.cursed) }).map(\.id) { r.setTrait(c, t, false) }; r.setTrait(c, "ascended", true); for id in folk(c, r) { r.gain(id, "sparkgift"); r.renew(id); r.cheer(id, 0.8, "I have been improved.") }; r.record("The house of \(title(c, r)) shed its curses and gained the gift of magic.", 0xF3CF55, in: .houses, of: .group(c)) }
+    private func ascend(_ c: Ref, _ r: Realm) { for t in Lore.all(.clan).filter({ $0.tags.contains(.cursed) }).map(\.id) { r.setTrait(c, t, false) }; r.setTrait(c, "ascended", true); for id in folk(c, r) { r.gain(id, "sparkgift"); r.renew(id); r.cheer(id, 0.8, "I have been improved.") }; r.record("\(house(c, r)) shed its curses and gained the gift of magic.", 0xF3CF55, in: .houses, of: .group(c)) }
 }

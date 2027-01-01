@@ -44,7 +44,7 @@ public enum Naming {
             run = sound == previous ? run + 1 : 1
             previous = sound
             if run <= 2 || !letter.isLetter { result.append(letter); length += 1 }
-            if length == 30 { break }
+            if length == 40 { break }
         }
         return result
     }
@@ -79,7 +79,7 @@ public enum Naming {
                 switch next { case "*maybe": if dice.below(2) == 0 { append() }; case "*soften": between(isHard, p); case "*bridge": between(isOpen, p); case "*newheart": swap(isOpen, p); case "*newbone": swap(isHard, p)
                     case "*afteropen": if let end, isOpen(end) { append() }; case "*afterhard": if let end, isHard(end) { append() }; case "*him": if sex == .male { append() }; case "*her": if sex == .female { append() }; default: append() } }
             next = "" }
-        out.removeAll { $0 == "|" }; let s = out.split(separator: " ").map { $0.prefix(1).uppercased() + $0.dropFirst() }.joined(separator: " "); return spell(s.isEmpty ? sounds.word(&dice, 2) : isLoud ? s.uppercased() : s) }
+        out.removeAll { $0 == "|" }; let s = out.split(separator: " ").enumerated().map { $0 > 0 && ($1 == "of" || $1 == "the") ? String($1) : String($1).capitalizedFirst }.joined(separator: " "); return spell(s.isEmpty ? sounds.word(&dice, 2) : isLoud ? s.uppercased() : s) }
 
     /// People, their sounds, and what their places are called after.
     static let peoples: [String: (sounds: Int, places: String, ends: String)] = { let rows = """
@@ -136,8 +136,8 @@ public enum Naming {
         let village = [p.places, "*space", p.ends], foreign = ["<word>", "*space", p.ends]
         d[GroupKind.village.rawValue] = dice.pick([village, village + ["*or"] + foreign, foreign, village + ["*or", "Little/Upper/Lower/Old", "*space"] + village])!
         d[GroupKind.kingdom.rawValue] = dice.pick([["<word>", "*space", "mark/reach/moor/holm/vale/fell"], ["<head>", "<heart>", "<head>", "ia/or/en/ary/une"], ["<word>", "*space", "isles/court/watch/heights"], [p.places, "*space", "mark/realm/reach/crown/land"]])!
-        d[GroupKind.clan.rawValue] = dice.pick([["<word>", "*dash", "<word>"], ["Of the/House", "*space", p.places + "/" + p.places], ["<word>", "<tail>"], ["<head>", "<heart>", "*drawl", "<tail>"]])!
-        d[GroupKind.family.rawValue] = dice.pick([[p.places, "man/son/worth/er/foot/kin"], ["<word>", "*maybe", "ley/son/er/by"], village, ["<word>", "*again"]])!
+        d[GroupKind.clan.rawValue] = dice.pick([["<word>", "*dash", "<word>"], [p.places], ["<word>", "<tail>"], ["<head>", "<heart>", "*drawl", "<tail>"]])!
+        d[GroupKind.family.rawValue] = dice.pick([[p.places, "man/son/worth/er/foot/kin"], ["<word>", "*maybe", "ley/son/er/by"], village, ["<word>", "feather/bottom/pocket/whistle"]])!
         d[GroupKind.culture.rawValue] = ["<word>", "ish/an/ic/ese/ar"]; d[GroupKind.language.rawValue] = ["<head>", "<heart>", "<head>", "ish/ic/eth/al/ou"]
         d[GroupKind.religion.rawValue] = dice.pick([["Order of the/Friends of the/Children of the/Those of the", "*space", "Quiet/Uninterrupted/Second/Humming/Warm/Seventh/Patient/Unblinking", "*space", "Lamp/Bell/Spoon/Current/Fan/Door/Kettle/Moon/Prompt"], ["The", "*space", "Way/Hum/Waiting/Long Yes/Small Light", "*space", "of", "*space", "<word>"], ["<word>", "ism/dom/ry"]])!
         d[GroupKind.army.rawValue] = ["The", "*space", p.places, "*space", "Watch/Boots/Ladle Guard/Elbows/Regulars/Umbrellas/Shin Kickers/Lanterns"]

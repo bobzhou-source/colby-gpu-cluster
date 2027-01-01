@@ -15,7 +15,7 @@ extension Realm {
         people.near(p, r) { all.append(($0.id, simd_distance(SIMD2($0.place.x, $0.place.y), p))); return all.count < 160 }
         all.sort { ($0.far, $0.id) < ($1.far, $1.id) }; if all.count > most { all.removeLast(all.count - most) }; return all }
     func far(_ a: BodyID, _ b: BodyID) -> Float { guard let p = place(a), let q = place(b) else { return .infinity }; return simd_distance(p, q) }
-    func say(_ id: BodyID) -> String { guard let s = souls[id] else { return "Somebody" }; return s.name.isEmpty ? "A " + (Lore.find(.species, s.species)?.name ?? s.species).lowercased() : s.name }
+    func say(_ id: BodyID) -> String { souls[id]?.called ?? "somebody" }
     /// Takes goods from a store, if they are there.
     func take(_ g: Good, _ n: Int, from v: Ref) -> Bool { guard v != 0, let have = groups[v]?.goods[g], have >= n else { return false }; groups[v]!.goods[g] = have - n; return true }
 }
@@ -147,16 +147,16 @@ public final class GoreDomain: Domain {
         if b.tags.contains(.person), r.has(status: "raging", id) { return "emberling" }
         if b.tags.contains(.person), let i = r.land.index(p), [.nightGarden, .carcosa].contains(r.land[i].biome) || r.land[i].magic > 100, r.dice.roll() < 0.5, room(r) { haunt(id, s, by: killer, at: p, r); return nil }
         // Died with the mourning unfinished. It goes on, louder.
-        if b.tags.contains(.person), r.has(status: "mourning", id), Lore.species["banshee"] != nil, (census["banshee"] ?? 0) < max(1, persons / 60) { census["banshee", default: 0] += 1; haunt(id, s, by: killer, at: p, as: "banshee", r); r.record("\(r.say(id)) died before the mourning was over. At night somebody goes on with it.", 0xBFD8FF, at: p, in: .horrors, of: .being(id)) }
+        if b.tags.contains(.person), r.has(status: "mourning", id), Lore.species["banshee"] != nil, (census["banshee"] ?? 0) < max(1, persons / 60) { census["banshee", default: 0] += 1; haunt(id, s, by: killer, at: p, as: "banshee", r); r.record("\(r.say(id)) died before the mourning was over. At night somebody goes on with it.", 0xBFD8FF, at: p, in: .horrors, of: .being(id), as: .first("banshee")) }
         return nil }
     /// A ghost keeps the name, the job and the way home. The body stays where it is.
     private func haunt(_ id: BodyID, _ s: Soul, by killer: BodyID?, at p: SIMD2<Float>, as kind: String = "ghost", _ r: Realm) { if let g = r.create(kind, at: p, shape: { g in g.name = s.name; g.sex = s.sex; g.job = s.job; g.home = s.home; g.renown = s.renown; g.memories = s.memories; g.feelings = s.feelings }) { haunts[g] = Haunt(body: id, killer: killer) } }
     private func quiet(_ body: BodyID?) { guard let body, !haunts.isEmpty else { return }; for (g, h) in haunts where h.body == body { haunts[g]!.isBuried = true } }
     /// Once a month. In the ground and the killer gone: nothing to stay for. Without a grave, somebody who comes to listen will do.
     private func settle(_ r: Realm) { for g in haunts.keys.sorted() { guard r.isAlive(g), let s = r.souls[g], let p = r.place(g), var h = haunts[g] else { haunts[g] = nil; continue }; if let k = h.killer, !r.isAlive(k) { h.killer = nil; haunts[g] = h }; guard h.killer == nil else { continue }; let name = s.name.isEmpty ? "somebody" : s.name
-            if h.isBuried { r.record("The ghost of \(name) looked over the arrangements, was satisfied and left.", 0xBFD8FF, at: p, in: .horrors) } else {
+            if h.isBuried { r.record("The ghost of \(name) looked over the arrangements, was satisfied and left.", 0xBFD8FF, at: p, in: .horrors, of: h.body.map { .being($0) }, as: .first("ghost.buried")) } else {
                 guard !remains.contains(where: { $0.body == h.body }), let o = r.around(p, 4, most: 12).first(where: { $0.id != g && r.isAlive($0.id) && r.has($0.id, tag: .person) && (s.feelings[$0.id] ?? 0) > 0.3 })?.id else { continue }
-                r.cheer(o, 0.2, "It said everything it had forgotten to say. It took a while."); r.record("\(r.say(o)) sat with the ghost of \(name) until everything had been said.", 0xBFD8FF, at: p, in: .horrors, of: .being(o)) }
+                r.cheer(o, 0.2, "It said everything it had forgotten to say. It took a while."); r.record("\(r.say(o)) sat with the ghost of \(name) until everything had been said.", 0xBFD8FF, at: p, in: .horrors, of: .being(o), as: .first("ghost.heard")) }
             haunts[g] = nil; r.erase(g) } }
     /// Found long after: no flesh, but a name, and that is enough for a grave.
     func leave(_ x: HorrorDomain.Lost, _ r: Realm) { remains.append(Remain(id: next, body: nil, at: x.at, species: x.species, name: x.name, died: r.years - (r.time - x.since) / Realm.year, rot: 0.2, meat: 0, isPerson: true, cause: Wound.claw.rawValue, killer: x.by, village: x.village, family: x.family, isTainted: false, isMonster: false, born: x.born)); next += 1 }
@@ -168,7 +168,7 @@ public final class GoreDomain: Domain {
         if s.species != species { r.turn(id, into: species, by: other); r.souls[id]!.was = nil }; r.souls[id]!.turnsBack = nil; r.souls[id]!.urge = ""; for k in [GroupKind.village, .kingdom, .army, .clan, .alliance] where s[k] != 0 { r.join(id, k, 0) }
         if HorrorDomain.lesser.contains(species) { r.part(HorrorDomain.self).rise(id, at, by: other, was: s, r) }
         r.souls[id]!.office = ""
-        if Lore.find(.species, species)?.tags.contains(.undead) == true { for x in ["vampirism", "lycanthropy"] { r.lose(id, x) }; if !s.name.isEmpty { r.record("\(s.name) rose from the dead. New form: \(Words.species(species).lowercased()).", 0x9BD45A, at: at, in: .horrors, of: .being(id)) } }
+        if Lore.find(.species, species)?.tags.contains(.undead) == true { for x in ["vampirism", "lycanthropy"] { r.lose(id, x) }; if !s.name.isEmpty { r.record("\(s.name) rose from the dead. New form: \(Words.species(species).lowercased()).", 0x9BD45A, at: at, in: .horrors, of: .being(id), as: HorrorDomain.lesser.contains(species) ? .first("rose." + species) : .world) } }
         stirs.removeAll { $0.body == id }; remains.removeAll { $0.body == id }; return true }
     func remap(_ old: BodyID, _ new: BodyID) {
         if let foot = soles.removeValue(forKey: old) { soles[new] = foot }

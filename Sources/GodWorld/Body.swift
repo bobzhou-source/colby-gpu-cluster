@@ -254,7 +254,7 @@ public final class BodyDomain: Domain {
         more[id, default: More()].marks = (more[id]?.marks ?? []) + [event]
         if r.can(id, .memory) { r.remember(id, why, about: nil, at: r.place(id), weight: weight) }
         guard let t = leave(id, traits, why, r), s.isFavourite || !s.office.isEmpty else { return }
-        r.record("\(r.say(id)) has changed. \(why), and it shows: \((Lore.find(.trait, t)?.name ?? t).lowercased()).", at: r.place(id), in: s.isFavourite ? .favourites : .rulers, of: .being(id))
+        r.record("\(r.say(id)) has changed. \(why), and it shows: \((Lore.find(.trait, t)?.name ?? t).lowercased()).", at: r.place(id), in: .rulers, of: .being(id), as: .own)
     }
     /// That was close. The place is not forgotten, nor who did it.
     private func scare(_ id: BodyID, _ t: Tiding, _ r: Realm) {

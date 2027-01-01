@@ -123,7 +123,7 @@ extension GiftsDomain {
         if i.rarity == .legendary { i.qualities["everlasting"] = 1 }
         i.isEverlasting = i.qualities["everlasting"] != nil; i.isClingy = i.qualities["clingy"] != nil; i.isTouched = i.qualities["touched"] != nil; i.worth = Things.worth(i); i.name = Things.name(i, maker: name, &r.dice)
         r.note(e.key); r.note(m.key); r.items[i.id] = i; if case let .being(id) = holder { r.give(i.id, to: id) } else { shelve(i.id, r) }
-        if i.rarity == .legendary { r.record("\(i.name) is made\(name.isEmpty ? "" : " by " + name).", 0xF3CF55, at: maker.flatMap(r.place), in: .places, of: .item(i.id)); if let maker { r.souls[maker]?.renown += 40; r.cheer(maker, 0.4, "I will never make a better one."); r.tell(Tiding(.levelled, maker, at: r.place(maker))) } }
+        if i.rarity == .legendary { r.record(name.isEmpty ? "\(i.name) is made." : "\(name) made \(i.name).", 0xF3CF55, at: maker.flatMap(r.place), in: .places, of: .item(i.id)); if let maker { r.souls[maker]?.renown += 40; r.cheer(maker, 0.4, "I will never make a better one."); r.tell(Tiding(.levelled, maker, at: r.place(maker))) } }
         return i.id }
     /// Onto a shelf of a village or the ground, out of whoever's hands it was in.
     func lay(_ item: Ref, _ to: Item.Holder, _ r: Realm) { guard var i = r.items[item] else { return }; r.heed(.item(item)); packs[item] = nil; if case let .being(o) = i.holder, r.souls[o]?.items[i.slot] == item { r.souls[o]!.items[i.slot] = nil; r.renew(o) }; i.holder = to; r.items[item] = i; shelve(item, r) }
@@ -139,7 +139,7 @@ extension GiftsDomain {
         guard r.owner(at: p) == v else { continue }; let was = dropped.removeValue(forKey: k); lay(k, .group(v), r); r.counts["brought home", default: 0] += 1
         guard let was, was.village == v, was.who != id else { continue }; let bearer = r.say(id)
         for o in r.members[v] ?? [] where o != id && r.isAlive(o) { guard let s = r.souls[o], let dead = was.who, s.lover == dead || s.friend == dead || s.mother == dead || s.father == dead else { continue }; r.cheer(o, 0.1, "\(bearer) brought home what \(was.name) was carrying."); r.feel(o, for: id, 0.2) }
-        if i.rarity != .common { r.record("\(bearer) brought \(i.name) home to \(r.groups[v]!.name). \(was.name) had carried it.", 0xE8C15A, at: p, in: .places, of: .item(k)) } } }
+        if i.rarity != .common { r.record("\(bearer) brought \(i.name) home to \(r.groups[v]!.name).\(was.name.isEmpty || i.name.contains(was.name) ? "" : " \(was.name) had carried it.")", 0xE8C15A, at: p, in: .places, of: .item(k), as: .own, also: v) } } }
     /// Once a second: where everything is, and what the weather is wearing away.
     func tidy(_ r: Realm, age: Bool = false) { if age, !packs.isEmpty { unpack(r) }; barracks.removeAll(keepingCapacity: true)
         for x in r.structures.values where x.group != 0 && x.kind == "barracks" && x.health > 0 && x.done >= 1 {
@@ -156,7 +156,7 @@ extension GiftsDomain {
                 // What is broken already has nothing left to lose but its place in the grass.
                 if i.wear == 0 ? r.dice.roll() < damage.loss : i.wear <= damage.loss {
                     r.items[k] = nil; r.counts[damage.cause, default: 0] += 1
-                    if i.rarity != .common { r.record("\(i.name) \(damage.cause).", 0xB98254, at: r.land.middle(t), in: .places) }
+                    if i.rarity.rawValue >= Entry.Rarity.epic.rawValue { r.record("\(i.name) \(damage.cause).", 0xB98254, at: r.land.middle(t), in: .places) }
                     continue
                 }
                 if i.wear > 0 { r.items[k]!.wear -= damage.loss }
@@ -230,16 +230,16 @@ extension GiftsDomain {
         let hard = { (k: Ref?) -> Float in Float(k.flatMap { r.items[$0] }.flatMap { Things.rank[$0.material] } ?? 1) }
         if let blade { use(blade, 0.008 * (1 + hard(coat) / hard(blade)), by, r) }; if let coat { use(coat, 0.008 * (1 + hard(blade) / hard(coat)), hit, r) } }
     func use(_ item: Ref, _ share: Float, _ id: BodyID, _ r: Realm) { guard let i = r.items[item], !i.isEverlasting, i.wear > 0 else { return }; r.items[item]!.wear = max(0, i.wear - share); guard r.items[item]!.wear == 0 else { return }
-        r.renew(id); r.counts["broken", default: 0] += 1; r.cheer(id, -0.15, "It broke. It was fine a second ago."); if i.rarity != .common { r.record("\(i.name) breaks in the hands of \(r.souls[id]?.displayName ?? "its owner").", 0x8A8F98, at: r.place(id), of: .item(item)) } }
+        r.renew(id); r.counts["broken", default: 0] += 1; r.cheer(id, -0.15, "It broke. It was fine a second ago."); if i.rarity != .common { r.record("\(i.name) breaks in the hands of \(r.say(id)).", 0x8A8F98, at: r.place(id), of: .item(item), as: i.rarity.rawValue >= Entry.Rarity.epic.rawValue ? .world : .own) } }
     /// A weapon grows with its deeds: after ten kills it has a name, and later it is a legend.
     func renown(_ t: Tiding, _ r: Realm) { guard let by = t.other, let w = r.souls[by]?.items[.weapon], var i = r.items[w] else { return }; i.kills += 1; let grade = i.kills == 10 || i.kills == 25 || i.kills == 50 || i.kills == 100
-        if grade { let q = i.qualities.keys.filter(Things.graded.contains).sorted().max { i.qualities[$0]! < i.qualities[$1]! } ?? "heavy"; i.qualities[q] = min(5, (i.qualities[q] ?? 1) + 1); let was = i.name; if i.rarity == .legendary { i.qualities["everlasting"] = 1; i.isEverlasting = true }; i.worth = Things.worth(i); if i.rarity != .common, !i.isTouched { i.name = Things.name(i, maker: r.souls[by]?.name ?? "", &r.dice) }
-            r.record("After \(i.kills) kills \(was) is called \(i.name).", 0xF3CF55, at: t.at, of: .item(w)) }
+        if grade { let q = i.qualities.keys.filter(Things.graded.contains).sorted().max { i.qualities[$0]! < i.qualities[$1]! } ?? "heavy"; i.qualities[q] = min(5, (i.qualities[q] ?? 1) + 1); let was = i.rarity == .common && !i.isTouched ? "the " + i.name.lowercased() : i.name, old = i.name; if i.rarity == .legendary { i.qualities["everlasting"] = 1; i.isEverlasting = true }; i.worth = Things.worth(i); if i.rarity != .common, !i.isTouched { i.name = Things.name(i, maker: r.souls[by]?.name ?? "", &r.dice) }
+            if i.name != old { r.record("After \(i.kills) kills \(was) is called \(i.name).", 0xF3CF55, at: t.at, of: .item(w), as: i.rarity.rawValue >= Entry.Rarity.epic.rawValue ? .world : .own) } }
         r.items[w] = i; if grade { r.renew(by) } }
     /// The killer takes what is better than his own. The rest lies where he fell, at home too, until somebody picks it up.
     func inherit(_ t: Tiding, _ r: Realm) { guard let id = t.who, let s = r.souls[id], !s.items.isEmpty else { return }; let killer = t.other.flatMap { r.isAlive($0) ? $0 : nil }, tile = t.at.flatMap(r.land.index) ?? s.lastTile
         for slot in Item.Slot.allCases { guard let k = s.items[slot], let i = r.items[k] else { continue }
-            if let killer, canHold(killer, i, r), value(k, r) > value(r.souls[killer]?.items[slot], r) * 1.1 { swap(killer, k, r); r.items[k]!.isClingy = i.isClingy; if i.rarity.rawValue >= Entry.Rarity.epic.rawValue { r.record("\(r.souls[killer]!.displayName) took \(i.name) from the fallen \(s.displayName).", 0xE88A3A, at: t.at, of: .item(k)) } }
+            if let killer, canHold(killer, i, r), value(k, r) > value(r.souls[killer]?.items[slot], r) * 1.1 { swap(killer, k, r); r.items[k]!.isClingy = i.isClingy; if i.rarity.rawValue >= Entry.Rarity.epic.rawValue { r.record("\(r.say(killer)) took \(i.name) from \(s.called), who no longer needs it.", 0xE88A3A, at: t.at, of: .item(k)) } }
             else if let tile { lay(k, .ground(tile), r); dropped[k] = Dropped(who: id, name: s.displayName, village: s[.village]) } else { r.souls[id]!.items[slot] = nil; r.items[k] = nil } } }
     /// Whoever comes into the world with a tool in hand, as its kind does: the weapon named by its species.
     func arm(_ id: BodyID, _ r: Realm) { guard r.isAlive(id), let s = r.souls[id], s.isGrown, let e = Lore.find(.species, s.species) else { return }; for k in e.affects where k.hasPrefix("item.") { let kind = String(k.dropFirst(5)); guard let slot = Lore.find(.item, kind).flatMap({ Item.Slot(rawValue: $0.group) }), r.souls[id]!.items[slot] == nil else { continue }
@@ -253,10 +253,11 @@ extension GiftsDomain {
         let cells = Lore.all(.quality).filter { Things.fits($0.id, i.slot) }.map { q in Page.Cell(q.id, q.name + (i.qualities[q.id].map { Things.graded.contains(q.id) ? " \($0)" : "" } ?? ""), q.line, colour: i.qualities[q.id] == nil ? 0x4F5561 : Things.graded.contains(q.id) ? 0x5FC9D6 : 0xA35BC9, glow: i.qualities[q.id] == nil ? 0 : 1) }
         var numbers: [Page.Line] = []; for s in Stat.allCases { let n = (kind?.add[s] ?? 0) + (i.slot.takes(s) ? stuff?.add[s] ?? 0 : 0) + i.qualities.reduce(0) { $0 + (Lore.find(.quality, $1.key)?.add[s] ?? 0) * Float($1.value) }; if n != 0 { numbers.append(.init("\(s)".capitalized, (n > 0 ? "+" : "") + String(format: abs(n) < 1 ? "%.2f" : "%.0f", n))) } }
         let breakCase: [Page.Line] = i.kind == "soulcase" && i.wear > 0 ? [.init("Break the soul case", power: "gifts.edit.break", control: .button)] : []
+        let told = r.history.filter { $0.subject == .item(k) }.suffix(20).map { Page.Line($0.text, Words.date($0.year), colour: $0.colour) }
         return [Page.Section("About", tab: "Thing", [.init("Name", i.name, colour: Item.colour(i.rarity), power: "gifts.edit.name", control: .text(i.name)), .init("Kind", kind?.name ?? i.kind, power: "gifts.edit.kind", control: .choice(kinds, now: [i.kind], many: false)), .init("Material", stuff?.name ?? i.material, power: "gifts.edit.material", control: .choice(Things.materials.map { (id: $0.id, name: $0.name) }, now: [i.material], many: false)),
                 .init("Rarity", grades[i.rarity.rawValue], colour: Item.colour(i.rarity)), .init("Condition", i.wear == 0 ? "broken" : "", bar: i.wear), .init("Worth", "\(i.worth)"), .init("Kills", "\(i.kills)"), at] + breakCase),
             Page.Section("What it does", tab: "Thing", numbers), Page.Section("Qualities", tab: "Workbench", blocks: [.board(cells, across: 6, power: "gifts.edit.quality"), .lines([.init("Mend it", power: "gifts.edit.mend", control: .button), .init("Try again, a little", power: "gifts.edit.small", control: .button), .init("Try again, thoroughly", power: "gifts.edit.large", control: .button), .init("Turn into something similar", power: "gifts.edit.similar", control: .button), .init("Never wears out", power: "gifts.edit.everlasting", control: .toggle(i.isEverlasting)), .init("Cannot be put down", power: "gifts.edit.clingy", control: .toggle(i.isClingy)), .init("Favourite", power: "gifts.edit.favourite", control: .toggle(i.isFavourite))])]),
-            Page.Section("Its story", tab: "Story", [.init("Made", (i.maker.isEmpty ? "by nobody knows whom" : "by " + i.maker) + ", year \(Int(i.made))")] + i.past.enumerated().map { n, who in .init(n == 0 ? "First carried by" : "Then", who.isEmpty ? "somebody without a name" : who) })] }
+            Page.Section("Its story", tab: "Story", [.init("Made", (i.maker.isEmpty ? "by nobody knows whom" : "by " + i.maker) + ", year \(Int(i.made))")] + i.past.enumerated().map { n, who in .init(n == 0 ? "First carried by" : "Then", who.isEmpty ? "somebody without a name" : who) } + told)] }
     func gearPage(_ id: BodyID, _ r: Realm) -> [Page.Section] { guard let s = r.souls[id] else { return [] }; var gear: [Page.Line] = []
         for slot in Item.Slot.allCases { if let k = s.items[slot], let i = r.items[k] { gear.append(.init(slot.rawValue.capitalized, i.name + (i.wear == 0 ? " (broken)" : ""), bar: i.wear, colour: Item.colour(i.rarity), link: .item(k))) } }
         let arts = r.build(id)?.arts ?? []; var out: [Page.Section] = gear.isEmpty ? [] : [Page.Section("Gear", tab: "Gear", gear)]

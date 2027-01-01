@@ -136,9 +136,9 @@ extension GiftsDomain {
         for v in Set(sickly.keys).union(gates.keys).sorted() { guard let g = r.groups[v], g.ended == nil else { gates[v] = nil; continue }
             for i in Illnesses.all where i.isCatching { let n = sickly[v]?.cases[i.status] ?? 0
                 if gates[v]?.illness == i.entry.id { if n > 0 { gates[v]!.last = r.time } else if r.time - gates[v]!.last >= Realm.month * 2 { let x = gates.removeValue(forKey: v)!
-                    r.record("\(i.entry.name) is over in \(g.name). The gate is open again. \(x.caught) had it, \(x.died == 0 ? "nobody" : "\(x.died)") died of it.", 0xF4F1E6, at: g.middle, in: .disasters, of: .group(v)) } }
+                    r.record("\(i.entry.name) is over in \(g.name). The gate is open again. \(x.caught) had it, \(x.died == 0 ? "nobody" : "\(x.died)") died of it.", 0xF4F1E6, at: g.middle, in: .disasters, of: .group(v), as: x.died == 0 ? .own : .world) } }
                 else if gates[v] == nil, n >= 5 || n >= 2 && n * 8 >= (r.members[v]?.count ?? 0) { gates[v] = Gate(illness: i.entry.id, since: r.time, last: r.time, caught: n)
-                    r.record("\(i.entry.name) spreads in \(g.name). The gate is shut to strangers.", 0x9BD45A, at: g.middle, in: .disasters, of: .group(v)) } } } }
+                    r.record("\(i.entry.name) spreads in \(g.name). The gate is shut to strangers.", 0x9BD45A, at: g.middle, in: .disasters, of: .group(v), as: .own) } } } }
     /// Illnesses that begin by themselves, where the ground, the weather or a crowd invites them.
     func begins(_ id: BodyID, _ r: Realm) { guard r.isLaw("gifts.illness"), r.isLaw("gifts.outbreaks"), let p = r.place(id) else { return }; let m = Moment(me: id, other: nil, at: p, key: "")
         for i in Illnesses.all where i.entry.rules[0].ifs.allSatisfy({ r.holds($0, m) }) { expose(id, to: i, chance: 1, r) }
@@ -152,8 +152,8 @@ extension GiftsDomain {
     /// Who is ill now, counted once a second; an outbreak is news when it is five strong and again when it is over.
     func tellOutbreaks(_ r: Realm) { for i in Illnesses.all { guard var o = outbreaks[i.entry.id] else { continue }; let now = ill[i.status] ?? 0
         // A village that has shut its gate has told it already.
-        if !o.isKnown, now >= 5, !gates.values.contains(where: { $0.illness == i.entry.id }) { o.isKnown = true; outbreaks[i.entry.id] = o; let town = r.groups[o.village]; r.record("\(i.entry.name) spreads\(town.map { " in " + $0.name } ?? "").", 0x9BD45A, at: town?.middle, in: .disasters) }
-        if now == 0, r.time - (o.lastCase ?? -2) > 1 { if o.isKnown { r.record("\(i.entry.name) is over: \(o.caught) had it, \(o.died) died of it.", 0xF4F1E6, in: .disasters) }; outbreaks[i.entry.id] = nil } } }
+        if !o.isKnown, now >= 5, !gates.values.contains(where: { $0.illness == i.entry.id }) { o.isKnown = true; outbreaks[i.entry.id] = o; if let town = r.groups[o.village] { r.record("\(i.entry.name) spreads in \(town.name).", 0x9BD45A, at: town.middle, in: .disasters, of: .group(town.id), as: .own) } }
+        if now == 0, r.time - (o.lastCase ?? -2) > 1 { if o.isKnown, o.died > 0 || r.groups[o.village] != nil { r.record("\(i.entry.name) is over: \(o.caught) had it, \(o.died == 0 ? "nobody" : "\(o.died)") died of it.", 0xF4F1E6, in: .disasters, of: r.groups[o.village].map { .group($0.id) }, as: o.died == 0 ? .own : .world) }; outbreaks[i.entry.id] = nil } } }
 
     /// Ends every ailment of these groups.
     @discardableResult func cleanse(_ id: BodyID, _ groups: Set<String>, _ r: Realm) -> Int { var n = 0; for k in (r.souls[id]?.statuses.keys.sorted() ?? []) { guard let e = Lore.find(.status, k), groups.contains(e.group) else { continue }; r.cure(id, k); n += 1 }; return n }

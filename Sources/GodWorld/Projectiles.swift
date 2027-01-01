@@ -115,7 +115,7 @@ extension Realm: ShotWatch {
         let theirs = hurt[.kingdom], ours = id.flatMap { souls[$0]?[.kingdom] } ?? Ref(camp)
         guard !isAtWar(theirs, ours) else { return }
         let point = SIMD2(p.x, p.y), states = part(StatesDomain.self)
-        let name = id == nil ? "A tower" : states.called(id, self), who = states.called(victim, self)
+        let name = id == nil ? "a tower" : states.called(id, self), who = hurt.called
         let border = ours != 0 && theirs != 0 && theirs != ours
         if border { states.grudge(theirs, against: ours, "shot one of ours", self) }
         counts["stray shots", default: 0] += 1
@@ -125,12 +125,16 @@ extension Realm: ShotWatch {
             tell(Tiding(.betrayed, victim, by: id, at: point, word: "stray shot"))
             let indifferent = has(id, tag: .cruel) || has(id, tag: .mad) || !has(id, tag: .person)
             cheer(id, indifferent ? 0 : -0.24, indifferent ? "They were in the way." : "I should have waited for a clear shot.")
-            if hurt[.family] != 0, dice.roll() < 0.12 {
+            // A herd does not keep accounts, and nobody can swear anything against a tower or a beast.
+            if hurt[.family] != 0, has(victim, tag: .person), has(id, tag: .person), dice.roll() < 0.12 {
                 for kin in members[hurt[.family]] ?? [] where kin != id && kin != victim { feel(kin, for: id, -0.45); remember(kin, Memory(event: .betrayed, other: id, name: name, year: years, weight: 0.7)) }
                 record("The family of \(who) has sworn a feud with \(name) over a stray shot.", at: point, in: .houses, of: .being(id)); return
             }
         }
-        if border || hurt.isFavourite || !hurt.isGrown || hurt.office == "king" { record("\(name) hit \(who) with a stray shot.", at: point, in: .wars, of: .being(victim)) }
+        // A grown person keeps it as a memory. Between kingdoms it is news; a child has it written down.
+        let isNews = border || hurt.office == "king"
+        guard hurt.isFavourite || has(victim, tag: .person) && (isNews || !hurt.isGrown) else { return }
+        record("\(name) hit \(who) with a stray shot.", at: point, in: .wars, of: .being(victim), as: isNews ? .world : .own)
     }
     /// The crowd finishes its step before spells, wounds or building changes can
     /// spawn new bodies. Never keep the old realm alive across a world switch.

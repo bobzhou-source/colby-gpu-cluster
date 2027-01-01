@@ -26,8 +26,9 @@ extension Desk {
     public func sampleAudit() { realm?.sampleAudit() }
     public func auditReport() throws -> Data {
         guard let r = realm, let a = r.audit else { return Data() }
+        func told(_ h: Happening) -> String { "\(String(format: "%.1f", h.year)) [\(h.section)] \(h.text)" }
         return try JSONSerialization.data(withJSONObject: ["samples": a.samples, "events": a.events, "rules": r.tally, "counts": r.counts,
-            "story": r.history.map { "\(String(format: "%.1f", $0.year)) [\($0.section)] \($0.text)" }], options: [.prettyPrinted, .sortedKeys])
+            "story": r.history.filter(\.isNews).map(told), "asides": r.history.filter { !$0.isNews }.map(told)], options: [.prettyPrinted, .sortedKeys])
     }
 }
 

@@ -214,7 +214,9 @@ extension StatesDomain {
         guard let id = [s.mother, s.father].compactMap({ $0 }).first(where: may) ?? eldest ?? merit(adults(r.groups[k]!.seat, r).filter(may), r) else { return }
         set(k, "regent.i", Double(id.index), r); set(k, "regent.g", Double(id.generation), r); set(k, "regent.for", Double(king.index), r)
         r.cheer(id, 0.1, "I hold the pen. He holds the biscuit.")
-        r.record("\(called(id, r)) rules \(title(k, r)) until King \(s.name) can see over the table.", 0xF3CF55, at: r.place(king), in: .rulers, of: .group(k))
+        // That a child is king is news once. Who holds the pen this year is for the book of the kingdom.
+        let holder = called(id, r), isNews = r.groups[k]!.numbers["regency"] != Double(king.index); set(k, "regency", Double(king.index), r)
+        r.record(holder == s.name ? "One \(holder) rules \(title(k, r)) until the other, King \(s.name), can see over the table." : "\(holder) rules \(title(k, r)) until King \(s.name) can see over the table.", 0xF3CF55, at: r.place(king), in: .rulers, of: .group(k), as: isNews ? .world : .own)
     }
 
     func isGreedy(_ id: BodyID, _ r: Realm) -> Bool { r.souls[id]?.traits.contains("greedy") == true || r.has(id, tag: .thief) }
@@ -277,7 +279,7 @@ extension StatesDomain {
         guard let id = founder ?? grown.filter({ r.souls[$0]!.office.isEmpty }).max(by: { (skill($0), -r.souls[$0]!.born, $1) < (skill($1), -r.souls[$1]!.born, $0) }) else { return }
         let isFirst = r.groups[v]!.numbers["led"] == nil
         r.groups[v]!.leader = id; office(id, "leader", r); set(v, "led", r.years, r)
-        if isFirst { r.record("\(called(id, r)) decides where the fire goes in \(title(v, r)). Nobody has said “king” yet.", 0xE8C79A, at: middle(v, r), in: .places, of: .group(v)) }
+        if isFirst { r.record("\(called(id, r)) decides where the fire goes in \(title(v, r)). Nobody has said “king” yet.", 0xE8C79A, at: middle(v, r), in: .places, of: .group(v), as: .first("chief")) }
     }
     /// A new village: a daughter of its kingdom, the new seat of a king without one, a camp, or a kingdom at once.
     func arrive(_ v: Ref, byYou: Bool, _ r: Realm) {
@@ -558,7 +560,7 @@ extension StatesDomain {
         guard r.groups[k]!.numbers["taxed"] == nil, want != 0, r.years - (r.groups[k]!.numbers["levied"] ?? -99) > 2 else { return }
         set(k, "levied", r.years, r)
         let what: String? = want > was && want > 0 ? "has raised the taxes of \(title(k, r)). The new rate is “yes”." : want < was ? (isHard ? "told the collectors of \(title(k, r)) to stay at home while people are hungry." : "has lowered the taxes of \(title(k, r)). People are biting the coins.") : nil
-        if let what { r.record("\(voice(id, r)) \(what)", want > 0 ? 0xE88A3A : 0x9FD8CB, at: middle(k, r), in: .rulers, of: .group(k)) }
+        if let what { r.record("\(voice(id, r)) \(what)", want > 0 ? 0xE88A3A : 0x9FD8CB, at: middle(k, r), in: .rulers, of: .group(k), as: .first(want > 0 ? "taxes.up" : "taxes.down")) }
     }
 
     /// What a village can give away without going short itself.
@@ -674,7 +676,7 @@ extension StatesDomain {
                     : awe < -0.15 ? "\(name) says it told everybody so. In \(title(v, r)) they are locking doors against the sky."
                     : "\(name) saw a hand over \(title(v, r)) and is holding a long meeting about it."
                     : "\(name) has looked into what happened at \(title(v, r)). Somebody hummed it wrong. Everybody is to hum it again."
-                r.record(text, 0xC9B8F0, at: middle(v, r), in: .beliefs, of: .group(f))
+                r.record(text, 0xC9B8F0, at: middle(v, r), in: .beliefs, of: .group(f), as: isYours ? .world : .first("omen"))
             }
         }
     }

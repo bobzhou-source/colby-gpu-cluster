@@ -554,14 +554,14 @@ struct ChronicleRoom: View {
     }
     var body: some View {
         let filter = session.chronicleFilter, query = session.bookQuery
-        let history = session.view.history
+        let history = session.view.history, hasStory = history.contains(where: \.isNews)
         let all = history.indices.reversed().filter { i in
-            (filter == nil || history[i].section.rawValue == filter) && (query.isEmpty || history[i].text.localizedStandardContains(query))
+            history[i].isNews && (filter == nil || history[i].section.rawValue == filter) && (query.isEmpty || history[i].text.localizedStandardContains(query))
         }
         let boundary = lastRead.flatMap { mark in history.lastIndex { $0.signature == mark } }
         VStack(alignment: .leading, spacing: 0) {
-            if !history.isEmpty { storyFilters(query) }
-            if history.isEmpty {
+            if hasStory { storyFilters(query) }
+            if !hasStory {
                 Empty(title: "The story starts here", line: "Bring someone into the world to see what happens.", button: "Choose a creature") {
                     session.close(); session.browse(.life)
                 }
@@ -747,7 +747,7 @@ struct GraphsRoom: View {
                     Text("\(selected.count) of 6 lines").font(.small).foregroundStyle(god.soft)
                 }
                 if !graph.years.isEmpty {
-                    GraphView(graph.series, height: wide ? 148 : 88, years: graph.years, events: session.view.history.filter { $0.section == .wars || $0.section == .disasters }) {
+                    GraphView(graph.series, height: wide ? 148 : 88, years: graph.years, events: session.view.history.filter { $0.isNews && ($0.section == .wars || $0.section == .disasters) }) {
                         $0.visit(in: session)
                     }
                 } else {

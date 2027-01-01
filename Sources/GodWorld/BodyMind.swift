@@ -229,7 +229,7 @@ extension BodyDomain {
             if u == "body.tantrum", a.stage >= 2 { muse(id, "tantrum", r); r.people.near(p, 5) { if $0.id != id { muse($0.id, "sawtantrum", r) }; return true }; return .done }
             if isMercy, health < 0.45 { r.people.order(id, .stay); r.souls[id]!.feelings[f] = -0.3; r.souls[id]!.bruises?[f] = nil; muse(id, "wongrudge", r); muse(f, "lostgrudge", r); r.feel(f, for: id, -0.2); return .done }; if mine < (r.has(id, "brave") ? 0.12 : 0.28) { r.souls[id]![.safety] = 0.1; return .done }
             if a.since != 0, now - a.since < Realm.duration(1) / Double(max(0.3, r.stats(id)[.haste])) { return .going }
-            if isNear(f, 0.8 + 0.5 * r.stats(id)[.reach]) { r.people.order(id, .stay); a.since = now; a.stage += 1; blow(id, f, r); if u == "body.fight", a.stage == 1 { r.record("\(name(id, s)) and \(name(f, x)) started a fight over an old grudge.", 0xE88A3A, at: p, in: s.isFavourite || x.isFavourite ? .favourites : .places, of: .being(id)) } } else if let q = r.place(f) { head(id, q, run: true, r) }; return .going
+            if isNear(f, 0.8 + 0.5 * r.stats(id)[.reach]) { r.people.order(id, .stay); a.since = now; a.stage += 1; blow(id, f, r); if u == "body.fight", a.stage == 1 { r.record("\(name(id, s)) and \(name(f, x)) started a fight over an old grudge.", 0xE88A3A, at: p, in: s.isFavourite || x.isFavourite ? .favourites : .places, of: .being(id), as: x.isFavourite ? .world : .own) } } else if let q = r.place(f) { head(id, q, run: true, r) }; return .going
         case "body.provisions": return fetch(id, s, p, &a, r)
         case "body.forage", "body.nibble", "body.gnaw", "body.plug": guard isAt(id, a.goal, 1.6, r) else { return .going }; guard stay(1.5) else { return .going }; let d = u == "body.plug" ? Diet.current : r.diet(id); guard let f = BodyFoods.bite(r.land[a.tile], d), f != "fish" || r.part(TownsDomain.self).fish(at: a.goal, 0.05) else { return .failed }; r.land.edit(a.tile) { BodyFoods.bitten(&$0, d, as: f) }; feast(id, f, Good(rawValue: f) ?? .fruit, r); return .done
         case "body.bask": guard r.people.being(id)?.isIndoors == false else { return .failed }; r.souls[id]![.food] += 0.02; return r.souls[id]![.food] > 0.95 ? .done : now - a.began > 30 ? .done : .going
@@ -237,7 +237,7 @@ extension BodyDomain {
             if r.isAlive(b) { guard a.stage == 1 else { return .failed }; if simd_distance(p, q) < 1.3 { if now - a.since >= Realm.duration(1) / Double(max(0.3, r.stats(id)[.haste])) { a.since = now; blow(id, b, r) } } else { r.people.order(id, .attack(b)) }; return .going }; if a.stage == 1 { a.stage = 0; a.since = 0; r.people.order(id, .feed(b)) }
             guard simd_distance(p, q) < 1.5 else { return .going }; if a.since == 0 { a.since = now }; guard now - a.since > 3 else { return .going }; let isKin = x.species == s.species
             guard r.part(GoreDomain.self).eatBody(b, 1, r) else { return .failed }; if let i = r.land.index(q) { r.part(GoreDomain.self).addBlood(r, i, 0.4); r.land.edit(i) { if $0.growth == .none, !$0.isBuilt { $0.growth = .bones; $0.stage = 60 } } }
-            if isKin { r.souls[id]![.food] += 0.7; r.gain(id, "cannibal"); r.tell(Tiding(.ate, id, by: b, at: q, word: s[.food] < 0.1 ? "famine" : "kin")); if !r.diet(id).contains(.ownKind) { muse(id, "cannibal", r) }; r.record("Hungry, \(name(id, s)) ate the remains of \(name(b, x)).", 0x8A2A2C, at: q, in: .horrors, of: .being(id)) } else { feast(id, "meat", .meat, r) }; return .done
+            if isKin { r.souls[id]![.food] += 0.7; r.gain(id, "cannibal"); r.tell(Tiding(.ate, id, by: b, at: q, word: s[.food] < 0.1 ? "famine" : "kin")); if !r.diet(id).contains(.ownKind) { muse(id, "cannibal", r) }; r.record("Hungry, \(name(id, s)) ate the remains of \(name(b, x)).", 0x8A2A2C, at: q, in: .horrors, of: .being(id), as: .first("ate.kin")) } else { feast(id, "meat", .meat, r) }; return .done
         case "body.sip": guard let (v, _) = partner(1.4) else { return .failed }; guard isNear(v, 1.4) else { return .going }; if a.since == 0 { a.since = now; r.people.order(id, .drink(v)) }; guard now - a.since > 2 else { return .going }; r.harm(v, r.stats(v)[.health] * 0.12, .drained, by: id); r.souls[id]![.blood] += 0.6; if r.isAlive(v) { muse(v, "sipped", r) }; r.tell(Tiding(.drained, v, by: id, at: p)); feast(id, "blood", .blood, r); return .done
         case "body.sleep", "body.doze", "body.hibernate", "body.nap": if a.stage == 1, !isAt(id, a.goal, 2.5, r) { return now - a.began > 30 ? { r.people.order(id, .sleep); a.stage = 0; return .going }() : .going }
             if a.stage == 1 { more[id, default: More()].isHidden = true; r.people.hide(id, true) }; let long = r.isMade(id, "deepsleepers") || r.isMade(id, "onelongsleep") ? 1.7 : r.isMade(id, "naps") ? 0.6 : 1; r.people.order(id, .sleep); r.afflict(id, "asleep", for: u == "body.nap" ? 9 : u == "body.hibernate" ? 28 : (8 + Double(1 - s[.sleep]) * 28) * long); return .done
@@ -306,7 +306,7 @@ extension BodyDomain {
         default: return .failed } }
 
     // MARK: Between two
-    private func name(_ id: BodyID, _ s: Soul) -> String { s.name.isEmpty ? "a \(Lore.find(.species, s.species)?.name.lowercased() ?? "stranger")" : s.name }
+    private func name(_ id: BodyID, _ s: Soul) -> String { s.called }
     /// Whether somebody stands their ground against this one.
     func dares(_ id: BodyID, _ foe: BodyID, _ r: Realm) -> Bool { guard let s = r.souls[id], s.isGrown, let me = r.people.being(id), let it = r.people.being(foe), !r.part(GiftsDomain.self).isTooHot(foe, for: id, r) else { return false }; if s.traits.contains("peaceful") || s.traits.contains("dove") { return false }; if s.traits.contains("coward") { return me.health > 0.95 && it.health < 0.2 }; if s.traits.contains("brave") { return me.health > 0.15 }
         let a = r.stats(id), b = r.stats(foe), mine = me.health * a[.health] * max(1, a[.damage]), its = it.health * b[.health] * max(1, b[.damage]); return me.health > 0.3 && mine * (1 + a[.warfare] / 20) > its * 0.6 }
@@ -472,7 +472,7 @@ extension BodyDomain {
             r.part(TownsDomain.self).leave(visitor, r)
             if a.home != 0 { r.structures[a.home]?.residents.removeAll { $0 == visitor }; r.souls[visitor]?.home = 0 }
             r.souls[visitor]?.job = ""; r.join(visitor, .village, village.id)
-            r.record("\(r.say(visitor)) moved to \(village.name) to live with \(r.say(host)).", at: r.place(visitor), of: .being(visitor)); return
+            r.record("\(r.say(visitor)) moved to \(village.name) to live with \(r.say(host)).", at: r.place(visitor), of: .being(visitor), as: .own, also: village.id); return
         } }
     }
     /// Whether the two would look at each other at all.
@@ -501,7 +501,7 @@ extension BodyDomain {
     private func confide(_ a: BodyID, _ b: BodyID, _ r: Realm) {
         guard r.can(a, .memory), r.can(a, .speech), r.can(b, .memory), r.dice.roll() < 0.35,
               let m = r.souls[a]?.memories.filter({ $0.what != nil && !$0.isYours && $0.weight >= 0.6 && $0.other != b }).max(by: { $0.weight < $1.weight }), let what = m.what else { return }
-        let text = "\(r.say(a)) \(what.prefix(1).lowercased())\(what.dropFirst())"
+        let text = "\(r.say(a).capitalizedFirst) \(what.prefix(1).lowercased())\(what.dropFirst())"
         guard r.souls[b]?.memories.contains(where: { $0.what == text }) == false else { return }
         r.remember(b, text, about: m.other ?? a, at: m.at, weight: Double(min(0.5, m.weight * 0.5)))
         guard let o = m.other, r.isAlive(o) else { return }
