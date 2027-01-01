@@ -158,6 +158,7 @@ private func pinned<T>(_ dayFraction: Double, dayOfYear: Double = CityPalette.mi
         var deskTicks = 0, deskSpeed = 1
         var laws: [(String, Bool)] = []
         let city: Options, frames, step, advance: Int, hour: Double?
+        var villages = 0
         static func point(_ text: String) throws -> SIMD3<Float> {
             let parts = text.split(separator: ",", omittingEmptySubsequences: false)
             let v = parts.compactMap { Float($0) }
@@ -188,6 +189,7 @@ private func pinned<T>(_ dayFraction: Double, dayOfYear: Double = CityPalette.mi
                 case "--at-step": at = try integer(key, value, 0...100000000)
                 case "--inspect": inspector = value
                 case "--desk-state": state = try DeskState(value)
+                case "--villages": villages = try integer(key, value, 1...8)
                 case "--desk-bench": deskTicks = try integer(key, value, 1...100000)
                 case "--desk-speed":
                     guard value == "1" || value == "10" else { throw ArgumentError("--desk-speed expects 1 or 10") }
@@ -201,7 +203,7 @@ private func pinned<T>(_ dayFraction: Double, dayOfYear: Double = CityPalette.mi
                 case "--view":
                     if !["whole", "village", "fight", "boat"].contains(value) { _ = try Self.point(value) }
                     views.append(value)
-                case "--render-god", "--kept", "--city-date", "--city-size", "--city-scale", "--city-camera-scale", "--city-scenario", "--years", "--audit", "--steps", "--frames", "--step", "--hour": break
+                case "--render-god", "--kept", "--city-date", "--city-size", "--city-scale", "--city-camera-scale", "--city-scenario", "--years", "--audit", "--villages", "--steps", "--frames", "--step", "--hour": break
                 default: throw ArgumentError("Unknown render-god option: \(key)")
                 }
             }
@@ -296,6 +298,15 @@ private func pinned<T>(_ dayFraction: Double, dayOfYear: Double = CityPalette.mi
             if let said = desk.view.said { print(said) }
         }
         tick(0)
+        // The same villages in the same places, for counting one version against another.
+        var seats: [SIMD2<Float>] = []
+        for k in 0..<g.villages * 400 where seats.count < g.villages {
+            let i = (k &* 7919 &+ 4001) % ground.land.tiles.count, t = ground.land[i], at = ground.land.middle(i)
+            guard t.isOpen, t.soil.isFertile, seats.allSatisfy({ simd_distance($0, at) > 28 }) else { continue }
+            var stroke = Stroke("hand.village", at: at, brush: Brush()); stroke.amount = 14
+            stroke.value = .fields(["species": .text(["human", "dwarf", "elf", "orc"][seats.count % 4])]); desk.wield(stroke); tick(0)
+            if let said = desk.view.said { print(said) }; seats.append(at)
+        }
         applyPowers()
         if o.values["--audit"] != nil { desk.startAudit(); desk.sampleAudit() }
         let halfYear = Int((Realm.secondsPerYear / SimDriver.dt / 2).rounded())
