@@ -342,7 +342,14 @@ public struct GodOverlay: View { let session: GodSession, theme: GodTheme
             Self.drawAim(AimFrame(at: .zero, spot: Spot(ground: .zero), world: session.desk.aim, style: .none), &c, size, host)
         }
         if session.trace.count > 1 { var path = Path(); path.addLines(session.trace); path.closeSubpath(); c.stroke(path, with: .color(brass), style: .init(lineWidth: 1.5, dash: [6,5])) }
-        if session.held > 0, let p = session.pointerAt { let r = CGRect(x: p.x - 16, y: p.y - 16, width: 32, height: 32); c.stroke(Path(ellipseIn: r), with: .color(.black.opacity(0.4)), lineWidth: 5); c.stroke(Path { $0.addArc(center: p, radius: 16, startAngle: .degrees(-90), endAngle: .degrees(-90 + Double(min(1, session.held / 4)) * 360), clockwise: false) }, with: .color(brass), lineWidth: 3) }
+        if session.held > 0, let p = session.pointerAt {
+            let fraction = min(1, session.held / (session.power?.needsHold == true ? 1 : 4))
+            for i in 0..<60 {
+                let theta = CGFloat(i) * .pi / 30
+                let x = (p.x / 2 + 10 * sin(theta)).rounded() * 2, y = (p.y / 2 - 10 * cos(theta)).rounded() * 2
+                c.fill(Path(CGRect(x: x, y: y, width: 2, height: 2)), with: .color(Float(i) < fraction * 60 ? theme.brassHi : theme.edge))
+            }
+        }
         labels(&c, size)
     }
     private func labels(_ c: inout GraphicsContext, _ size: CGSize) {
