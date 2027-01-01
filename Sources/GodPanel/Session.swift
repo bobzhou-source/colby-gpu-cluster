@@ -103,7 +103,14 @@ public struct Key: Equatable, Sendable { public enum Code: Equatable, Sendable {
     // In the hand.
     public private(set) var power: Power?
     public private(set) var tool = Tool.hand
-    public var brush = Brush() { didSet { if oldValue != brush { saveTool() } } }
+    /// A brush picked with an empty hand is the starting brush for unconfigured families.
+    @ObservationIgnored private var startingBrush = Brush()
+    public var brush = Brush() {
+        didSet {
+            if power == nil { startingBrush = brush }
+            else if oldValue != brush { saveTool() }
+        }
+    }
     public var amount = 1 { didSet { if oldValue != amount { saveTool() } } }
     @ObservationIgnored private var settings: [String: [Int]] = [:]
     @ObservationIgnored private var restoring = false
@@ -123,7 +130,7 @@ public struct Key: Equatable, Sendable { public enum Code: Equatable, Sendable {
         if let b = saved, b.count == 3, Brush.Shape.allCases.indices.contains(b[1]) {
             brush = Brush(radius: min(Self.widest, max(0, b[0])), shape: Brush.Shape.allCases[b[1]])
             amount = min(200, max(1, b[2]))
-        } else { brush = Brush(); amount = 1 }
+        } else { brush = startingBrush; amount = 1 }
     }
     /// What every basket was filled with, by power.
     private(set) var baskets: [String: [String: Value]] = [:]
