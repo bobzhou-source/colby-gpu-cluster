@@ -9,7 +9,6 @@ extension GodSession.Room {
         case .basket: "Set up"
         case .keys: "Keys"
         case .hatch: "Advanced"
-        case .start: "God Box"
         default: bookTab!.rawValue
         }
     }
@@ -591,17 +590,161 @@ struct AgesRoom: View { let session: GodSession; @State private var picked: Int?
 /// A world in a globe of glass.
 struct Globe: View { let map: [UInt32], width: Int; var size: CGFloat = 56; @Environment(\.god) private var god
     var body: some View { VStack(spacing: -2) { ZStack { Circle().fill(Color(rgb: 0x9FC4D6).opacity(0.35)); if let i = Pictures.image(map.map { $0 | 0xFF00_0000 }, width) { Image(decorative: i, scale: 1).interpolation(.none).resizable().frame(width: size * 0.6, height: size * 0.6).rotationEffect(.degrees(45)).scaleEffect(x: 1, y: 0.62).offset(y: size * 0.1) }; Ellipse().fill(.white.opacity(0.35)).frame(width: size * 0.2, height: size * 0.1).rotationEffect(.degrees(-35)).offset(x: -size * 0.26, y: -size * 0.28); Circle().strokeBorder(god.line, lineWidth: 1) }.frame(width: size, height: size); UnevenRoundedRectangle(topLeadingRadius: 2, bottomLeadingRadius: 4, bottomTrailingRadius: 4, topTrailingRadius: 2).fill(Color(rgb: 0x9A6A43)).frame(width: size * 0.62, height: size * 0.14) }.accessibilityHidden(true) } }
-struct ShelfRoom: View { let session: GodSession, isStart: Bool; @State private var gone: KeptWorld?; @State private var renaming: UUID?; @Environment(\.god) private var god
-    init(session: GodSession, isStart: Bool = false) { (self.session, self.isStart) = (session, isStart) }
-    var body: some View { ScrollView { VStack(alignment: .leading, spacing: 14) {
-            if isStart { Text("A town, a sky and nobody in charge. Paint land, drop in wolves, start a faith, or only watch. Nothing here touches the real cluster.").font(.plain).foregroundStyle(god.soft).fixedSize(horizontal: false, vertical: true)
-                VStack(spacing: 6) { Button("Play with this city") { session.close() }.buttonStyle(.desk(isOn: true, isWide: true)); if let w = session.worlds.first { Button("Resume \(w.name), year \(Int(w.year))") { session.reopen(w) }.buttonStyle(.desk(isWide: true)) }; Button("Make a new world") { session.visit(.maker) }.buttonStyle(.desk(isWide: true)) } }
-            else { Flow { Button("Save") { session.saveNow() }.buttonStyle(.desk(isOn: true)).disabled(session.isSaving); Button("Save a copy") { session.saveNow(copy: true) }.buttonStyle(.desk).disabled(session.isSaving); Button("New world") { session.visit(.maker) }.buttonStyle(.desk) }; Text("This world is a copy. It saves automatically every five minutes and when you leave.").font(.small).foregroundStyle(god.soft) }
-            if let n = session.note { HStack { Text(n).font(.plain).foregroundStyle(god.ink).fixedSize(horizontal: false, vertical: true); Spacer(); if session.isStuck { Button("Leave without saving") { session.leaveAnyway() }.buttonStyle(.desk(isBad: true)) }; SignButton("xmark", "Dismiss") { session.forgive() } }.padding(.leading, 10).background(god.raised, in: .rect(cornerRadius: 6)) }
-            if !session.worlds.isEmpty { Text(isStart ? "On the shelf" : "\(session.worlds.count) on the shelf").font(.plain.weight(.semibold)).foregroundStyle(god.ink); LazyVStack(spacing: 8) { ForEach(session.worlds) { w in row(w) } } } else if !isStart { Empty(title: "An empty shelf", line: "Worlds you save stand here, each in its globe.") }
-        }.padding(12) }.confirmationDialog("Delete \(gone?.name ?? "")?", isPresented: Binding { gone != nil } set: { if !$0 { gone = nil } }) { Button("Delete", role: .destructive) { if let g = gone { session.delete(g) }; gone = nil }; Button("Keep it", role: .cancel) { gone = nil } } message: { Text("This world cannot be brought back, not even by you.") } }
-    private func row(_ w: KeptWorld) -> some View { HStack(spacing: 10) { Globe(map: w.map, width: w.mapWidth, size: 48); VStack(alignment: .leading, spacing: 1) { if renaming == w.id { EntryField("Name", w.name, limit: 30) { session.rename(w, $0); renaming = nil } } else { Text(w.name + (w.autosaveOf == nil ? "" : " (kept by itself)")).font(.plain.weight(.medium)).foregroundStyle(god.ink).lineLimit(1) }; Text(w.summary).font(.small).monospacedDigit().foregroundStyle(god.soft); Text(w.date, format: .dateTime.day().month().hour().minute()).font(.small).foregroundStyle(god.soft) }; Spacer(minLength: 0)
-            Button("Open") { session.reopen(w) }.buttonStyle(.desk).disabled(session.isSaving); Menu { Button("Rename") { renaming = w.id }; Button("Delete", role: .destructive) { gone = w } } label: { Image(systemName: "ellipsis").font(.plain).foregroundStyle(god.ink).frame(width: 28, height: 28).contentShape(.rect) }.menuStyle(.button).buttonStyle(.plain).menuIndicator(.hidden).fixedSize().deskTip(w.name, "Rename or delete this world.").accessibilityLabel("More for \(w.name)") }.padding(8).background(god.raised.opacity(0.5), in: .rect(cornerRadius: 8)) } }
+private struct WorldLines: View {
+    let session: GodSession
+    let tab: String
+    var include: (Page.Line) -> Bool = { _ in true }
+    @State private var discarding: Page.Line?
+    var body: some View {
+        if let p = session.view.page, p.subject == .world {
+            ForEach(p.sections.filter { $0.tab == tab }, id: \.title) { s in
+                ForEach(s.blocks.indices, id: \.self) { i in
+                    if case let .lines(lines) = s.blocks[i] {
+                        ForEach(lines.indices, id: \.self) { j in
+                            if include(lines[j]) {
+                                let line = lines[j]
+                                LineView(line: line, open: session.link) { power, value in
+                                    if power.hasPrefix("hand.world.keptDrop.") { discarding = line }
+                                    else { session.use(power, value) }
+                                }
+                            }
+                        }
+                    }
+                }
+            }.confirmationDialog("Remove this saved setup?", isPresented: Binding(get: { discarding != nil }, set: { if !$0 { discarding = nil } }), titleVisibility: .visible) {
+                Button("Remove setup", role: .destructive) { if let power = discarding?.power { session.use(power) } }
+                Button("Cancel", role: .cancel) {}
+            }
+        }
+    }
+}
+
+struct ShelfRoom: View {
+    let session: GodSession
+    @State private var gone: KeptWorld?
+    @State private var leaving = false
+    @State private var renaming: UUID?
+    @State private var name = ""
+    @Environment(\.god) private var god
+    @Environment(\.godViewMenu) private var viewMenu
+    var body: some View {
+        RoomScroll {
+            VStack(alignment: .leading, spacing: 8) {
+                if !session.view.failedToOpen {
+                    HStack(spacing: 4) {
+                        Text(session.view.plan.name).font(.head).fixedSize(horizontal: false, vertical: true)
+                        Spacer(minLength: 4)
+                        if session.isSaving { Text("Saving…").foregroundStyle(god.soft) }
+                        Button("Save") { session.saveNow() }.buttonStyle(.desk).fixedSize().disabled(session.isSaving)
+                        Button("Save a copy") { session.saveNow(copy: true) }.buttonStyle(.desk).fixedSize().disabled(session.isSaving)
+                    }
+                }
+                if let note = session.note, !session.isSaving {
+                    Text(note).font(.plain).foregroundStyle(god.soft).fixedSize(horizontal: false, vertical: true)
+                    if session.retrySave != nil || session.backup != nil || session.isStuck {
+                        Flow(gap: 4) {
+                            if let retry = session.retrySave { Button("Try again", action: retry).buttonStyle(.desk) }
+                            if let backup = session.backup {
+                                Button("Open backup · Year \(Int(backup.year))") { session.reopen(backup, recovering: true) }.buttonStyle(.desk)
+                            }
+                            if session.isStuck { Button("Leave without saving") { leaving = true }.buttonStyle(.desk(isBad: true)) }
+                            Button("Dismiss") { session.forgive() }.buttonStyle(.desk)
+                        }
+                    }
+                }
+                Flow(gap: 4) {
+                    if let viewMenu { viewMenu }
+                    else if let enlarge = session.host.enlarge { Button("Own window", action: enlarge).buttonStyle(.desk) }
+                    Button("Keys") { session.visit(.keys) }.buttonStyle(.desk)
+                    if viewMenu == nil { Button("Hide interface") { session.isHidden = true }.buttonStyle(.desk) }
+                }
+                LazyVGrid(columns: [GridItem(.adaptive(minimum: 184, maximum: 184), spacing: 8)], alignment: .leading, spacing: 8) {
+                    Button { session.visit(.maker) } label: {
+                        VStack(spacing: 8) {
+                            PixelIcon(rows: Art.room(.maker), size: 48)
+                            Text("New world").font(.head)
+                            if session.worlds.isEmpty { Text("Choose the land and who lives there.").font(.small).foregroundStyle(god.soft).multilineTextAlignment(.center) }
+                        }.padding(8).frame(width: 184, height: 152).background(god.raised).contentShape(.rect)
+                    }.buttonStyle(.plain).deskID("New world")
+                    ForEach(session.worlds) { w in card(w) }
+                }
+                if !session.view.failedToOpen {
+                    DisclosureGroup("World name and saved setups") {
+                        WorldLines(session: session, tab: "World") { $0.power == "hand.world.name" }
+                        WorldLines(session: session, tab: "Set-ups")
+                    }
+                }
+            }.padding(14)
+        }
+        .confirmationDialog("Delete \(gone?.name ?? "")?", isPresented: Binding(get: { gone != nil }, set: { if !$0 { gone = nil } }), titleVisibility: .visible, presenting: gone) { w in
+            Button("Delete world", role: .destructive) { session.delete(w) }
+            Button("Cancel", role: .cancel) {}
+        } message: { _ in Text("This saved world cannot be brought back.") }
+        .confirmationDialog("Leave without saving?", isPresented: $leaving, titleVisibility: .visible) {
+            Button("Leave without saving", role: .destructive) { session.leaveAnyway() }
+            Button("Cancel", role: .cancel) {}
+        } message: { Text("You will lose everything since the last successful save.") }
+    }
+    private func card(_ w: KeptWorld) -> some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Button { session.reopen(w) } label: {
+                ZStack(alignment: .bottomLeading) {
+                    if let image = Pictures.image(w.map.map { $0 | 0xFF00_0000 }, w.mapWidth) {
+                        Image(decorative: image, scale: 1).interpolation(.none).resizable().aspectRatio(contentMode: .fill)
+                            .frame(width: 176, height: 96).clipped()
+                    } else { PixelIcon(rows: Art.room(.shelf), size: 48).frame(width: 176, height: 96) }
+                    Text("Open").font(.plain.weight(.semibold)).padding(.horizontal, 8).frame(height: 28).background(god.surface)
+                }.contentShape(.rect)
+            }.buttonStyle(.plain).accessibilityLabel("Open \(w.name)").disabled(session.isSaving)
+            if renaming == w.id {
+                HStack(spacing: 4) {
+                    RoomField(label: "Name", text: $name)
+                    Button("Done") { session.rename(w, name); renaming = nil }.buttonStyle(.desk)
+                        .disabled(name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                }
+                Button("Cancel") { renaming = nil }.buttonStyle(.desk)
+            } else {
+                HStack(alignment: .firstTextBaseline, spacing: 4) {
+                    Text(w.name).font(.plain.weight(.semibold)).fixedSize(horizontal: false, vertical: true)
+                    Spacer(minLength: 0)
+                    Menu("More") {
+                        Button("Rename") { name = w.name; renaming = w.id }
+                        Button("Duplicate") { session.duplicate(w) }
+                        Button("Delete", role: .destructive) { gone = w }
+                    }.fixedSize().disabled(session.isSaving).accessibilityLabel("More for \(w.name)")
+                }
+            }
+            Text("Year \(Int(w.year)) · \(w.souls.formatted()) alive" + (w.autosaveOf == nil ? "" : " · Auto"))
+                .font(.small).monospacedDigit().foregroundStyle(god.soft).fixedSize(horizontal: false, vertical: true)
+        }.padding(4).frame(width: 184, alignment: .leading).background(god.raised)
+            .deskTip(w.name, w.summary + " · " + w.date.formatted(date: .abbreviated, time: .shortened))
+    }
+}
+
+/// The same seed and shape as the new ground, revealed from the centre out.
+public struct GrowingLand: View {
+    let plan: WorldPlan, theme: GodTheme
+    @State private var image: CGImage?
+    @State private var grown = false
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    public init(plan: WorldPlan, theme: GodTheme) { self.plan = plan; self.theme = theme }
+    public var body: some View {
+        VStack(spacing: 16) {
+            if let image {
+                Image(decorative: image, scale: 1).interpolation(.none).resizable().frame(width: 168, height: 168)
+                    .mask { Rectangle().scaleEffect(grown || reduceMotion ? 1 : 0.12) }
+                    .rotationEffect(.degrees(45)).scaleEffect(x: 1, y: 0.62)
+                    .onAppear { withAnimation(reduceMotion ? nil : .easeOut(duration: 0.26)) { grown = true } }
+            }
+            Text(plan.name).font(.head).foregroundStyle(theme.ink)
+        }.frame(maxWidth: .infinity, maxHeight: .infinity).background(theme.ground)
+            .task(id: plan) {
+                let p = plan
+                let pixels = await Task.detached { Realm.sketch(p, side: 48).map { $0 | 0xFF00_0000 } }.value
+                if !Task.isCancelled { image = Pictures.image(pixels, 48) }
+            }
+    }
+}
 
 /// Plans a world and shows what it would be.
 struct MakerRoom: View { let session: GodSession; @State private var plan = MakerRoom.fresh(); @State private var map: [UInt32] = []; @State private var shapes: [WorldPlan.Shape: [UInt32]] = [:]; @State private var showsMore = false; @Environment(\.god) private var god
