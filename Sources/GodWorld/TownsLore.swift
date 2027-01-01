@@ -55,6 +55,9 @@ extension TownsDomain {
         Urge("towns.mend", "Seeing the healer", "It is only a scratch. A long one.", .pressing, weight: 2, rest: 40, if: [.belongs(.village), .healthBelow(0.5)]),
         Urge("towns.board", "Going aboard", "One foot on the plank already.", .pressing, common: false), Urge("towns.settle", "Moving out", "Everything they own is on one cart.", .pressing, common: false),
         Urge("towns.quench", "Fighting the fire", "Buckets, quickly.", .pressing, weight: 9, rest: 1, common: false),
+        // Work is part of the day. Only an empty store or a missing roof puts a trade before everything else people like to do.
+        Urge("towns.needed", "Needed at work", "Somebody has to, and today it cannot wait.", .wish, weight: 3, rest: 3, common: false, if: [.belongs(.village), .not(.night)]),
+        Urge("towns.feast", "Feasting at the fire", "Long tables, short speeches.", .wish, common: false),
         Urge("towns.sleep", "Sleeping at home", "Lights out, mostly.", .wish, weight: 5, rest: 15, if: [.belongs(.village), .night, .need(.sleep, below: 0.75), .not(.trait("nightowl"))]),
         Urge("towns.nap", "Sleeping by day", "Shutters closed, sign on the door.", .wish, weight: 5, rest: 15, if: [.belongs(.village), .not(.night), .trait("nightowl"), .need(.sleep, below: 0.75)]),
         Urge("towns.warm", "Warming up", "Fingers first.", .wish, weight: 3, rest: 10, if: [.belongs(.village), .need(.warmth, below: 0.35)]),
@@ -63,7 +66,7 @@ extension TownsDomain {
         Urge("towns.sit", "By the fire", "The same story, with a bigger fish.", .idle, weight: 2, rest: 25, if: [.belongs(.village)]), Urge("towns.stroll", "Strolling in town", "Hands behind the back.", .idle, weight: 1.5, rest: 10, if: [.belongs(.village)]),
         Urge("towns.drink", "At the well", "News travels by bucket.", .idle, rest: 40, if: [.belongs(.village)]), Urge("towns.shop", "At the market", "Just looking.", .idle, rest: 45, if: [.belongs(.village)]),
         Urge("towns.study", "In the library", "Shh.", .idle, weight: 0.8, rest: 60, if: [.belongs(.village), .not(.stat(.wits, above: 30))]), Urge("towns.train", "Hitting the dummy", "It never learns either.", .idle, weight: 0.4, rest: 30, if: [.belongs(.village), .not(.me(.child))])]
-        + jobs.compactMap { j in j.id == "firefighter" ? nil : Urge("towns.\(j.id)", j.task, j.line, ["builder", "woodcutter", "farmer", "gatherer"].contains(j.id) ? .wish : .daily, weight: 5, rest: 1.5, common: false, if: [.belongs(.village)]) }
+        + jobs.compactMap { j in j.id == "firefighter" ? nil : Urge("towns.\(j.id)", j.task, j.line, .daily, weight: 5, rest: 1.5, common: false, if: [.belongs(.village)]) }
 
     /// A trade: what it is called while at work, and its entry.
     struct Job: Sendable { let id, name, task, line: String, takes, gives: [Good: Int], tie: [String], rules: [Rule], add: [Stat: Float] }
@@ -87,7 +90,7 @@ extension TownsDomain {
         Job(id: "healer", name: "Healer", task: "Nursing", line: "Cold hands, warm soup.", takes: [.herbs: 1], gives: [:], tie: ["building.infirmary"], rules: [Rule(.seen(.died), .mood(-0.15, "One more day would have done it.")), Rule(.seen(.healed), .mood(0.1, "Good as new. Sign here."))], add: [.wits: 2]),
         Job(id: "firefighter", name: "Firefighter", task: "Fighting the fire", line: "Whoever stood nearest to the bucket.", takes: [:], gives: [:], tie: ["status.burning", "building.well", "building.house"], rules: [Rule(.seen(.burnt), .renown(1))], add: [.armour: 3])]
 
-    public static let entries: [Entry] = jobs.map { j in Entry(.job, j.id, j.name, j.line) { $0.takes = j.takes; $0.gives = j.gives; $0.affects = j.tie; $0.affectedBy = j.tie; $0.rules = j.rules; $0.add = j.add; $0.urges = j.id == "firefighter" ? ["towns.quench": 1] : j.id == "smith" ? ["towns.smith": 1, "gifts.craft": 5] : ["towns.\(j.id)": 1] } } + buildings
+    public static let entries: [Entry] = jobs.map { j in Entry(.job, j.id, j.name, j.line) { $0.takes = j.takes; $0.gives = j.gives; $0.affects = j.tie; $0.affectedBy = j.tie; $0.rules = j.rules; $0.add = j.add; $0.urges = j.id == "firefighter" ? ["towns.quench": 1] : j.id == "smith" ? ["towns.smith": 1, "gifts.craft": 5] : ["towns.\(j.id)": 1, "towns.needed": 1] } } + buildings
 
     private static func house(_ id: String, _ name: String, _ line: String, _ tags: Tags = [], gives: [Good: Int] = [:], uses: [Good: Int] = [:], tie: [String] = [], _ rules: [Rule] = []) -> Entry { Entry(.building, id, name, line) { e in e.tags = tags; e.gives = gives; e.takes = uses; if let b = Blueprint.all[id] { for (g, n) in b.tiers[0].cost { e.takes[g, default: 0] += n } }; if let b = Blueprint.boats[id] { for (g, n) in b { e.takes[g, default: 0] += n } }
         e.affectedBy = ["job.builder"] + tie; e.affects = ["job.builder"] + tie; e.rules = rules } }
@@ -97,7 +100,7 @@ extension TownsDomain {
         house("house", "House", "Grows from a tent to something with a balcony.", [.dry], tie: ["job.cleaner", "status.burning"], [Rule(.always, if: [.indoors], .need(.warmth, 0.15), .need(.safety, 0.1)), Rule(.always, if: [.indoors], .health(1.5, .hand))]),
         house("hall", "Town hall", "The clock is right twice a day and proud of it.", [.famous], tie: ["job.roadmaker"], [Rule(.always, if: [.me(.royal)], .mood(0.02, "My chair."))]),
         house("store", "Store", "Shelves, labels, and one cat.", [.dry], tie: ["job.carter", "job.cook"]),
-        house("mill", "Mill", "Turns even when nobody blows.", [.wood, .dry], tie: ["job.farmer", "job.cook"]),
+        house("mill", "Mill", "Grain goes in, gossip comes out. Flour too.", [.wood, .dry], tie: ["job.farmer", "job.cook"]),
         house("well", "Well", "Say thank you. It counts.", [.wet], tie: ["job.firefighter"], [Rule(.always, if: [.ground(.taint, above: 0.25), .chance(0.15)], .afflict("sick", 40)), Rule(.always, .cure("burning"))]),
         house("dock", "Dock", "Smells of rope and other people's plans.", [.wood, .wet], tie: ["job.fisher", "building.fishingBoat", "building.tradeBoat", "building.ferryBoat"]),
         house("mine", "Mine", "It was already there. They only made it deeper.", [.dark, .stone], tie: ["job.miner"], [Rule(.always, if: [.indoors, .chance(0.004)], .health(-25, .crush), .mood(-0.2, "The roof said something."))]),
@@ -109,7 +112,7 @@ extension TownsDomain {
         house("dummy", "Practice dummy", "Stuffed with old maps. Never complains.", [.wood, .dry], tie: ["building.barracks"]),
         house("tower", "Watch tower", "Sees everything that comes, and says so.", [.stone], tie: ["species.wolf", "building.barracks"], [Rule(.always, .need(.safety, 0.12))]),
         house("market", "Market", "Swaps what we have too much of for what they have too much of.", [.loud, .wealthy], tie: ["job.carter", "building.tradeBoat"], [Rule(.always, if: [.chance(0.15)], .need(.company, 0.1), .mood(0.02, "A bargain. Probably."))]),
-        house("infirmary", "Infirmary", "Six beds, one good blanket.", [.holy], tie: ["job.healer", "job.herbalist"], [Rule(.always, .health(5, .hand)), Rule(.always, if: [.chance(0.12)], .cure("sick"), .cure("bleeding"), .cure("poisoned")), Rule(.always, if: [.me(.infected), .chance(0.05)], .cure("infected"))]),
+        house("infirmary", "Infirmary", "Six beds, one good blanket.", [.holy], tie: ["job.healer", "job.herbalist"], [Rule(.always, .health(5, .hand)), Rule(.always, if: [.chance(0.12)], .cure("sick"), .cure("coughing"), .cure("feverish"), .cure("rusting"), .cure("bleeding"), .cure("poisoned")), Rule(.always, if: [.me(.infected), .chance(0.05)], .cure("infected"))]),
         house("statue", "Statue", "Of somebody who would have hated the nose.", [.stone, .famous], tie: ["building.temple"], [Rule(.always, if: [.chance(0.05)], .mood(0.04, "We are somebody, here."))]),
         house("temple", "Temple", "The roof leaks where the faithful sit.", [.holy, .stone], tie: ["building.statue"], [Rule(.always, .need(.belief, 0.15)), Rule(.always, if: [.me(.cursed), .chance(0.06)], .cure("cursed")), Rule(.always, if: [.me(.undead)], .health(-4, .curse))]),
         house("library", "Library", "One book is always out. It has been out for years.", [.dry], tie: ["job.healer"], [Rule(.always, if: [.chance(0.08)], .tell(.learned))]),

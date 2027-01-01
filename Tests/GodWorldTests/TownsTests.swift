@@ -136,6 +136,60 @@ final class TownsTests: XCTestCase {
         }
     }
 
+    /// An age in which nothing ripens.
+    private func darken(_ t: Trial) throws { t.r.setAge(try XCTUnwrap(Age.allCases.first { $0.climate.crops <= 0 })) }
+    func testNobodySowsInAnAgeWithoutHarvest() throws {
+        let (t, v, _) = shores(), r = t.r, d = towns(t), town = try XCTUnwrap(d.towns[v]); d.survey(town, r); town.wantFields = 20
+        let folk = d.people(v, r); for id in folk { r.souls[id]!.job = "farmer" }
+        XCTAssertEqual(d.pursue("towns.farmer", folk[0], r), .going)
+        try darken(t); XCTAssertEqual(d.pursue("towns.farmer", folk[1], r), .failed)
+    }
+    func testAnEmptyStoreSendsHandsToWhereFoodIs() throws {
+        let (t, v, _) = shores(), r = t.r, d = towns(t), town = try XCTUnwrap(d.towns[v]); d.survey(town, r); try darken(t); r.groups[v]!.goods = [:]; d.hire(town, r)
+        let jobs = d.people(v, r).map { r.souls[$0]!.job }; XCTAssertFalse(jobs.contains("farmer"), "\(jobs)")
+        XCTAssertGreaterThanOrEqual(jobs.filter { ["gatherer", "fisher", "hunter"].contains($0) }.count, 3, "\(jobs)"); XCTAssertFalse(town.needed.isEmpty)
+    }
+    func testAHungryVillageSparesFewerPeople() {
+        let (t, v, _) = shores(), r = t.r, d = towns(t); r.groups[v]!.goods = [.bread: 400]; let full = d.canSpare(v, r)
+        r.groups[v]!.goods = [:]; let empty = d.canSpare(v, r); XCTAssertLessThan(empty, full)
+        r.groups[v]!.numbers["famine"] = r.years; XCTAssertLessThanOrEqual(d.canSpare(v, r), 0)
+    }
+    func testGrainIsCarriedToTheMill() throws {
+        let t = country(), r = t.r, d = towns(t), folk = band(t, 12, 30, 30), v = try XCTUnwrap(d.settle(folk[0], at: [32.5, 32.5], r)); for id in folk.dropFirst() { r.join(id, .village, v) }
+        let town = try XCTUnwrap(d.towns[v]); d.survey(town, r); live(t, 2); r.groups[v]!.goods = [.wood: 60, .grain: 200]
+        let mill = try XCTUnwrap(d.raise("mill", try XCTUnwrap(d.spot("mill", town, r)), v, done: 1, r)); live(t, 240)
+        XCTAssertGreaterThan(r.structures[mill]?.numbers["ground"] ?? 0, 0)
+    }
+    func testNatureTakesADeadVillageBack() throws {
+        let t = country(), r = t.r, d = towns(t), v = try XCTUnwrap(d.settle(nil, at: [32.5, 32.5], r)), town = try XCTUnwrap(d.towns[v]); d.survey(town, r)
+        let house = try XCTUnwrap(d.raise("house", try XCTUnwrap(d.spot("house", town, r)), v, done: 1, r)); live(t, 60, regrow: false); XCTAssertNotNil(r.structures[house])
+        for _ in 0..<80 where r.structures[house] != nil { live(t, 60, regrow: false) }
+        XCTAssertNil(r.structures[house], "the ruin never goes away")
+    }
+    func testWhoFleesAFamineArrivesElsewhere() throws {
+        let t = country(96), r = t.r, d = towns(t); r.laws["towns.migrants"] = false; let a = band(t, 6, 14, 48), b = band(t, 5, 78, 48)
+        let v = try XCTUnwrap(d.settle(a[0], at: [16.5, 48.5], r)), w = try XCTUnwrap(d.settle(b[0], at: [80.5, 48.5], r)); for id in a.dropFirst() { r.join(id, .village, v) }; for id in b.dropFirst() { r.join(id, .village, w) }
+        let town = try XCTUnwrap(d.towns[w]); d.survey(town, r); for _ in 0..<3 { _ = d.raise("house", try XCTUnwrap(d.spot("house", town, r)), w, tier: 2, done: 1, r) }; r.groups[w]!.goods = [.bread: 300]; live(t, 12)
+        r.groups[v]!.numbers["famine"] = r.years - 1
+        live(t, 240) { _ in r.groups[v]!.goods = [:]; for id in a where r.isAlive(id) && r.souls[id]![.village] != w { r.souls[id]![.food] = 0.2 } }
+        XCTAssertTrue(a.contains { r.souls[$0]?[.village] == w }, "nobody arrived"); XCTAssertTrue(r.history.contains { $0.text.contains("came to \(r.groups[w]!.name) and stayed") })
+    }
+    func testTheEndOfAFamineIsAFeast() {
+        let (t, v, _) = shores(), r = t.r; live(t, 6); r.groups[v]!.numbers["famine"] = r.years; r.groups[v]!.goods = [.bread: 60]; var feasted = false
+        live(t, 20) { _ in for id in r.souls.keys { r.souls[id]![.food] = 0.8 }; if r.souls.values.contains(where: { $0.urge == "towns.feast" }) { feasted = true } }
+        XCTAssertNil(r.groups[v]!.numbers["famine"]); XCTAssertTrue(feasted, "nobody came to the fire")
+    }
+    func testGearLeftLyingIsBroughtHome() throws {
+        let (t, v, _) = shores(), r = t.r, d = towns(t), gifts = r.part(GiftsDomain.self), id = try XCTUnwrap(d.people(v, r).first); let tile = try XCTUnwrap(r.land.index(try XCTUnwrap(r.place(id))))
+        let sword = try XCTUnwrap(gifts.forge("sword", of: "copper", for: .ground(tile), r)); r.souls[id]!.job = "cleaner"
+        for _ in 0..<40 where r.items[sword]?.holder != .group(v) { _ = d.pursue("towns.cleaner", id, r); t.run(0.5) }
+        XCTAssertEqual(r.items[sword]?.holder, .group(v))
+    }
+    func testThePageSaysWhatIsMissing() throws {
+        let (t, v, _) = shores(), r = t.r, d = towns(t); r.groups[v]!.goods = [:]; func line() -> String? { d.lack(d.towns[v]!, r) }
+        XCTAssertEqual(line()?.hasPrefix("Food"), true); r.groups[v]!.goods = [.bread: 300]; XCTAssertNotEqual(line()?.hasPrefix("Food"), true)
+    }
+
     func testCostOfAHundredVillages() { let t = country(200, integrated: true), d = towns(t); for k in 0..<100 { let p = SIMD2(Float(k % 10) * 20 + 10, Float(k / 10) * 20 + 10), a = band(t, 50, p.x - 2, p.y - 5); if let v = d.settle(a[0], at: p, t.r) { for id in a.dropFirst() { t.r.join(id, .village, v) }; t.r.groups[v]!.goods = [.wood: 60, .stone: 60, .grain: 120] } }; t.run(20); var totals: [String: UInt64] = [:], worst = 0.0
         t.r.measure = { part, ns in totals[part, default: 0] += ns; if part == "towns" { worst = max(worst, Double(ns) / 1e6) } }
         let a = Date(); t.run(3); let all = Date().timeIntervalSince(a) / 90 * 1000; t.r.measure = nil

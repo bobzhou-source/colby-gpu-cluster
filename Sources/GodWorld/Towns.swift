@@ -9,9 +9,15 @@ final class Town { let id: Ref; var beat: Int
     /// Standing and unfinished buildings and ruins; boats apart. Fields with muck on them; tiles that still want a road.
     var builds: [Ref] = [], boats: [Ref] = [], rich = Set<Int>(), paths: [Int] = [], beds = 0, wantFields = 4, isAlarmed = false, hasFoes = false
     var surveyed = false
+    /// How many people what came in this month feeds for a year; trades that cannot wait, and how many of those hands a missing roof keeps busy.
+    var got: Float = 0, needed = Set<String>(), roofers = 0
+    /// Sheaves brought in since the last feast; no site left for a house.
+    var sheaves = 0, isFull = false
     init(_ id: Ref) { self.id = id; beat = Int(id % 5) } }
 /// What somebody is at right now, for one urge.
 struct Doing { var urge: UrgeID, began, seen: Double, tile = -1, thing: Ref = 0, body: BodyID?, phase = 0, until = 0.0
+    /// How fast this pair of hands works: 1 is an average adult.
+    var pace = 1.0
     init(urge: UrgeID, began: Double, seen: Double) { (self.urge, self.began, self.seen) = (urge, began, seen) } }
 struct Load: Codable { var good: Good, count: Int, from: Ref = 0 }
 
@@ -28,6 +34,12 @@ public final class TownsDomain: Domain {
     var towns: [Ref: Town] = [:], order: [Ref] = [], all: [Ref] = []
     var occupants: [Ref: Set<BodyID>] = [:]
     var doing: [BodyID: Doing] = [:], loads: [BodyID: Load] = [:], inside: [BodyID: (thing: Ref, urge: UrgeID)] = [:], taken: [Int: BodyID] = [:]
+    /// Work laid down for a talk, a meal or a worry, to be taken up again.
+    var paused: [BodyID: Doing] = [:]
+    /// Which village people without one came from, and which one has sent for them.
+    var origin: [BodyID: Ref] = [:], asked: [BodyID: Ref] = [:]
+    /// Buildings of villages that are no more, and who was last seen without a village.
+    var wild: [Ref] = [], road: (made: Double, ids: [BodyID]) = (-99, [])
     var boats: [Ref: Boat] = [:], journeys: [Journey] = []
     /// How full of fish the sea is, by squares of eight tiles; missing: full.
     var shoals: [Int: Float] = [:]
@@ -46,6 +58,7 @@ public final class TownsDomain: Domain {
             else if r.groups[v]?.ended == nil, r.members[v]?.contains(where: r.isAlive) == true { burn(t, r) }
         }
         for k in stride(from: s % 90, to: all.count, by: 90) { visit(all[k], r) }
+        if s % 150 == 31 { weather(r) }
         sail(r); if s % 150 == 77 { for k in shoals.keys.sorted() { let x = shoals[k]! + 0.05; shoals[k] = x >= 1 ? nil : x } }
         // Roads and fields nobody owns any more go back to grass.
         for _ in 0..<(r.land.tiles.count / 2000 + 1) { let i = r.dice.below(r.land.tiles.count), t = r.land[i]; if t.cover == .road || t.cover == .field, !t.isBuilt, r.land.owner[i] == 0, r.dice.roll() < 0.1 { r.land.edit(i) { $0.cover = .none; $0.depth = 0 } } } }
@@ -56,7 +69,7 @@ public final class TownsDomain: Domain {
     func rezone(_ r: Realm, restoring: Bool = false) { order = r.groups.values.filter { $0.kind == .village && $0.ended == nil }.map(\.id).sorted(); for v in towns.keys where r.groups[v]?.ended != nil || r.groups[v] == nil { towns[v] = nil }
         for v in order { if towns[v] == nil { let t = Town(v); towns[v] = t; if !restoring, !r.land.owner.contains(v), r.members[v]?.isEmpty == false, let i = r.land.index(r.groups[v]!.middle) { grant(v, around: i, 6, r) } }; towns[v]!.zone.removeAll(keepingCapacity: true); towns[v]!.builds = []; towns[v]!.boats = [] }
         var last: Ref = 0, town: Town?; for i in r.land.owner.indices where r.land.owner[i] != 0 { let o = r.land.owner[i]; if o != last { last = o; town = towns[o] }; if let town { town.zone.append(i) } else if !restoring { r.land.owner[i] = 0 } }
-        all = r.structures.keys.sorted(); for s in all { let x = r.structures[s]!; if Blueprint.boats[x.kind] != nil { towns[x.group]?.boats.append(s); if boats[s] == nil { boats[s] = Boat(kind: x.kind) } } else if isMine(x) { towns[x.group]?.builds.append(s) } }
+        wild = []; all = r.structures.keys.sorted(); for s in all { let x = r.structures[s]!; if Blueprint.boats[x.kind] != nil { towns[x.group]?.boats.append(s); if boats[s] == nil { boats[s] = Boat(kind: x.kind) } } else if isMine(x) { if let t = towns[x.group] { t.builds.append(s) } else { wild.append(s) } } }
         for b in boats.keys where r.structures[b] == nil { boats[b] = nil }
         for v in order { let t = towns[v]!; if !t.surveyed { survey(t, r) } } }
     /// Land for a village: everything free in a square.
@@ -69,7 +82,8 @@ public final class TownsDomain: Domain {
             if !g.isBuilt { switch g.growth { case .tree: if g.stage >= 100 { t.trees.append(i) }; case .fruit, .mushroom: t.fruit.append(i); case .flower: t.flowers += 1; t.herbs.append(i); case .bush: t.herbs.append(i); case .stone, .copper, .silicon, .gold, .cobalt, .moonstone: t.ores.append(i); default: break } }
             var sea = false, open = false, built = false; r.land.around(i) { n in let m = r.land[n]; if m.soil.isSea && !m.isIced { sea = true }; if r.land.owner[n] == 0, !m.soil.isSea { open = true }; if m.isBuilt { built = true } }
             if sea, !g.isBuilt { t.shore.append(i) }; guard o == t.id else { continue }; if open { t.edge.append(i) }; if g.cover == .road { t.roads.insert(i) }; if g.cover == .field { t.fields.append(i) } else if g.isFertile, !built { t.tillable.append(i) } } }
-        func away(_ i: Int) -> Float { simd_distance_squared(r.land.middle(i), mill) }; t.tillable = Array(t.tillable.map { ($0, away($0)) }.sorted { ($0.1, $0.0) < ($1.1, $1.0) }.prefix(80).map(\.0)); t.rich.formIntersection(t.fields) }
+        // Near the mill, and where something will come up.
+        let land = r.part(LandDomain.self); func away(_ i: Int) -> Float { simd_distance_squared(r.land.middle(i), mill) - 30 * land.yield(i, r) }; t.tillable = Array(t.tillable.map { ($0, away($0)) }.sorted { ($0.1, $0.0) < ($1.1, $1.0) }.prefix(80).map(\.0)); t.rich.formIntersection(t.fields) }
     /// Which water and which land hang together, so that nobody is sent where nobody can arrive.
     struct Shores { var made: Double, land: [Int32], sea: [Int32], sizes: [Int32: Int] }
     func charted(_ r: Realm) -> Shores { if let s = shores, r.time - s.made < 20 { return s }; let n = r.land.tiles.count; var s = Shores(made: r.time, land: .init(repeating: 0, count: n), sea: .init(repeating: 0, count: n), sizes: [:]), next: Int32 = 1, todo: [Int] = []
@@ -102,10 +116,9 @@ public final class TownsDomain: Domain {
     func isThinker(_ id: BodyID, _ r: Realm) -> Bool { r.thinker?(id) ?? (r.souls[id].flatMap { Lore.species[$0.species]?.isSapient } ?? false) }
 
     // MARK: Founding
-    private static let harsh: Set<Biome> = [.emberfield, .carcosa, .rustland, .frostrack, .coolantFen]
     /// How good a spot is for a village; nil: impossible.
     func worth(_ i: Int, for species: String, by id: BodyID? = nil, gap: Int = 9, _ r: Realm) -> Float? { let l = r.land; guard l[i].takesHouse else { return nil }; let p = l.middle(i); for j in stride(from: 0, to: 16, by: 1) { let a = Float(j) * .pi / 8; if let k = l.index(p + SIMD2(cos(a), sin(a)) * Float(gap)), l.owner[k] != 0 { return nil } }
-        var good: Float = 0, room = 0; let home = Set(Lore.species[species]?.biomes ?? []); if Self.harsh.contains(l[i].biome), !home.contains(l[i].biome), id.flatMap({ r.souls[$0] })?.traits.contains(where: { Lore.find(.trait, $0)?.affects.contains("biome.\(l[i].biome)") ?? false }) != true { return nil }
+        var good: Float = 0, room = 0; let home = Set(Lore.species[species]?.biomes ?? []); if let need = l[i].biome.info.adaptation, !home.contains(l[i].biome), id.flatMap({ r.souls[$0] })?.traits.contains(where: { $0 == need || $0 == l[i].biome.bornTrait }) != true { return nil }
         for k in l.under(p, Brush(radius: 7, shape: .square)) { let t = l[k]; if l.owner[k] != 0 { return nil }; if t.takesHouse { room += 1 }; if t.isFertile { good += 0.3 }; if home.contains(t.biome) { good += 0.3 }; switch t.growth { case .tree: good += 0.5; case .fruit, .mushroom: good += 1; default: if t.isOre { good += 0.6 } }; if t.soil.isSea { good += 0.25 }; if t.isWoe { good -= 3 } }
         return room < 60 ? nil : good }
     /// The one way a village begins: `founder` lights a fire at `p`. `mother`: the village the settlers came from.
@@ -114,7 +127,7 @@ public final class TownsDomain: Domain {
         let v = r.found(.village, r.christen(.village, by: founder), by: founder) { g in g.middle = r.land.middle(c); g.parent = crown; g.goods = [.wood: 14, .grain: 14, .stone: 4]; g.numbers = ["people": Double((Lore.species[species]?.kind ?? .civilian).rawValue), "founded by": Double(mother)] }
         towns[v] = Town(v); order.append(v); grant(v, around: c, 6, r)
         // Whatever fell to ruin here before belongs to them now.
-        var old = false; for s in all { if let x = r.structures[s], isMine(x), r.groups[x.group]?.ended != nil || x.group == 0, let i = r.land.index(x.middle), r.land.owner[i] == v { r.heed(.structure(s)); r.structures[s]!.group = v; towns[v]!.builds.append(s); old = true } }
+        var old = false; for s in all { if let x = r.structures[s], isMine(x), r.groups[x.group]?.ended != nil || x.group == 0, let i = r.land.index(x.middle), r.land.owner[i] == v { r.heed(.structure(s)); r.structures[s]!.group = v; r.structures[s]!.numbers["of"] = nil; towns[v]!.builds.append(s); old = true } }
         if let f = raise("fire", c, v, done: 1, r) { towns[v]!.builds.append(f) }; if let founder { r.join(founder, .village, v) }; survey(towns[v]!, r)
         let who = founder.flatMap { r.souls[$0]?.name }.flatMap { $0.isEmpty ? nil : $0 } ?? "Somebody"; r.record(old ? "\(who) founded the village of \(r.groups[v]!.name) among old ruins." : "\(who) lit the first fire in a new village, \(r.groups[v]!.name).", 0xF3CF55, at: p, in: .places, of: .group(v)); return v }
 
@@ -126,13 +139,15 @@ public final class TownsDomain: Domain {
         r.structures[x.id] = x; all.append(x.id); if done >= 1 { finish(x.id, nil, r) }; return x.id }
     func finish(_ s: Ref, _ by: BodyID?, _ r: Realm) { guard var x = r.structures[s] else { return }; r.heed(.structure(s)); x.done = 1; x.numbers["open"] = nil; let town = r.groups[x.group]?.name ?? "nowhere"
         if x.kind == "statue" { x.numbers["design"] = Double(r.dice.below(12)); let hero = people(x.group, r).max { (r.souls[$0]!.renown, $1) < (r.souls[$1]!.renown, $0) }.flatMap { r.souls[$0]?.name } ?? ""; x.name = hero.isEmpty ? "Statue of the First One Here" : "Statue of \(hero)" }
+        if x.kind == "house", !isBurnable(x), let g = r.groups[x.group], g.numbers["lesson.fire"] != nil, g.numbers["stone.house"] == nil { r.groups[x.group]!.numbers["stone.house"] = r.years; r.record("\(town) has its first house of stone. Nobody mentions the fire. Everybody knocks on the wall.", at: x.middle, in: .places, of: .group(x.group)) }
         r.structures[s] = x; r.tell(Tiding(.built, by, at: x.middle, word: x.kind, subject: .structure(s))); if x.kind == "house", x.tier > 0 { for id in x.residents { r.cheer(id, 0.12, "A bigger house. The neighbours have noticed.") } }
         if ["hall", "temple", "library", "statue", "dock", "mine"].contains(x.kind), x.group != 0 { r.record("\(town) has \(x.tier > 0 ? "a finer" : "a") \(x.name.isEmpty ? Lore.find(.building, x.kind)!.name.lowercased() : x.name).", at: x.middle, of: .group(x.group)) } }
     /// It fell: what is left is a ruin, until somebody clears it or builds on it.
     func fall(_ s: Ref, _ by: BodyID?, _ r: Realm) { guard var x = r.structures[s] else { return }; if boats[s] != nil { sink(s, r); return }; guard isMine(x), x.numbers["fell"] == nil else { return }
         for id in occupants[s]?.sorted() ?? [] { leave(id, r); r.harm(id, 25, .crush, by: by) }
         for id in x.residents where r.isAlive(id) { r.souls[id]!.home = 0; r.cheer(id, -0.3, "We lost the house.") }
-        if x.done >= 1, x.kind == "store" || x.kind == "hall", r.groups[x.group] != nil { for g in Good.allCases { if let n = r.groups[x.group]!.goods[g] { r.groups[x.group]!.goods[g] = n * 3 / 4 } }; r.record("\(r.groups[x.group]!.name) lost its \(x.kind) and a quarter of its supplies.", 0xD1493F, at: x.middle, in: .disasters, of: .group(x.group)) }
+        if x.done >= 1, x.kind == "store" || x.kind == "hall", r.members[x.group]?.contains(where: r.isAlive) == true { for g in Good.allCases { if let n = r.groups[x.group]!.goods[g] { r.groups[x.group]!.goods[g] = n * 3 / 4 } }; r.record("\(r.groups[x.group]!.name) lost its \(x.kind) and a quarter of its supplies.", 0xD1493F, at: x.middle, in: .disasters, of: .group(x.group)) }
+        if x.fire > 0 { r.groups[x.group]?.numbers["lesson.fire"] = r.years }
         x.residents = []; x.health = 0; x.fire = 0; x.isAwake = false; x.numbers["open"] = nil; x.numbers["fell"] = r.years; r.structures[s] = x }
     /// Taken away without a trace.
     func clear(_ s: Ref, _ r: Realm) { guard let x = r.structures[s] else { return }; r.heed(.structure(s)); // Ghosts and impersonators can inherit a home without taking a bed.
@@ -164,9 +179,10 @@ public final class TownsDomain: Domain {
         return best?.1 }
 
     // MARK: Keeping
-    struct Kept: Codable { var boats: [Ref: Boat], journeys: [Journey], loads: [BodyID: Load], shoals: [Int: Float] }
-    public func save(_ r: Realm) throws -> Data { try PropertyListEncoder.binary.encode(Kept(boats: boats, journeys: journeys, loads: loads, shoals: shoals)) }
+    struct Kept: Codable { var boats: [Ref: Boat], journeys: [Journey], loads: [BodyID: Load], shoals: [Int: Float], origin: [BodyID: Ref]? }
+    public func save(_ r: Realm) throws -> Data { try PropertyListEncoder.binary.encode(Kept(boats: boats, journeys: journeys, loads: loads, shoals: shoals, origin: origin)) }
     public func load(_ d: Data, _ r: Realm) throws { let k = try PropertyListDecoder().decode(Kept.self, from: d); func now(_ x: [BodyID]) -> [BodyID] { x.compactMap { r.reborn[$0] } }
         boats = k.boats.mapValues { var b = $0; b.riders = now(b.riders); return b }; journeys = k.journeys.map { var j = $0; j.people = now(j.people); return j }; loads = Dictionary(uniqueKeysWithValues: k.loads.compactMap { a, b in r.reborn[a].map { ($0, b) } }); shoals = k.shoals
+        origin = Dictionary(uniqueKeysWithValues: (k.origin ?? [:]).compactMap { a, b in r.reborn[a].map { ($0, b) } }); (paused, asked) = ([:], [:]); road = (-99, [])
         occupants = [:]; (towns, doing, inside, taken, shores) = ([:], [:], [:], [:], nil); for b in boats.values { for id in b.riders { r.people.hide(id, true) } }; rezone(r, restoring: true) }
 }
