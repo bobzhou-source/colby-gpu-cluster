@@ -20,12 +20,13 @@ public final class HorrorDomain: Domain {
     struct Mask: Codable { var name: String, until: Double, doubt: Float = 0 }
     /// Something that comes back: a wendigo not burnt, a lich whose box still ticks.
     struct Return: Codable { var species, name: String, at: SIMD2<Float>, due: Double, level: Int, box: Ref = 0, body: BodyID? }
-    struct Kept: Codable { var veins: [BodyID: Vein], bites: [BodyID: Bites], masks: [BodyID: Mask], returns: [Return], dread: [Ref: Float], scene: [Ref: SIMD2<Float>], suspects: [BodyID: Float], grudges: [BodyID: BodyID], calm: [BodyID: Double], packs: Set<BodyID>, boxes: [BodyID: Ref], fresh: Set<BodyID>, buried: Set<BodyID>, isCalled: Bool, bloodMoon: Bool?, rite: SIMD2<Float>?, voices: [BodyID: BodyID]?, work: [BodyID: Int]?, deaths: [BodyID: Int]? }
+    struct Kept: Codable { var veins: [BodyID: Vein], bites: [BodyID: Bites], masks: [BodyID: Mask], returns: [Return], dread: [Ref: Float], scene: [Ref: SIMD2<Float>], suspects: [BodyID: Float], grudges: [BodyID: BodyID], calm: [BodyID: Double], packs: Set<BodyID>, boxes: [BodyID: Ref], fresh: Set<BodyID>, buried: Set<BodyID>, isCalled: Bool, bloodMoon: Bool?, rite: SIMD2<Float>?, voices: [BodyID: BodyID]?, work: [BodyID: Int]?, deaths: [BodyID: Int]?, risen: [BodyID: Risen]?, alarms: [BodyID: BodyID]? }
     var veins: [BodyID: Vein] = [:], bites: [BodyID: Bites] = [:], masks: [BodyID: Mask] = [:], returns: [Return] = [], dread: [Ref: Float] = [:], scene: [Ref: SIMD2<Float>] = [:], suspects: [BodyID: Float] = [:], grudges: [BodyID: BodyID] = [:]
     /// Until when each of them has had enough.
     var calm: [BodyID: Double] = [:], packs = Set<BodyID>(), boxes: [BodyID: Ref] = [:], fresh = Set<BodyID>(), buried = Set<BodyID>(), isCalled = false
     // What somebody is busy with right now; a pause is all it costs to lose it.
     var aim: [BodyID: BodyID] = [:], work: [BodyID: Int] = [:], spot: [BodyID: SIMD2<Float>] = [:], voices: [BodyID: BodyID] = [:], deaths: [BodyID: Int] = [:], rite: SIMD2<Float>?, tries: [BodyID: Int] = [:], beats: [BodyID: Int] = [:]
+    var risen: [BodyID: Risen] = [:], alarms: [BodyID: BodyID] = [:]
     public init() {}
 
     // MARK: Numbers
@@ -93,11 +94,12 @@ public final class HorrorDomain: Domain {
     @discardableResult func arm(_ id: BodyID, _ kind: String, _ slot: Item.Slot, _ material: String, _ r: Realm) -> Ref { let n = r.ref(); var i = Item(id: n, kind: kind, slot: slot, name: Lore.find(.item, kind)?.name ?? kind, material: material, holder: .being(id)); i.maker = r.say(id); i.made = r.years; r.items[n] = i; r.give(n, to: id); return n }
     /// Rope, bait and a bell, where something is known to walk.
     func snare(at p: SIMD2<Float>, by id: BodyID, _ r: Realm) { guard let i = r.land.index(p), !r.land[i].isBuilt, !r.land[i].soil.isSea, !r.structures.values.contains(where: { $0.kind == "snare" && simd_distance($0.middle, p) < 5 }), r.structures.values.reduce(0, { $0 + ($1.kind == "snare" ? 1 : 0) }) < 40 else { return }
-        let n = r.ref(); var s = Structure(id: n, kind: "snare", low: p - 0.4, high: p + 0.4); s.group = r.souls[id]?[.village] ?? 0; s.name = "Snare"; r.structures[n] = s }
+        let n = r.ref(); var s = Structure(id: n, kind: "snare", low: p - 0.4, high: p + 0.4); s.group = r.souls[id]?[.village] ?? 0; s.name = "Snare"; r.structures[n] = s; ringBell(n, at: p, r) }
     private func snares(_ r: Realm) { for (n, s) in r.structures.filter({ $0.value.kind == "snare" }).sorted(by: { $0.key < $1.key }) { for (id, _) in r.around(s.middle, 0.8, most: 4) where r.isAlive(id) && r.has(id, tag: .monster) && !r.has(id, tag: .spirit) { r.afflict(id, "snared", for: 8); r.harm(id, 8, .claw); if let v = r.souls[id]?.species { r.record("The bell rings: \((Lore.find(.species, v)?.name ?? v).lowercased()) in the snare.", 0xF3CF55, at: s.middle, in: .horrors, of: .being(id)) }; r.structures[n] = nil; break } } }
 
     // MARK: Once a second for everybody
     private func watch(_ id: BodyID, _ r: Realm) { guard let s = r.souls[id] else { return }
+        if Self.lesser.contains(s.species) { keepWatch(id, s, r) }
         if s.traits.contains("vampirism") { if veins[id] == nil { veins[id] = Vein(sire: bites[id]?.by, made: r.years) }; vampire(id, s, r) } else if veins[id] != nil { release(id, r) } else if s.species == "vampire" { r.gain(id, "vampirism"); r.souls[id]![.blood] = 0.4 }
         if s.species == "lich" {
             if let key = boxes[id] {
@@ -114,6 +116,7 @@ public final class HorrorDomain: Domain {
         if s.species == "gorgon", let p = r.place(id) { for (o, d) in r.around(p, 3.5, most: 8) where d < 3.5 && o != id && r.isAlive(o) && r.has(o, tag: .glass) && r.has(o, tag: .person) { r.afflict(id, "petrified", for: 120); r.harm(id, 60, .curse, by: o); break } } }
     func month(_ r: Realm) -> Int { Int(r.years * 12) % 12 }
     private func vampire(_ id: BodyID, _ s: Soul, _ r: Realm) { suspects[id] = suspects[id].flatMap { $0 > 0.02 ? $0 - 0.004 : nil }; r.souls[id]![.food] += 0.004
+        if r.isNight { courtWatch(id, s, r) }
         if r.isLaw("body.hunger"), s[.blood] < 0.02 { r.harm(id, 0.5, .hunger) }
         guard !r.isNight, !isOvercast(r), !buried.contains(id), let b = r.people.being(id), !b.isIndoors, let i = r.land.index(SIMD2(b.place.x, b.place.y)) else { return }
         // Old trees and an umbrella are nearly as good as a cellar.
@@ -125,7 +128,7 @@ public final class HorrorDomain: Domain {
         if found { r.afflict(id, "unmasked", for: 120); r.tell(Tiding(.discovered, id, at: p, word: "monster")); frighten(r.owner(at: p), 2.5, at: p, r); r.record("That was not \(m.name). Nobody knows for how long.", 0x9BD45A, at: p, in: .horrors, of: .being(id)) } else { calm[id] = r.time + 20 } }
 
     // MARK: Deeds heard of
-    private func hear(_ t: Tiding, _ r: Realm) { let id = t.who, o = t.other; switch t.event {
+    private func hear(_ t: Tiding, _ r: Realm) { let id = t.who, o = t.other; if !risen.isEmpty { news(t, r) }; switch t.event {
         case .bitten: if let id, let o, r.isAlive(id), r.souls[o]?.species == "werewolf", r.isLaw("horror.spread"), canTurn(id, r), !r.has(id, "lycanthropy"), !r.has(status: "moonfever", id), r.dice.roll() < 0.35, wolves(r) < max(3, people(r) / 8) { infect(id, r) }
         case .hurt: if let id, t.amount > 0.08 { if let v = aim[id], r.has(status: "held", v) { r.cure(v, "held"); aim[id] = nil }; if buried.remove(id) != nil { r.people.hide(id, false) } }
             if let id, let o, o != id, veins[o] == nil, r.has(o, tag: .monster), let p = t.at, r.has(id, tag: .person) { frighten(r.souls[id]?[.village] ?? 0, 0.12, at: p, r) }
@@ -138,7 +141,7 @@ public final class HorrorDomain: Domain {
         case .bloodMoon: gather(r)
         case .dusk: if isCalled { isCalled = false; r.isBloodMoon = true; r.tell(Tiding(.bloodMoon)) }
         case .dawn: rite = nil; for id in packs.sorted() where r.souls[id]?.species == "werewolf" { r.souls[id]!.turnsBack = r.time + Double(r.dice.roll()) * 3 }
-        case .month: muster(r); origins(r); let gone = Set(veins.keys).union(bites.keys).union(masks.keys).union(suspects.keys).union(calm.keys).union(aim.keys).union(work.keys).union(voices.keys).union(grudges.keys).union(boxes.keys).union(deaths.keys).union(tries.keys).union(beats.keys).union(packs).union(buried).union(fresh).filter { r.souls[$0] == nil }; for id in gone.sorted() { forget(id, r) }
+        case .month: tidyDead(r); muster(r); origins(r); let gone = Set(veins.keys).union(bites.keys).union(masks.keys).union(suspects.keys).union(calm.keys).union(aim.keys).union(work.keys).union(voices.keys).union(grudges.keys).union(boxes.keys).union(deaths.keys).union(tries.keys).union(beats.keys).union(packs).union(buried).union(fresh).filter { r.souls[$0] == nil }; for id in gone.sorted() { forget(id, r) }
         case .year: intrigue(r); pack(r)
             for k in r.souls.keys.sorted() where r.souls[k]?.species == "krampus" && r.isAlive(k) { r.record("Krampus has gone home with a full basket.", 0xE2582E, in: .horrors); r.erase(k) }
         case .warEnded: if let p = t.at, r.dice.roll() < 0.2, mayRise("fleshGolem", r) { golem(at: p, r) }
@@ -238,11 +241,12 @@ public final class HorrorDomain: Domain {
 
     // MARK: Showing
     public func dress(_ id: BodyID, _ t: inout Tuning, _ r: Realm) { guard let s = r.souls[id] else { return }
+        if Self.eaters.contains(s.species), s[.food] < 0.12, s.statuses["mindless"] == nil { t.pace *= 0.6 }
         switch s.species { case "wendigo", "fleshGolem": t.size *= min(1.7, 1 + 0.1 * Float(s.level)); case "foxSpirit": t.size *= 1 + 0.03 * Float(min(9, s.level)); default: break }
         if r.has(status: "petrified", id) { t.tint = 0x9A9A92; t.tinted = 1 } else if r.has(status: "pale", id) { t.tint = 0xEDEBE4; t.tinted = max(t.tinted, 0.35) } else if s.traits.contains("vampirism") { t.tint = 0xDAD6E6; t.tinted = max(t.tinted, 0.2) } }
     public func plumes(_ r: Realm) -> (plumes: [Plume], lights: [Light]) { var out: [Plume] = []; if !r.isNight { for id in veins.keys.sorted() where r.has(status: "smouldering", id) { guard let b = r.people.being(id), out.count < 16 else { continue }; var p = Plume(id: 0x61_0000 + UInt64(id.index), kind: .smoke, base: b.place + [0, 0, 0.5], reach: [0, 0, 1], radius: [0.1, 0.35], strength: 0.6, rate: 1); p.color = 0x4A4048; out.append(p) } }; return (out, []) }
     public func describe(_ s: Subject, _ r: Realm) -> [Page.Section] { switch s {
-        case let .being(id): guard let x = r.souls[id], r.build(id)?.tags.contains(.living) == true || isNightKin(id, r) || x.was != nil else { return [] }; var out: [Page.Line] = []
+        case let .being(id): guard let x = r.souls[id], r.build(id)?.tags.contains(.living) == true || isNightKin(id, r) || x.was != nil else { return [] }; var out = deadLines(id, x, r)
             if let v = veins[id] { out.append(Page.Line("Blood", bar: x[.blood], colour: 0xA3161C)); out.append(Page.Line("Thirst", power: "horror.thirst", control: .number(Double(1 - x[.blood]), 0...1))); out.append(Page.Line("Vampire since", "year \(Int(v.made))")); if let k = v.sire { out.append(Page.Line("Made by", r.say(k), link: .being(k))) }; out.append(Page.Line("Dinners", "\(v.meals)")); if let m = x.memories.last(where: { $0.event == .drained && $0.other.flatMap { bites[$0]?.by } == id }) { out.append(Page.Line("Last fed on", m.name, link: m.other.map { .being($0) })) }; if let n = suspects[id] { out.append(Page.Line("How much people suspect", bar: min(1, n / 1.5))) } }
             else if let b = bites[id] { out.append(Page.Line("Bites", "\(b.n) of 3", link: b.by.map { .being($0) })) }
             if x[.circle] != 0, let g = r.groups[x[.circle]] { out.append(Page.Line(["court": "Court", "pack": "Pack", "lodge": "Watch"][g.text] ?? "Circle", g.name, link: .group(g.id))) }
@@ -256,8 +260,10 @@ public final class HorrorDomain: Domain {
         default: return [] } }
 
     // MARK: Keeping
-    public func save(_ r: Realm) throws -> Data { try PropertyListEncoder.binary.encode(Kept(veins: veins, bites: bites, masks: masks, returns: returns, dread: dread, scene: scene, suspects: suspects, grudges: grudges, calm: calm, packs: packs, boxes: boxes, fresh: fresh, buried: buried, isCalled: isCalled, bloodMoon: r.isBloodMoon, rite: rite, voices: voices, work: work, deaths: deaths)) }
+    public func save(_ r: Realm) throws -> Data { try PropertyListEncoder.binary.encode(Kept(veins: veins, bites: bites, masks: masks, returns: returns, dread: dread, scene: scene, suspects: suspects, grudges: grudges, calm: calm, packs: packs, boxes: boxes, fresh: fresh, buried: buried, isCalled: isCalled, bloodMoon: r.isBloodMoon, rite: rite, voices: voices, work: work, deaths: deaths, risen: risen, alarms: alarms)) }
     public func load(_ d: Data, _ r: Realm) throws { let k = try PropertyListDecoder().decode(Kept.self, from: d); func now(_ x: BodyID?) -> BodyID? { x.flatMap { r.reborn[$0] } }; func keys<V>(_ x: [BodyID: V], _ f: (V) -> V? = { $0 }) -> [BodyID: V] { var out: [BodyID: V] = [:]; for (a, v) in x { if let b = now(a), let w = f(v) { out[b] = w } }; return out }; func set(_ x: Set<BodyID>) -> Set<BodyID> { Set(x.compactMap(now)) }
         veins = keys(k.veins) { var v = $0; v.sire = now(v.sire); return v }; bites = keys(k.bites) { Bites(n: $0.n, by: now($0.by)) }; masks = keys(k.masks); returns = k.returns.map { var x = $0; x.body = now(x.body); return x }; (dread, scene) = (k.dread, k.scene); suspects = keys(k.suspects); grudges = keys(k.grudges) { now($0) }; calm = keys(k.calm); packs = set(k.packs); boxes = keys(k.boxes); fresh = set(k.fresh); buried = set(k.buried); isCalled = k.isCalled; r.isBloodMoon = k.bloodMoon ?? false; r.wasNight = r.isNight; r.wasFull = r.isFullMoon
+        risen = keys(k.risen ?? [:]) { var d = $0; d.master = now(d.master); d.leader = now(d.leader); d.foe = now(d.foe); return d }
+        alarms = keys(k.alarms ?? [:]) { now($0) }
         aim = [:]; tries = [:]; beats = [:]; spot = [:]; rite = k.rite; voices = keys(k.voices ?? [:]) { now($0) }; work = keys(k.work ?? [:]); deaths = keys(k.deaths ?? [:]); for id in packs { r.people.enlist(id, camp: 0) }; for id in buried { r.people.hide(id, true) } }
 }

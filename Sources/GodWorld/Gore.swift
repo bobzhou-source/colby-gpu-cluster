@@ -129,7 +129,7 @@ public final class GoreDomain: Domain {
     // MARK: Remains
     private func fell(_ t: Tiding, _ r: Realm) { guard let id = t.who, !r.isAlive(id), let s = r.souls[id], let p = t.at ?? r.place(id), let b = r.build(id) else { return }
         if b.tags.meets([.spirit]) { r.erase(id); return }; let k = Lore.species[s.species]; var x = Remain(id: next, body: id, at: p, species: s.species, name: s.name, died: r.years, isPerson: b.tags.contains(.person) || k?.isSapient == true, cause: (t.cause ?? .age).rawValue, killer: t.other, village: s[.village], family: s[.family], isTainted: r.has(status: "infected", id) || r.has(status: "cursed", id) || r.has(status: "spored", id) || r.has(status: "sick", id), isMonster: b.tags.contains(.monster))
-        if b.tags.meets([.machine, .mechanical]) { x.meat = 0 }; next += 1; remains.append(x); if juice(id, r) != .none, let c = t.cause, Self.cutting.contains(c) || c == .drained { spill(r, at: p, 0.5, juice(id, r)) }
+        if b.tags.meets([.machine, .mechanical, .plant, .stone, .undead]) { x.meat = 0 }; next += 1; remains.append(x); if juice(id, r) != .none, let c = t.cause, Self.cutting.contains(c) || c == .drained { spill(r, at: p, 0.5, juice(id, r)) }
         // In a crowded battle the oldest give way.
         if remains.count > 400, let i = remains.firstIndex(where: { !held($0) }) { crumble(i, r); remains.remove(at: i) }
         if let into = becomes(id, s, b, p, t.cause, r) { stirs.append(Stir(body: id, into: into, at: r.time + 2.5 + Double(r.dice.roll()) * 2)) } }
@@ -152,6 +152,7 @@ public final class GoreDomain: Domain {
     @discardableResult func raise(_ id: BodyID, into species: String, by other: BodyID? = nil, _ r: Realm) -> Bool { guard !r.held.contains(id), let kind = Lore.species[species], r.hasRoom(for: kind), let s = r.souls[id], !r.isAlive(id), let at = r.place(id) else { return false }
         r.souls[id]!.statuses = [:]; r.lastBlow[id] = nil; r.renew(id); r.mend(id, max(1, r.stats(id)[.health])); guard r.isAlive(id) else { return false }
         if s.species != species { r.turn(id, into: species, by: other); r.souls[id]!.was = nil }; r.souls[id]!.turnsBack = nil; r.souls[id]!.urge = ""; for k in [GroupKind.village, .kingdom, .army, .clan, .alliance] where s[k] != 0 { r.join(id, k, 0) }
+        if HorrorDomain.lesser.contains(species) { r.part(HorrorDomain.self).rise(id, at, by: other, was: s, r) }
         r.souls[id]!.office = ""
         if Lore.find(.species, species)?.tags.contains(.undead) == true { for x in ["vampirism", "lycanthropy"] { r.lose(id, x) }; if !s.name.isEmpty { r.record("\(s.name) got up again. It is not quite \(s.name).", 0x9BD45A, at: at, in: .horrors, of: .being(id)) } }
         stirs.removeAll { $0.body == id }; remains.removeAll { $0.body == id }; return true }
@@ -285,7 +286,7 @@ public final class GoreDomain: Domain {
             default: break } }
         if shown != r.gore { display(r) }
         for i in stirs.indices where r.held.contains(stirs[i].body) { stirs[i].at += 1.0 / 30 }
-        for s in stirs where s.at <= r.time && remains.contains(where: { $0.body == s.body }) { raise(s.body, into: s.into, r) }
+        for s in stirs where s.at <= r.time && remains.contains(where: { $0.body == s.body && ($0.meat > 0.25 || s.into != "zombie" && s.into != "glitched") }) { raise(s.body, into: s.into, r) }
         stirs.removeAll { $0.at <= r.time && !r.held.contains($0.body) }
         for id in r.rota[Int(r.steps % 30)] where r.isAlive(id) { tend(id, r) }; soak(r); rot(r); weather(r) }
     /// Bones are gathered by whoever owns the ground, or sink into it.
