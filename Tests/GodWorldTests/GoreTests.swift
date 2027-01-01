@@ -27,12 +27,15 @@ final class GoreTests: XCTestCase {
     }
     func testALostLegCostsAndBrassGivesItBack() {
         let t = Trial(), r = t.r, a = person(t, 30, 30)
+        // An unaided traveller, not a founder with village supplies and inherited clan healing.
+        r.setLaw("towns.found", false)
         t.run(1); let pace = r.stats(a)[.pace]
-        gore(t).cut(a, .leftLeg, r); t.run(1)
-        let wounded = r.souls[a]!
-        XCTAssertEqual(wounded.lost, Part.leftLeg.mark)
+        gore(t).cut(a, .leftLeg, r); t.run(1.0 / 30)
+        XCTAssertTrue(r.has(status: "bleeding", a))
+        t.run(29.0 / 30)
+        XCTAssertEqual(r.souls[a]!.lost, Part.leftLeg.mark)
         XCTAssertTrue(r.has(a, "oneleg"))
-        XCTAssertTrue(r.has(status: "bleeding", a), "\(wounded.traits) \(wounded.statuses) \(r.groups[wounded[.make]]?.traits ?? []) \(r.build(a)!.tags.all)")
+        XCTAssertTrue(r.has(status: "bleeding", a))
         XCTAssertLessThan(r.stats(a)[.pace], pace * 0.7)
         r.cure(a, "bleeding"); r.cure(a, "pale")
         t.wield("gore.brass", 30, 30, hit: .being(a)); t.run(1)
