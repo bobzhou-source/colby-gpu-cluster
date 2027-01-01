@@ -237,7 +237,9 @@ private func pinned<T>(_ dayFraction: Double, dayOfYear: Double = CityPalette.mi
     }
     private static func renderGod(_ args: [String]) throws {
         let g = try GodOptions(args), o = g.city, dir = URL(fileURLWithPath: o.outputPath, isDirectory: true)
-        guard let stage = EngineStage.capture else { throw ArgumentError("Metal renderer unavailable") }
+        // An audit counts a world and needs no graphics card; only its picture does.
+        let canvas = EngineStage.capture
+        guard canvas != nil || o.values["--audit"] != nil else { throw ArgumentError("Metal renderer unavailable") }
         let director = CityWorldSimulation(), box: GodBox
         director.decree = CityDecree()
         if let file = o.values["--kept"] {
@@ -264,7 +266,7 @@ private func pinned<T>(_ dayFraction: Double, dayOfYear: Double = CityPalette.mi
         let feed = box.feeder, size = o.size, scale = o.renderScale
         let whole = CityCamera.fitting(worldScreenBounds: ground.projected, in: size, margin: 16)
         let tracking = g.views.contains("village") || g.views.contains("boat")
-        feed.populate(stage.world); feed.life.show(); defer { feed.life.hide() }
+        if let canvas { feed.populate(canvas.world) } else { Figures.fitCity(CityWardrobe.shared.models, CityWardrobe.shared.costumes) }; feed.life.show(); defer { feed.life.hide() }
         session.show(g.layer)
         for (id, on) in g.laws { desk.setLaw(id, on) }
         for group in g.strokes.values {
@@ -283,7 +285,7 @@ private func pinned<T>(_ dayFraction: Double, dayOfYear: Double = CityPalette.mi
         func tick(_ count: Int) {
             desk.setHaste(Double(count))
             clock.withLock { $0 += SimDriver.dt }
-            feed.life.stepOnce(); stage.apply(feed.take())
+            let changes = { feed.life.stepOnce(); return feed.take() }(); canvas?.apply(changes)
         }
         var schedule = g.strokes.keys.sorted(by: >)
         var elapsed = 0
@@ -326,6 +328,7 @@ private func pinned<T>(_ dayFraction: Double, dayOfYear: Double = CityPalette.mi
                 }
             }
             if frame == 0, let file = o.values["--audit"] { try desk.auditReport().write(to: URL(fileURLWithPath: file)) }
+            guard let stage = canvas else { print("counted without a picture"); return }
             let view = desk.view, time = clock.withLock { $0 }, p = publish(o.date + Double(frame * g.step) * SimDriver.dt)
             feed.veil = view.veil
             _ = stage.lay(feed.veil)
