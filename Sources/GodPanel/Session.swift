@@ -176,6 +176,8 @@ public enum BookTab: String, CaseIterable, Sendable {
     private(set) var pointerAt: CGPoint?
     private(set) var loop: [SIMD2<Float>] = []
     private(set) var trace: [CGPoint] = []
+    private(set) var loopCount = 0
+    @ObservationIgnored private var counted = 0
     private(set) var pull: (from: SIMD2<Float>, to: SIMD2<Float>)?
     private(set) var held: Float = 0
 
@@ -184,7 +186,14 @@ public enum BookTab: String, CaseIterable, Sendable {
     private(set) var candidate: Power?
     private(set) var variants: [String: String] = [:]
     private(set) var choosing: PowerFamily? { didSet { typed = ""; gridChoice = choosing.map(variant) } }
-    static let gridColumns = 8
+    /// Five at the normal size. Only packs that cannot keep a 28-point target at
+    /// the minimum window use the denser layout, shared by keys and pointer.
+    static func gridColumns(_ family: PowerFamily) -> Int {
+        let crew = family.members.contains("hand.spawn.hazmat") ? cityCrew.count : 0
+        let count = family.members.count - crew
+        let rows = crew == 0 ? 8 : 7
+        return min(family.members.count, max(5, (count + rows - 1) / rows))
+    }
     /// These are the people of the live city, rather than the other peoples of a realm.
     static let cityCrew = ["hand.spawn.human": "Townsfolk", "hand.spawn.worker": "Tech", "hand.spawn.rifle": "Soldier",
                            "hand.spawn.heavy": "Heavy", "hand.spawn.hazmat": "Hazmat", "hand.spawn.firefighter": "Firefighter", "hand.spawn.medic": "Medic"]
@@ -213,13 +222,14 @@ public enum BookTab: String, CaseIterable, Sendable {
         switch k {
         case .left, .right, .up, .down:
             let crew = order.prefix { Self.cityCrew[$0] != nil }.count
+            let columns = Self.gridColumns(f)
             let by: Int
             switch k {
             case .left: by = -1
             case .right: by = 1
-            case .up where current >= crew && current < crew + Self.gridColumns && crew > 0: by = min(crew - 1, current - crew) - current
-            case .up: by = -Self.gridColumns
-            default: by = current < crew ? crew : Self.gridColumns
+            case .up where current >= crew && current < crew + columns && crew > 0: by = min(crew - 1, current - crew) - current
+            case .up: by = -columns
+            default: by = current < crew ? crew + min(columns - 1, current) - current : columns
             }
             let i = (current + by % total + total) % total
             if let p = power(named: order[i]) { pointTo(p) }
@@ -612,7 +622,7 @@ public enum BookTab: String, CaseIterable, Sendable {
         if power == nil, shift || tool == .loop {
             quick.adds = shift
             quick.toggle = shift ? person(spot)?.id : nil
-            gesture = .loop; trace = [at]; loop = spot.map { [$0.ground] } ?? []; return
+            gesture = .loop; trace = [at]; loop = spot.map { [$0.ground] } ?? []; loopCount = 0; counted = 0; return
         }
         guard let p = power else {
             gesture = .press(at, spot); return
@@ -1068,6 +1078,9 @@ public enum BookTab: String, CaseIterable, Sendable {
             if readTime >= 6 { news.removeFirst(); readTime = 0; quick.newsTarget = nil }
             else if quick.newsTarget != h.place { quick.newsTarget = h.place; quick.openNews = { [weak self] in self?.readHeadline() } }
         } else if quick.newsTarget != nil { quick.newsTarget = nil }
+        if trace.count > 2, trace.count != counted, beat % 3 == 0, let crowd = host.crowd {
+            loopCount = Silhouette.inside(trace, host, crowd).count; counted = trace.count
+        }
         if wheel != nil { trackWheel() }
         quick.finishDragIfReleased()
         if let at = pointerAt, let spot = pointed(at) {

@@ -32,7 +32,7 @@ struct FamilyPicker: View {
     let session: GodSession, family: PowerFamily, available: CGSize
     @Environment(\.god) private var god
     @FocusState private var focused: Bool
-    private var columns: Int { min(GodSession.gridColumns, family.members.count) }
+    private var columns: Int { GodSession.gridColumns(family) }
     var body: some View {
         let order = GodSession.gridOrder(family)
         let crew = order.prefix { GodSession.cityCrew[$0] != nil }
@@ -40,11 +40,11 @@ struct FamilyPicker: View {
         let rows = max(1, (others.count + columns - 1) / columns + (crew.isEmpty ? 0 : 1))
         let reserve: CGFloat = crew.isEmpty ? 52 : 64
         let height = min(64, floor((available.height - reserve) / CGFloat(rows)) - 3)
-        let width = min(available.width - 32, max(318, CGFloat(max(crew.count, columns)) * 78 - 3))
+        let width = min(available.width - 32, max(300, CGFloat(max(crew.count, columns)) * 72 - 4))
         VStack(spacing: 6) {
             HStack(spacing: 6) {
                 Text(family.name).font(.plain.weight(.semibold))
-                Text(session.gridName).foregroundStyle(god.brass).lineLimit(1).layoutPriority(1)
+                Text(session.gridName).foregroundStyle(god.ink).lineLimit(1).layoutPriority(1)
                 Spacer(minLength: 0)
                 Text(session.typed.isEmpty ? "Type a name" : session.typed).font(.small).foregroundStyle(god.soft).lineLimit(1)
                 SignButton("xmark", "Close choices") { _ = session.back() }

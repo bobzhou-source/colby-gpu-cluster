@@ -337,11 +337,19 @@ public struct GodOverlay: View { let session: GodSession, theme: GodTheme
             c.stroke(ring, with: .color(.black.opacity(0.6)), lineWidth: 3)
             c.stroke(ring, with: .color(brass), lineWidth: 1.5)
         }
-        if let frame { Self.drawAim(frame, &c, size, host) }
+        if let frame { Self.drawAim(frame, &c, size, host, theme) }
         else if !session.desk.aim.flying.isEmpty {
             Self.drawAim(AimFrame(at: .zero, spot: Spot(ground: .zero), world: session.desk.aim, style: .none), &c, size, host)
         }
-        if session.trace.count > 1 { var path = Path(); path.addLines(session.trace); path.closeSubpath(); c.stroke(path, with: .color(brass), style: .init(lineWidth: 1.5, dash: [6,5])) }
+        if session.trace.count > 1, let point = session.trace.last {
+            var path = Path()
+            for (i, p) in session.trace.enumerated() {
+                let dot = CGPoint(x: (p.x / 2).rounded() * 2, y: (p.y / 2).rounded() * 2)
+                if i == 0 { path.move(to: dot) } else { path.addLine(to: dot) }
+            }
+            path.closeSubpath(); c.stroke(path, with: .color(theme.brassHi), style: .init(lineWidth: 2, dash: [6, 4]))
+            Self.caption("\(session.loopCount) chosen", at: point, in: size, &c, theme.ink, theme.ground)
+        }
         if session.held > 0, let p = session.pointerAt {
             let fraction = min(1, session.held / (session.power?.needsHold == true ? 1 : 4))
             for i in 0..<60 {
@@ -393,7 +401,16 @@ public struct GodOverlay: View { let session: GodSession, theme: GodTheme
             if let words { c.draw(words, in: CGRect(x: x, y: plate.minY + 2, width: ceil(w.width) + 1, height: ceil(w.height))) }
         }
     }
-    static func drawAim(_ f: AimFrame, _ c: inout GraphicsContext, _ size: CGSize, _ host: GodHost) {
+    private static func caption(_ label: String, at p: CGPoint, in size: CGSize, _ c: inout GraphicsContext, _ ink: Color, _ paper: Color) {
+        let text = c.resolve(Text(label).font(.small.weight(.semibold)).foregroundStyle(ink))
+        let measure = text.measure(in: CGSize(width: min(size.width - 36, 260), height: 75))
+        let w = ceil(measure.width) + 16, h = ceil(measure.height) + 10
+        let x = p.x + 16 + w < size.width ? p.x + 16 : max(4, p.x - 16 - w)
+        let y = p.y + 16 + h < size.height ? p.y + 16 : max(4, p.y - 16 - h)
+        let box = CGRect(x: x.rounded(), y: y.rounded(), width: w, height: h)
+        c.fill(Path(box), with: .color(paper)); c.draw(text, in: box.insetBy(dx: 8, dy: 5))
+    }
+    static func drawAim(_ f: AimFrame, _ c: inout GraphicsContext, _ size: CGSize, _ host: GodHost, _ theme: GodTheme = .walnut) {
         guard let o = host.project(.zero), let x = host.project([1,0,0]), let y = host.project([0,1,0]), let z = host.project([0,0,1]) else { return }
         let unit = abs(x.x - o.x), ax = x.x-o.x, ay = x.y-o.y, bx = y.x-o.x, by = y.y-o.y, up = z.y-o.y
         func project(_ p: SIMD3<Float>) -> CGPoint {
@@ -423,7 +440,7 @@ public struct GodOverlay: View { let session: GodSession, theme: GodTheme
                 if f.style == .ghost { c.fill(fill, with: .color(Color(rgb: rgb).opacity(0.65))); fill = Path() }
             }
             if let tint = plan.cells.first?.1 { c.fill(fill, with: .color(Color(rgb: tint).opacity(0.27))) }
-            c.stroke(edge, with: .color(white.opacity(0.94)), lineWidth: 1.2)
+            c.stroke(edge, with: .color(plan.why == nil ? theme.brassHi : theme.bad), lineWidth: 2)
         }
         for (place,radius) in plan.impacts {
             let p = project(place), rx = CGFloat(radius)*hypot(ax,bx), ry = CGFloat(radius)*hypot(ay,by)
@@ -433,11 +450,9 @@ public struct GodOverlay: View { let session: GodSession, theme: GodTheme
             }
             spot(p, coral)
         }
-        var top = f.at
-        func drawSprite(_ image: Silhouette.Sprite, at feet: SIMD3<Float>, scale: Float, target: Bool, blocked: Bool, alpha: CGFloat = 0.66) {
+        func drawSprite(_ image: Silhouette.Sprite, at feet: SIMD3<Float>, scale: Float, target: Bool, blocked: Bool, alpha: CGFloat = 0.60) {
             let p = project(feet), s = unit * CGFloat(scale) / 36
             let rect = CGRect(x: p.x + s*image.offset.x, y: p.y + s*image.offset.y, width: s*CGFloat(image.image.width), height: s*CGFloat(image.image.height))
-            if rect.minY < top.y { top = CGPoint(x: rect.midX, y: rect.minY) }
             c.withCGContext { g in
                 g.saveGState(); defer { g.restoreGState() }
                 g.interpolationQuality = .none; g.translateBy(x: rect.minX, y: rect.maxY); g.scaleBy(x: 1, y: -1)
@@ -478,10 +493,7 @@ public struct GodOverlay: View { let session: GodSession, theme: GodTheme
         for g in plan.ghosts { if let image = Silhouette.sprite(g) { drawSprite(image, at: g.place, scale: g.kind == nil ? g.size : 1, target: false, blocked: g.failure != nil) } }
         if let image = f.target, let feet = f.spot.feet, f.spot.body != nil { drawSprite(image, at: feet, scale: 1, target: true, blocked: false) }
         if let label = f.label, f.style != .none {
-            let text = c.resolve(Text(label).font(.system(size: 12, weight: .semibold)).foregroundStyle(plan.why == nil ? mint : coral))
-            let w = text.measure(in: CGSize(width: size.width, height: 20)).width + 16
-            let rect = CGRect(x: max(3, min(size.width-w-3, top.x-w/2)), y: max(3, top.y-31), width: w, height: 22)
-            c.fill(Path(roundedRect: rect, cornerRadius: 6), with: .color(.black.opacity(0.82))); c.draw(text, at: CGPoint(x: rect.midX, y: rect.midY))
+            caption(label, at: f.at, in: size, &c, plan.why == nil ? theme.ink : theme.bad, theme.ground)
         }
     }
     private func arrow(_ c: inout GraphicsContext, _ a: CGPoint, _ b: CGPoint, _ colour: Color) { let d = CGVector(dx: b.x - a.x, dy: b.y - a.y), n = hypot(d.dx, d.dy); guard n > 8 else { return }; let u = CGVector(dx: d.dx / n, dy: d.dy / n)

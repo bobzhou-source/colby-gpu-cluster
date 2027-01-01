@@ -204,7 +204,11 @@ struct MapPlate: View { let session: GodSession, width: CGFloat, compact: Bool; 
                     }
                     if let scale = Self.scales[session.layer] {
                         ForEach(scale, id: \.0) { word, colour in
-                            HStack(spacing: 3) { Rectangle().fill(Color(rgb: colour)).frame(width: 12, height: 12); Text(word).font(.buttonName) }
+                            HStack(spacing: 3) {
+                                Rectangle().fill(colour == 0 ? .clear : Color(rgb: colour)).frame(width: 12, height: 12)
+                                    .overlay(Rectangle().strokeBorder(god.soft, lineWidth: 1))
+                                Text(word).font(.buttonName)
+                            }
                         }
                     }
                 }.padding(.horizontal, 8).frame(height: 36).plate(god, corners: false)
@@ -212,9 +216,9 @@ struct MapPlate: View { let session: GodSession, width: CGFloat, compact: Bool; 
         }.frame(maxWidth: width, alignment: .trailing).fixedSize(horizontal: !compact, vertical: true)
     }
     static let scales: [Layer: [(String, UInt32)]] = [
-        .warmth: [("Cold", 0x1E87FF), ("Mild", 0xE6EBFF), ("Hot", 0xFF1E00)],
+        .warmth: [("Cold", 0x2030C4), ("Mild", 0), ("Hot", 0xC43020)],
         .crowds: [("Few", 0x503C40), ("Some", 0xA76E40), ("Crowded", 0xFFA040)],
-        .sickness: [("Exposed", 0x9BD45A), ("Tainted", 0x4E9A45), ("Sick", 0xD1493F)]
+        .sickness: [("Clear", 0), ("Tainted", 0x4E9A45), ("Sick", 0xD1493F)]
     ]
     private func group(_ title: String, _ icon: String, _ on: Bool, _ action: @escaping () -> Void) -> some View {
         Button(action: action) {

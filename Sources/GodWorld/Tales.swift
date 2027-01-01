@@ -233,7 +233,7 @@ public final class TalesDomain: Domain {
     }
     public func zones(_ l: Layer, _ r: Realm) -> [UInt32]? { switch l {
         case .biomes: return r.land.tiles.map { $0.biome == .none || $0.soil.isSea ? 0 : Self.tint($0.biome.rawValue) }
-        case .warmth: return r.land.tiles.map { t in t.heat == 0 ? 0 : t.heat > 0 ? 0x603020 + UInt32(min(100, Int(t.heat))) << 16 : 0x203060 + UInt32(min(100, -Int(t.heat))) }
+        case .warmth: return r.land.tiles.map { t in t.heat == 0 ? 0 : t.heat > 0 ? 0x603020 + (UInt32(min(100, Int(t.heat))) << 16) : 0x203060 + UInt32(min(100, -Int(t.heat))) }
         case .sickness: var z = around(r) { _, s in s.statuses.keys.contains(where: HandDomain.ills.contains) ? 0xD1493F : 0 }; for (i, t) in r.land.tiles.enumerated() where t.taint > 0 && z[i] == 0 { z[i] = 0x4E9A45 }; return z
         case .crowds: let w = r.land.width, side = 4, across = (w + side - 1) / side; var n = [Int](repeating: 0, count: across * ((r.land.depth + side - 1) / side)); for id in r.souls.keys { if let p = r.place(id), let i = r.land.index(p) { n[i / w / side * across + i % w / side] += 1 } }; let most = max(1, n.max() ?? 1); return r.land.tiles.indices.map { i in let c = n[i / w / side * across + i % w / side]; return c == 0 ? 0 : UInt32(80 + 175 * c / most) << 16 | UInt32(60 + 100 * c / most) << 8 | 0x40 }
         case .makes: return around(r) { _, s in s[.make] == 0 ? 0 : Self.shade(s[.make], r) }; case .favourites: return around(r) { _, s in s.isFavourite ? 0xF3CF55 : 0 }; case .beings: return around(r) { _, s in Self.tint(UInt8(truncatingIfNeeded: s.species.utf8.reduce(0) { $0 &* 31 &+ Int($1) })) }

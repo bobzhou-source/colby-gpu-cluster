@@ -15,7 +15,8 @@ struct Flow: SwiftUI.Layout { var gap: CGFloat = 6
 /// Text that counts when Enter is pressed or something else is clicked.
 struct EntryField: View { let label: String, now: String, limit: Int, done: (String) -> Void; @State private var text = ""; @FocusState private var isIn: Bool; @Environment(\.god) private var god
     init(_ label: String, _ now: String, limit: Int = 60, _ done: @escaping (String) -> Void) { (self.label, self.now, self.limit, self.done) = (label, now, limit, done); _text = State(initialValue: now) }
-    var body: some View { TextField(label, text: $text).textFieldStyle(.plain).font(.plain).foregroundStyle(god.ink).focused($isIn).padding(.horizontal, 8).frame(minHeight: 28).background(god.ground, in: .rect(cornerRadius: 6)).overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(isIn ? god.brass : god.line, lineWidth: isIn ? 1.5 : 1))
+    var body: some View { TextField(label, text: $text).font(.plain).foregroundStyle(god.ink).focused($isIn).pixelField()
+        .overlay { if isIn { Rectangle().strokeBorder(god.brassHi, lineWidth: 2).allowsHitTesting(false) } }
             .onSubmit(finish).onChange(of: isIn) { _, x in if !x { finish() } }.onChange(of: text) { _, t in if t.count > limit { text = String(t.prefix(limit)) } }.onChange(of: now) { _, n in if !isIn { text = n } }.onExitCommand { text = now; isIn = false } }
     private func finish() { if text != now { done(text) } } }
 struct SearchField: View { let hint: String; @Binding var text: String; var takesKeys = false; @FocusState private var isIn: Bool; @Environment(\.god) private var god
@@ -24,7 +25,7 @@ struct SearchField: View { let hint: String; @Binding var text: String; var take
         TextField(hint, text: $text).textFieldStyle(.plain).font(.plain).foregroundStyle(god.ink).focused($isIn).accessibilityLabel(hint)
         if !text.isEmpty { SignButton("xmark.circle.fill", "Clear") { text = ""; isIn = true } }
     }
-        .padding(.leading, 8).padding(.trailing, 4).frame(height: 28).background(god.ground, in: .rect(cornerRadius: 6)).overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(isIn ? god.brass : god.line, lineWidth: isIn ? 1.5 : 1)).onAppear { if takesKeys { isIn = true } } } }
+        .padding(.leading, 8).padding(.trailing, 4).frame(height: 28).background(god.ground).overlay(Rectangle().strokeBorder(isIn ? god.brassHi : god.edge, lineWidth: 2).allowsHitTesting(false)).onAppear { if takesKeys { isIn = true } } } }
 struct SlideRow: View { let label: String, range: ClosedRange<Double>, now: Double, shows: (Double) -> String, done: (Double) -> Void; @State private var draft: Double?; @Environment(\.god) private var god
     init(_ label: String, _ now: Double, _ range: ClosedRange<Double>, shows: ((Double) -> String)? = nil, _ done: @escaping (Double) -> Void) { (self.label, self.now, self.range, self.done) = (label, now, range, done); self.shows = shows ?? { range.upperBound - range.lowerBound > 5 ? "\(Int($0.rounded()))" : $0.formatted(.number.precision(.fractionLength(2))) } }
     var body: some View { VStack(spacing: 2) { HStack { Text(label).foregroundStyle(god.soft); Spacer(minLength: 8); Text(shows(draft ?? now)).monospacedDigit().foregroundStyle(god.ink) }.font(.plain)

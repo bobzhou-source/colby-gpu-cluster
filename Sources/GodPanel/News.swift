@@ -32,9 +32,9 @@ struct NewsPlate: View {
     var body: some View {
         Button { session.readHeadline() } label: {
             HStack(spacing: 8) {
-                NewsPortrait(session: session, event: event, size: 24).accessibilityHidden(true)
+                NewsPortrait(session: session, event: event, size: 32).accessibilityHidden(true)
                 Text(event.text).font(.plain).foregroundStyle(god.ink).lineLimit(1).truncationMode(.tail)
-            }.padding(.horizontal, 10).frame(height: 36).contentShape(.rect)
+            }.padding(.horizontal, 10).frame(height: 44).frame(maxWidth: 360).contentShape(.rect)
         }.buttonStyle(.plain).deskID("news").deskTip(event.text, event.place != nil ? "Go there." : "Open in the book.")
     }
 }
