@@ -6,7 +6,7 @@ import WorldSim
 
 /// What you do is felt, remembered, answered and, when you take it back, forgotten.
 final class HandStoryTests: XCTestCase {
-    private func person(_ t: Trial, _ name: String, _ x: Float, _ y: Float, _ more: (inout Soul) -> Void = { _ in }) -> BodyID {
+    private func person(_ t: Trial, _ name: String, _ x: Float, _ y: Float, _ more: @escaping (inout Soul) -> Void = { _ in }) -> BodyID {
         t.r.create("human", at: [x, y]) { s in s.name = name; s.traits = []; s.born = -25; s.isGrown = true; s.sex = .female; more(&s) }!
     }
     private func hand(_ t: Trial) -> HandDomain { t.r.part(HandDomain.self) }
