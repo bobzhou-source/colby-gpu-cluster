@@ -138,13 +138,19 @@ struct Deed: Identifiable {
             pickUp(loose ? nil : "Not loose")
             row(1, "gifts.edit.mend", "Repair", "gifts.mend", "hammer", "Restore wear", why: item?.wear == 1 ? "Undamaged" : nil)
             story()
-            let give = Deed(id: "giveNext", name: "Choose", symbol: "person", hint: "Click a person", picture: "hand.spawn.human", slot: 0, whyNot: nil, children: []) {
+            let give = Deed(id: "giveNext", name: "Pick on map", symbol: "person", hint: "Click a person", picture: "hand.send", slot: 0, whyNot: nil, children: []) {
                 s.drop(); s.shut(); s.giving = subject; s.say("Choose somebody to wear it.")
             }
             var recipients = [give]
-            for who in s.view.chosen.prefix(7) {
-                guard let face = aim.face(who), !face.dead else { continue }
-                recipients.append(Deed(id: "give.\(who.index)", name: face.name, symbol: "person", hint: "Give item", picture: "hand.spawn." + face.species, slot: recipients.count, whyNot: nil, children: []) { s.give(subject, to: .being(who), at: p) })
+            for who in s.view.chosen {
+                let offer = aim.offer(id, to: who)
+                guard offer != .refused, let face = aim.face(who) else { continue }
+                let reason = offer == .clinging ? "Their gear clings" : nil
+                recipients.append(Deed(id: "give.\(who.index)", name: face.name, symbol: "person", hint: "Give item", picture: "hand.spawn." + face.species, slot: recipients.count, whyNot: reason, children: []) {
+                    if let reason { s.say(reason); return }
+                    s.give(subject, to: .being(who), at: p)
+                })
+                if recipients.count == 8 { break }
             }
             row(3, "gifts.edit.give", "Give to…", "gifts.arm", "gift", "Choose wearer", why: held, children: recipients)
             row(4, "gifts.edit.remove", "Remove", "hand.erase", "eraser", "Erase item", why: held)

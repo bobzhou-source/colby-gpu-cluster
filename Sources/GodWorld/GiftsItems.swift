@@ -3,7 +3,9 @@ import simd
 import VoxelEngine
 import WorldSim
 
-extension Item.Slot { /// A copper helmet makes nobody hit harder: a material lends only what its place can use.
+extension Item.Slot {
+    var bit: UInt8 { switch self { case .weapon: 1; case .helmet: 2; case .armour: 4; case .boots: 8; case .ring: 16; case .amulet: 32 } }
+    /// A copper helmet makes nobody hit harder: a material lends only what its place can use.
     func takes(_ s: Stat) -> Bool { switch s { case .damage, .accuracy, .push: self == .weapon; case .armour: self == .helmet || self == .armour || self == .boots; default: true } } }
 extension Item {
     var rarity: Entry.Rarity {
@@ -156,7 +158,20 @@ extension GiftsDomain {
 
     /// What somebody would give for having it in his hand now: a broken one is worth little.
     func value(_ item: Ref?, _ r: Realm) -> Float { item.flatMap { r.items[$0] }.map { Float($0.worth) * (0.15 + 0.85 * $0.wear) } ?? 0 }
-    func canHold(_ id: BodyID, _ i: Item, _ r: Realm) -> Bool { guard let s = r.souls[id], s.isGrown, r.has(id, tag: .person) else { return false }; return s.items[i.slot].flatMap { r.items[$0] }?.isClingy != true }
+    /// Nil means the being can't wear gear. The directory needs all blocked
+    /// slots; individual equipment decisions only need to inspect one slot.
+    static func clingingSlots(_ id: BodyID, _ s: Soul, _ r: Realm, only slot: Item.Slot? = nil) -> UInt8? {
+        guard s.isGrown, r.has(id, tag: .person) else { return nil }
+        func clings(_ k: Ref) -> Bool { r.items[k]?.isClingy == true }
+        if let slot { return s.items[slot].map(clings) == true ? slot.bit : 0 }
+        var blocked: UInt8 = 0
+        for (slot, item) in s.items where clings(item) { blocked |= slot.bit }
+        return blocked
+    }
+    func canHold(_ id: BodyID, _ i: Item, _ r: Realm) -> Bool {
+        guard let s = r.souls[id] else { return false }
+        return Self.clingingSlots(id, s, r, only: i.slot) == 0
+    }
 
     // MARK: Making and mending
     /// The piece he needs most, from the best his village can pay for. Nil: nothing worth making, or nothing to make it from.

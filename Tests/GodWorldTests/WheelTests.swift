@@ -108,6 +108,23 @@ import XCTest
         t.desk.undo(); publish(t, s); XCTAssertEqual(r.souls[id]?.items[.weapon], k)
         t.desk.undo(); publish(t, s); XCTAssertNil(r.souls[id]?.items[.weapon]); XCTAssertEqual(r.items[k]?.holder, .ground(99))
     }
+    func testGiveOmitsMossGolemAndExplainsWhyAClingingWeaponCannotBeReplaced() throws {
+        let (t, s, r, id) = try world(), g = r.part(GiftsDomain.self)
+        let giant = try XCTUnwrap(r.create("golem", at: [10,12]))
+        let other = try XCTUnwrap(r.create("human", at: [24,19]) { $0.name = "Bea"; $0.born = -25 })
+        let axe = try XCTUnwrap(g.forge("axe", of: "gold", for: .being(id), qualities: ["clingy": 1], r))
+        let sword = try XCTUnwrap(g.forge("sword", of: "copper", for: .ground(99), r))
+        s.desk.choose([giant, id, other]); publish(t, s)
+        let give = try XCTUnwrap(Deeds.of(.item(sword), in: s).first { $0.id == "gifts.edit.give" })
+        XCTAssertFalse(give.children.contains { $0.name == s.desk.aim.face(giant)?.name })
+        let blocked = try XCTUnwrap(give.children.first { $0.name == "Ada Fennel" })
+        let ready = try XCTUnwrap(give.children.first { $0.name == "Bea" })
+        XCTAssertNotNil(blocked.whyNot)
+        give.perform(); s.pickWheel(blocked.slot); publish(t, s)
+        XCTAssertTrue(s.hasWheel); XCTAssertEqual(r.souls[id]?.items[.weapon], axe)
+        s.pickWheel(ready.slot); publish(t, s)
+        XCTAssertEqual(r.souls[other]?.items[.weapon], sword)
+    }
     func testGivingToAnArmedWearerRestoresBothWeaponsOnUndo() throws {
         let (t, s, r, id) = try world(), g = r.part(GiftsDomain.self)
         let old = try XCTUnwrap(g.forge("axe", of: "gold", for: .being(id), r))
@@ -265,6 +282,8 @@ import XCTest
         r.groups[kingdom] = Group(id: kingdom, kind: .kingdom)
         let item = try XCTUnwrap(r.part(GiftsDomain.self).forge("sword", of: "copper", for: .ground(99), r))
         let giant = try XCTUnwrap(r.create("golem", at: [10,12])), body = try XCTUnwrap(r.create("human", at: [13,18]))
+        let wearer = try XCTUnwrap(r.create("human", at: [12,16]) { $0.name = "Bea"; $0.born = -25 })
+        _ = try XCTUnwrap(r.part(GiftsDomain.self).forge("axe", of: "gold", for: .being(wearer), qualities: ["clingy": 1], r))
         t.hamlet.hurt(body, 2, push: .zero, cause: .hand); publish(t, s)
         for (n, key) in ["land.sand", "hand.spawn.sheep", "hand.heal", "gifts.bless", "towns.repair", "hand.erase", "states.paint", "hand.magnet"].enumerated() { s.keep(n + 1, try XCTUnwrap(s.power(named: key))) }
         let scenes: [(String, Subject, String?, Int)] = [
@@ -280,7 +299,10 @@ import XCTest
                 let theme = dark ? GodTheme.walnut : GodTheme.parchment
                 let whole = ZStack {
                     theme.ground
-                    if let backdrop { Image(nsImage: backdrop).resizable().scaledToFill().scaleEffect(1.65) }
+                    if let backdrop {
+                        Image(nsImage: backdrop).resizable().scaledToFill().scaleEffect(1.65)
+                            .frame(width: size.width, height: size.height).clipped()
+                    }
                     WheelSubject(session: s)
                     GodWheel(s, theme: theme)
                 }.frame(width: size.width, height: size.height).clipped().environment(\.colorScheme, dark ? .dark : .light)
@@ -289,7 +311,7 @@ import XCTest
                 win.isReleasedWhenClosed = false; win.contentView = host; win.appearance = NSAppearance(named: dark ? .darkAqua : .aqua)
                 let rep = try XCTUnwrap(NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: Int(size.width * 2), pixelsHigh: Int(size.height * 2), bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true, isPlanar: false, colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0)); rep.size = size
                 for (name, subject, branch, slot) in scenes {
-                    s.desk.choose(name == "many" || name == "give" ? [id, giant] : []); s.refresh()
+                    s.desk.choose(name == "give" ? [id, giant, wearer] : name == "many" ? [id, giant] : []); s.refresh()
                     let wheel = ActionWheel(subject: subject, origin: c, anchor: c, press: .reading, branch: branch, slot: slot, dead: name == "body")
                     s.wheel = wheel
                     let rows = s.wheelRows(wheel); XCTAssertTrue(rows.contains { $0.slot == slot }, name)

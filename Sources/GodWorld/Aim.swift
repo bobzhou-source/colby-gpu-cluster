@@ -140,6 +140,7 @@ public struct AimWorld: Sendable {
     public struct Face: Sendable {
         public let id: BodyID, name, species: String, place: SIMD3<Float>
         public let dead, indoors, resists, favourite, danger: Bool
+        fileprivate let clingingSlots: UInt8?
         public let kind: BodyKind, look: UInt16, health: Float, village: Ref
         public var giant: Bool { LifeDomain.giants.contains(species) }
     }
@@ -153,7 +154,7 @@ public struct AimWorld: Sendable {
         var people: [Int: Face] = [:], sites: [Ref: Site] = [:]
         var groups: [Ref: (name: String, kind: GroupKind, middle: SIMD2<Float>)] = [:]
         var villages: [Ref: (String, SIMD2<Float>, Ref, Int)] = [:]
-        var items: [Ref: (String, Float, Item.Holder, Bool)] = [:]
+        var items: [Ref: (String, Float, Item.Holder, Bool, Item.Slot)] = [:]
         var favourites: [Subject] = []
         init() {}
         init(_ r: Realm) {
@@ -163,7 +164,8 @@ public struct AimWorld: Sendable {
                 let dead = b.isDead || !r.isAlive(id)
                 let danger = s.isFavourite && !dead && (b.health < 0.5 || s.statuses["burning"] != nil || s.statuses["bleeding"] != nil || s.statuses["starving"] != nil)
                 let resists = s.traits.contains("strongminded") || (r.builds[id]?.stats[.will] ?? Lore.find(.species, s.species)?.add[.will] ?? 0) >= 10
-                people[Int(id.index)] = Face(id: id, name: s.displayName, species: s.species, place: b.place, dead: dead, indoors: b.isIndoors, resists: resists, favourite: s.isFavourite, danger: danger, kind: b.kind, look: b.look, health: b.health, village: s[.village])
+                let blocked = dead || r.items.isEmpty ? nil : GiftsDomain.clingingSlots(id, s, r)
+                people[Int(id.index)] = Face(id: id, name: s.displayName, species: s.species, place: b.place, dead: dead, indoors: b.isIndoors, resists: resists, favourite: s.isFavourite, danger: danger, clingingSlots: blocked, kind: b.kind, look: b.look, health: b.health, village: s[.village])
             }
             favourites = people.values.filter(\.favourite).map(\.id).sorted().map(Subject.being)
             let t = r.part(TownsDomain.self)
@@ -188,7 +190,7 @@ public struct AimWorld: Sendable {
                 groups[id] = (g.name, g.kind, centre)
                 if g.kind == .village { villages[id] = (g.name, g.middle, g.parent, g.goods[.grain] ?? 0) }
             }
-            for (id, i) in r.items { items[id] = (i.name, i.wear, i.holder, i.isClingy) }
+            for (id, i) in r.items { items[id] = (i.name, i.wear, i.holder, i.isClingy, i.slot) }
             favourites += r.groups.compactMap { $0.value.isFavourite ? $0.key : nil }.sorted().map(Subject.group)
             favourites += r.structures.compactMap { $0.value.isFavourite ? $0.key : nil }.sorted().map(Subject.structure)
             favourites += r.items.compactMap { $0.value.isFavourite ? $0.key : nil }.sorted().map(Subject.item)
@@ -235,7 +237,12 @@ public struct AimWorld: Sendable {
         names.sites.values.lazy.filter { all(p .>= $0.low) && all(p .< $0.high) }.min { $0.id < $1.id }
     }
     public func village(_ id: Ref) -> (name: String, middle: SIMD2<Float>, kingdom: Ref, grain: Int)? { names.villages[id] }
-    public func item(_ id: Ref) -> (name: String, wear: Float, holder: Item.Holder, clingy: Bool)? { names.items[id] }
+    public func item(_ id: Ref) -> (name: String, wear: Float, holder: Item.Holder, clingy: Bool, slot: Item.Slot)? { names.items[id] }
+    public enum Offer { case ready, clinging, refused }
+    public func offer(_ itemID: Ref, to id: BodyID) -> Offer {
+        guard let item = item(itemID), item.holder != .being(id), let blocked = face(id)?.clingingSlots else { return .refused }
+        return blocked & item.slot.bit == 0 ? .ready : .clinging
+    }
     var stamp: (Int, Int, Data)?, basket: [(BodyKind, UInt16)?] = []
     private var city = false, art: (any PlaceArt)?
     public struct Parcel: Sendable {
