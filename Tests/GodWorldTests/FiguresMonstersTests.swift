@@ -5,7 +5,10 @@ import WorldSim
 @testable import GodWorld
 
 final class FiguresMonstersTests: XCTestCase {
-    private static let kinds = (124...212).compactMap { BodyKind(rawValue: $0) }.filter { !GiantPose.usesRig(String(describing: $0)) }
+    // CityPlaceArtTests exercises every posture of the boats with the city's hulls.
+    private static let kinds = BodyKind.allCases.filter { k in
+        k.rawValue >= BodyKind.snapbud.rawValue && !FiguresPeoples.boats.contains { $0.kind == k } && !GiantPose.usesRig(String(describing: k))
+    }
     private static let boxes: [String: [Box]] = { var o: [String: [Box]] = [:]; for case let .define(id, b) in FiguresMonsters.models { o["\(id)"] = b }; return o }()
     private func costume(_ k: BodyKind, _ p: Posture) -> CrowdCostume? { FiguresMonsters.costumes.first { $0.kind == k.rawValue && $0.posture == p.rawValue } }
     private func frames(_ k: BodyKind, _ p: Posture, _ build: Int = 0) -> [[Box]] { (costume(k, p)?.frames[build] ?? []).map { Self.boxes["\($0)"] ?? [] } }

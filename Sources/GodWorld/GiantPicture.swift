@@ -9,7 +9,9 @@ public struct GiantPose {
     public static let stride: Float = 2.4, windup = 2.0, recovery = 7.0
     public static func portrait(_ species: String) -> Self {
         let b = Being(id: BodyID(index: 0, generation: 1), kind: Lore.species[species]!.kind, place: .zero)
-        return GiantPose(body: b, species: species, yaw: 0, walked: 0, moving: false, asleep: false, meat: 1,
+        // The Great Dragon guards its hoard at rest; the young one spreads its wings in flight.
+        let resting = species == "greatWyrm"
+        return GiantPose(body: b, species: species, yaw: resting ? .pi / 2 : 0, walked: 0, moving: false, asleep: resting, meat: 1,
                          time: 0, night: false, chargeAge: nil, target: nil, warmth: 0, roaring: false, carrying: false)
     }
     public static func usesRig(_ species: String) -> Bool {
