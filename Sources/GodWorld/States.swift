@@ -98,7 +98,17 @@ public final class StatesDomain: Domain {
     /// Whatever a new group lacks: name, motto, banner.
     func complete(_ g: Ref, _ r: Realm) { guard let x = r.groups[g], x.kind != .make else { return }; if x.name.isEmpty || x.kind == .family && num(g, "named", r) == 0 { let n = name(x.kind, by: x.leader, r); r.groups[g]!.name = n; if x.kind == .family { r.groups[g]!.numbers["named"] = 1 } }
         if x.motto.isEmpty, [.kingdom, .clan, .alliance, .village].contains(x.kind) { r.groups[g]!.motto = Wording.motto(x.kind, &r.dice) }
-        if x.banner == Banner() { let flying = all(x.kind).compactMap { r.groups[$0]?.banner.colour }; r.groups[g]!.banner = Heraldry.new(beside: Array(flying.suffix(40)), &r.dice) }
+        if x.banner == Banner() {
+            let flying = all(x.kind).compactMap { $0 == g ? nil : r.groups[$0]?.banner.colour }
+            var flag = Heraldry.new(beside: Array(flying.suffix(40)), &r.dice)
+            if x.kind == .kingdom {
+                let colours: [UInt32] = [0xD9574A, 0xE3B23C, 0x4C8FD9, 0xA873D1, 0x5FB87A, 0xE58BB0, 0x46B8B8, 0xB98A5A]
+                let recent = flying.suffix(colours.count - 1)
+                flag.colour = colours.filter { !recent.contains($0) }.min { Heraldry.apart($0, flag.colour) < Heraldry.apart($1, flag.colour) }!
+                if Heraldry.apart(flag.colour, flag.second) < 0.25 { flag.second = 0x2A211C }
+            }
+            r.groups[g]!.banner = flag
+        }
         if x.kind == .culture, recipes[g] == nil { recipes[g] = Naming.recipes(for: x.leader.flatMap { r.souls[$0]?.species } ?? "human", &r.dice); tell(ways: g, r) }; if x.kind == .language, tongues[g] == nil { tongues[g] = Sounds.sets[Naming.people(x.leader.flatMap { r.souls[$0]?.species } ?? "human").sounds] } }
     /// Towns read the building customs of a culture as numbers.
     func tell(ways c: Ref, _ r: Realm) { guard let t = r.groups[c]?.traits else { return }; func w(_ x: Way) -> Double { Customs.way(x, .culture, t) }; let plan = t.compactMap { Customs.ways["culture." + $0]?[.plan] }.min { (x: Double, y: Double) -> Bool in func key(_ p: Double) -> Double { p < 2 || p > 15 ? p + 100 : p }; return key(x) < key(y) } ?? 0

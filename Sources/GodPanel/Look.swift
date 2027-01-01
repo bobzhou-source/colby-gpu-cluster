@@ -58,7 +58,7 @@ struct PixelTitle: View {
         "…": [0x40, 0x00, 0x40, 0x00, 0x40], "#": [0x14, 0x7F, 0x14, 0x7F, 0x14], "%": [0x23, 0x13, 0x08, 0x64, 0x62],
         "×": [0x14, 0x08, 0x14], "_": [0x40, 0x40, 0x40, 0x40, 0x40]
     ]
-    private static func lettering(_ text: String) -> (Path, CGFloat)? {
+    static func lettering(_ text: String) -> (Path, CGFloat)? {
         var path = Path(), x: CGFloat = 0
         for character in text {
             guard let columns = alphabet[character] else { return nil }

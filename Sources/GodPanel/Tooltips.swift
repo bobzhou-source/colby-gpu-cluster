@@ -197,9 +197,11 @@ struct TipTarget: Equatable { let tip: DeskTip, rect: CGRect }
 
 extension GodSession {
     var sceneTip: TipTarget? {
-        guard !isHidden, room == nil, choosing == nil, tool == .hand, power == nil, view.driven.isEmpty, !acting,
+        guard !isHidden, room == nil, choosing == nil, tool == .hand, power == nil, view.driven.isEmpty, !acting, !hasWheel,
               let point = pointerAt, pointer != nil, let fact = view.hoverFact else { return nil }
-        return TipTarget(tip: .scene(fact), rect: CGRect(origin: point, size: .zero).insetBy(dx: -24, dy: -28))
+        var tip = DeskTip.scene(fact)
+        if readings >= 5 { tip.action = "" }
+        return TipTarget(tip: tip, rect: CGRect(origin: point, size: .zero))
     }
 }
 
@@ -236,6 +238,11 @@ struct TipPlacement: Layout {
         let y = min(max(area.minY, target.midY - h / 2), area.maxY - h)
         let above = max(0, target.minY - gap - area.minY), below = max(0, area.maxY - target.maxY - gap)
         let left = max(0, target.minX - gap - area.minX), right = max(0, area.maxX - target.maxX - gap)
+        if target.size == .zero {
+            let dx = target.midX + 16 + w <= area.maxX ? target.midX + 16 : target.midX - 16 - w
+            let dy = target.midY + 16 + h <= area.maxY ? target.midY + 16 : target.midY - 16 - h
+            return CGRect(x: max(area.minX, dx), y: max(area.minY, dy), width: w, height: h)
+        }
         if above >= h { return CGRect(x: x, y: target.minY - gap - h, width: w, height: h) }
         if below >= h { return CGRect(x: x, y: target.maxY + gap, width: w, height: h) }
         if left >= w { return CGRect(x: target.minX - gap - w, y: y, width: w, height: h) }
@@ -247,7 +254,7 @@ struct TipPlacement: Layout {
     }
     func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
         guard let card = subviews.first else { return }
-        let size = card.sizeThatFits(.init(width: min(288, bounds.width - 12), height: nil))
+        let size = card.sizeThatFits(.init(width: min(260, bounds.width - 12), height: nil))
         let visible = target.offsetBy(dx: bounds.minX, dy: bounds.minY).intersection(bounds)
         guard !visible.isNull else { return }
         let box = Self.box(size, beside: visible, in: bounds)
@@ -261,17 +268,17 @@ struct TipCard: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 5) {
             HStack(spacing: 8) {
-                if let p = tip.power { PowerPicture(p, size: 24) }
-                Text(tip.title).font(.head).lineLimit(2)
+                if let p = tip.power { PowerPicture(p, size: 48) }
+                PixelTitle(tip.title).lineLimit(2)
                 Spacer(minLength: 0)
                 if let n = tip.fraction { Text(n.formatted(.percent.precision(.fractionLength(0)))).foregroundStyle(god.brass) }
             }.layoutPriority(2)
-            if let n = tip.fraction { BarView(value: n, colour: 0x679551) }
+            if let n = tip.fraction { Meter(n, colour: n < 0.3 ? god.bad : god.good) }
             if !tip.summary.isEmpty { Text(tip.summary).lineLimit(3).layoutPriority(1) }
             if !tip.fact.isEmpty { Text(tip.fact).lineLimit(4).foregroundStyle(god.soft) }
-            if !tip.action.isEmpty { Text(tip.action).font(.plain.weight(.semibold)).foregroundStyle(god.brass).lineLimit(2).layoutPriority(1) }
+            if !tip.action.isEmpty { Text(tip.action).font(.small.weight(.semibold)).lineLimit(2).layoutPriority(1) }
             if !tip.aside.isEmpty { Text(tip.aside).font(.small).foregroundStyle(god.soft).lineLimit(2) }
-        }.font(.plain).foregroundStyle(god.ink).monospacedDigit().padding(10)
-            .frame(maxWidth: 288, maxHeight: .infinity, alignment: .topLeading).plate(god).allowsHitTesting(false)
+        }.font(.small).foregroundStyle(god.ink).monospacedDigit().padding(10)
+            .frame(minWidth: 180, maxWidth: 260, alignment: .topLeading).plate(god, corners: false).allowsHitTesting(false)
     }
 }

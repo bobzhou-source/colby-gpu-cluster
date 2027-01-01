@@ -46,7 +46,7 @@ public struct GodPanel: View { @Bindable var session: GodSession; let theme: God
                         .frame(maxWidth: .infinity, alignment: .trailing).padding(.top, 56).padding(.trailing, 8)
                 }
                 if session.showsMap && room == nil && !session.browsing {
-                    MapPlate(session: session, width: min(640, size.width - (wide ? 64 : 16))).plate(theme).reservesMapSpace()
+                    MapPlate(session: session, width: min(640, size.width - (wide ? 64 : 16)), compact: !wide).reservesMapSpace()
                         .frame(maxWidth: .infinity, alignment: .trailing).padding(.top, 56).padding(.trailing, wide ? 56 : 8)
                 }
                 if let room {
@@ -159,7 +159,7 @@ struct ZoomPlate: View {
         }.padding(6)
     }
 }
-struct MapPlate: View { let session: GodSession, width: CGFloat; @Environment(\.god) private var god
+struct MapPlate: View { let session: GodSession, width: CGFloat, compact: Bool; @Environment(\.god) private var god
     static let marks: [(Mark.Kind, String)] = [(.name, "Names"), (.king, "Kings"), (.leader, "Leaders"), (.army, "Armies"), (.battle, "Battles"), (.boat, "Boats"), (.plot, "Plots"), (.favourite, "Favourites"), (.mood, "Moods"), (.task, "What they do"), (.speech, "Talk"), (.coin, "Trade"), (.arrow, "Where they go"), (.species, "Species"), (.status, "Conditions"), (.capture, "Captures"), (.love, "Love"), (.family, "Families"), (.fight, "Fights")]
     static let groups: [(title: String, icon: String, layers: [Layer])] = [
         ("Land", "mountain.2", [.biomes, .warmth, .sickness]),
@@ -170,8 +170,8 @@ struct MapPlate: View { let session: GodSession, width: CGFloat; @Environment(\.
     ]
     @State private var signs = false
     var body: some View {
-        VStack(spacing: 4) {
-            HStack(spacing: 2) {
+        VStack(alignment: .trailing, spacing: 4) {
+            HStack(spacing: 4) {
                 ForEach(Self.groups.indices, id: \.self) { i in
                     let g = Self.groups[i]
                     group(g.title, g.icon, !signs && g.layers.contains(session.layer)) {
@@ -181,32 +181,29 @@ struct MapPlate: View { let session: GodSession, width: CGFloat; @Environment(\.
                     }.deskTip(g.title, g.layers.map(\.rawValue).joined(separator: " · "), action: "Click again to turn off.")
                 }
                 group("Signs", "flag", signs) { signs.toggle() }.deskTip("Signs", "Choose the names and signs that float above the world.")
-            }
+                if compact { Button("Fit") { session.fit() }.buttonStyle(PixelButton(height: 24, inset: 6)).deskID("Fit") }
+            }.padding(.horizontal, 8).frame(height: 36).plate(god)
             if signs {
-                Flow(gap: 3) {
+                Flow(gap: 4) {
                     ForEach(Self.marks, id: \.0) { k, title in
                         let on = session.marksShown.contains(k)
                         option(title, on, check: true) { session.setMark(k, !on) }
                     }
-                    if let p = session.power(named: "tales.unknown") {
-                        option(p.name, session.isOn(p), check: true) { session.take(p) }
-                    }
-                }
+                    if let p = session.power(named: "tales.unknown") { option(p.name, session.isOn(p), check: true) { session.take(p) } }
+                }.padding(8).frame(width: width).plate(god, corners: false)
             } else if let i = session.mapGroup {
-                HStack(spacing: 2) {
+                HStack(spacing: 4) {
                     ForEach(Self.groups[i].layers, id: \.self) { layer in
                         option(layer.rawValue, session.layer == layer) { session.show(layer == session.layer ? .none : layer) }
                     }
-                }
-                if let scale = Self.scales[session.layer] {
-                    HStack(spacing: 14) {
+                    if let scale = Self.scales[session.layer] {
                         ForEach(scale, id: \.0) { word, colour in
-                            HStack(spacing: 4) { Rectangle().fill(Color(rgb: colour)).frame(width: 11, height: 8); Text(word) }
+                            HStack(spacing: 3) { Rectangle().fill(Color(rgb: colour)).frame(width: 12, height: 12); Text(word).font(.buttonName) }
                         }
-                    }.font(.small)
-                }
+                    }
+                }.padding(.horizontal, 8).frame(height: 36).plate(god, corners: false)
             }
-        }.frame(width: width).padding(5)
+        }.frame(maxWidth: width, alignment: .trailing).fixedSize(horizontal: !compact, vertical: true)
     }
     static let scales: [Layer: [(String, UInt32)]] = [
         .warmth: [("Cold", 0x1E87FF), ("Mild", 0xE6EBFF), ("Hot", 0xFF1E00)],
@@ -215,21 +212,19 @@ struct MapPlate: View { let session: GodSession, width: CGFloat; @Environment(\.
     ]
     private func group(_ title: String, _ icon: String, _ on: Bool, _ action: @escaping () -> Void) -> some View {
         Button(action: action) {
-            VStack(spacing: 2) {
-                Image(systemName: icon).font(.system(size: 14)).frame(height: 16)
-                Text(title).font(.system(size: 11, weight: .medium)).fontWidth(.condensed).lineLimit(1)
-            }.foregroundStyle(on ? god.brass : god.ink).frame(maxWidth: .infinity, minHeight: 38)
-                .background(on ? god.brass.opacity(0.15) : god.raised, in: .rect(cornerRadius: 5)).contentShape(.rect)
-        }.buttonStyle(.plain).deskID("map.group.\(title)").accessibilityAddTraits(on ? .isSelected : [])
+            HStack(spacing: 4) {
+                if !compact { Image(systemName: icon).font(.small) }
+                Text(title).font(compact ? .small : .plain).fontWidth(compact ? .condensed : .standard)
+            }
+        }.buttonStyle(PixelButton(isOn: on, height: 24, inset: compact ? 6 : 10)).deskID("map.group.\(title)")
     }
     private func option(_ title: String, _ on: Bool, check: Bool = false, _ deed: @escaping () -> Void) -> some View {
         Button(action: deed) {
             HStack(spacing: 3) {
                 if check { Image(systemName: on ? "checkmark.square.fill" : "square") }
-                Text(title).lineLimit(1)
-            }.font(.system(size: 11, weight: on ? .semibold : .regular)).padding(.horizontal, 5)
-                .frame(minHeight: 24).background(on ? god.raised : .clear, in: .rect(cornerRadius: 5)).contentShape(.rect)
-        }.buttonStyle(.plain).deskID("map.\(title)").accessibilityAddTraits(on ? .isSelected : [])
+                Text(title).font(compact ? .small : .plain).fontWidth(compact ? .condensed : .standard)
+            }
+        }.buttonStyle(PixelButton(isOn: !check && on, height: 24, inset: compact ? 6 : 10)).deskID("map.\(title)")
             .deskTip(title, check ? (on ? "Hide these signs." : "Show these signs.") : "Colour the land by this layer.")
     }
 }
