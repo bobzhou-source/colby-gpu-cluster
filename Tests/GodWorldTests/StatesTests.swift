@@ -197,6 +197,70 @@ final class StatesTests: XCTestCase {
         let low = r.souls[m[2]]![.belief]; for _ in 0..<60 { if w.s.pray(m[2], r) == .done { break }; w.t.run(0.2) }; XCTAssertGreaterThan(r.souls[m[2]]![.belief], low + 0.2)
     }
 
+    /// Two kingdoms at war; the king of the first hears a hum that knows the quake, and so do his people. B has the soldiers.
+    private func war() throws -> (w: Vale, a: Ref, b2: Ref, ka: Ref, kb: Ref, king: BodyID, other: BodyID) {
+        let (w, a, _, _, b2, ka, kb) = stage(), r = w.r, king = try XCTUnwrap(w.s.ruler(ka, r)), other = try XCTUnwrap(w.s.ruler(kb, r))
+        for id in [king, other] { r.souls[id]!.traits = []; r.souls[id]!.isGrown = true; r.renew(id); let g = r.souls[id]![.plot]; if g != 0 { w.s.drop(g, "", r) } }
+        for v in [ka, kb].flatMap({ w.s.villages(of: $0, r) }) { r.groups[v]!.numbers["famine"] = nil; for id in w.s.folk(v, r) where r.souls[id]!.office == "priest" { w.s.office(id, "", r) } }
+        for k in [ka, kb] { for g in w.s.armies(of: k, r) { for id in w.s.folk(g, r) { r.join(id, .army, 0) } } }
+        r.join(king, .religion, 0); XCTAssertNil(w.s.found(.religion, by: king, r)); let faith = r.souls[king]![.religion]; r.groups[faith]!.traits = ["rite.quake"]
+        for id in w.s.folk(ka, r) { r.join(id, .religion, faith); r.souls[id]!.traits = []; r.souls[id]!.feelings = [:]; r.souls[id]![.belief] = 0.9; r.renew(id) }
+        for id in w.s.folk(kb, r) { r.join(id, .religion, 0) }
+        for g in [kb, b2, r.groups[kb]!.seat] { r.groups[g]!.numbers["religion"] = 0 }
+        r.souls[king]!.money = 99; r.souls[king]!.level = 20; XCTAssertNotNil(w.s.attack(ka, on: kb, "conquest", r)); enlist(4, in: b2, of: kb, w)
+        return (w, a, b2, ka, kb, king, other)
+    }
+    private func enlist(_ n: Int, in v: Ref, of k: Ref, _ w: Vale) {
+        let r = w.r, army = w.s.armyOf[v].flatMap { w.s.lives($0, r) ? $0 : nil } ?? r.found(.army, "Watch", by: nil) { $0.seat = v; $0.parent = k }
+        w.s.list(r); for id in w.s.adults(v, r).filter({ r.souls[$0]!.office.isEmpty }).prefix(n) { r.join(id, .army, army) }
+    }
+    private var quake: Plan { Schemes.plan["quake"]! }
+
+    func testNobodyCallsTheSkyDownWithoutAReason() throws {
+        let (w, a, b2, ka, kb, king, _) = try war(), r = w.r; let f = w.s.fits(quake, king, r); XCTAssertNil(f.why); XCTAssertEqual(f.target, .group(b2))
+        enlist(8, in: a, of: ka, w); XCTAssertEqual(w.s.fits(quake, king, r).why, "Has no reason to go that far", "they are the weaker side")
+        r.groups[ka]!.numbers["score.\(kb)"] = 1; XCTAssertNil(w.s.fits(quake, king, r).why, "an answer")
+        r.souls[king]!.traits = ["generous"]; r.renew(king); XCTAssertNotNil(w.s.fits(quake, king, r).why, "a kind king answers in kind")
+        r.groups[a]!.numbers["capture"] = 0.3; r.groups[a]!.numbers["captor"] = Double(kb); XCTAssertNil(w.s.fits(quake, king, r).why, "they are at the gate")
+    }
+    func testNobodyBringsAStormOverHungryPeople() throws {
+        let (w, a, b2, ka, kb, king, _) = try war(), r = w.r, g = w.s.plot(king, quake, .group(b2), r); enlist(8, in: a, of: ka, w); r.groups[ka]!.numbers["score.\(kb)"] = 1
+        for v in w.s.villages(of: kb, r) { r.groups[v]!.numbers["famine"] = r.years }
+        XCTAssertNil(w.s.cause(king, for: b2, r)); r.groups[g]!.numbers["progress"] = 1; w.s.brew(g, r)
+        XCTAssertNotNil(r.groups[g]!.ended); XCTAssertNotEqual(r.groups[g]!.motto, "It worked"); XCTAssertTrue(w.said("blew out the candles")); XCTAssertNotNil(w.s.fits(quake, king, r).why)
+        XCTAssertNil(w.s.fits(Schemes.plan["peace"]!, king, r).why, "there is nothing left to win")
+    }
+    func testARiteTakesWhatPeopleBelieveInAndWhatTheyThinkOfTheirKing() throws {
+        let (w, a, b2, ka, kb, king, _) = try war(), r = w.r, g = w.s.plot(king, quake, .group(b2), r), neighbour = try XCTUnwrap(w.s.adults(a, r).first { $0 != king }), victim = try XCTUnwrap(w.s.adults(b2, r).first)
+        r.groups[a]!.goods[.moonstone] = nil; w.s.finish(g, quake, king, r)
+        XCTAssertTrue(w.said("They have more spears than we do")); XCTAssertLessThan(r.souls[neighbour]![.belief], 0.4); XCTAssertLessThan(r.souls[neighbour]!.feelings[king] ?? 0, 0); XCTAssertLessThan(r.souls[victim]!.feelings[king] ?? 0, 0)
+        XCTAssertNotNil(reason("The king called the sky down on people in their beds", w.s.loyalty(a, r))); XCTAssertNotNil(reason("They called the sky down on us", w.s.opinion(of: kb, about: ka, r)))
+        for id in w.s.folk(ka, r) { r.souls[id]![.belief] = 0.9 }
+        XCTAssertEqual(w.s.fits(quake, king, r).why, "Has no reason to go that far", "once was enough")
+        w.s.aftermath(quake, king, on: b2, r); r.groups[ka]!.numbers["blow.\(kb)"] = r.years + 0.1; XCTAssertNotNil(w.s.cause(king, for: b2, r)); XCTAssertTrue(w.s.objection(king, to: b2, r)?.contains("would hold a candle") == true, "his own people let him do it again")
+    }
+    func testWhoeverIsStruckMayAnswerOnce() throws {
+        let (w, a, b2, ka, kb, king, other) = try war(), r = w.r; w.s.finish(w.s.plot(king, quake, .group(b2), r), quake, king, r)
+        XCTAssertEqual(w.s.cause(other, for: a, r)?.text, "They did it to us first"); w.s.finish(w.s.plot(other, quake, .group(a), r), quake, other, r)
+        XCTAssertEqual(w.s.num(ka, "score.\(kb)", r), 0); XCTAssertNil(w.s.cause(other, for: a, r), "they are even")
+    }
+    func testTheBeatenAskForTerms() throws {
+        for isCruel in [false, true] { let (w, a, _, ka, kb, king, other) = try war(), r = w.r; enlist(8, in: a, of: ka, w); for v in w.s.villages(of: kb, r) { r.groups[v]!.numbers["famine"] = r.years }
+            if isCruel { r.souls[king]!.traits = ["wicked"]; r.renew(king) }; r.groups[ka]!.numbers["blow.\(kb)"] = r.years; w.s.sue(kb, other, r)
+            XCTAssertEqual(r.isAtWar(ka, kb), isCruel); XCTAssertTrue(w.said(isCruel ? "folded the letter into a boat" : "asked for terms")); if !isCruel { XCTAssertNil(r.groups[ka]!.numbers["blow.\(kb)"]) } }
+    }
+
+    func testTheCarefulLeaveAVillageTheSkyFellOn() throws {
+        let (w, a, b2, ka, kb, _, _) = try war(), r = w.r, b = r.groups[kb]!.seat; enlist(8, in: a, of: ka, w)
+        let id = try XCTUnwrap(w.s.adults(b2, r).first { r.souls[$0]!.office.isEmpty && r.souls[$0]!.job != "soldier" }), host = try XCTUnwrap(w.s.folk(b, r).first)
+        let species = r.souls[host]!.species, culture = r.souls[host]![.culture]; r.souls[id]!.species = species; r.join(id, .culture, culture)
+        for x in w.s.adults(b2, r) { r.souls[x]!.traits = x == id ? ["coward"] : ["brave"]; r.renew(x) }
+        r.groups[b]!.numbers["room"] = 5; r.groups[b2]!.numbers["struck"] = r.years
+        w.s.packUp(b2, kb, [ka], r); XCTAssertEqual(r.souls[id]![.village], b2, "the village still stands on its own feet")
+        r.groups[b2]!.numbers["famine"] = r.years; w.s.packUp(b2, kb, [ka], r)
+        XCTAssertEqual(r.souls[id]![.village], b); XCTAssertTrue(w.said("The sky stays up there"))
+    }
+
     func testNamesReadLikeNames() { var d = Dice(seed: 4), seen = Set<String>(); for species in Naming.peoples.keys.sorted() { let r = Naming.recipes(for: species, &d); for k in [GroupKind.make, .village, .kingdom, .clan] { let n = Naming.make(r[k.rawValue]!, Sounds.sets[Naming.people(species).sounds], &d); XCTAssertTrue((2...40).contains(n.count), "\(species) \(k): \(n)"); seen.insert(n) }; }; XCTAssertGreaterThan(seen.count, 120); print("NAMES", seen.sorted().enumerated().filter { $0.offset % 6 == 0 }.map(\.element).joined(separator: ", ")) }
     func testTies() { let own = StatesDomain.entries; let l = Set(Lore.loners(Lore.entries).map { String($0.prefix { $0 != ":" }) }); print("LONERS", Lore.loners(Lore.entries).filter { x in own.contains { x.hasPrefix($0.key + ":") } }); XCTAssertTrue(l.isDisjoint(with: own.map(\.key))); XCTAssertEqual(own.filter { $0.kind == .culture }.count, 78); XCTAssertEqual(own.filter { $0.kind == .clan }.count, 29); XCTAssertEqual(own.filter { $0.kind == .language }.count, 26); XCTAssertEqual(own.filter { $0.kind == .religion }.count, 40); XCTAssertEqual(own.filter { $0.kind == .kingdom }.count, 5)
         for e in own { for x in e.against { XCTAssertNotNil(Lore.find(e.kind, x), "\(e.key) against \(x)") } } }
