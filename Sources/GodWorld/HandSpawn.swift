@@ -25,6 +25,17 @@ public struct SpawnGround: Sendable {
             bodies.append(SIMD4(b.place, room.radius))
         }
     }
+    /// Match the brush's outdoor targets without looking up live bodies on the pointer thread.
+    func people(under s: Stroke, tiles: [Int]) -> Int {
+        if !s.chosen.isEmpty { return s.chosen.count }
+        let footprint = tiles.count > 1 ? Set(tiles) : nil
+        var count = 0
+        for b in bodies {
+            guard let i = land.index(SIMD2(b.x, b.y)) else { continue }
+            if footprint?.contains(i) ?? (tiles.first == i) { count += 1 }
+        }
+        return count == 0 ? s.beings.count : count
+    }
     static func root(_ g: Growth, _ t: Tile, _ i: Int, _ stage: UInt8) -> SIMD3<Float>? {
         let b = t.strain == .none ? t.biome : t.strain
         guard let shape = Picture.trunk(g, b, Int(Dice.hash(UInt64(i), 77) % 3)) else { return nil }

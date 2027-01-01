@@ -38,6 +38,37 @@ final class FireWeatherTests: XCTestCase {
         for (a, b) in zip(areas, areas.dropFirst()) { XCTAssertGreaterThan(Double(a), 1.25 * Double(b), "\(areas)") }
     }
 
+    func testFirePreviewShowsExactlyWhereTheSparkLands() {
+        let t = wood(), r = t.r, middle = 12 * 24 + 12
+        defer { withExtendedLifetime(t) {} }
+        r.land.edit(middle) { $0.frost = 192 }
+        r.land.edit(middle - 1) { $0.cover = .road }
+        r.land.edit(middle + 1) { $0.fire = 60 }
+        r.land.edit(middle - 24) { $0.cover = .solder }
+        r.land.edit(middle + 24) { $0.water = 85 }
+        let stroke = Stroke("land.fire", at: r.land.middle(middle), brush: Brush(radius: 1, shape: .square))
+        let preview = AimWorld(r, names: nil).preview(stroke, style: .paint)
+        let before = r.land.tiles
+        XCTAssertNil(r.wield(stroke))
+        let lit = Set(before.indices.filter { before[$0].fire == 0 && r.land[$0].fire > 0 })
+        XCTAssertTrue(lit.contains(middle))
+        XCTAssertTrue(lit.isDisjoint(with: [middle - 1, middle + 1, middle - 24, middle + 24]))
+        XCTAssertEqual(Set(preview.cells.map { $0.0 }), lit)
+    }
+
+    func testFireBrushCanCatchAPersonOnBareGround() throws {
+        let t = Trial(side: 24), r = t.r
+        defer { withExtendedLifetime(t) {} }
+        let point = SIMD2<Float>(12.5, 12.5), stroke = Stroke("land.fire", at: point, brush: Brush(radius: 0))
+        XCTAssertNotNil(r.wield(stroke))
+        let id = try XCTUnwrap(r.create("human", at: point))
+        let preview = AimWorld(r, names: nil).preview(stroke, style: .paint)
+        XCTAssertTrue(preview.cells.isEmpty)
+        XCTAssertEqual(preview.number, 1)
+        XCTAssertNil(r.wield(stroke))
+        XCTAssertTrue(r.has(status: "burning", id))
+        XCTAssertFalse(r.land.tiles.contains { $0.fire > 0 })
+    }
     func testSparkPaysForMeltwaterBeforeItCanCharWood() {
         let t = wood(), i = 12 * 24 + 13
         t.r.land.edit(i) { $0.frost = 192 }

@@ -68,7 +68,9 @@ extension LandDomain {
         }
     }
 
-    static func fuel(_ t: Tile) -> Float {
+    /// Whether a spark can act on this tile. Snow may consume it before the wood chars.
+    public static func takesSpark(_ t: Tile) -> Bool { t.fire == 0 && fuel(t) > 0 }
+    private static func fuel(_ t: Tile) -> Float {
         guard t.char < 160, t.cover != .road, t.water <= 20, !t.soil.isSea else { return 0 }
         if t.cover.isSealed { return t.cover.burns }
         guard t.soil.isFertile || t.isBuilt, !t.growth.isOre else { return 0 }
@@ -91,8 +93,7 @@ extension LandDomain {
 
     /// A spark can spend itself just thawing the wood. Don't announce a fire until it catches.
     @discardableResult public func ignite(_ i: Int, _ r: Realm) -> Bool {
-        let t = r.land[i]
-        guard t.fire == 0, Self.fuel(t) > 0 else { return false }
+        guard Self.takesSpark(r.land[i]) else { return false }
         return kindle(i, 90, r)
     }
 
