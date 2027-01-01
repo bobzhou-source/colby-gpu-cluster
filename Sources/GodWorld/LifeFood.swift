@@ -21,9 +21,9 @@ extension LifeDomain {
     func ate(_ id: BodyID, _ much: Float, _ what: Good, by other: BodyID? = nil, _ r: Realm) { r.souls[id]?[.food] += much; r.tell(Tiding(.ate, id, by: other, at: r.place(id), amount: much, word: what.rawValue)) }
 
     func graze(_ v: Life, _ r: Realm) -> Pursuit { let d = diet(v.id, r)
-        guard var a = aim(v.id, v.urge, r, { let f = feet(v.s, v.c, r); return tile(near: v.p, 9, r, feet: f) { Self.worth($0, d) }.map { i in Aim(urge: v.urge, until: r.time + 9, at: r.land.middle(i), tile: i) } ?? onward(v, d, f, r) }) else { return .failed }
+        guard var a = aim(v.id, v.urge, r, { let f = feet(v.s, v.c, r); return tile(near: v.p, 9, r, feet: f) { keepsOff(v, $0) ? 0 : Self.worth($0, d) }.map { i in Aim(urge: v.urge, until: r.time + 9, at: r.land.middle(i), tile: i) } ?? onward(v, d, f, r) }) else { return .failed }
         // On the way to better grass it stops at the first it comes across.
-        if a.phase == 9, let i = r.land.index(v.p), fits(v.c.s.habitat, r.land[i]), Self.worth(r.land[i], d) > 0, !shuns(v, i, r) { a = Aim(urge: v.urge, until: r.time + 9, at: r.land.middle(i), tile: i); aims[v.id] = a }
+        if a.phase == 9, let i = r.land.index(v.p), fits(v.c.s.habitat, r.land[i]), Self.worth(r.land[i], d) > 0, !keepsOff(v, r.land[i]), !shuns(v, i, r) { a = Aim(urge: v.urge, until: r.time + 9, at: r.land.middle(i), tile: i); aims[v.id] = a }
         if a.phase == 9 { return simd_distance(v.p, a.at) < 3 ? finish(v.id) : go(v.id, a.at, r) ? .going : finish(v.id, .failed) }
         if a.phase == 0 { if simd_distance(v.p, a.at) > 1.1 { return go(v.id, a.at, r) ? .going : finish(v.id, .failed) }; a.phase = 1; a.next = r.time + 1; aims[v.id] = a; r.people.order(v.id, .stay); return .going }
         if r.time < a.next { return .going }; let t = r.land[a.tile]; var n = Self.worth(t, d); guard n > 0 else { return finish(v.id, .failed) }
@@ -37,7 +37,7 @@ extension LifeDomain {
         return finish(v.id) }
     /// Bites off what stands on a tile, and for a big mouth on those around it. The roots stay. What the meal was worth.
     private func crop(_ tile: Int, _ v: Life, _ d: Diet, _ r: Realm) -> Float { let appetite = Self.appetite(r.stats(v.id)[.mass]); var left = Self.mouthful * appetite, got: Float = 0
-        func bite(_ i: Int) { let t = r.land[i], stands = Float(t.stage); guard left >= 1, t.fire == 0, t.growth.isPlant, Self.taste(t.growth, d) > 0 else { return }; let n = Self.worth(t, d), much = min(left, stands); guard n > 0 else { return }; got += n * much / min(Self.mouthful, stands); left -= much; r.land.edit(i) { $0.stage -= UInt8(much) } }
+        func bite(_ i: Int) { let t = r.land[i], stands = Float(t.stage); guard left >= 1, t.fire == 0, t.growth.isPlant, Self.taste(t.growth, d) > 0, i == tile || !keepsOff(v, t) else { return }; let n = Self.worth(t, d), much = min(left, stands); guard n > 0 else { return }; got += n * much / min(Self.mouthful, stands); left -= much; r.land.edit(i) { $0.stage -= UInt8(much) } }
         bite(tile); if left >= 1 { var others: [Int] = []; others.reserveCapacity(4); r.land.around(tile) { others.append($0) }; for i in others { bite(i) } }; return got / appetite }
     /// Nothing left to eat here. Whoever leads, or has nobody, or is too hungry to wait, goes looking further off; the others go where the leader goes.
     private func onward(_ v: Life, _ d: Diet, _ f: Feet, _ r: Realm) -> Aim? { let g = v.s[.family], l = r.isLaw("life.herds") && herds.contains(g) ? r.groups[g]?.leader : nil
@@ -50,7 +50,7 @@ extension LifeDomain {
     private func pasture(_ v: Life, _ d: Diet, _ f: Feet, _ r: Realm) -> Int? { var best: Int?, most: Float = 0
         for n in 0..<40 { let reach: Float = n < 14 ? 18 : n < 26 ? 30 : 45
             guard let i = r.land.index(about(v.p, reach, r)), case let far = simd_distance(r.land.middle(i), v.p), far > 9, case let t = r.land[i], fits(v.c.s.habitat, t) else { continue }
-            let good = Self.worth(t, d) / far; guard good > most, case let ill = Self.ill(t, f), ill < Self.unbearable, good * (1 - ill) > most, !shuns(v, i, r) else { continue }
+            let good = Self.worth(t, d) / far; guard good > most, case let ill = Self.ill(t, f), ill < Self.unbearable, good * (1 - ill) > most, !keepsOff(v, t), !shuns(v, i, r) else { continue }
             most = good * (1 - ill); best = i }
         return best }
 
@@ -65,6 +65,8 @@ extension LifeDomain {
         r.record("\(who.prefix(1).uppercased())\(who.dropFirst()) ate \(village.name) bare and moved on. No forwarding address.", 0x8FB36A, at: v.p, in: .places, of: .group(owner))
     }
 
+    /// Somebody sowed this and is not far away. Wild or kept, nobody grazes there until hunger is worse than people.
+    func keepsOff(_ v: Life, _ t: Tile) -> Bool { t.cover == .field && t.growth == .wheat && v.s[.food] >= 0.25 }
     /// The big ones keep out of villages, until hunger is worse than people. So does whoever only grazes, whatever it is made of.
     func shuns(_ v: Life, _ i: Int, _ r: Realm) -> Bool { r.land.owner[i] != 0 && v.c.s.rank >= 5 && v.s[.food] >= 0.25 && v.s[.village] == 0 && (v.c.e.tags.contains(.beast) || !v.c.s.isSapient && v.c.s.diet.meets(Creature.browse) && !v.c.s.diet.contains(.meat)) }
     /// Shade or damp: where a mushroom can stand. Rot feeds it, but says nothing about the ground: whoever dies of spores leaves some anywhere.

@@ -31,6 +31,8 @@ extension Tile {
     var isFirm: Bool { !soil.isSea && !isBarred && water < 110 && !isWoe }
     var takesHouse: Bool { isFirm && !isBuilt && soil != .mountain && soil != .summit && water < 60 && fire == 0 && [.none, .road, .field, .slag, .saltsand].contains(cover) }
     var isFertile: Bool { isFirm && !isBuilt && soil == .soil && cover == .none && !isIced && [.none, .grass, .flower, .bush].contains(growth) }
+    /// Would be a field without the tree on it.
+    var isWooded: Bool { isFirm && !isBuilt && soil == .soil && cover == .none && !isIced && growth == .tree }
     var isOre: Bool { growth.rawValue >= Growth.stone.rawValue && growth != .bones } }
 
 public final class TownsDomain: Domain {
@@ -81,13 +83,15 @@ public final class TownsDomain: Domain {
     /// What there is to do and to find in and around the village.
     func survey(_ t: Town, _ r: Realm) { t.surveyed = true; guard let first = t.zone.first else { t.fields = []; t.tillable = []; t.edge = []; t.paths = []; t.roads = []; return }; let w = r.land.width, h = r.land.depth; var x0 = first % w, x1 = x0, y0 = first / w, y1 = y0; for i in t.zone { x0 = min(x0, i % w); x1 = max(x1, i % w); y0 = min(y0, i / w); y1 = max(y1, i / w) }
         (t.fields, t.tillable, t.trees, t.fruit, t.herbs, t.ores, t.shore, t.edge, t.roads, t.flowers) = ([], [], [], [], [], [], [], [], [], 0)
-        let mill = r.structures[t.builds.first { r.structures[$0]?.kind == "mill" && works($0, r) } ?? 0]?.middle ?? r.groups[t.id]!.middle
+        let mill = r.structures[t.builds.first { r.structures[$0]?.kind == "mill" && works($0, r) } ?? 0]?.middle ?? r.groups[t.id]!.middle; var woods: [Int] = []
         for y in max(0, y0 - 12)...min(h - 1, y1 + 12) { for x in max(0, x0 - 12)...min(w - 1, x1 + 12) { let i = y * w + x, o = r.land.owner[i]; guard o == t.id || o == 0 else { continue }; let g = r.land[i]; guard g.isFirm else { continue }
             if !g.isBuilt { switch g.growth { case .tree: if g.stage >= 100 { t.trees.append(i) }; case .fruit, .mushroom: t.fruit.append(i); case .flower: t.flowers += 1; t.herbs.append(i); case .bush: t.herbs.append(i); case .stone, .copper, .silicon, .gold, .cobalt, .moonstone: t.ores.append(i); default: break } }
             var sea = false, open = false, built = false; r.land.around(i) { n in let m = r.land[n]; if m.soil.isSea && !m.isIced { sea = true }; if r.land.owner[n] == 0, !m.soil.isSea { open = true }; if m.isBuilt { built = true } }
-            if sea, !g.isBuilt { t.shore.append(i) }; guard o == t.id else { continue }; if open { t.edge.append(i) }; if g.cover == .road { t.roads.insert(i) }; if g.cover == .field { t.fields.append(i) } else if g.isFertile, !built { t.tillable.append(i) } } }
+            if sea, !g.isBuilt { t.shore.append(i) }; guard o == t.id else { continue }; if open { t.edge.append(i) }; if g.cover == .road { t.roads.insert(i) }; if g.cover == .field { t.fields.append(i) } else if !built { if g.isFertile { t.tillable.append(i) } else if g.isWooded { woods.append(i) } } } }
         // Near the mill, and where something will come up.
-        let land = r.part(LandDomain.self); func away(_ i: Int) -> Float { simd_distance_squared(r.land.middle(i), mill) - 30 * land.yield(i, r) }; t.tillable = Array(t.tillable.map { ($0, away($0)) }.sorted { ($0.1, $0.0) < ($1.1, $1.0) }.prefix(80).map(\.0)); t.rich.formIntersection(t.fields) }
+        let land = r.part(LandDomain.self); func away(_ i: Int) -> Float { simd_distance_squared(r.land.middle(i), mill) - 30 * land.yield(i, r) }; t.tillable = Array(t.tillable.map { ($0, away($0)) }.sorted { ($0.1, $0.0) < ($1.1, $1.0) }.prefix(80).map(\.0)); t.rich.formIntersection(t.fields)
+        // Where open ground runs out, the nearest trees on their own land make room for bread.
+        let missing = t.wantFields - t.fields.count - t.tillable.count; if missing > 0, !woods.isEmpty { t.tillable += woods.map { ($0, away($0)) }.sorted { ($0.1, $0.0) < ($1.1, $1.0) }.prefix(missing).map(\.0) } }
     /// Which water and which land hang together, so that nobody is sent where nobody can arrive.
     struct Shores { var made: Double, land: [Int32], sea: [Int32], sizes: [Int32: Int] }
     func charted(_ r: Realm) -> Shores { if let s = shores, r.time - s.made < 20 { return s }; let n = r.land.tiles.count; var s = Shores(made: r.time, land: .init(repeating: 0, count: n), sea: .init(repeating: 0, count: n), sizes: [:]), next: Int32 = 1, todo: [Int] = []
@@ -170,7 +174,7 @@ public final class TownsDomain: Domain {
     /// Where the village would put it: the low corner.
     func spot(_ kind: String, _ t: Town, _ r: Realm) -> Int? { guard let b = Blueprint.all[kind] else { return nil }; let l = r.land, w = l.width, mid = r.groups[t.id]!.middle; var best: (Float, Int)?; let sea = b.place == .shore ? charted(r) : nil
         next: for c in t.zone { guard l[c].takesHouse, let tiles = plot(c, b.size, r) else { continue }; var n = Float(Dice.hash(UInt64(c), UInt64(t.id)) % 100) / 70
-            for i in tiles { guard l.owner[i] == t.id, l[i].takesHouse else { continue next }; if l[i].cover == .field { n += 2 }; if l[i].cover == .road { n += 3 }; if l[i].growth == .tree || l[i].growth == .fruit { n += 0.4 } }
+            for i in tiles { guard l.owner[i] == t.id, l[i].takesHouse else { continue next }; if l[i].cover == .field { n += l[i].growth == .wheat ? 6 : 2 }; if l[i].cover == .road { n += 3 }; if l[i].growth == .tree || l[i].growth == .fruit { n += 0.4 } }
             // A lane is left free all around.
             let x = c % w, y = c / w; for a in -1...b.size.x { for d in [-1, b.size.y] { let (p, q) = (x + a, y + d); if p >= 0, p < w, q >= 0, q < l.depth, l[q * w + p].isBuilt { continue next } } }; for d in 0..<b.size.y { for a in [-1, b.size.x] { let p = x + a; if p >= 0, p < w, l[(y + d) * w + p].isBuilt { continue next } } }
             let far = simd_distance(l.middle(c) - 0.5 + SIMD2(Float(b.size.x), Float(b.size.y)) / 2, mid)

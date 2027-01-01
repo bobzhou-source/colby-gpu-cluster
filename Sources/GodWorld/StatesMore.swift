@@ -534,7 +534,9 @@ extension StatesDomain {
 extension StatesDomain {
     private func voice(_ id: BodyID, _ r: Realm) -> String { (r.souls[id]?.office == "king" ? "King " : "") + called(id, r) }
     private func isHungry(_ v: Ref, _ r: Realm) -> Bool { r.groups[v]?.numbers["famine"] != nil }
-    private func needsHelp(_ v: Ref, _ r: Realm) -> Bool { isHungry(v, r) || r.groups[v]?.numbers["stricken"].map { r.years - $0 < 0.6 } ?? false }
+    /// A famine, or a store that has stood empty for a season: nobody has to starve first.
+    private func goesShort(_ v: Ref, _ r: Realm) -> Bool { isHungry(v, r) || r.groups[v]?.numbers["short"].map { r.years - $0 > 0.25 } ?? false }
+    private func needsHelp(_ v: Ref, _ r: Realm) -> Bool { goesShort(v, r) || r.groups[v]?.numbers["stricken"].map { r.years - $0 < 0.6 } ?? false }
 
     /// Taxes, help, feasts, walls, debts and old secrets.
     func reign(_ k: Ref, _ vs: [Ref], _ r: Realm) {
@@ -613,7 +615,7 @@ extension StatesDomain {
     }
     /// One of the king's own villages starves or lies in pieces.
     private func relieve(_ v: Ref, _ k: Ref, _ id: BodyID, _ r: Realm) {
-        let food = isHungry(v, r), people = folk(v, r), last = r.groups[v]!.numbers["helped"] ?? -99
+        let food = goesShort(v, r), people = folk(v, r), last = r.groups[v]!.numbers["helped"] ?? -99
         if isGreedy(id, r), r.groups[k]!.seat != v {
             guard r.years - (r.groups[v]!.numbers["unheard"] ?? -99) > 5, source(for: v, food: food, k, isBought: false, r) != nil || r.groups[k]!.money >= 6 else { return }
             set(v, "unheard", r.years, r)
@@ -631,7 +633,7 @@ extension StatesDomain {
         for v in all(.village) where needsHelp(v, r) {
             let o = r.groups[v]!.parent
             guard o != k, lives(o, r), !r.isAtWar(o, k), r.years - (r.groups[o]!.numbers["aid.\(k)"] ?? -99) > 1, vs.contains(where: { isNear($0, v, r) }), feeling(k, o, r) > (isKind(id, r) ? -10 : 5) else { continue }
-            let food = isHungry(v, r); guard let got = supply(v, food ? 12 : 18, food: food, by: k, r) else { continue }
+            let food = goesShort(v, r); guard let got = supply(v, food ? max(12, folk(v, r).count) : 18, food: food, by: k, r) else { continue }
             set(o, "aid.\(k)", r.years, r); soften(k, o, 4, r)
             for x in folk(v, r) { r.feel(x, for: id, 0.15); r.cheer(x, 0.15, "The neighbours sent something. It was not even a letter.") }
             r.record("\(title(k, r)) sent \(got.count) \(food ? "sacks of food" : "loads of wood and stone") over the fence to \(title(v, r)).", 0x9FD8CB, at: middle(v, r), in: .places, of: .group(v)); return

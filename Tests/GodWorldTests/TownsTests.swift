@@ -268,6 +268,34 @@ final class TownsTests: XCTestCase {
         XCTAssertEqual(line()?.hasPrefix("Food"), true); r.groups[v]!.goods = [.bread: 300]; XCTAssertNotEqual(line()?.hasPrefix("Food"), true)
     }
 
+    func testNobodyEatsGreenWheatAndTheRestOfARipeTileComesHome() throws {
+        var g = Tile(); g.growth = .wheat; g.stage = Tile.ripe - 1; XCTAssertNil(BodyFoods.bite(g, .grain)); g.stage = Tile.ripe; XCTAssertEqual(BodyFoods.bite(g, .grain), "grain")
+        let (t, v, w) = shores(), r = t.r, d = towns(t), town = try XCTUnwrap(d.towns[v]), id = try XCTUnwrap(d.people(v, r).first), guest = try XCTUnwrap(d.people(w, r).first); d.survey(town, r)
+        let i = try XCTUnwrap(town.tillable.first); r.land.edit(i) { $0.cover = .field; $0.growth = .wheat; $0.stage = Tile.ripe }; r.groups[v]!.goods = [:]; r.groups[w]!.goods = [:]
+        d.glean(i, by: guest, r); XCTAssertNil(r.groups[w]!.goods[.grain]); d.glean(i, by: id, r); XCTAssertEqual(r.groups[v]!.goods[.grain], 3)
+    }
+    func testOnlyAHungryCowBreaksIntoTheField() throws {
+        let t = country(), r = t.r, life = r.part(LifeDomain.self), id = try XCTUnwrap(r.create("cow", at: [30, 30])), c = try XCTUnwrap(Creature.of["cow"]); var s = try XCTUnwrap(r.souls[id]), g = Tile(); g.growth = .wheat; g.stage = 100
+        func keepsOff(_ food: Float) -> Bool { s[.food] = food; return life.keepsOff(LifeDomain.Life(id: id, p: [30, 30], s: s, c: c, urge: "life.graze"), g) }
+        XCTAssertFalse(keepsOff(0.9), "wild wheat is anybody's"); g.cover = .field; XCTAssertTrue(keepsOff(0.9)); XCTAssertFalse(keepsOff(0.1))
+    }
+    func testAVillageInTheWoodsClearsItsOwnFields() throws {
+        let (t, v, _) = shores(), r = t.r, d = towns(t), town = try XCTUnwrap(d.towns[v]), id = try XCTUnwrap(d.people(v, r).first)
+        for i in town.zone where !r.land[i].isBuilt && !r.land[i].soil.isSea { r.land.edit(i) { $0.cover = .none; $0.growth = .tree; $0.stage = 200 } }
+        d.survey(town, r); XCTAssertFalse(town.tillable.isEmpty, "no room for bread"); XCTAssertLessThanOrEqual(town.tillable.count, town.wantFields)
+        r.souls[id]!.hushed = Set(Lore.urges.map(\.id)); r.souls[id]!.job = "farmer"; r.groups[v]!.goods = [:]
+        for _ in 0..<140 where town.fields.isEmpty { _ = d.pursue("towns.farmer", id, r); t.run(0.5) }
+        XCTAssertTrue(town.zone.contains { r.land[$0].cover == .field && r.land[$0].growth == .wheat })
+    }
+    func testAHungryVillageFetchesBreadAndLeavesTheSellersTheirSupper() throws {
+        let t = country(), r = t.r, d = towns(t), a = band(t, 6, 12, 30), b = band(t, 5, 42, 30)
+        let v = try XCTUnwrap(d.settle(a[0], at: [14.5, 32.5], r)), w = try XCTUnwrap(d.settle(b[0], at: [44.5, 32.5], r)); for id in a.dropFirst() { r.join(id, .village, v) }; for id in b.dropFirst() { r.join(id, .village, w) }
+        r.groups[v]!.goods = [.wood: 40]; r.groups[w]!.goods = [.bread: 60]; let mouths = d.eaters(a, r); XCTAssertEqual(d.pantry(for: v, mouths, r), w)
+        r.groups[w]!.goods = [.bread: 9]; XCTAssertNil(d.pantry(for: v, mouths, r), "nine loaves for five are no surplus"); r.groups[w]!.goods = [.bread: 60]
+        r.souls[a[0]]!.hushed = Set(Lore.urges.map(\.id)); r.souls[a[0]]!.job = "carter"
+        for _ in 0..<440 where (r.groups[v]!.goods[.bread] ?? 0) == 0 { _ = d.pursue("towns.carter", a[0], r); t.run(0.5) }
+        XCTAssertGreaterThan(r.groups[v]!.goods[.bread] ?? 0, 0); XCTAssertGreaterThanOrEqual(r.groups[w]!.goods[.bread] ?? 0, 7)
+    }
     func testCostOfAHundredVillages() { let t = country(200, integrated: true), d = towns(t); for k in 0..<100 { let p = SIMD2(Float(k % 10) * 20 + 10, Float(k / 10) * 20 + 10), a = band(t, 50, p.x - 2, p.y - 5); if let v = d.settle(a[0], at: p, t.r) { for id in a.dropFirst() { t.r.join(id, .village, v) }; t.r.groups[v]!.goods = [.wood: 60, .stone: 60, .grain: 120] } }; t.run(20); var totals: [String: UInt64] = [:], worst = 0.0
         t.r.measure = { part, ns in totals[part, default: 0] += ns; if part == "towns" { worst = max(worst, Double(ns) / 1e6) } }
         let a = Date(); t.run(3); let all = Date().timeIntervalSince(a) / 90 * 1000; t.r.measure = nil

@@ -65,14 +65,44 @@ extension TownsDomain {
     /// Hands the goods over: paid in money, else in kind, between villages of one kingdom for nothing. What comes back is loaded.
     func deal(from v: Ref, to o: Ref, _ g: Good, _ n: Int, by id: BodyID?, at p: SIMD2<Float>, _ r: Realm) -> (good: Good, count: Int)? { stock(o, g, n, r); let a = r.groups[v]?.parent ?? 0, b = r.groups[o]?.parent ?? 0; r.tell(Tiding(.gave, id, at: p, amount: Float(n * g.price), word: "trade", subject: .group(o))); r.groups[v]?.numbers["trades", default: 0] += 1; r.groups[o]?.numbers["trades", default: 0] += 1
         if r.groups[v]?.numbers["trades"] == 1 { r.record("\(r.groups[v]!.name) sent \(n) \(g.rawValue) to \(r.groups[o]!.name). The first trade went well: both sides feel cheated.", 0xF3CF55, at: p, of: .group(v)) }
-        if a == b, a != 0 { return nil }; if a != 0, b != 0 { for (first, second) in [(a, b), (b, a)] { let key = "trade.\(second)", score = min(20, (r.groups[first]?.numbers[key] ?? 0) + 1); r.groups[first]?.numbers[key] = score; if r.groups[first]?.regard[second] != nil { r.groups[first]!.regard[second]!["Trade between our villages"] = Float(score) } } }
+        if a == b, a != 0 { return nil }; befriend(a, b, r)
         let price = n * g.price, paid = min(price, r.groups[o]!.money); r.groups[o]!.money -= paid; r.groups[v]?.money += paid; if paid * 2 >= price { return nil }; guard let back = bargain(o, v, 24, r) else { return nil }; let k = min(back.count, max(3, (price - paid) / back.good.price)); r.groups[o]!.goods[back.good]! -= k; return (back.good, k) }
+    /// Kingdoms whose villages do business think better of each other.
+    private func befriend(_ a: Ref, _ b: Ref, _ r: Realm) { guard a != b, a != 0, b != 0 else { return }; for (first, second) in [(a, b), (b, a)] { let key = "trade.\(second)", score = min(20, (r.groups[first]?.numbers[key] ?? 0) + 1); r.groups[first]?.numbers[key] = score; if r.groups[first]?.regard[second] != nil { r.groups[first]!.regard[second]!["Trade between our villages"] = Float(score) } } }
+    /// The most filling thing `o` can part with for these mouths: all of what nobody there eats, and of the rest what is left after everybody's supper.
+    func offer(_ o: Ref, for mouths: [Diet: Int], _ most: Int, _ r: Realm) -> (good: Good, count: Int)? { guard let x = r.groups[o], x.numbers["famine"] == nil, food(o, r) >= 3 else { return nil }; let own = eaters(people(o, r), r), left = max(0, meals(o, own, r) - own.values.reduce(0, +) * 3 / 2); var best: (Float, Good, Int)?
+        for g in Good.allCases where g.isFood { guard let have = x.goods[g], case let share = Self.share(g, mouths), share > 0, case let n = min(most, Self.share(g, own) > 0 ? min(have, left) : have), n >= 3 else { continue }; let fed = Self.feeds(g, n) * share; if fed > best?.0 ?? 0 { best = (fed, g, n) } }
+        return best.map { ($0.1, $0.2) } }
+    /// Kingdoms that cannot stand each other give nothing away.
+    private func isCold(_ o: Ref, to v: Ref, _ r: Realm) -> Bool { let a = r.groups[v]?.parent ?? 0, b = r.groups[o]?.parent ?? 0; return a != b && a != 0 && b != 0 && r.part(StatesDomain.self).feeling(b, a, r) < -10 }
+    /// What `v` could bring along to pay `o` with.
+    private func payment(_ v: Ref, _ o: Ref, _ r: Realm) -> (good: Good, count: Int)? { bargain(v, o, 14, r).flatMap { $0.good.isFood ? nil : $0 } }
+    /// The nearest village on foot that has bread to part with.
+    func pantry(for v: Ref, _ mouths: [Diet: Int], _ r: Realm) -> Ref? { guard let home = r.groups[v]?.middle else { return nil }; let map = charted(r); func label(_ q: SIMD2<Float>) -> Int32 { r.land.index(q).map { map.land[$0] } ?? -1 }; let here = label(home)
+        let others = order.compactMap { o -> (far: Float, id: Ref)? in guard o != v, let m = r.groups[o]?.middle, case let far = simd_distance(m, home), far < 110, label(m) == here, canTrade(v, o, r) else { return nil }; return (far, o) }.sorted { ($0.far, $0.id) < ($1.far, $1.id) }
+        return others.first { x in offer(x.id, for: mouths, 14, r) != nil && ((r.groups[v]?.money ?? 0) >= 10 || !isCold(x.id, to: v, r) || payment(v, x.id, r) != nil) }?.id }
+    /// Food from `o` onto the cart of a hungry village: for what is on it, then for money. The own kingdom takes nothing, and who has nothing gets a little anyway, unless they cannot stand each other.
+    private func fetch(_ id: BodyID, from o: Ref, to v: Ref, _ r: Realm) { let a = r.groups[v]!.parent, b = r.groups[o]!.parent; guard let (g, most) = offer(o, for: eaters(people(v, r), r), 14, r) else { return }
+        let isOwn = a == b && a != 0, paid = loads[id].map { $0.count * $0.good.price } ?? 0, purse = r.groups[v]!.money
+        let n = isOwn ? most : max(min(most, (paid + purse) / max(1, g.price)), isCold(o, to: v, r) ? 0 : min(most, 4)); guard n > 0 else { return }
+        if let l = loads[id] { stock(o, l.good, l.count, r) }
+        let money = isOwn ? 0 : min(purse, max(0, n * g.price - paid)); r.groups[v]!.money -= money; r.groups[o]!.money += money
+        r.groups[o]!.goods[g]! -= n; loads[id] = Load(good: g, count: n, from: o); r.groups[v]!.numbers["trades", default: 0] += 1; r.groups[o]!.numbers["trades", default: 0] += 1; befriend(a, b, r)
+        r.record("\(r.groups[v]!.name) had nothing left to eat and sent a cart to \(r.groups[o]!.name). It is coming back with \(n) \(g.rawValue).", 0x9FD8CB, at: r.groups[o]!.middle, of: .group(v), as: .first("fetched.\(o)")) }
     /// The same on foot: with a cart to a village that can be reached over land.
     func cart(_ id: BodyID, _ p: SIMD2<Float>, _ t: Town, _ d: inout Doing, _ r: Realm) -> Pursuit { let v = t.id
-        if d.phase == 0 { guard walk(id, r.groups[v]!.middle, within: 4, r) else { return r.time - d.began > 60 ? .failed : .going }; if let l = loads[id] { stock(v, l.good, l.count, r); loads[id] = nil }; let map = charted(r); func label(_ q: SIMD2<Float>) -> Int32 { r.land.index(q).map { map.land[$0] } ?? -1 }; let home = r.groups[v]!.middle; var best: (Int, Ref, Good, Int)?; for o in order where o != v { let m = r.groups[o]!.middle, far = simd_distance(m, home); guard far < 110, label(m) == label(home), let (g, n) = bargain(v, o, 14, r) else { continue }; let s = n * g.price * 3 - Int(far / 3); if s > best?.0 ?? 0 { best = (s, o, g, n) } }
+        if d.phase == 0 { guard walk(id, r.groups[v]!.middle, within: 4, r) else { return r.time - d.began > 60 ? .failed : .going }; if let l = loads[id] { stock(v, l.good, l.count, r); loads[id] = nil }
+            // When the shelves are nearly bare nobody waits for a trader to come by: the cart goes to where bread is, with whatever they would take for it.
+            let mouths = eaters(people(v, r), r); if lasts(v, mouths, r) < 1, let o = pantry(for: v, mouths, r) {
+                if let (g, n) = payment(v, o, r) { r.groups[v]!.goods[g]! -= n; loads[id] = Load(good: g, count: n, from: v) }
+                d.thing = o; d.phase = 3; return .going }
+            let map = charted(r); func label(_ q: SIMD2<Float>) -> Int32 { r.land.index(q).map { map.land[$0] } ?? -1 }; let home = r.groups[v]!.middle; var best: (Int, Ref, Good, Int)?; for o in order where o != v { let m = r.groups[o]!.middle, far = simd_distance(m, home); guard far < 110, label(m) == label(home), let (g, n) = bargain(v, o, 14, r) else { continue }; let s = n * g.price * 3 - Int(far / 3); if s > best?.0 ?? 0 { best = (s, o, g, n) } }
             guard let best else { return .failed }; r.groups[v]!.goods[best.2]! -= best.3; loads[id] = Load(good: best.2, count: best.3, from: v); d.thing = best.1; d.phase = 1; return .going }
         if d.phase == 1 { guard towns[d.thing] != nil, canTrade(v, d.thing, r), let l = loads[id], r.time - d.began < 260 else { d.phase = 2; return .going }; guard walk(id, r.groups[d.thing]!.middle, within: 2.5, r) else { return .going }; loads[id] = nil; if let back = deal(from: v, to: d.thing, l.good, l.count, by: id, at: p, r) { loads[id] = Load(good: back.good, count: back.count, from: d.thing) }; earn(id, 4, r); d.phase = 2; return .going }
-        guard r.time - d.began < 500, walk(id, r.groups[v]!.middle, within: 2.5, r) else { return r.time - d.began < 500 ? .going : .failed }; if let l = loads[id] { stock(v, l.good, l.count, r); loads[id] = nil }; earn(id, 2, r); return .done }
+        if d.phase == 3 { guard towns[d.thing] != nil, canTrade(v, d.thing, r), r.time - d.began < 260 else { d.phase = 2; return .going }; guard walk(id, r.groups[d.thing]!.middle, within: 2.5, r) else { return .going }; fetch(id, from: d.thing, to: v, r); d.phase = 2; return .going }
+        guard r.time - d.began < 500, walk(id, r.groups[v]!.middle, within: 2.5, r) else { return r.time - d.began < 500 ? .going : .failed }
+        // Bought is not reaped: the books count what the village's own hands bring in.
+        if let l = loads[id] { let got = t.got; stock(v, l.good, l.count, r); t.got = got; loads[id] = nil }; earn(id, 2, r); return .done }
 
     // MARK: Moving out
     /// A full village sends some of its people to begin another, over water if it has a ferry.

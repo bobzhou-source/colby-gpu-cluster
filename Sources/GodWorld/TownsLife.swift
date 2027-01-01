@@ -250,18 +250,23 @@ extension TownsDomain {
         let needed = feedersWanted(v, eaters(folk, r), ahead: 1, r) + (towns[v]?.roofers ?? 0), spare = hands - needed
         return max(-soldiers, g.numbers["famine"] == nil ? spare : min(0, spare)) }
     /// Where food can be had here today that somebody here eats, and for how many hands.
-    private func larder(_ t: Town, _ residents: [BodyID], _ eaters: [Diet: Int], _ r: Realm) -> [(job: String, room: Int)] { var out: [(job: String, room: Int)] = [], ripe = 0, bare = 0, green = 0; func isEaten(_ g: Good) -> Bool { Self.share(g, eaters) > 0 }
-        for i in t.fields { let g = r.land[i]; if g.growth != .wheat { if g.isFirm, !g.isIced { bare += 1 } } else if g.stage >= 200 { ripe += 1 } else { green += 1 } }
+    private func larder(_ t: Town, _ residents: [BodyID], _ eaters: [Diet: Int], _ r: Realm) -> [(job: String, room: Int)] { var out: [(job: String, room: Int)] = [], ripe = 0, bare = 0; func isEaten(_ g: Good) -> Bool { Self.share(g, eaters) > 0 }
+        for i in t.fields { let g = r.land[i]; if g.growth != .wheat { if g.isFirm, !g.isIced { bare += 1 } } else if g.stage >= 200 { ripe += 1 } }
         let sow = sows(r) && isEaten(.grain) ? bare + max(0, min(t.tillable.count, t.wantFields - t.fields.count)) : 0, seed = (job: "farmer", room: (sow + 7) / 8)
-        // Without a year's bread growing outside, seed goes before everything else: picking and hunting fill today's pot and leave next year's empty.
-        let isLate = Self.feeds(.grain, (ripe + green) * 4) < Float(eaters.values.reduce(0, +)); if sow > 0, isLate { out.append(seed) }
+        // Seed that is late goes before everything else: picking and hunting fill today's pot and leave next year's empty.
+        let isLate = isSeedLate(t, eaters, r); if sow > 0, isLate { out.append(seed) }
         if ripe > 0, isEaten(.grain) { out.append(("farmer", (ripe + 3) / 4)) }; if let what = recipe(t.id, r), what.to == .bread || what.to == .stew { out.append(("cook", 1 + t.builds.filter { r.structures[$0]?.kind == "bakery" && works($0, r) }.count)) }
+        // The neighbours have bread: somebody goes and asks what it costs.
+        if lasts(t.id, eaters, r) < 1, pantry(for: t.id, eaters, r) != nil { out.append(("carter", 1 + residents.count / 20)) }
         if !t.fruit.isEmpty { out.append(("gatherer", (t.fruit.count + 2) / 3)) }
         var seas = Set<Int>(); if isEaten(.fish) { for i in t.shore where hasFish(at: r.land.middle(i)) { seas.insert(shoal(r.land.middle(i))) } }; if !seas.isEmpty { out.append(("fisher", seas.count * 3)) }
         if isEaten(.meat) { let best = residents.filter { r.souls[$0]?.isGrown == true }.map { might($0, r) }.max() ?? 0
             let game = near(r.groups[t.id]!.middle, 22, r).filter { r.has($0, tag: .beast) && r.souls[$0]?[.village] ?? 0 == 0 && r.souls[$0]?.isGrown == true }.filter { best > might($0, r) * 0.6 }.count; if game > 0 { out.append(("hunter", (game + 1) / 2)) } }
         if sow > 0, !isLate { out.append(seed) }
         return out }
+    /// What grows outside has to last these mouths for a year, and for as many more as the shelves are short of.
+    private func isSeedLate(_ t: Town, _ eaters: [Diet: Int], _ r: Realm) -> Bool { let growing = t.fields.reduce(0) { r.land[$1].growth == .wheat ? $0 + 1 : $0 }
+        return Self.feeds(.grain, growing * 4) < Float(eaters.values.reduce(0, +)) * max(1, putBy(t.id, r) - lasts(t.id, eaters, r)) }
     /// How long somebody lasts in a fight times how hard they hit, the way courage counts it.
     func might(_ id: BodyID, _ r: Realm) -> Float { guard let b = r.people.being(id) else { return 0 }; let s = r.stats(id); return b.health * s[.health] * max(1, s[.damage]) * (1 + max(0, s[.warfare]) / 20) }
     /// What people make of their shelves: a worry, a feast, or a field nobody sows.
@@ -344,15 +349,18 @@ extension TownsDomain {
     /// Is there a free bed, and something to put into another mouth?
     public func hasRoom(_ v: Ref, _ r: Realm) -> Bool { (r.groups[v]?.numbers["room"] ?? 0) > 0 }
     private func hunger(_ t: Town, _ folk: [BodyID], _ food: Int, _ r: Realm) { let v = t.id, thin = folk.reduce(0) { $0 + (r.souls[$1]!.needs[Need.food.rawValue] < 0.25 ? 1 : 0) }, was = r.groups[v]!.numbers["famine"], name = r.groups[v]!.name
+        // Since when there is not a supper left for every third: the neighbours notice that before anybody calls it a famine.
+        r.groups[v]!.numbers["short"] = food * 3 < folk.count ? r.groups[v]!.numbers["short"] ?? r.years : nil
         if was == nil, food < max(1, folk.count / 6), thin * 4 > folk.count { r.groups[v]!.numbers["famine"] = r.years; r.record("Famine in \(name). The store has been swept twice, in case.", 0xD1493F, at: r.groups[v]!.middle, in: .disasters, of: .group(v)) }
         else if let was { for id in folk where r.dice.roll() < 0.1 { r.cheer(id, -0.1, "Soup made of the idea of soup.") }; if food >= folk.count / 2, thin * 8 < folk.count { r.groups[v]!.numbers["famine"] = nil; r.groups[v]!.numbers["starved"] = r.years; r.record("There is bread in \(name) again. They are eating it together, at the fire, all of them.", 0x6FBF73, at: r.groups[v]!.middle, in: .places, of: .group(v)); feast(t, folk, "A full plate. I had forgotten how loud that is.", r) }
             else if r.years - was > 0.6, folk.count > 4, r.dice.roll() < 0.4, let id = r.dice.pick(folk.filter { r.souls[$0]!.isGrown && r.souls[$0]!.office.isEmpty && r.souls[$0]!.needs[Need.food.rawValue] < 0.3 }) { let other = haven(for: id, r); r.join(id, .village, 0); origin[id] = v; asked[id] = other; r.cheer(id, -0.1, other.flatMap { r.groups[$0]?.name }.map { "They say there is soup in \($0)." } ?? "There had to be soup somewhere else."); r.remember(id, "Left \(name) hungry", about: nil, at: r.place(id), weight: 0.8) } } }
 
-    /// The nearest other village on foot with a bed and bread for one more, and a door that opens.
-    private func haven(for id: BodyID, _ r: Realm) -> Ref? { guard let s = r.souls[id], let p = r.place(id) else { return nil }; let map = charted(r), here = r.land.index(p).map { map.land[$0] }
+    /// The nearest other village on foot with a bed and bread for one more, and a door that opens: to relatives first, and theirs opens to anybody of the family.
+    private func haven(for id: BodyID, _ r: Realm) -> Ref? { guard let s = r.souls[id], let p = r.place(id) else { return nil }; let map = charted(r), here = r.land.index(p).map { map.land[$0] }, family = s[.family]; var kin = Set<Ref>()
         let open = order.filter { w in guard w != s[.village], let g = r.groups[w], g.ended == nil, g.numbers["famine"] == nil, r.land.index(g.middle).map({ map.land[$0] }) == here, !r.part(GiftsDomain.self).isShut(w, r) else { return false }
-            let folk = people(w, r), coming = asked.values.reduce(0) { $1 == w ? $0 + 1 : $0 }; return Int(g.numbers["room"] ?? 0) > coming && food(w, r) > folk.count && welcomes(s, to: w, among: folk, r, id: id) }
-        return open.min { a, b in (simd_distance(r.groups[a]!.middle, p), a) < (simd_distance(r.groups[b]!.middle, p), b) } }
+            let folk = people(w, r), coming = asked.values.reduce(0) { $1 == w ? $0 + 1 : $0 }; if family != 0, folk.contains(where: { r.souls[$0]?[.family] == family }) { kin.insert(w) }
+            return Int(g.numbers["room"] ?? 0) > coming && food(w, r) > folk.count && (kin.contains(w) || welcomes(s, to: w, among: folk, r, id: id)) }
+        return open.min { a, b in (kin.contains(a) ? 0 : 1, simd_distance(r.groups[a]!.middle, p), a) < (kin.contains(b) ? 0 : 1, simd_distance(r.groups[b]!.middle, p), b) } }
 
     // MARK: Plans
     private func heaviest(_ w: [(kind: String, weight: Float)], _ r: Realm) -> (kind: String, weight: Float)? { var x = r.dice.roll() * w.reduce(0) { $0 + $1.weight }; for a in w { x -= a.weight; if x < 0 { return a } }; return w.last }
@@ -433,7 +441,7 @@ extension TownsDomain {
         }
         if work { want.append(("builder", min(4, 1 + n / 8))) }
         if lean < 3, !ripe, !t.fruit.isEmpty { want.append(("gatherer", 1)) }
-        if ripe || sows(r) && (!t.fields.isEmpty || !t.tillable.isEmpty) { want.append(("farmer", max(1, min(n / 2 + 1, t.wantFields / 7 + 1)))) }; if wantsMuckCarried(t, folk, r) { want.append(("mucker", max(1, (folk + 19) / 20))) }; if g[.wood, default: 0] < 40, !t.trees.isEmpty { want.append(("woodcutter", min(3, 1 + n / 10))) }
+        if ripe || sows(r) && Self.share(.grain, eaters) > 0 && (!t.fields.isEmpty || !t.tillable.isEmpty) { want.append(("farmer", max(1, min(n / 2 + 1, t.wantFields / 7 + 1)))) }; if wantsMuckCarried(t, folk, r) { want.append(("mucker", max(1, (folk + 19) / 20))) }; if g[.wood, default: 0] < 40, !t.trees.isEmpty { want.append(("woodcutter", min(3, 1 + n / 10))) }
         if g[.stone, default: 0] < (hasLearntFire(v, r) ? 60 : 40) { if has("mine") > 0 { want.append(("miner", 1 + n / 14)) }; if !t.ores.isEmpty { want.append(("digger", 1 + n / 20)) } }; if lean < 5, !t.shore.isEmpty, Self.share(.fish, eaters) > 0 { want.append(("fisher", 1 + n / 12)) }; if lean < 5, n > 5, Self.share(.meat, eaters) > 0 { want.append(("hunter", 1 + n / 20)) }
         if r.isLaw("body.hunger"), has("bakery") > 0 || food > 10 && n > 8 { want.append(("cook", max(1, has("bakery")))) }; if has("smithy") > 0 { want.append(("smith", has("smithy"))) }; if !t.herbs.isEmpty, n > 9, g[.herbs, default: 0] < gifts.herbsWanted(v, r) { want.append(("herbalist", gifts.isShut(v, r) ? 2 : 1)) }
         if has("apiary") > 0, t.flowers > 0 { want.append(("beekeeper", has("apiary"))) }; if n > 9, !roadsWanted(t, r).isEmpty { want.append(("roadmaker", 1)) }; if !rubble(t, r).isEmpty || treasure(t, near: r.groups[v]!.middle, r) != nil { want.append(("cleaner", 1)) }; if has("infirmary") > 0 { want.append(("healer", has("infirmary"))) }; if has("market") > 0 || n > 16, r.isLaw("towns.trade") { want.append(("carter", 1 + has("market"))) }
@@ -450,7 +458,9 @@ extension TownsDomain {
         var chores: [String: Int] = [:]; short = min(short + hungry, helpers)
         while short > 0, tables.contains(where: { $0.room > 0 && Self.light.contains($0.job) }) { for k in tables.indices where short > 0 && tables[k].room > 0 && Self.light.contains(tables[k].job) { tables[k].room -= 1; chores[tables[k].job, default: 0] += 1; short -= 1 } }
         // A short store or a missing roof makes a trade pressing. With food and beds it is a job like any other. Seed takes most of a year to ripen: whoever waits for the last sack to sow eats nothing in between.
-        t.needed = lean < 1 ? Set(seats.keys).union(chores.keys) : []
+        // So what is ripe and what should have been sown by now cannot wait either, as long as the shelves are not full.
+        let isUrgent = feeders > 0 && Self.share(.grain, eaters) > 0 && (ripe || sows(r) && isSeedLate(t, eaters, r))
+        t.needed = lean < 1 ? Set(seats.keys).union(chores.keys) : isUrgent ? ["farmer"] : []
         if isRoofless { if work { t.needed.insert("builder") }; if g[.wood, default: 0] < 6, !t.trees.isEmpty { t.needed.insert("woodcutter") } }
         for j in seats.keys.sorted() where !want.contains(where: { $0.0 == j }) { want.append((j, 0)) }
         // Then everybody once in order of need, then the rest.
