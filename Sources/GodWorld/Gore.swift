@@ -36,7 +36,7 @@ public final class GoreDomain: Domain {
         Law("gore.risen", "Gore", "The dead may rise", "Whoever is left lying too long gets up in a different mood.", true)]
 
     /// Something that lies dead. Once a body, then bones.
-    struct Remain: Codable { var id: Int, body: BodyID?, at: SIMD2<Float>, species, name: String, died: Double, rot: Float = 0, meat: Float = 1, isPerson: Bool, cause: UInt8, killer: BodyID?, village: Ref, family: Ref, isTainted, isMonster: Bool, isJudged = false, isDust: Bool?, born: Double? }
+    struct Remain: Codable { var id: Int, body: BodyID?, at: SIMD2<Float>, species, name: String, died: Double, rot: Float = 0, meat: Float = 1, isPerson: Bool, cause: UInt8, killer: BodyID?, village: Ref, family: Ref, isTainted, isMonster: Bool, isJudged = false, isDust: Bool? = nil, born: Double? = nil }
     struct Grave: Codable { var name, species: String, born, died: Double, cause: UInt8, family: Ref, village: Ref, sealed: String? }
     struct Stir: Codable { var body: BodyID, into: String, at: Double }
     /// What keeps a ghost here: a body without a grave, and whoever did it.

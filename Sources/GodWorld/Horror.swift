@@ -16,7 +16,7 @@ public final class HorrorDomain: Domain {
         Power("horror.bloodmoon", .world, "Moon", "Blood moon", "Tonight, red. By day it waits for the evening.", .instant, icon: ["..rrrr..", ".rrrrrr.", "rrrRrrrr", "rrrrrrrr", "rrrrrRrr", "rrRrrrrr", ".rrrrrr.", "..rrrr.."])]
 
     struct Vein: Codable { var sire: BodyID?; var made: Double; var meals: Int = 0 }
-    struct Bites: Codable { var n: Int, by: BodyID?, seen: Int? }
+    struct Bites: Codable { var n: Int, by: BodyID?, seen: Int? = nil }
     struct Mask: Codable { var name: String, until: Double, doubt: Float = 0
         var ownLook: UInt16?, weapon: String?, armour: Bool?, material: String?
         var guise: String?, stature: Float? }
