@@ -20,7 +20,7 @@ extension LifeDomain {
         own("shun", "Getting off this", "The floor disagrees with me.", .now, 8, rest: 6, .need(.safety, below: 0.25)),
         own("rest", "Licking its wounds", "Nobody look at this leg.", .wish, 4, rest: 10, .healthBelow(0.7), .not(.need(.safety, below: 0.6)), .not(.need(.food, below: 0.45))),
         own("warm", "Looking for somewhere warmer", "I have lost touch with my ears.", .pressing, 2, rest: 5, .need(.warmth, below: 0.45)),
-        own("shelter", "Getting out of the rain", "I go out when I get wet. Out out.", .pressing, 6, rest: 0, .age(.greatRain), .not(.need(.food, below: 0.25))),
+        own("shelter", "Getting out of the rain", "I go out when I get wet. Out out.", .pressing, 6, rest: 0, .rain, .not(.need(.food, below: 0.25))),
         own("burrow", "Hiding", "Not in at the moment.", .now, 4, rest: 8, .need(.safety, below: 0.45)),
         own("gasp", "Flapping", "Where did the water go?", .now, 9, rest: 0, .need(.safety, below: 0.3)),
         own("defend", "Hitting back", "It started it.", .now, 2, rest: 1, .status("angry")),

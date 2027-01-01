@@ -104,6 +104,10 @@ extension LifeDomain {
     } }
     /// How the land feels to one of a kind, before there is one.
     private func feet(_ c: Creature, _ r: Realm) -> Feet { var s = Soul(); s.traits = Set(c.s.traits); return feet(s, c, r) }
+    /// Where a fire can stand up that was lit at `p`: there, or on the nearest ground that does not put it out again. Nil: nothing catches there.
+    func hearth(_ p: SIMD2<Float>, _ r: Realm) -> SIMD2<Float>? { guard let c = Creature.of["fireElemental"], let i = r.land.index(p), !r.isRaining(over: p) else { return nil }; let f = feet(c, r)
+        func burns(_ i: Int) -> Bool { let t = r.land[i]; return fits(c.s.habitat, t) && t[.water] <= c.wades && Self.ill(t, f) < Self.unbearable }
+        if burns(i) { return p }; return r.land.under(p, Brush(radius: 6)).filter(burns).map(r.land.middle).min { simd_distance($0, p) < simd_distance($1, p) } }
     /// Where newcomers of a kind set foot in the world on their way to `home`: a port for those who use ports, the nearest edge they can walk from, or the beach where the sea left them. Those of the water and those somebody made are simply there.
     private func gate(_ c: Creature, to home: SIMD2<Float>, _ r: Realm) -> SIMD2<Float> { if c.s.biomes.contains(.portfield), let i = r.dice.pick(grounds[.portfield] ?? []), fits(c.s.habitat, r.land[i]) { return r.land.middle(i) }
         guard c.s.habitat != .water, c.s.birth != .made else { return home }; let f = feet(c, r), w = r.land.width, h = r.land.depth, shores = r.part(TownsDomain.self).charted(r).land, part = r.land.index(home).map { shores[$0] }; var out: SIMD2<Float>?, near = Float.infinity

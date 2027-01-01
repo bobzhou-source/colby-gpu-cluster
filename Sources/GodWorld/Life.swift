@@ -12,6 +12,8 @@ public final class LifeDomain: Domain {
     /// What somebody is about, for as long as one urge lasts.
     struct Aim { var urge: UrgeID, until: Double, who: BodyID? = nil, at = SIMD2<Float>.zero, tile = -1, phase = 0, next = 0.0, near = Float.infinity }
     var aims: [BodyID: Aim] = [:], grudges: [BodyID: (who: BodyID, until: Double)] = [:], frights: [BodyID: SIMD2<Float>] = [:], lures: [BodyID: SIMD2<Float>] = [:], ready: [BodyID: Double] = [:]
+    /// On which side somebody is going round a pond.
+    private var banks: [BodyID: (side: Float, until: Double)] = [:]
     /// How many there are of each kind, and how many of each are something else for a while: their place is kept.
     var census: [String: Int] = [:], away: [String: Int] = [:], grounds: [Biome: [Int]] = [:], buried: Set<BodyID> = [], nectar: [Int: Int] = [:]
     var beasts: [BodyID: Beast] = [:], walks: [BodyID: Walk] = [:], glows: [(Plume, Double)] = [], month = 0
@@ -43,12 +45,18 @@ public final class LifeDomain: Domain {
     func spot(_ p: SIMD2<Float>, _ id: BodyID, _ r: Realm) -> SIMD3<Float>? { guard let i = r.land.index(p), let k = creature(id, r)?.s.habitat else { return nil }; let t = r.land[i], z = r.people.being(id)?.place.z ?? 0
         switch k { case .water: return isWet(t) ? SIMD3(p, z) : nil; case .land: return isWet(t) || t.isBarred ? nil : r.people.footing(near: p); case .both: return isWet(t) ? SIMD3(p, z) : t.isBarred ? nil : r.people.footing(near: p); case .air: return r.people.footing(near: p) ?? SIMD3(p, z) } }
     /// Whether the straight way stays out of water deeper than `wades`. Whoever stands in it may get out, but not back in.
-    func isDry(_ a: SIMD2<Float>, _ b: SIMD2<Float>, _ wades: Float, _ r: Realm) -> Bool { let n = Int(simd_distance(a, b) * 2) + 1; var isOut = false
-        for k in 0...n { guard let i = r.land.index(a + (b - a) * (Float(k) / Float(n))) else { return false }; if r.land[i][.water] <= wades { isOut = true } else if isOut { return false } }; return isOut }
+    func isDry(_ a: SIMD2<Float>, _ b: SIMD2<Float>, _ wades: Float, _ r: Realm) -> Bool { let n = Int(simd_distance(a, b) * 2) + 1, w = r.land.width; var isOut = false, last = -1
+        for k in 0...n { guard let i = r.land.index(a + (b - a) * (Float(k) / Float(n))) else { return false }; if i == last { continue }
+            // From one tile to the next but one across a corner: the line clips one of the two between them.
+            if isOut, i % w != last % w, i / w != last / w, r.land[i / w * w + last % w][.water] > wades || r.land[last / w * w + i % w][.water] > wades { return false }
+            last = i; if r.land[i][.water] <= wades { isOut = true } else if isOut { return false } }; return isOut }
     /// Where to head for to get to `p`. Whoever water hurts does not cross it, on foot or on the wing: it goes a few steps along the bank instead. Nil: water all round.
     private func way(_ id: BodyID, _ p: SIMD2<Float>, _ r: Realm) -> SIMD2<Float>? { guard let wades = creature(id, r)?.wades, wades < 1, let from = r.place(id), !isDry(from, p, wades, r) else { return p }
         let d = p - from, far = simd_length(d); guard far > 0.1 else { return nil }; let step = d * (min(6, far) / far)
-        for turn: Float in [0.5, -0.5, 1, -1, 1.5, -1.5] { let c = cos(turn), s = sin(turn), q = from + SIMD2(step.x * c - step.y * s, step.x * s + step.y * c); if isDry(from, q, wades, r), spot(q, id, r) != nil { return q } }; return nil }
+        func bank(_ turn: Float) -> SIMD2<Float>? { let c = cos(turn), s = sin(turn), q = from + SIMD2(step.x * c - step.y * s, step.x * s + step.y * c); guard isDry(from, q, wades, r), spot(q, id, r) != nil else { return nil }; banks[id] = (turn < 0 ? -1 : 1, r.time + 6); return q }
+        // Whoever has begun to go round on one side stays on it. Choosing anew at every step sends it up and down the same bank.
+        if let b = banks[id], b.until > r.time { for side in [b.side, -b.side] { for turn: Float in [0.5, 1, 1.5, 2, 2.5] { if let q = bank(turn * side) { return q } } }; return nil }
+        for turn: Float in [0.5, 1, 1.5, 2, 2.5] { if let q = bank(turn) ?? bank(-turn) { return q } }; return nil }
     @discardableResult func go(_ id: BodyID, _ p: SIMD2<Float>, run: Bool = false, _ r: Realm) -> Bool { guard !r.driven.contains(id), !(r.held.contains(id) || r.has(status: "ordered", id) || r.has(status: "follower", id)), let to = way(id, p, r), let q = spot(to, id, r) else { return false }; if !buried.isEmpty, buried.contains(id) { surface(id, r) }; r.people.order(id, .go(q, run: run)); return true }
     func far(_ id: BodyID, _ p: SIMD2<Float>, _ r: Realm) -> Float { r.place(id).map { simd_distance($0, p) } ?? .infinity }
     func about(_ p: SIMD2<Float>, _ d: Float, _ r: Realm) -> SIMD2<Float> { p + SIMD2(r.dice.roll() - 0.5, r.dice.roll() - 0.5) * 2 * d }
@@ -66,7 +74,7 @@ public final class LifeDomain: Domain {
     func count(_ r: Realm) { census.removeAll(keepingCapacity: true); away.removeAll(keepingCapacity: true); for (id, s) in r.souls where !r.dead.contains(id) { census[s.species, default: 0] += 1; if s.turnsBack != nil, let was = s.was { away[was, default: 0] += 1 }; enrol(id, s, r) } }
     /// Where each biome lies: a few hundred tiles of each are enough.
     func survey(_ r: Realm) { grounds.removeAll(keepingCapacity: true); let n = r.land.tiles.count, by = max(1, n / 8000); for i in stride(from: Int(r.steps % UInt64(by)), to: n, by: by) { let t = r.land[i]; if t.biome != .none, !t.isBuilt { grounds[t.biome, default: []].append(i) } } }
-    private func tidy(_ r: Realm) { func here(_ id: BodyID) -> Bool { r.souls[id] != nil }; aims = aims.filter { here($0.key) }; grudges = grudges.filter { here($0.key) && $0.value.until > r.time }; frights = frights.filter { here($0.key) }; lures = lures.filter { here($0.key) }; ready = ready.filter { $0.value > r.time }; buried = buried.filter(here); walks = walks.filter { here($0.key) }; if nectar.count > 2000 { nectar = [:] }
+    private func tidy(_ r: Realm) { func here(_ id: BodyID) -> Bool { r.souls[id] != nil }; aims = aims.filter { here($0.key) }; grudges = grudges.filter { here($0.key) && $0.value.until > r.time }; frights = frights.filter { here($0.key) }; lures = lures.filter { here($0.key) }; ready = ready.filter { $0.value > r.time }; banks = banks.filter { $0.value.until > r.time }; buried = buried.filter(here); walks = walks.filter { here($0.key) }; if nectar.count > 2000 { nectar = [:] }
         for g in herds.sorted() {
             guard let x = r.groups[g] else { herds.remove(g); continue }
             if x.kind == .family && x.ended != nil && !x.isFavourite { r.groups[g] = nil; r.members[g] = nil; herds.remove(g) }

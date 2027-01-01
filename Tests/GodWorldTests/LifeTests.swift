@@ -71,8 +71,12 @@ final class LifeTests: XCTestCase {
     private func bystander(_ t: Trial, at p: SIMD2<Float>) -> BodyID { t.r.create("human", at: p) { $0.hushed = Set(Lore.urges.map(\.id)) }! }
     func testAPettyQuarrelIsNoMurder() { let t = field(), r = t.r, life = r.part(LifeDomain.self), man = bystander(t, at: [34, 32]), beast = r.create("inkbeast", at: [32, 32])!
         XCTAssertTrue(wait(t, 120) { r.lastBlow[man]?.by == beast }); t.run(30); XCTAssertTrue(r.isAlive(man)); XCTAssertGreaterThan(life.liking(beast, man, r), -0.4) }
-    func testARhinoOnlyBluffs() { let t = field(), r = t.r, life = r.part(LifeDomain.self), man = bystander(t, at: [35, 32]), rhino = r.create("rhino", at: [32, 32])!; r.souls[rhino]![.food] = 0.9; r.souls[rhino]!.feelings[man] = -0.5
-        XCTAssertTrue(wait(t, 120) { r.has(status: "afraid", man) }); t.run(10); XCTAssertNotEqual(r.lastBlow[man]?.by, rhino); XCTAssertGreaterThan(life.liking(rhino, man, r), -0.4) }
+    /// Fed or starving: a man its full weight would kill is only charged at.
+    func testARhinoOnlyBluffs() { for food: Float in [0.9, 0] { let t = field(), r = t.r, life = r.part(LifeDomain.self), man = bystander(t, at: [35, 32]), rhino = r.create("rhino", at: [32, 32]) { $0.hushed = Set(Lore.urges.map(\.id)).subtracting(["life.feud"]) }!
+        // Both have drawn their make and traits by then. A hundred is less than a rhino's two rounds, and more than a starved one's.
+        t.run(2); for x in [man, rhino] { r.souls[x]!.traits = []; r.renew(x) }; let full = r.stats(man)[.health]; if full > 100 { t.hamlet.hurt(man, 1 - 100 / full, push: .zero, cause: .claw) }
+        r.souls[rhino]![.food] = food; r.souls[rhino]!.feelings[man] = -0.5
+        XCTAssertTrue(wait(t, 25) { r.has(status: "afraid", man) }, "\(food)"); t.run(10); XCTAssertNotEqual(r.lastBlow[man]?.by, rhino, "\(food)"); XCTAssertGreaterThan(life.liking(rhino, man, r), -0.4, "\(food)") } }
     func testAnAngryAnimalDoesNotGoThroughTheHerd() { let t = field(), r = t.r, rhino = r.create("rhino", at: [32, 32])!, hens = (0..<4).map { r.create("hen", at: [33, 30 + Float($0)])! }; r.afflict(rhino, "raging", for: 30); r.afflict(rhino, "angry", for: 30)
         t.run(30); XCTAssertFalse(hens.contains { r.lastBlow[$0]?.by == rhino }) }
     func testAUnicornLeavesInsteadOfHittingBack() { let t = field(), r = t.r, man = bystander(t, at: [33, 32]), unicorn = r.create("unicorn", at: [32, 32])!; r.part(LifeDomain.self).grudge(unicorn, man, r)
@@ -184,6 +188,12 @@ final class LifeTests: XCTestCase {
     func testFireSitsOutTheGreatRain() { let t = field(), r = t.r, life = r.part(LifeDomain.self); r.ages.isHeld = true; r.setAge(.greatRain); let fire = r.create("fireElemental", at: [32, 32])!; r.souls[fire]![.food] = 0.9
         XCTAssertTrue(wait(t, 40) { life.buried.contains(fire) }); XCTAssertTrue(r.people.being(fire)?.isIndoors ?? false)
         r.setAge(.morning); XCTAssertTrue(wait(t, 90) { !life.buried.contains(fire) }); XCTAssertTrue(r.isAlive(fire)) }
+    /// Whoever comes back burning does so on the bank, not in the pond it died in, and sits out the next shower.
+    func testAFireRisesOnDryGroundAndSitsOutAShower() throws { let t = field(), r = t.r, life = r.part(LifeDomain.self); pond(t, 30..<36, 28..<37); let man = bystander(t, at: [31.5, 32.5])
+        let make = r.found(.make, "Firefolk") { $0.traits = ["fireform"]; $0.middle = [31, 32]; $0.make = Make(species: "human", diet: Lore.species["human"]!.diet) }; r.join(man, .make, make); r.harm(man, 10_000, .hand); t.run(0.2)
+        let fire = try XCTUnwrap(r.souls.first { $0.value.species == "fireElemental" }?.key), p = try XCTUnwrap(r.place(fire)); XCTAssertLessThanOrEqual(r.land[try XCTUnwrap(r.land.index(p))].water, 30)
+        r.part(SkyDomain.self).send("raincloud", at: p - [20, 0], r, seconds: 30, chasing: fire)
+        XCTAssertTrue(wait(t, 20) { life.buried.contains(fire) }); XCTAssertTrue(wait(t, 60) { r.clouds.isEmpty && !life.buried.contains(fire) }); XCTAssertTrue(r.isAlive(fire)) }
     func testSparksAreFedByCurrentAndPutOutByWater() { let t = field(), r = t.r, still = Set(Lore.urges.map(\.id)), man = bystander(t, at: [33, 32]), sparks = [r.create("spark", at: [31, 32])!, r.create("spark", at: [32, 32])!], one = r.create("spark", at: [10, 10])!
         for x in sparks + [one] { r.souls[x]!.hushed = still; r.souls[x]!.traits = ["currentfed"]; r.renew(x) }; for x in sparks + [one, man] { r.afflict(x, "wet", for: 600) }
         r.part(SkyDomain.self).strike([10, 10], 1, r); XCTAssertTrue(r.isAlive(one)); r.harm(one, 1000, .shock); XCTAssertFalse(r.isAlive(one))

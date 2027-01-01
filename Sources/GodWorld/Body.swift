@@ -203,7 +203,7 @@ public final class BodyDomain: Domain {
             if make.contains("hollowheart") { var b = Tiding(.blast, nil, at: p, amount: 200, radius: 6); b.force = [.harm, .erase]; r.tell(b) }
             if make.contains("greenends") { plant(p, 3, [.flower, .grass, .bush, .tree], r); r.tell(Tiding(.sprouted, at: p)) }
             if cause == .age { if make.contains("oreform") { plant(p, 0, [r.dice.pick([.stone, .copper, .silicon])!], r) }; if make.contains("plantform") { plant(p, 1, [.flower], r) }; if make.contains("treeform") { plant(p, 0, [.tree], r) } }
-            if make.contains("fireform"), let e = Lore.species["fireElemental"]?.id { r.create(e, at: p) } }
+            if make.contains("fireform"), let q = r.part(LifeDomain.self).hearth(p, r) { r.create("fireElemental", at: q) } }
         guard r.has(id, tag: .person) || !s.feelings.isEmpty else { return }
         func grieve(_ who: BodyID?, _ key: String, _ seconds: Double) { guard let who, r.isAlive(who), r.can(who, .feeling) else { return }; muse(who, key, r); r.afflict(who, "mourning", for: seconds); needsComfort = true; more[who, default: More()].graveOf = id; if let p { more[who]!.grave = p }
             if r.has(who, tag: .person), r.can(who, .memory) {

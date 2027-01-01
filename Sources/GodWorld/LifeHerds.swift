@@ -89,8 +89,10 @@ extension LifeDomain {
         if a.phase == 0 { if simd_distance(v.p, a.at) > 1.2, go(v.id, a.at, r) { return .going }; a.phase = 1; a.until = r.time + seconds; aims[v.id] = a; r.people.order(v.id, .sleep); if isHidden { buried.insert(v.id); r.people.hide(v.id, true) }; r.afflict(v.id, "asleep", for: seconds) }
         return .going }
     /// Whatever rain puts out: under a tree and into a hole. It stays in there between two naps, and comes out when it is hungry or the rain is over.
-    func shelter(_ v: Life, _ r: Realm) -> Pursuit { guard r.age == .greatRain else { surface(v.id, r); return finish(v.id) }
-        if let a = aims[v.id], a.urge == v.urge, a.phase == 1, a.until <= r.time { return finish(v.id) }; return den(v, r, for: 20, isHidden: true) }
+    /// A shower leaves no time to look for a tree: down where it stands.
+    func shelter(_ v: Life, _ r: Realm) -> Pursuit { guard r.isRaining(over: v.p) else { surface(v.id, r); return finish(v.id) }; let isLong = r.age == .greatRain
+        if let a = aims[v.id], a.urge == v.urge, a.phase == 1, a.until <= r.time { return finish(v.id) }
+        if !isLong, aims[v.id]?.urge != v.urge { aims[v.id] = Aim(urge: v.urge, until: r.time + 10, at: v.p) }; return den(v, r, for: isLong ? 20 : 4, isHidden: true) }
     /// Cold right through: to a warmer patch near by, to warmer country while the legs still work, and else into a hole.
     func warm(_ v: Life, _ r: Realm) -> Pursuit { func cosy(_ t: Tile) -> Float { fits(v.c.s.habitat, t) ? max(0, 0.15 + Float(t.heat) / 100 - Float(t.frost) / 255) : 0 }
         if let a = aims[v.id], a.urge == v.urge, a.phase < 2 { return den(v, r, for: 14, isHidden: true) }
@@ -164,8 +166,10 @@ extension LifeDomain {
         if heart { if health(v.id, r) < Self.beaten { return retreat(v, from: q, r) }; let like = isPetty ? liking(v.id, x, r) : 0
             // The blows of the quarrel itself are no reason to hate.
             let isMild = isPetty && like + (v.s.bruises?[x] ?? 0) > -0.6
+            // It knows its own weight, and that is no less on an empty stomach.
+            let blow = max(r.stats(v.id)[.damage], Stats.plain[.damage] + (v.c.e.add[.damage] ?? 0))
             // Two rounds, and in each the jaws and the body both hit.
-            let isFrail = isMild && health(x, r) * r.stats(x)[.health] <= r.stats(v.id)[.damage] * 4, hasFelt = isMild && r.lastBlow[x]?.by == v.id && (isFrail || health(x, r) < 0.7 || isDown(x, by: v.id, r)), isBluff = isFrail && !hasFelt && simd_distance(q, v.p) < 2
+            let isFrail = isMild && health(x, r) * r.stats(x)[.health] <= blow * 4, hasFelt = isMild && r.lastBlow[x]?.by == v.id && (isFrail || health(x, r) < 0.7 || isDown(x, by: v.id, r)), isBluff = isFrail && !hasFelt && simd_distance(q, v.p) < 2
             if isBluff { r.afflict(x, "afraid", for: 4); if r.has(x, tag: .person) { r.cheer(x, -0.05, "It stopped right in front of me. I have understood.") } }
             if isRunning(x, r) || hasFelt || isBluff { calm(v.id, r)
                 // That settles it between these two, until one of them starts again.
