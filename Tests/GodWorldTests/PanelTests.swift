@@ -188,6 +188,27 @@ import XCTest
         XCTAssertNotNil(moved)
         XCTAssertFalse(map.intersects(moved ?? .zero))
     }
+    func testSearchTakesAnExactBookOrLawBeforeLoosePowerMatches() throws {
+        let s = Sitting(), g = s.session
+        g.search(); g.query = "Story"; g.chooseResult()
+        XCTAssertEqual(g.book, .story)
+        let law = try XCTUnwrap(Realm.lawBook.first)
+        g.search(); g.query = law.name; g.chooseResult()
+        XCTAssertEqual(g.book, .rules); XCTAssertEqual(g.bookQuery, law.name)
+    }
+    func testNewsWaitsWhileDrivingAndDoesNotReplayTheStory() throws {
+        let s = Sitting(), g = s.session, id = s.add(10, 10)
+        _ = PanelPictures.fill(s)
+        XCTAssertNil(g.headline)
+        let latest = try XCTUnwrap(g.view.history.last)
+        s.desk.mail.withLockUnchecked { box in
+            box.view.driven = [id]; box.view.headlineCount = 1; box.view.headlines = [latest]
+        }
+        g.refresh(); g.tick(7); XCTAssertNil(g.headline)
+        s.desk.mail.withLockUnchecked { $0.view.driven = [] }
+        g.refresh(); XCTAssertEqual(g.headline?.text, latest.text)
+        g.tick(6); g.refresh(); XCTAssertNil(g.headline)
+    }
     func testBroadSearchReachesEveryMatchWithoutTurningPages() throws {
         let s = Sitting(), g = GodSession(desk: s.desk, store: nil)
         let w = host(g); defer { w.close() }
@@ -530,13 +551,15 @@ import XCTest
 /// Every window of the desk as a picture, without a screen. Runs on the cloud Mac, which nobody sits at.
 @MainActor final class PanelPictures: XCTestCase {
     static let light = GodTheme.parchment, dark = GodTheme.walnut
-    private struct Whole: View { let session: GodSession, theme: GodTheme, land: CGImage?, flat: CGAffineTransform
-        var body: some View { ZStack { theme.ground
-            Canvas { c, _ in if let land { c.withCGContext { g in g.concatenate(flat); g.interpolationQuality = .none; g.translateBy(x: 0, y: CGFloat(land.height)); g.scaleBy(x: 1, y: -1); g.draw(land, in: CGRect(x: 0, y: 0, width: land.width, height: land.height)) } } }
-            GodOverlay(session, theme: theme); GodPanel(session, theme: theme) } } }
+    /// Keep alpha so the exported interface can be reviewed on the renderer's actual ground.
+    private struct Whole: View { let session: GodSession, theme: GodTheme
+        var body: some View { ZStack { GodOverlay(session, theme: theme); GodPanel(session, theme: theme) } }
+    }
     private func shoot(_ name: String, _ v: some View, _ size: CGSize, dark: Bool) throws { guard let folder = ProcessInfo.processInfo.environment["CGC_STRIP"] else { throw XCTSkip("no place for pictures") }
         let host = NSHostingView(rootView: v.frame(width: size.width, height: size.height).environment(\.colorScheme, dark ? .dark : .light)); host.frame = CGRect(origin: .zero, size: size)
-        let w = NSWindow(contentRect: host.frame, styleMask: .borderless, backing: .buffered, defer: true); w.isReleasedWhenClosed = false; w.appearance = NSAppearance(named: dark ? .darkAqua : .aqua); w.contentView = host
+        let w = NSWindow(contentRect: host.frame, styleMask: .borderless, backing: .buffered, defer: true)
+        w.isReleasedWhenClosed = false; w.isOpaque = false; w.backgroundColor = .clear
+        w.appearance = NSAppearance(named: dark ? .darkAqua : .aqua); w.contentView = host
         host.layoutSubtreeIfNeeded(); RunLoop.main.run(until: .now + 0.35); host.layoutSubtreeIfNeeded(); host.displayIfNeeded()
         let rep = try XCTUnwrap(NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: Int(size.width * 2), pixelsHigh: Int(size.height * 2), bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true, isPlanar: false, colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0)); rep.size = size
         host.cacheDisplay(in: host.bounds, to: rep); try XCTUnwrap(rep.representation(using: .png, properties: [:])).write(to: URL(filePath: folder).appending(path: name + ".png")) }
@@ -582,20 +605,28 @@ import XCTest
         if case let .board(cells, _, _) = traits.blocks[0] { p.summary.traits = cells }
         return p }
 
-    /// Enough of everything to fill a drawer, from the world's own powers.
-    private func sitting() -> (Sitting, CGImage?) { let s = Sitting(); _ = Self.fill(s); s.session.showsMap = false; return (s, Pictures.image(s.session.view.ground.map { $0 | 0xFF00_0000 }, 64)) }
     private func all(_ size: CGSize, _ tag: String, _ theme: GodTheme, dark: Bool, _ only: [String]? = nil) throws {
         let k: CGFloat = size.width > 700 ? 9 : 4.6, flat = CGAffineTransform(a: k, b: k * 0.62, c: -k, d: k * 0.62, tx: size.width / 2, ty: size.width > 700 ? -20 : 40)
         func room(_ n: String, hint: Int? = nil, _ set: (Sitting) -> Void) throws {
             guard only?.contains(n) ?? true else { return }
-            let (s, land) = sitting(), suite = "god-test-\(UUID())"
+            let s = Sitting(), suite = "god-test-\(UUID())"
+            _ = Self.fill(s)
             let store = hint.flatMap { _ in UserDefaults(suiteName: suite) }
             defer { store?.removePersistentDomain(forName: suite) }
             if let hint { store?.set(hint, forKey: FirstHints.key) }
             let own = GodSession(desk: s.desk, host: s.session.host, powers: Realm.powers, shelf: s.shelf, store: store)
             own.refresh()
             own.host.project = { p in CGPoint(x: CGFloat(p.x), y: CGFloat(p.y)).applying(flat) }; own.host.spot = { p in let q = p.applying(flat.inverted()); return Spot(ground: [Float(q.x), Float(q.y)]) }; own.host.enlarge = {}
-            Self.now = own; set(s); try shoot("\(tag)-\(n)", Whole(session: own, theme: theme, land: land, flat: flat), size, dark: dark) }
+            Self.now = own; set(s); try shoot("\(tag)-\(n)", Whole(session: own, theme: theme), size, dark: dark) }
+        try room("idle") { _ in }
+        try room("paused") { _ in _ = Self.now.key(Key(.space)) }
+        try room("news") { s in
+            s.desk.mail.withLockUnchecked { box in box.view.headlineCount = 1; box.view.headlines = Array(box.view.history.prefix(1)) }
+            Self.now.refresh()
+        }
+        try room("empty-search") { _ in Self.now.search(); Self.now.query = "turnip pie" }
+        try room("rule-search") { _ in Self.now.search(); Self.now.query = Realm.lawBook.first?.name ?? "rules" }
+        try room("empty-story") { s in s.desk.mail.withLockUnchecked { $0.view.history = [] }; Self.now.refresh(); Self.now.book = .story }
         try room("scene") { _ in Self.now.show(.kingdoms); Self.now.say("The rain has opinions today.") }
         let available = Set(Families.all(Realm.powers).map(\.tab))
         for t in PowerTab.allCases where t != .chosen && available.contains(t) {
@@ -676,7 +707,7 @@ import XCTest
         try room("shelf") { s in for (i, n) in ["Maple Hollow", "The Wet One", "Goats Only"].enumerated() { var w = KeptWorld(name: n, date: .now - Double(i) * 90_000, year: Double(42 - i * 9), souls: 164 + i * 31, age: [.greatRain, .smog, .morning][i], shape: i == 0 ? .city : .islands); (w.map, w.mapWidth) = Shrink.map(Self.now.view.ground, 64, to: 64); if i == 2 { w.autosaveOf = UUID() }; try? s.shelf.save(w, city: nil, world: Data([1])) }; Self.now.visit(.shelf) }
         try room("basket") { _ in if let p = Realm.powers.first(where: { $0.use == .basket && Realm.setUp($0.id, nil) != nil }) { Self.now.take(p) } else { Self.now.take(Sitting.powers[7]) } }
         try room("driving") { s in s.desk.mail.withLockUnchecked { $0.view.driven = [BodyID(index: 1, generation: 1)] }; Self.now.refresh() }
-        try room("chosen") { s in s.desk.mail.withLockUnchecked { $0.view.chosen = (0..<5).map { BodyID(index: $0, generation: 1) } }; Self.now.refresh() } }
+        try room("chosen") { s in s.desk.mail.withLockUnchecked { $0.view.chosen = (1...5).map { BodyID(index: $0, generation: 1) } }; Self.now.refresh() } }
     private static var now: GodSession!
     /// Pin the production card to actual controls, with the same placement as a resting pointer.
     func testTooltips() throws {
@@ -684,8 +715,7 @@ import XCTest
         let s = Sitting(), ids = Self.fill(s), theme = Self.dark
         let session = GodSession(desk: s.desk, host: s.session.host, powers: Realm.powers, store: nil)
         session.refresh()
-        let flat = CGAffineTransform(a: 7, b: 4, c: -7, d: 4, tx: 380, ty: 8)
-        let world = Whole(session: session, theme: theme, land: Pictures.image(session.view.ground.map { $0 | 0xFF00_0000 }, 64), flat: flat)
+        let world = Whole(session: session, theme: theme)
         func picture(_ name: String, _ tip: DeskTip, on key: String? = nil) throws {
             let view = world.overlayPreferenceValue(DeskBounds.self) { positions in
                 GeometryReader { proxy in

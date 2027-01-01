@@ -237,7 +237,13 @@ public enum BookTab: String, CaseIterable, Sendable {
         gridChoice = typed.isEmpty ? variant(f) : all.first { $0.name.range(of: typed, options: [.anchored, .caseInsensitive, .diacriticInsensitive]) != nil } ?? all.first { Self.matches($0, typed) }
         return true
     }
-    var query = "" { didSet { if oldValue != query { catalogue = false; candidate = nil } } }
+    var query = "" { didSet {
+        if oldValue != query {
+            catalogue = false; candidate = nil; searchTab = nil
+            places = Find.matches(query.trimmingCharacters(in: .whitespaces), in: self)
+        }
+    } }
+    private(set) var places: [Find] = []
     var catalogue = false
     var searchTab: String? { didSet { candidate = nil } }
     var isSearching = false { didSet { if oldValue != isSearching { candidate = nil; choosing = nil } } }
@@ -258,7 +264,17 @@ public enum BookTab: String, CaseIterable, Sendable {
         if room != nil { close() }
         tab = tab == next ? nil : next
     }
-    func chooseResult() { if let p = candidate ?? results.first { take(p) } }
+    func chooseResult() {
+        if let candidate { take(candidate); return }
+        let best = results.first
+        if let match = firstPlace(before: best) { match.go(self) }
+        else if let best { take(best) }
+    }
+    func firstPlace(before power: Power?) -> Find? {
+        guard searchTab == nil, let first = places.first else { return nil }
+        guard let power else { return first }
+        return Find.rank(first.name, query) < Find.rank(power.name, query) ? first : nil
+    }
     func showCatalogue() { query = ""; searchTab = nil; catalogue = true; candidate = nil }
     private func selectPower(_ by: Int) {
         if !browsing { tab = power?.tab ?? .land }
@@ -468,11 +484,12 @@ public enum BookTab: String, CaseIterable, Sendable {
         return hits.filter { $0.tab.rawValue == searchTab }
     }
     /// By name first, then by what the hint says.
-    func found(_ q: String) -> [Power] { let q = q.trimmingCharacters(in: .whitespaces); guard !q.isEmpty else { return recent.compactMap(power(named:)) }
+    func found(_ q: String) -> [Power] { let q = q.trimmingCharacters(in: .whitespaces); guard !q.isEmpty else { return recent.lazy.compactMap { self.power(named: $0) }.prefix(8).map { $0 } }
         func rank(_ p: Power) -> Int? {
-            if p.name.range(of: q, options: [.caseInsensitive, .anchored, .diacriticInsensitive]) != nil { return 0 }
-            if Self.matches(p, q) { return 1 }
-            return p.group.localizedStandardContains(q) || p.hint.localizedStandardContains(q) ? 2 : nil
+            let rank = Find.rank(p.name, q)
+            if rank < 3 { return rank }
+            if Self.matches(p, q) { return 3 }
+            return p.group.localizedStandardContains(q) || p.hint.localizedStandardContains(q) ? 4 : nil
         }
         return powers.enumerated().compactMap { i, p in rank(p).map { ($0, i, p) } }.sorted { ($0.0, $0.1) < ($1.0, $1.1) }.map(\.2) }
     func power(named id: String) -> Power? { byID[id] }
