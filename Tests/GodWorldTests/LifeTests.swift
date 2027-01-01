@@ -103,7 +103,24 @@ final class LifeTests: XCTestCase {
     func testAWoundedWolfLiesDown() { let t = field(), wolf = t.r.create("wolf", at: [32, 32])!; t.r.souls[wolf]![.food] = 0.9; t.hamlet.hurt(wolf, 0.6, push: .zero, cause: .crush)
         XCTAssertTrue(wait(t, 60) { t.r.souls[wolf]?.urge == "life.rest" || t.r.has(status: "asleep", wolf) && t.r.part(LifeDomain.self).aims[wolf]?.urge == "life.rest" }) }
     func testACowLeavesBareGroundForGrass() { let t = field { x, tile in if x >= 44 { tile.growth = .grass; tile.stage = 200 } }, cow = t.r.create("cow", at: [18, 32])!; t.r.souls[cow]![.food] = 0.5
-        XCTAssertTrue(wait(t, 150) { t.r.souls[cow].map { $0[.food] > 0.6 } ?? false }); XCTAssertGreaterThan(t.r.place(cow)?.x ?? 0, 40) }
+        // What it did, every five units, for whoever has to find out why it starved.
+        var diary: [String] = [], isFed = false; let life = t.r.part(LifeDomain.self)
+        for _ in 0..<30 where !isFed { isFed = wait(t, 5) { t.r.souls[cow].map { $0[.food] > 0.6 } ?? false }
+            guard let s = t.r.souls[cow] else { diary.append("\(t.r.time): gone"); continue }
+            if diary.isEmpty { diary.append("traits \(s.traits.sorted()), make \(t.r.groups[s[.make]]?.traits.sorted() ?? []), pace \(t.r.stats(cow)[.pace]), hunger \(t.r.stats(cow)[.hunger])") }
+            diary.append("\(t.r.time): \(s.urge) at \(t.r.place(cow) ?? .zero), food \(s[.food]), sleep \(s[.sleep]), safety \(s[.safety]), alive \(t.r.isAlive(cow)), \(s.statuses.keys.sorted()), errand \(String(describing: t.hamlet.bodies[Int(cow.index)].errand)), aim \(String(describing: life.aims[cow]))") }
+        XCTAssertTrue(isFed, diary.joined(separator: "\n")); XCTAssertGreaterThan(t.r.place(cow)?.x ?? 0, 40) }
+    func testASwordKeepsItsDislikesOutOfTheVillage() { let t = field(), r = t.r; r.setLaw("towns.found", false); let man = bystander(t, at: [35, 32]), v = r.found(.village, "Tinfield", by: man) { $0.middle = [35, 32] }; r.join(man, .village, v)
+        for i in r.land.tiles.indices where i % 64 >= 34 { r.land.owner[i] = v }; let blade = r.create("prismblade", at: [32, 32])!, life = r.part(LifeDomain.self); for x in [man, blade] { r.souls[x]!.traits = []; r.renew(x) }
+        func picks() -> Pursuit { life.aims[blade] = nil; r.souls[blade]!.urge = "life.feud"; return life.pursue("life.feud", blade, r) }
+        XCTAssertEqual(picks(), .failed); r.feel(blade, for: man, -0.5); XCTAssertEqual(picks(), .going) }
+    func testASnakeBitesOnceAndLeaves() { let t = field(), r = t.r, life = r.part(LifeDomain.self), man = bystander(t, at: [32.5, 32]), snake = r.create("cableSnake", at: [32, 32])!; for x in [man, snake] { r.souls[x]!.traits = []; r.renew(x) }; r.feel(snake, for: man, -0.6)
+        r.souls[snake]!.urge = "life.ambush"; XCTAssertEqual(life.pursue("life.ambush", snake, r), .going); XCTAssertEqual(life.pursue("life.ambush", snake, r), .going)
+        XCTAssertEqual(r.lastBlow[man]?.by, snake); let health = r.people.being(man)!.health; XCTAssertEqual(life.aims[snake]?.phase, 2)
+        for _ in 0..<5 { XCTAssertEqual(life.pursue("life.ambush", snake, r), .going) }; XCTAssertEqual(r.people.being(man)!.health, health) }
+    func testTogetherTheyAreAMatch() { let t = field(), r = t.r, body = r.part(BodyDomain.self), blade = r.create("prismblade", at: [32, 32])!, folk = (0..<6).map { bystander(t, at: [33, 30 + Float($0)]) }
+        let v = r.found(.village, "Tinfield", by: folk[0]) { $0.middle = [33, 32] }; for x in folk { r.join(x, .village, v) }; for x in folk + [blade] { r.souls[x]!.traits = []; r.renew(x) }
+        XCTAssertFalse(body.takesOn(folk[0], blade, r)); for x in folk { body.more[x, default: .init()].foe = blade; body.more[x]!.foeUntil = r.time + 12 }; XCTAssertTrue(body.takesOn(folk[0], blade, r)) }
     func testASproutIsNoMealAndRootsStay() { var tile = Tile(); tile.growth = .grass; tile.stage = 200; let full = LifeDomain.worth(tile, .grass); tile.stage = 30; XCTAssertEqual(LifeDomain.worth(tile, .grass), full / 2, accuracy: 0.001); tile.stage = 10; XCTAssertEqual(LifeDomain.worth(tile, .grass), 0)
         let t = field { _, tile in tile.growth = .grass; tile.stage = 60 }, cow = t.r.create("cow", at: [32, 32])!; t.r.souls[cow]![.food] = 0.3; XCTAssertTrue(wait(t, 60) { t.r.souls[cow].map { $0[.food] > 0.4 } ?? false })
         // One cow takes more than one tile's worth, and nothing by the root.

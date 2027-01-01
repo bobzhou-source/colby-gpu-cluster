@@ -42,9 +42,17 @@ extension LifeDomain {
     /// Nothing left to eat here. Whoever leads, or has nobody, or is too hungry to wait, goes looking further off; the others go where the leader goes.
     private func onward(_ v: Life, _ d: Diet, _ f: Feet, _ r: Realm) -> Aim? { let g = v.s[.family], l = r.isLaw("life.herds") && herds.contains(g) ? r.groups[g]?.leader : nil
         if let l, l != v.id, r.isAlive(l), let a = aims[l], a.urge == v.urge, a.phase == 9, a.until > r.time { return Aim(urge: v.urge, until: a.until, at: about(a.at, 2, r), phase: 9) }
-        guard v.s[.food] < (l == nil || l == v.id ? 0.6 : 0.3), let i = tile(near: v.p, 45, r, tries: 40, beyond: 9, feet: f, worth: { fits(v.c.s.habitat, $0) ? Self.worth($0, d) : 0 }), !shuns(v, i, r) else { return nil }; let q = r.land.middle(i)
+        guard v.s[.food] < (l == nil || l == v.id ? 0.6 : 0.3), let i = pasture(v, d, f, r) else { return nil }; let q = r.land.middle(i)
         if l == v.id { leftBare(v, d, g, r) }
         return Aim(urge: v.urge, until: r.time + 10 + Double(simd_distance(v.p, q)), at: q, phase: 9) }
+
+    /// The best of the food further off for the way it costs to get there: whoever walks on an empty stomach goes for the near edge of a meadow. Looks at a few places, ever further out.
+    private func pasture(_ v: Life, _ d: Diet, _ f: Feet, _ r: Realm) -> Int? { var best: Int?, most: Float = 0
+        for n in 0..<40 { let reach: Float = n < 14 ? 18 : n < 26 ? 30 : 45
+            guard let i = r.land.index(about(v.p, reach, r)), case let far = simd_distance(r.land.middle(i), v.p), far > 9, case let t = r.land[i], fits(v.c.s.habitat, t) else { continue }
+            let good = Self.worth(t, d) / far; guard good > most, case let ill = Self.ill(t, f), ill < Self.unbearable, good * (1 - ill) > most, !shuns(v, i, r) else { continue }
+            most = good * (1 - ill); best = i }
+        return best }
 
     /// Herds come and go all year and nobody writes that down. It is news when what they leave behind is somebody's village.
     private func leftBare(_ v: Life, _ d: Diet, _ herd: Ref, _ r: Realm) {
@@ -57,8 +65,8 @@ extension LifeDomain {
         r.record("\(who.prefix(1).uppercased())\(who.dropFirst()) ate \(village.name) bare and moved on. No forwarding address.", 0x8FB36A, at: v.p, in: .places, of: .group(owner))
     }
 
-    /// The big ones keep out of villages, until hunger is worse than people.
-    func shuns(_ v: Life, _ i: Int, _ r: Realm) -> Bool { r.land.owner[i] != 0 && v.c.s.rank >= 5 && v.s[.food] >= 0.25 && v.s[.village] == 0 && v.c.e.tags.contains(.beast) }
+    /// The big ones keep out of villages, until hunger is worse than people. So does whoever only grazes, whatever it is made of.
+    func shuns(_ v: Life, _ i: Int, _ r: Realm) -> Bool { r.land.owner[i] != 0 && v.c.s.rank >= 5 && v.s[.food] >= 0.25 && v.s[.village] == 0 && (v.c.e.tags.contains(.beast) || !v.c.s.isSapient && v.c.s.diet.meets(Creature.browse) && !v.c.s.diet.contains(.meat)) }
     /// Shade or damp: where a mushroom can stand. Rot feeds it, but says nothing about the ground: whoever dies of spores leaves some anywhere.
     static func isDank(_ t: Tile) -> Bool { t.biome == .toadstool || t.growth == .tree || t.growth == .mushroom || t.water > 24 }
 
