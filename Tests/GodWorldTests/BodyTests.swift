@@ -11,12 +11,21 @@ struct HumanHazards {
     private var deaths: [String: Int] = [:]
     private var sickness: [String: SIMD8<Float>] = [:]
     private var pairedAdults = 0, singleAdults = 0, noRoom = 0, noFood = 0, smallFamilies = 0
+    /// What people are doing while they starve next to a store with food in it: task, and whether a place to eat stands.
+    private var starving: [String: Int] = [:]
 
     mutating func sample(_ r: Realm) {
         let body = r.part(BodyDomain.self)
         living = 0
         for (id, s) in r.souls where s.species == "human" && r.isAlive(id) {
             living += 1
+            if s[.food] < 0.1 {
+                let towns = r.part(TownsDomain.self), stores = towns.food(s[.village], r)
+                if stores > 0 {
+                    let table = r.structures.contains { $0.value.group == s[.village] && ["store", "hall", "fire", "bakery", "market"].contains($0.value.kind) && towns.works($0.key, r) }
+                    starving["\(s.urge)/\(s.task)\(table ? "" : " NOTABLE")\(r.people.being(id)?.isIndoors == true ? " indoors" : "")\(stores < 5 ? " scraps" : "")", default: 0] += 1
+                }
+            }
             if s.sex == .female, s.isGrown, r.years - s.born < Double(r.stats(id)[.lifespan]) * 0.75 {
                 if let lover = s.lover, r.isAlive(lover) { pairedAdults += 1 } else { singleAdults += 1 }
                 if s[.food] < 0.35 || (s.nutrition ?? s[.food]) < 0.4 { noFood += 1 }
@@ -66,6 +75,7 @@ struct HumanHazards {
         func rate(_ n: Int) -> Double { years > 0 ? Double(n) / years : 0 }
         let danger = deaths.reduce(0) { $0 + ($1.key == "age" ? 0 : $1.value) }
         print("HOUSEHOLDS \(name) reproductive woman-months paired=\(pairedAdults) single=\(singleAdults) lowFood=\(noFood) noRoom=\(noRoom) familyLimit=\(smallFamilies)")
+        print("STARVING \(name)", starving.sorted { $0.value > $1.value }.prefix(12).map { "\($0.key)=\($0.value)" }.joined(separator: "; "))
         for k in sickness.keys.sorted() { let m = sickness[k]!; print("CAUSE \(name) \(k) deaths=\(m[0]) means at death [count, resistance, recent food, rest, warmth, food, store available, in village]", m / m[0]) }
         let wait = conceptions == 0 ? Double.infinity : Double(available) / 12 / Double(conceptions)
         print("HAZARD \(name) humans=\(living) personYears=\(years) nonAge/year=\(rate(danger)) births=\(births) pairs=\(pairs) conceptions=\(conceptions) eligibleYears/conception=\(wait) eligibleMonths=\(available) partneredMonths=\(partnered) deaths/year", deaths.mapValues(rate).sorted { $0.key < $1.key })
