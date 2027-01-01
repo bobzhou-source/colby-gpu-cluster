@@ -3,6 +3,7 @@ import simd
 import VoxelEngine
 import WorldSim
 @testable import GodWorld
+import class GodWorld.Picture
 
 final class SpaceTests: XCTestCase {
     final class Clock: @unchecked Sendable { var now = 100.0 }
