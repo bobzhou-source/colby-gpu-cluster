@@ -164,7 +164,8 @@ import XCTest
     }
     func testRealSeveredPieceAndCorpseThroughTheDrawnCamera() throws {
         let w = SpaceTests.Wood(), r = w.r, crowd = try XCTUnwrap(r.people as? CrowdWorld), session = GodSession(desk: w.desk, store: nil)
-        let id = try XCTUnwrap(r.create("human", at: [0,0]) { $0.name = "Ada"; $0.isGrown = true })
+        // A realm figure: the app supplies the human.
+        let id = try XCTUnwrap(r.create("elf", at: [0,0]) { $0.name = "Ada"; $0.isGrown = true })
         crowd.setGore(2); crowd.sever(id, .leftArm, velocity: .zero)
         var piece: CrowdWorld.LoosePart?; crowd.parts { piece = $0 }; let part = try XCTUnwrap(piece)
         let scale: CGFloat = 86, centre = SIMD2<Float>(3,3)
