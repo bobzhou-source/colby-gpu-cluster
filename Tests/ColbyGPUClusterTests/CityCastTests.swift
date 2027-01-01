@@ -18,7 +18,7 @@ final class CityCastTests: XCTestCase {
     @MainActor func testCityPowerPictures() throws {
         lendFigures(realm.models, realm.costumes)
         lendPowerPlaces(CityPlaceArt())
-        lendPowerModels { GiantPose.usesRig($0) ? CityGiantArt.portrait($0) : nil }
+        lendPowerModels(CityWardrobe.powerModel)
         let powers = Realm.powers + (CityPower.kind + CityPower.cruel).map { $0.power("City") }
         var seen: [Data: String] = [:]
         for power in powers {

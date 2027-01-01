@@ -22,7 +22,7 @@ extension Font { static let small = Font.system(size: 11), plain = Font.system(s
         let p = rows.flatMap { r in let c = r.map { palette[$0].map { $0 == 0 ? 0 : $0 | 0xFF00_0000 } ?? 0 }; return c + .init(repeating: 0, count: w - c.count) }; let i = image(p, w); icons[rows] = i; return i }
     static var placeArt: (any PlaceArt)?
     static var giant: ((String) -> [Box]?)?
-    static var actionPoses: [BodyKind: CrowdCostume] = [:]
+    static var runnerPose: CrowdCostume?
     static var portraits: [String: CGImage] = [:]
     static var withoutPortrait: Set<String> = []
     static func portrait(_ id: String) -> CGImage? {
@@ -31,7 +31,7 @@ extension Font { static let small = Font.system(size: 11), plain = Font.system(s
         let boxes: [Box]?
         if id.hasPrefix("hand.spawn.") {
             let species = String(id.dropFirst("hand.spawn.".count))
-            if let kind = Lore.species[species]?.kind, let pose = actionPoses[kind],
+            if Lore.species[species]?.kind == .runner, let pose = runnerPose,
                let image = figure(pose, look: 0, frame: 0) {
                 portraits[id] = image
                 return image
@@ -97,10 +97,8 @@ extension Font { static let small = Font.system(size: 11), plain = Font.system(s
     for c in costumes { Silhouette.poses[UInt16(c.kind) << 8 | UInt16(c.posture)] = c }
     Pictures.models.merge(Pictures.boxes(models)) { _, city in city }
     Pictures.costumes.merge(Pictures.first(costumes)) { _, city in city }
-    // These two share their standing poses with the rifleman and slow zombie.
-    // Pick their actual action frames instead of painting different uniforms.
-    Pictures.actionPoses[.heavy] = costumes.first { $0.kind == BodyKind.heavy.rawValue && $0.posture == Posture.aiming.rawValue }
-    Pictures.actionPoses[.runner] = costumes.first { $0.kind == BodyKind.runner.rawValue && $0.posture == Posture.running.rawValue }
+    // The runner shares its standing pose with the slow zombie.
+    Pictures.runnerPose = costumes.first { $0.kind == BodyKind.runner.rawValue && $0.posture == Posture.running.rawValue }
     Pictures.withoutPortrait.removeAll()
 }
 
@@ -110,7 +108,7 @@ extension Font { static let small = Font.system(size: 11), plain = Font.system(s
     Pictures.withoutPortrait.removeAll()
 }
 
-/// Rigged giants live in the app rather than in the crowd costume book.
+/// Spawn poses only the app can draw, including rigged giants and the heavy's elevated aim.
 @MainActor public func lendPowerModels(_ model: @escaping (String) -> [Box]?) {
     Pictures.giant = model
     Pictures.portraits.removeAll()
