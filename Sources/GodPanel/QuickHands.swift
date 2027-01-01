@@ -9,7 +9,7 @@ import WorldSim
 @MainActor @Observable final class QuickHands {
     var newsTarget: SIMD2<Float>? { didSet { if oldValue != newsTarget { stop = nil } } }
     var openNews: (() -> Void)?, stop: Int?
-    var adds = false, toggle: BodyID?
+    var adds = false, toggle: BodyID?, look = 0
     var erasing = false, restoreOnRelease = false, previous: Power?
     var takingPicture = false
     var power: Power?, subject: Subject?
@@ -66,7 +66,7 @@ extension GodSession {
             return true
         }
         guard let power = quick.power else { return false }
-        if ["city.crash", "ruin.bigbutton", "gifts.coin"].contains(power.id) {
+        if power.needsHold {
             say("Hold to use this power."); return false
         }
         if power.id.hasPrefix("city.") { host.cityDeed(power.id, at); return true }
@@ -96,14 +96,14 @@ extension GodSession {
         var chosen = desk.view.chosen
         if chosen.isEmpty, let old = chosenBeing { chosen = [old] }
         if let i = chosen.firstIndex(of: id) { chosen.remove(at: i) } else { chosen.append(id) }
-        letGo(); shut(); desk.choose(chosen); refresh()
+        quick.look &+= 1; letGo(); desk.choose(chosen); refresh()
     }
     func chooseKind(_ at: CGPoint) -> Bool {
         guard let face = person(pointed(at, inspecting: true)), !face.dead else { return false }
         let bounds = CGRect(origin: .zero, size: playSize)
         let ids = desk.aim.companions(of: face.id) { p in host.project(p).map { bounds.contains($0) } ?? false }
         guard !ids.isEmpty else { return false }
-        letGo(); shut(); desk.choose(ids); refresh(); return true
+        quick.look &+= 1; letGo(); desk.choose(ids); refresh(); return true
     }
     func sample(_ at: CGPoint) {
         guard let spot = pointed(at, inspecting: true) else { return }
@@ -215,10 +215,10 @@ public struct GodDirections: View {
             }
         }
         let watch = session.following ? session.chosenBeing ?? session.view.chosen.first : nil
-        if let watch, let f = aim.face(watch) { add(.being(watch), session.followed ?? f.place, f.name, Lore.species[f.species]?.kind, f.danger) }
+        if let watch, let f = aim.face(watch) { add(.being(watch), session.followed ?? f.place, f.name, f.kind, f.danger) }
         if let at = session.quick.newsTarget { add(.world, aim.point(at), "Latest news", nil, false) }
         for case let .being(id) in aim.favourites where id != watch {
-            if let f = aim.face(id), f.danger { add(.being(id), f.place, f.name + " is in danger", Lore.species[f.species]?.kind, true) }
+            if let f = aim.face(id), f.danger { add(.being(id), f.place, f.name + " is in danger", f.kind, true) }
         }
         return result
     }
