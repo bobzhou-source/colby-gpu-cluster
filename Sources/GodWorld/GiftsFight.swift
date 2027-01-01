@@ -56,7 +56,7 @@ extension GiftsDomain {
     /// Blows the crowd strikes by itself are only heard of afterwards. Then the move undoes the harm.
     func react(_ t: Tiding, _ r: Realm) { guard let id = t.who, let foe = t.other, r.isAlive(id), r.isAlive(foe), id != foe, let c = t.cause, Moves.hostileBlows.contains(c) else { return }; engage(id, foe, r); engage(foe, id, r)
         if r.time - (judged[id] ?? -9) < Realm.duration(0.2) { return }; if t.amount > 0, let m = evades(id, c, from: foe, r) { r.people.heal(id, t.amount); did(m, id, foe, at: nil, r) } }
-    func engage(_ id: BodyID, _ foe: BodyID, _ r: Realm) { if !r.has(status: "fighting", id) { r.afflict(id, "fighting", for: 6) }; fights[id] = (foe, r.time + 5) }
+    func engage(_ id: BodyID, _ foe: BodyID, _ r: Realm) { if isTooHot(foe, for: id, r) { return }; if !r.has(status: "fighting", id) { r.afflict(id, "fighting", for: 6) }; fights[id] = (foe, r.time + 5) }
 
     /// While two are at each other, each looks for an opening three times a second. The hitting itself is the crowd's.
     func brawl(_ r: Realm) { guard r.frames % 10 == 0 else { return }; for id in fights.keys.sorted() { guard let (foe, until) = fights[id], until > r.time, r.isAlive(id), r.isAlive(foe), let p = r.place(id), let q = r.place(foe) else { fights[id] = nil; continue }
@@ -84,6 +84,6 @@ extension GiftsDomain {
 
     /// Somebody to be angry at: whoever hurt him, or the nearest he cannot stand; the raving take anybody.
     func enemy(_ id: BodyID, _ r: Realm) -> BodyID? { if let f = fights[id]?.foe, r.isAlive(f) { return f }; guard let p = r.place(id) else { return nil }; let isMad = r.has(status: "mad", id) || r.has(status: "raging", id) || r.has(status: "tantrum", id); var best: (BodyID, Float)?
-        r.people.near(p, 3 + r.stats(id)[.sight] * 0.6) { b in guard b.id != id, !b.isDead, !b.isIndoors, r.isAlive(b.id), !r.has(status: "invisible", b.id) else { return true }; let d = simd_distance(SIMD2(b.place.x, b.place.y), p); if d < best?.1 ?? .infinity, isMad || r.regard(id, b.id) < -0.2 { best = (b.id, d) }; return true }
+        r.people.near(p, 3 + r.stats(id)[.sight] * 0.6) { b in guard b.id != id, !b.isDead, !b.isIndoors, r.isAlive(b.id), !r.has(status: "invisible", b.id) else { return true }; let d = simd_distance(SIMD2(b.place.x, b.place.y), p); if d < best?.1 ?? .infinity, isMad || r.regard(id, b.id) < -0.2 && !isTooHot(b.id, for: id, r) { best = (b.id, d) }; return true }
         return best?.0 }
 }

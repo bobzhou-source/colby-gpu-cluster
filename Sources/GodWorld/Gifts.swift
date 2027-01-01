@@ -25,6 +25,8 @@ public final class GiftsDomain: Domain {
     var away: [Away] = [], tossed = 0
     struct Job { var goal: SIMD2<Float>, until: Double, who: BodyID? = nil, item: Ref? = nil, spell = "", urge = "" }
     var jobs: [BodyID: Job] = [:]
+    /// Things made of fire, found again once a second, so that people notice them before the first hit.
+    var blazing: [BodyID] = [], lit: [BodyID] = []
     public init() {}
     public func begin(_ r: Realm) { tidy(r) }
 
@@ -38,8 +40,8 @@ public final class GiftsDomain: Domain {
             case .aged: if t.word == Age.morning.rawValue, r.isLaw("gifts.morning"), !away.isEmpty { callBack(r) }
             default: break } }
         let slot = Int(r.steps % 30), fire = !r.part(LandDomain.self).fires.list.isEmpty
-        for id in r.rota[slot] { tend(id, r); if fire { watchForFire(id, r) } }
-        if slot == 0 { tidy(r, age: true); ill = counting; counting = [:]; sickly = counted; counted = [:]; for v in sickly.keys { sickly[v]!.who.sort() }; keepGates(r); works = works.filter { r.isAlive($0.key) }; shown = showing; showing = []; tellOutbreaks(r); judged = judged.filter { r.time - $0.value < 1 }; jobs = jobs.filter { r.isAlive($0.key) } }
+        for id in r.rota[slot] { tend(id, r); if !blazing.isEmpty { watchForBlaze(id, r) }; if fire { watchForFire(id, r) } }
+        if slot == 0 { tidy(r, age: true); blazing = lit; lit = []; ill = counting; counting = [:]; sickly = counted; counted = [:]; for v in sickly.keys { sickly[v]!.who.sort() }; keepGates(r); works = works.filter { r.isAlive($0.key) }; shown = showing; showing = []; tellOutbreaks(r); judged = judged.filter { r.time - $0.value < 1 }; jobs = jobs.filter { r.isAlive($0.key) } }
         physics(r) }
     func physics(_ r: Realm) { brawl(r); arrivals(r); if !puffs.isEmpty { puffs.removeAll { $0.1 < r.time } } }
 
@@ -47,6 +49,9 @@ public final class GiftsDomain: Domain {
     private func tend(_ id: BodyID, _ r: Realm) { guard r.isAlive(id), let s = r.souls[id] else { return }; let isAsleep = s.statuses["asleep"] != nil
         if s.puff < 1, s.statuses["starving"] == nil { r.souls[id]!.puff = min(1, s.puff + (isAsleep ? 0.12 : 0.04)) }; if s.spark < 1 { r.souls[id]!.spark = min(1, s.spark + (isAsleep ? 0.04 : 0.015) * (s.traits.contains("quickspark") ? 2 : 1)) }
         if s.statuses["burning"] != nil { cryFire(id, r) }
+        if r.has(id, tag: .hot), isMadeOfFire(id, r) { lit.append(id)
+            // Rain, a river and a bucket are all the same to it.
+            if r.has(status: "wet", id) { r.harm(id, 12, .drowning); guard r.isAlive(id) else { return } } }
         if !s.statuses.isEmpty { var isIll = false; for i in Illnesses.all where s.statuses[i.status] != nil { counting[i.status, default: 0] += 1; isIll = true; if s[.village] != 0 { counted[s[.village], default: Sickly()].cases[i.status, default: 0] += 1 } }; if isIll, s[.village] != 0, needsCare(id, r) { counted[s[.village], default: Sickly()].who.append(id) }; if isIll, r.isLaw("gifts.illness") { spread(id, s, r) }
             if showing.count < 48, ["burning", "blessed", "charged", "sick", "frozen", "enchanted"].contains(where: { s.statuses[$0] != nil }) { showing.append(id) } }
         // A few at a time are asked whether something begins with them.
@@ -102,14 +107,14 @@ public final class GiftsDomain: Domain {
     // MARK: Urges
     private static func want(_ id: String, _ line: String, reads: [String], changes: [String]) -> Entry { Entry(.urge, "gifts." + id, urges.first { $0.id == "gifts." + id }!.name, line) { $0.affectedBy = reads; $0.affects = changes } }
     static let wants: [Entry] = [
-        want("helpless", "Nothing to be done about it.", reads: ["status.stunned", "status.frozen", "status.asleep"], changes: ["status.stunned", "status.asleep"]), want("douse", "Water. Any water. Now.", reads: ["status.burning", "quality.burning", "spell.fire"], changes: ["status.burning", "status.wet"]),
+        want("helpless", "Nothing to be done about it.", reads: ["status.stunned", "status.frozen", "status.asleep"], changes: ["status.stunned", "status.asleep"]), want("douse", "Water. Any water. Now.", reads: ["status.burning", "quality.burning", "spell.fire", "species.fireElemental"], changes: ["status.burning", "status.wet", "species.fireElemental"]),
         want("flee", "Discretion, at top speed.", reads: ["status.afraid", "status.sneaking"], changes: ["status.fighting", "status.afraid"]), want("stagger", "Left. No, other left.", reads: ["status.confused", "quality.dizzying"], changes: ["status.confused", "status.startled"]), want("fight", "Somebody has it coming.", reads: ["status.angry", "status.mad", "status.raging", "status.tantrum", "status.invisible"], changes: ["status.fighting", "status.angry"]),
         want("craft", "There is a hammer and an idea.", reads: ["status.inspired", "status.nudged"], changes: ["item.sword", "item.armour", "item.ring"]), want("equip", "That one is nicer than mine.", reads: ["item.sword", "item.boots"], changes: ["item.helmet", "item.axe"]), want("repair", "It only needs a small bang here.", reads: ["material.copper", "material.brass"], changes: ["item.hammer", "item.armour"]),
-        want("nurse", "Soup, a blanket and a stern look.", reads: ["spell.cure", "status.sick"], changes: Illnesses.all.map { "illness." + $0.entry.id }), want("rest", "Under the blanket until further notice.", reads: ["status.sick", "status.coughing"], changes: ["illness.smogcough", "illness.fanfever"]), want("avoid", "Nothing personal. Stay there.", reads: ["status.sick", "status.infected"], changes: ["illness.fanfever"]),
+        want("nurse", "Soup, a blanket and a stern look.", reads: ["spell.cure", "status.sick"], changes: Illnesses.all.map { "illness." + $0.entry.id }), want("rest", "Under the blanket until further notice.", reads: ["status.sick", "status.coughing"], changes: ["illness.smogcough", "illness.fanfever"]), want("avoid", "Nothing personal. Stay there.", reads: ["status.sick", "status.infected"], changes: Illnesses.all.filter(\.isFeared).map { "illness." + $0.entry.id }),
         want("cast", "Fingers are tingling. Might as well.", reads: Spells.all.keys.sorted().map { "spell." + $0 }, changes: ["status.spent", "spell.cure"]), want("pinch", "It was practically falling out of the pocket.", reads: ["status.invisible", "status.sneaking"], changes: ["status.sneaking", "status.angry"]),
         want("give", "Wrapped it twice.", reads: ["status.inlove", "item.ring"], changes: ["status.crying", "status.angry", "status.inlove"]), want("train", "The straw man has it coming.", reads: ["quality.commanding", "status.nudged"], changes: Moves.trained.map { "move." + $0 })]
     public static let urges: [Urge] = [
-        Urge("gifts.helpless", "out of action", "Cannot move until it passes.", .now, weight: 30, rest: 0, common: false), Urge("gifts.douse", "looking for water", "Is on fire and would rather not be.", .now, weight: 10, rest: 1, common: false),
+        Urge("gifts.helpless", "out of action", "Cannot move until it passes.", .now, weight: 30, rest: 0, common: false), Urge("gifts.douse", "looking for water", "Is on fire, or too near something that is, and would rather not be.", .now, weight: 10, rest: 1, common: false),
         Urge("gifts.flee", "running away", "Gets away from what frightens.", .now, weight: 6, rest: 2, common: false), Urge("gifts.stagger", "staggering about", "Goes somewhere, for no reason.", .now, weight: 3, rest: 1, common: false), Urge("gifts.fight", "fighting", "Goes for whoever deserves it.", .pressing, weight: 4, rest: 3, common: false),
         Urge("gifts.cast", "casting a spell", "Helps along whatever is near with a spell.", .wish, weight: 1, rest: 12, common: false, if: [.not(.status("spent")), .not(.status("silenced"))]), Urge("gifts.nurse", "nursing the sick", "Takes herbs to somebody ill.", .wish, weight: 1, rest: 25, if: [.me(.person), .not(.me(.child)), .not(.status("sick")), .not(.status("feverish")), .not(.status("infected")), .not(.me(.undead))]),
         Urge("gifts.rest", "resting in bed", "Stays warm and takes herbs until it is over.", .wish, weight: 3, rest: 15, common: false), Urge("gifts.avoid", "keeping a distance", "Takes a few steps back from somebody ill.", .daily, weight: 0, rest: 6, common: false), Urge("gifts.equip", "fetching something better", "Takes up a better thing from the ground or the store, or brings home what was left lying.", .wish, weight: 1, rest: 20, if: [.me(.person), .not(.me(.child)), .not(.me(.undead))]), Urge("gifts.repair", "mending gear", "Mends what is worn.", .wish, weight: 1, rest: 45, if: [.me(.person), .not(.me(.child))]),
@@ -154,22 +159,86 @@ public final class GiftsDomain: Domain {
     /// Watch the next stride, including a fire that started after a trip began.
     private func watchForFire(_ id: BodyID, _ r: Realm) {
         guard r.isAlive(id), let s = r.souls[id], s.statuses["burning"] == nil, !s.traits.contains("fireproof"),
-              s.urge != "gifts.douse", let b = r.people.being(id), !b.isIndoors else { return }
+              s.urge != "gifts.douse", let b = r.people.being(id), !b.isIndoors, r.has(id, tag: .person) else { return }
         let p = SIMD2(b.place.x, b.place.y), step = SIMD2(b.velocity.x, b.velocity.y)
         guard let i = r.land.index(p) else { return }
         var fire = i
         if r.land[i].fire == 0 {
-            guard simd_length_squared(step) > 0.01 else { return }
-            let stride = step / max(1, simd_length(step) / 1.5)
-            if let near = r.land.index(p + stride * 0.5), r.land[near].fire > 0 { fire = near }
-            else if let far = r.land.index(p + stride), r.land[far].fire > 0 { fire = far }
-            else { return }
+            if simd_length_squared(step) > 0.01 {
+                let stride = step / max(1, simd_length(step) / 1.5)
+                if let near = r.land.index(p + stride * 0.5), r.land[near].fire > 0 { fire = near }
+                else if let far = r.land.index(p + stride), r.land[far].fire > 0 { fire = far }
+                else { return }
+            } else {
+                // Whoever stands, works or sleeps here does not wait until it has crept under him. A fire crew is there for it.
+                guard s.urge != "towns.quench" else { return }
+                r.land.around(i) { if r.land[$0].fire > 0 { fire = $0 } }
+                guard fire != i else { return }
+            }
         }
-        guard r.has(id, tag: .person) else { return }
         let source = r.land.middle(fire)
         r.part(TownsDomain.self).alarm(at: source, r)
         if s.urge == "towns.quench" && fire != i { r.people.order(id, .stay); return }
         escapeFire(id, from: source, r)
+    }
+    /// Not somebody who has caught fire, but something that is one.
+    func isMadeOfFire(_ id: BodyID, _ r: Realm) -> Bool {
+        guard let s = r.souls[id], let tags = Lore.find(.species, s.species)?.tags else { return false }
+        return tags.contains(.hot) && tags.contains(.bright) && tags.contains(.monster) && !r.has(id, tag: .person)
+    }
+    /// Nobody in his right mind lays hands on a thing made of fire, unless fire does nothing to him or he can hit it from afar.
+    func isTooHot(_ foe: BodyID, for id: BodyID, _ r: Realm) -> Bool {
+        guard isMadeOfFire(foe, r), let s = r.souls[id], fears(id, s, r) else { return false }
+        return s.items[.weapon].flatMap { r.items[$0] }.flatMap { Things.handling[$0.kind]?.shot } == nil
+    }
+    private func fears(_ id: BodyID, _ s: Soul, _ r: Realm) -> Bool {
+        r.has(id, tag: .person) && !r.has(id, tag: .undead) && !s.traits.contains("fireproof") && ["mad", "raging", "tantrum"].allSatisfy { s.statuses[$0] == nil }
+    }
+    private func blaze(near p: SIMD2<Float>, within far: Float, _ r: Realm) -> (id: BodyID, at: SIMD2<Float>)? {
+        var found: (id: BodyID, at: SIMD2<Float>)?, best = far
+        for x in blazing where r.isAlive(x) { if let q = r.place(x), case let d = simd_distance(p, q), d < best { found = (x, q); best = d } }
+        return found
+    }
+    private static let facing: Set<String> = ["clear", "fetch", "throw"]
+    /// A fire elemental throws its fire eight steps. Whoever sees one coming fetches water if there is some at hand, and otherwise gets out of its reach.
+    private func watchForBlaze(_ id: BodyID, _ r: Realm) {
+        guard r.isAlive(id), let s = r.souls[id], s.statuses["burning"] == nil, s.urge != "hand.heed",
+              s.urge != "gifts.douse" || !Self.facing.contains(jobs[id]?.spell ?? ""), let b = r.people.being(id), !b.isIndoors else { return }
+        let p = SIMD2(b.place.x, b.place.y), towns = r.part(TownsDomain.self)
+        guard let (foe, at) = blaze(near: p, within: 9, r), fears(id, s, r), mobile(id, s, r), r.regard(id, foe) < 0.2 else { return }
+        let isFit = towns.canFightFire(id, s, r)
+        guard !isFit || isTooHot(foe, for: id, r) else { return }
+        let name = r.souls[foe].flatMap { Lore.find(.species, $0.species)?.name } ?? "fire", job: Job, task: String
+        if isFit, let w = waterside(near: p, for: id, r), simd_distance(w, p) <= (s.job == "firefighter" ? 15 : 7), simd_distance(w, at) > 3 {
+            job = Job(goal: w, until: r.time + 12, who: foe, spell: "fetch", urge: "gifts.douse"); task = "Fetching water for the \(name)"
+        } else if let safe = refuge(id, p, at, r), simd_distance(safe, at) > simd_distance(p, at) + 0.5 {
+            job = Job(goal: safe, until: r.time + 4, who: foe, spell: "clear", urge: "gifts.douse"); task = "Running from the \(name)"
+        } else { return }
+        r.cure(id, "asleep"); if job.spell == "clear" { r.afflict(id, "afraid", for: 3) }
+        fights[id] = nil; jobs[id] = job; r.souls[id]?.urge = "gifts.douse"; r.souls[id]?.task = task
+        go(id, job.goal, run: true, r)
+    }
+    private func face(_ id: BodyID, _ foe: BodyID, _ j: Job, _ p: SIMD2<Float>, _ r: Realm) -> Pursuit {
+        guard r.time < j.until, r.isAlive(foe), let q = r.place(foe), case let d = simd_distance(p, q), d < 20 else { return end(id, .done) }
+        switch j.spell {
+        case "fetch" where d >= 2.5:
+            if simd_distance(j.goal, p) >= 1.25 { go(id, j.goal, run: true, r); return .going }
+            jobs[id] = Job(goal: q, until: r.time + 10, who: foe, spell: "throw"); return .going
+        case "throw":
+            if d > 4 { go(id, q, run: true, r); return .going }
+            r.people.order(id, .stay); splash(foe, q, by: id, r); return end(id, .done)
+        default:
+            guard d < 12 else { return end(id, .done) }
+            if j.spell == "clear", simd_distance(j.goal, p) > 0.6 { go(id, j.goal, run: true, r); return .going }
+            guard let safe = refuge(id, p, q, r), simd_distance(safe, q) > d + 0.5 else { return end(id, .failed) }
+            jobs[id] = Job(goal: safe, until: r.time + 4, who: foe, spell: "clear"); go(id, safe, run: true, r); return .going
+        }
+    }
+    /// A bucket over it and over the ground it has lit.
+    private func splash(_ foe: BodyID, _ q: SIMD2<Float>, by id: BodyID, _ r: Realm) {
+        if !r.has(status: "wet", foe), let name = r.souls[foe].flatMap({ Lore.find(.species, $0.species)?.name }) { r.record("\(r.say(id)) threw a bucket of water over the \(name).", 0x5AA0E0, at: q, in: .disasters, of: .being(foe)) }
+        r.afflict(foe, "wet", for: 6)
+        for i in r.land.under(q, Brush(radius: 1)) where !r.land[i].soil.isSea { r.land.edit(i) { $0.fire = 0; $0.water = max($0.water, 30) } }
     }
     private func cryFire(_ id: BodyID, _ r: Realm) {
         guard let p = r.place(id), let s = r.souls[id], r.has(id, tag: .person), !s.traits.contains("fireproof") else { return }
@@ -188,9 +257,22 @@ public final class GiftsDomain: Domain {
             r.souls[o]?.urge = "gifts.douse"; if r.souls[o] != nil { r.souls[o]!.task = "Helping \(name) put out the flames" }
         }
     }
+    /// The village's well or shore, or else the bank of whatever water lies within seven steps.
+    private func waterside(near p: SIMD2<Float>, for id: BodyID, _ r: Realm) -> SIMD2<Float>? {
+        if let well = r.part(TownsDomain.self).waterForFire(id, at: p, r) { return well }
+        var bank: SIMD2<Float>?, distance: Float = .infinity
+        for i in r.land.under(p, Brush(radius: 7)) where r.land[i].isSwum && !r.land[i].isBuilt {
+            r.land.around(i) { k in
+                let q = r.land.middle(k), d = simd_distance_squared(q, p)
+                if d < distance, !r.land[k].isSwum, r.land[k].fire == 0, r.people.footing(near: q) != nil { bank = q; distance = d }
+            }
+        }
+        return bank
+    }
     private func douse(_ id: BodyID, _ s: Soul, _ p: SIMD2<Float>, _ job: Job?, _ r: Realm) -> Pursuit {
         guard mobile(id, s, r) else { return end(id, .failed) }
         if s.statuses["burning"] == nil {
+            if let j = job, let foe = j.who, Self.facing.contains(j.spell) { return face(id, foe, j, p, r) }
             guard let j = job, r.time < j.until else { return end(id, .done) }
             guard let v = j.who else { if simd_distance(j.goal, p) < 0.6 { return end(id, .done) }; go(id, j.goal, run: true, r); return .going }
             guard r.isAlive(v), r.has(status: "burning", v), let q = r.place(v) else { return end(id, .done) }
@@ -202,18 +284,13 @@ public final class GiftsDomain: Domain {
             r.record("\(r.say(id)) beat out the flames on \(r.say(v)).", 0xE88A3A, at: p, in: .disasters, of: .being(v)); return end(id, .done)
         }
         if let j = job, j.who == nil, r.time < j.until, simd_distance(j.goal, p) > 1.25 { return .going }
-        var water = r.part(TownsDomain.self).waterForFire(id, at: p, r)
-        if water == nil {
-            var distance: Float = .infinity
-            for i in r.land.under(p, Brush(radius: 7)) where r.land[i].isSwum && !r.land[i].isBuilt {
-                r.land.around(i) { k in
-                    let q = r.land.middle(k), d = simd_distance_squared(q, p)
-                    if d < distance, !r.land[k].isSwum, r.land[k].fire == 0, r.people.footing(near: q) != nil { water = q; distance = d }
-                }
-            }
-        }
+        let water = waterside(near: p, for: id, r)
         if let water, simd_distance(water, p) < 1.25 { r.cure(id, "burning"); r.afflict(id, "wet", for: 20); return end(id, .done) }
         if let water, simd_distance(water, p) <= 7 { jobs[id] = Job(goal: water, until: r.time + 3); go(id, water, run: true, r); return .going }
+        // No use in rolling at the feet of what lit him.
+        if let (_, at) = blaze(near: p, within: 3, r), r.has(id, tag: .person), let q = refuge(id, p, at, r), simd_distance(q, at) > simd_distance(p, at) + 0.5 {
+            jobs[id] = Job(goal: q, until: r.time + 2); go(id, q, run: true, r); return .going
+        }
         if let i = r.land.index(p), r.land[i].fire == 0, r.land[i].cover != .solder, r.has(id, tag: .person) {
             r.people.order(id, .stay)
             if job?.spell == "roll" { r.cure(id, "burning"); return end(id, .done) }

@@ -193,8 +193,12 @@ extension RuinDomain {
     @discardableResult func crown(_ one: BodyID, _ r: Realm) -> Bool { guard r.isAlive(one), let p = r.place(one), everybody(p, 5, r).filter({ r.souls[$0.id]?.species == "rat" }).count >= 8, let e = Lore.find(.disaster, "ratking") else { return false }
         kept.ratKing = r.years; r.gain(one, "giantblood"); r.afflict(one, "crowned", for: 0); r.souls[one]?.name = "His Majesty, Several Rats"; for rule in e.rules { for b in everybody(p, 7, r) where b.id != one { r.follow(rule, Moment(me: b.id, other: one, at: p, key: e.key)) } }
         kept.drawn["ratking", default: 0] += 1; r.tell(Tiding(.disaster, one, at: p, word: "ratking")); r.record("\(e.name)\(near(r, p)). \(e.line)", 0xE88A3A, at: p, in: .disasters, of: .being(one)); return true }
-    /// Burnt ground under a long noon stands up.
-    func ember(_ i: Int, _ r: Realm) { guard r.souls.reduce(0, { $0 + (r.isAlive($1.key) && $1.value.species == "fireElemental" ? 1 : 0) }) < 3, let e = Lore.find(.disaster, "cinders") else { return }; r.land.edit(i) { $0.char = 20 }; for rule in e.rules { r.follow(rule, Moment(me: Self.nobody, other: nil, at: r.land.middle(i), key: e.key)) } }
+    func patch(_ i: Int, _ r: Realm) -> Int { i / r.land.width / 8 * (r.land.width / 8 + 1) + i % r.land.width / 8 }
+    /// Burnt ground under a long noon stands up, once it has lain cold for a year. Out in the open: in a village somebody has swept it up.
+    /// It takes all the black around it along, so one fire stands up once, and the trail it leaves is not the next one yet.
+    func ember(_ i: Int, _ r: Realm) { guard let last = kept.burnt?[patch(i, r)], r.years - last >= 1, r.souls.reduce(0, { $0 + (r.isAlive($1.key) && $1.value.species == "fireElemental" ? 1 : 0) }) < 3, let e = Lore.find(.disaster, "cinders") else { return }
+        for k in r.land.under(r.land.middle(i), Brush(radius: 8)) { kept.burnt?[patch(k, r)] = nil; if r.land[k].char > 20 { r.land.edit(k) { $0.char = 20 } } }
+        for rule in e.rules { r.follow(rule, Moment(me: Self.nobody, other: nil, at: r.land.middle(i), key: e.key)) } }
     /// An angry fighter who kills in the overclocked age may not come back from it.
     func rage(_ t: Tiding, _ r: Realm) { guard r.age == .overclock, r.isLaw("ruin.other"), let k = t.other, r.has(status: "angry", k), r.has(k, tag: .person), r.souls[k]?.isFavourite == false, !r.has(status: "blessed", k), r.souls[k]?[.army] != 0 || ["soldier", "guard", "captain"].contains(r.souls[k]?.job ?? ""), let e = Lore.find(.disaster, "innerfire") else { return }
         for rule in e.rules { r.follow(rule, Moment(me: k, other: t.who, at: t.at, key: e.key)) } }
