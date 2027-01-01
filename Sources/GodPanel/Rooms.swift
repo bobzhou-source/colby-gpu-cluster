@@ -66,7 +66,7 @@ struct FirstHints: View {
     var body: some View {
         GeometryReader { g in
             if Self.prompts.indices.contains(step), session.room == nil, !session.isHidden, !session.isSearching,
-               !session.showsMap, session.view.driven.isEmpty, session.choosing == nil, session.tab == nil, !session.acting {
+               !session.showsMap, !session.hasWheel, session.view.driven.isEmpty, session.choosing == nil, session.tab == nil, !session.acting {
                 let above = step == 2
                 let anchor = step == 0 ? firstPerson(in: g.size) : nil
                 let target = anchor ?? (above ? CGPoint(x: 68, y: 52) : CGPoint(x: g.size.width / 2, y: g.size.height - (session.power == nil ? 86 : 122)))
@@ -228,18 +228,34 @@ struct RoomField: View {
 /// All there are of one sort, and several of them side by side.
 struct ListRoom: View { let session: GodSession; @State private var query = ""; @State private var order = Order.given; @Environment(\.god) private var god
     enum Order: String, CaseIterable { case given = "Default order", name = "By name", value = "By number" }
-    static let layers = Layer.allCases.filter { $0 != .none }
+    @State private var peopleOnly = false
+    static let layers = [Layer.beings, .favourites, .villages] + Layer.allCases.filter { ![.beings, .favourites, .villages, .none].contains($0) }
+    static let choices = [("People", "People")] + layers.map { ($0.rawValue, $0.rawValue) }
     static func sorted(_ l: [Page.Line], _ query: String, _ order: Order) -> [Page.Line] { let l = query.isEmpty ? l : l.filter { $0.label.localizedStandardContains(query) || $0.value.localizedStandardContains(query) }
         func number(_ s: String) -> Double { Double(s.prefix { $0.isNumber || $0 == "." || $0 == "-" || $0 == "," }.replacingOccurrences(of: ",", with: "")) ?? -.infinity }
-        switch order { case .given: return l; case .name: return l.sorted { $0.label.localizedStandardCompare($1.label) == .orderedAscending }; case .value: return l.sorted { number($0.value) > number($1.value) } } }
+        switch order {
+        case .given: return l
+        case .name: return l.sorted { $0.label.localizedStandardCompare($1.label) == .orderedAscending }
+        case .value:
+            return l.sorted { a, b in
+                if case let .being(_, _, _, bornA) = a.picture, case let .being(_, _, _, bornB) = b.picture { return bornA < bornB }
+                return number(a.value) > number(b.value)
+            }
+        }
+    }
     var body: some View {
         if session.bookDetail == "Compare" { CompareView(session: session, done: session.goBack) }
         else {
-            let all = Self.sorted(session.view.list, query, order)
+            let onlyPeople = peopleOnly && session.listed == .beings
+            let list = onlyPeople ? session.view.list.filter { line in
+                if case .being(_, _, true, _) = line.picture { return true }; return false
+            } : session.view.list
+            let all = Self.sorted(list, query, order)
             VStack(alignment: .leading, spacing: 0) {
                 HStack(spacing: 6) {
-                    ChoiceMenu(name: "What to list", all: Self.layers.map { ($0.rawValue, $0.rawValue) }, now: session.listed.rawValue) {
-                        query = ""; session.list(Layer(rawValue: $0)!)
+                    ChoiceMenu(name: "What to list", all: Self.choices, now: onlyPeople ? "People" : session.listed.rawValue) {
+                        query = ""; peopleOnly = $0 == "People"
+                        session.list(peopleOnly ? .beings : Layer(rawValue: $0)!)
                     }.fixedSize()
                     SearchField(hint: "Find", text: $query)
                     ChoiceMenu(name: "Order", all: Order.allCases.map { ($0.rawValue, orderTitle($0)) }, now: order.rawValue) { order = Order(rawValue: $0)! }.fixedSize()
@@ -248,8 +264,12 @@ struct ListRoom: View { let session: GodSession; @State private var query = ""; 
                     NoMatches(kind: "matches", filter: session.listed.rawValue, query: query) { query = "" }
                 } else if all.isEmpty {
                     let layer = session.listed
-                    if layer == .beings {
-                        Empty(title: "Nobody lives here yet", line: "Choose a creature and click on land to give it a home.", button: "Choose a creature") { session.browse(.life) }
+                    if onlyPeople {
+                        Empty(title: "No people yet", line: "Choose a people and click on land to give them a home.", button: "Choose a people") {
+                            session.close(); session.browse(.peoples)
+                        }
+                    } else if layer == .beings {
+                        Empty(title: "Nobody lives here yet", line: "Choose a creature and click on land to give it a home.", button: "Choose a creature") { session.close(); session.browse(.life) }
                     } else {
                         Empty(title: layer == .sickness ? "Everyone is healthy" : "Nothing in \(layer.rawValue) yet",
                               line: layer == .favourites ? "Mark a favourite on its card to find it here." : "Look through the people and animals living here.",
@@ -277,14 +297,11 @@ struct ListRoom: View { let session: GodSession; @State private var query = ""; 
         guard session.listed == .beings else { return order.rawValue }
         return switch order { case .given: "Most renowned"; case .value: "Oldest first"; case .name: order.rawValue }
     }
-    @ViewBuilder private func picture(_ line: Page.Line, _ subject: Subject) -> some View {
-        switch subject {
-        case let .being(id):
-            if let face = session.desk.aim.face(id), let kind = Lore.species[face.species]?.kind { FigureView(kind: kind, size: 32) }
-            else { Monogram(name: line.label, size: 32) }
-        case .group:
-            BannerView(line.banner ?? Banner(), size: 32)
-        default: Monogram(name: line.label, size: 32)
+    @ViewBuilder private func picture(_ line: Page.Line) -> some View {
+        switch line.picture {
+        case let .being(kind, look, _, _): FigureView(kind: kind, look: look, size: 32)
+        case let .banner(banner): BannerView(banner, size: 32)
+        case nil: Monogram(name: line.label, size: 32)
         }
     }
     private func row(_ line: Page.Line) -> some View {
@@ -292,7 +309,7 @@ struct ListRoom: View { let session: GodSession; @State private var query = ""; 
             if let subject = line.link, case nil = line.control {
                 Button { session.link(subject) } label: {
                     HStack(spacing: 8) {
-                        picture(line, subject).frame(width: 32, height: 32)
+                        picture(line).frame(width: 32, height: 32)
                         VStack(alignment: .leading, spacing: 2) {
                             Text(line.label).fontWeight(.semibold).foregroundStyle(god.ink)
                             if !line.value.isEmpty { Text(value(line)).font(.small).monospacedDigit().foregroundStyle(god.soft) }
@@ -467,8 +484,7 @@ struct ChronicleRoom: View {
         }.padding(.vertical, 4).accessibilityAddTraits(.isHeader)
     }
     private func dateline(_ h: Happening) -> String {
-        let month = Int((h.year - floor(h.year)) * 12) + 1
-        let when = "Month \(month)"
+        let when = Month.names[Int(floor(h.year * 12)) % 12]
         guard let place = h.place else { return "\(h.section.rawValue) · \(when)" }
         var nearest: Mark?, distance: Float = 24 * 24
         for mark in session.view.marks where mark.kind == .name && !mark.text.isEmpty {
