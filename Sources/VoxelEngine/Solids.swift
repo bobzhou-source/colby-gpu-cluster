@@ -258,7 +258,11 @@ public final class SolidWorld: WorldQuery, @unchecked Sendable {
         func add(_ s: Shape?) { if let s, !s.isCut, seen.insert(ObjectIdentifier(s)).inserted { out.append(Uncut(shape: s)) } }
         let margin = (changes.isEmpty ? 3 : Self.around) * texels
         func about(_ low: SIMD3<Float>, _ high: SIMD3<Float>) { let a = SIMD2(Self.slot(low.x - margin), Self.slot(low.y - margin)), b = SIMD2(Self.slot(high.x + margin), Self.slot(high.y + margin))
-            for y in a.y...b.y { for x in a.x...b.x { for r in cells[Int(y * Self.side + x)] { add(owners[Int(r)]?.shape) } } } }
+            // Most neighbours are already cut. Read the same flag as Shape.isCut without copying an Owner.
+            for y in a.y...b.y { for x in a.x...b.x { for r in cells[Int(y * Self.side + x)] {
+                let s = solids + Int(r)
+                if !s.pointee.cut.pointee.load(ordering: .acquiring) { add(s.pointee.shape.takeUnretainedValue()) }
+            } } } }
         func place(_ i: Instance) { guard i.solid, let s = shape(i.collision ?? i.model) else { return }; add(s); let e = World.place(i, SIMD3<Float>(s.frame.low), SIMD3<Float>(s.frame.high)); about(e.low, e.high) }
         for b in boxes { about(SIMD3(b.low * texels, 0), SIMD3(b.high * texels, 0)) }
         // A model that comes with these changes has to be known, or neither it nor what stands around it would be found.
@@ -322,10 +326,15 @@ public final class SolidWorld: WorldQuery, @unchecked Sendable {
 
     private func model(_ boxes: [Box]?, _ id: ModelID) -> Model? { let s = boxes.map { $0.compactMap(Slab.init) } ?? bake.flatMap { b in b.content(of: id).flatMap { b.model($0) } }?.slabs.slabs(); return s.flatMap { $0.isEmpty ? nil : Model($0, bake) } }
     private func define(_ id: ModelID, _ boxes: [Box]) {
-        if boxes.isEmpty { guard models.removeValue(forKey: id) != nil else { return }; for (k, r) in rows.sorted(by: { $0.value < $1.value }) where owners[r]!.latest.model == id { remove(k) }; return }
+        // The owner table is already in row order. A change can vacate a row, but never inserts one.
+        if boxes.isEmpty {
+            guard models.removeValue(forKey: id) != nil else { return }
+            for r in owners.indices where owners[r]?.latest.model == id { remove(solids[r].id) }
+            return
+        }
         let known = models[id] != nil, new = model(boxes, id)
         if !known || new?.key != models[id]?.key { models[id] = new }        // The same again keeps the bricks already cut.
-        if known { for (k, r) in rows.sorted(by: { $0.value < $1.value }) where owners[r]!.latest.model == id && owners[r]!.cuts.isEmpty { change(k, r, owners[r]!.latest) } } }
+        if known { for r in owners.indices where owners[r]?.latest.model == id && owners[r]!.cuts.isEmpty { change(solids[r].id, r, owners[r]!.latest) } } }
     private func shape(_ id: ModelID) -> Shape? {
         if models[id] == nil { models[id] = model(nil, id) }
         guard let m = models[id] else { return nil }; if let s = m.shape { return s }
@@ -408,6 +417,21 @@ public final class SolidWorld: WorldQuery, @unchecked Sendable {
 
     /// Height beneath a free-standing object, without climbing it.
     public func groundHeight(at p: SIMD2<Float>) -> Float? { terrain.height(p * texels).map { $0.x / texels } }
+    /// The terrain alone answers all three diagonal support probes when they share a cell
+    /// and only ignored obstacles can stand there. Otherwise the caller must probe separately.
+    package func exposedGround(at p: SIMD2<Float>, inset: Float, below top: Float, ignoring ids: ClosedRange<InstanceID>) -> (z: Float, water: Float?)? {
+        let a = (p - inset) * texels, b = (p + inset) * texels
+        let lo = ((a - terrain.origin) / terrain.cell).rounded(.down)
+        guard lo == ((b - terrain.origin) / terrain.cell).rounded(.down),
+              lo.x >= 0, lo.y >= 0, lo.x < Float(terrain.columns), lo.y < Float(terrain.rows) else { return nil }
+        let g = terrain.surface[Int(lo.y) * terrain.columns + Int(lo.x)]
+        guard g.x < top * texels else { return nil }
+        for y in Self.slot(a.y)...Self.slot(b.y) { for x in Self.slot(a.x)...Self.slot(b.x) {
+            for r in cells[Int(y * Self.side + x)] where !ids.contains(solids[Int(r)].id) { return nil }
+        } }
+        // Even an ignored obstacle can close over the water at the centre.
+        return (g.x / texels, g.y > g.x ? water(at: p) : nil)
+    }
     /// Inside a solid the answer is `p.z` itself.
     public func support(_ p: SIMD3<Float>) -> (z: Float, instance: InstanceID?) { let q = p * texels
         var best = terrain.height(q.xy).map { min($0.x, q.z) } ?? -.infinity, who: InstanceID?
