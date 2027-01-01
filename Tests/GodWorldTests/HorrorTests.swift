@@ -212,6 +212,28 @@ final class NightFolkTests: XCTestCase {
         let c = person(t, 21, 21, "Cleo"); r.harm(c, 9999, .claw); t.run(0.2); encore(t, by: b); XCTAssertFalse(r.isAlive(c), "a skeleton raised somebody"); r.erase(c)
         r.harm(b, 9999, .claw); t.run(0.2); encore(t, by: a); XCTAssertFalse(r.isAlive(b), "twice")
     }
+    func testVampiresWithoutASireShareTheVillageAndItsWatch() {
+        let t = quiet(), r = t.r, h = horror(t); r.setAge(.blackout)
+        let v = r.found(.village, "Hollow") { $0.middle = [30, 30] }, a = person(t, 30, 30, "Ada"), b = person(t, 31, 30, "Ben"), far = person(t, 55, 55, "Cleo")
+        for x in [a, b] { r.join(x, .village, v) }; for x in [a, b, far] { h.makeVampire(x, by: nil, r) }; h.veins[b]?.made = -5
+        XCTAssertEqual(r.souls[a]?[.circle], 0); r.tell(Tiding(.year)); t.run(0.2)
+        let court = r.souls[a]![.circle]; XCTAssertEqual(r.groups[court]?.text, "court"); XCTAssertEqual(r.souls[b]?[.circle], court); XCTAssertEqual(r.groups[court]?.leader, b); XCTAssertEqual(r.souls[far]?[.circle], 0, "nobody invited her")
+        let z = r.create("zombie", at: r.place(a)! + [2, 0])!
+        XCTAssertTrue(until(t, 5) { [a, b].contains { r.souls[$0]?.urge == "horror.watch" } }, "nobody guards the larder")
+        r.erase(z); r.harm(b, 9999, .burn); t.run(0.5)
+        XCTAssertNotNil(h.veins[a], "not of his blood, so not cured by his end"); XCTAssertEqual(r.groups[court]?.leader, a)
+    }
+    func testTheRedMoonGetsItsPage() {
+        XCTAssertTrue(Lore.all(.event).allSatisfy { Event(rawValue: $0.id) != nil }, "a page for something that never happens")
+        let t = Trial(), r = t.r, tales = r.part(TalesDomain.self); XCTAssertFalse(tales.found.contains("event.bloodMoon"))
+        r.tell(Tiding(.bloodMoon)); t.run(0.2); XCTAssertTrue(tales.found.contains("event.bloodMoon"))
+    }
+    func testWhoeverFindsTheSoulcaseWearsIt() {
+        let t = quiet(), r = t.r, gifts = r.part(GiftsDomain.self), a = person(t, 30, 30), box = horror(t).box(at: [30, 30], r)
+        r.items[box]!.holder = .ground(r.land.index([30, 30])!); gifts.tidy(r)
+        for _ in 0..<20 where r.souls[a]?.items[.amulet] != box { _ = gifts.pursue("gifts.equip", a, r) }
+        XCTAssertEqual(r.souls[a]?.items[.amulet], box, "gold, and nobody wants it"); XCTAssertTrue(r.sources(a).contains { $0.0.key == "item.soulcase" }, "it does not whisper")
+    }
     func testSkeletonsOfOneBandKeepThePeace() {
         let t = quiet(), r = t.r, a = person(t, 30, 30, "Ada"), x = r.create("skeleton", at: [31, 30])!, y = r.create("skeleton", at: [30, 31])!; for s in [x, y] { horror(t).bind(s, to: a, at: [30, 30], r) }
         for _ in 0..<8 { r.harm(x, 2, .claw, by: y) }; XCTAssertLessThan(r.people.being(x)!.health, 1); t.run(0.2); XCTAssertNil(horror(t).risen[x]?.foe)
