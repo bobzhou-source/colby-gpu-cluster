@@ -147,6 +147,9 @@ struct Nature {
         case .siren: var n = folk(0.6, 1.5, 1, .drained); n.element = .both; return n
         // The city's own.
         case .mossling, .paperling: return folk(0.7, 1.8, 0.4, .crush, bleeds: false)
+        // Twelve storeys to the crest, allowing the coils to reach beyond the trunk.
+        case .deepOne: return giant(0.7, 1.9, 90, tall: 19.33, radius: 12, .drowning, .both)
+        case .yellowKing: return giant(0.7, 1.9, 40, tall: 8.33, radius: 0.94)
         case .tidespawn: return beast(0.7, 1.9, 1, tall: 0.5, .drowning, .both)
         case .courtier: return folk(0.7, 1.9, 1)
         case .spark: return folk(1.4, 3.2, 0.05, .shock, shot: .spark, bleeds: false, hover: 0.5, beat: 33)

@@ -83,6 +83,12 @@ import WorldSim
                 if bounds.contains(q), polygon.contains(q) { seats.append(.init(row: row, generation: body.generation)); break }
             }
         }
+        if let rigs = host.rigs {
+            seats += rigs { point in
+                guard let q = host.project(point) else { return false }
+                return bounds.contains(q) && polygon.contains(q)
+            }
+        }
         return seats
     }
     static func sprite(_ g: Ghost) -> Sprite? {
@@ -151,6 +157,8 @@ extension GodSession {
             if let seat = spot.seat, let b = spot.body, let pose = Silhouette.pose(b) {
                 frame.target = Silhouette.sprite(pose)
                 frame.label = world.name(row: seat.row, generation: seat.generation) ?? BodyKind(rawValue: b.kind).map { String(describing: $0).capitalized }
+            } else if let seat = spot.seat {
+                frame.label = world.name(row: seat.row, generation: seat.generation)
             } else if power != nil { frame.label = "Point at somebody" }
         }
         if let power, style != .person {

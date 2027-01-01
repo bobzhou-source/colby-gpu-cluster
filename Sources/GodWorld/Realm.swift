@@ -391,7 +391,12 @@ public final class Realm {
         sunrise = s.clock?.sunrise ?? (8 - time / Self.day * 12).truncatingRemainder(dividingBy: 24) + 24
         steps = s.clock?.steps ?? 0; wasNight = s.clock?.night ?? isNight; wasFull = s.clock?.full ?? isFullMoon; isBloodMoon = s.clock?.blood ?? false
         land = l; for i in l.tiles.indices where l[i] != Tile() { land.redraw(i) }
-        for b in s.beings { guard reborn[b.id] == nil, let kind = BodyKind(rawValue: b.kind), let id = people.reopen(kind, at: b.at, look: b.look, health: b.health) else { throw CocoaError(.fileReadCorruptFile) }; reborn[b.id] = id }
+        for b in s.beings {
+            // Older worlds put the Deep One and the King in their followers' bodies.
+            let kind = GiantPose.usesRig(b.soul.species) ? Lore.species[b.soul.species]?.kind : BodyKind(rawValue: b.kind)
+            guard reborn[b.id] == nil, let kind, let id = people.reopen(kind, at: b.at, look: b.look, health: b.health) else { throw CocoaError(.fileReadCorruptFile) }
+            reborn[b.id] = id
+        }
         func now(_ x: BodyID?) -> BodyID? { x.flatMap { reborn[$0] } }
         // Rebuild marks without replaying amputations or emitting fresh debris.
         people.setGore(0)

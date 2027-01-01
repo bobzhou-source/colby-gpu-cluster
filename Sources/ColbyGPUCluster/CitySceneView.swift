@@ -1259,6 +1259,7 @@ private struct CitySceneWorld: View { let store: ClusterStore, palette: AppPalet
         h.spot = { [desk = session.desk] p in surface()?.painted(at: p, land: desk.aim.land) }
         h.project = { p in surface()?.picture.project(p) }
         h.crowd = { visit in surface()?.visitPicture(visit) }
+        h.rigs = { [art = box.feeder.giants] contains in art?.inside(contains) ?? [] }
         h.pan = { by in cameraFlight = nil; if navigation.drag == nil { navigation.drag = .zero }; navigation.panQuiet = 0; pan(by: by) }
         h.zoom = { zoomFromControl(by: $0) }
         h.fit = { if let fittedCamera { moveCamera(to: fittedCamera, animated: !reduceMotion) } }
@@ -2010,8 +2011,7 @@ private struct EngineCity: NSViewRepresentable {
         private(set) var picture = GodPicture()
         func painted(at location: CGPoint, land: Land) -> Spot? {
             guard let stage else { return nil }
-            if let giants = feeder?.giants, let camera = picture.camera, let hit = stage.world.query.pick(location, camera: camera), let spot = giants.pick(hit.tag) { return spot }
-            return picture.spot(location, query: stage.world.query, land: land)
+            return picture.spot(location, query: stage.world.query, land: land) { feeder?.giants?.pick($0) }
         }
         func visitPicture(_ visit: (Int, CrowdBody, SIMD3<Float>) -> Void) {
             (stage?.world as? EngineRenderer)?.crowd.visitPicture(at: picture.time, visit)
@@ -2163,10 +2163,12 @@ private struct EngineCity: NSViewRepresentable {
 final class CityGiantArt: GiantArt, @unchecked Sendable {
     typealias Point = SIMD3<Float>
     typealias Sound = (CitySoundscape.EventKind, CGPoint)
-    private struct Mail { var hits: [UInt32: Spot] = [:], sounds: [Sound] = [], last = 0.0 }
+    private struct Selection { let seat: Usher.Seat, instance: Instance, boxes: [VoxelEngine.Box] }
+    private struct Mail { var hits: [UInt32: Spot] = [:], selection: [Selection] = [], sounds: [Sound] = [], last = 0.0 }
+    private var selection: [Selection] = []
     private let mail = OSAllocatedUnfairLock(uncheckedState: Mail())
     private struct Part { var id: InstanceID, instance: Instance }
-    private var models: [String: Bool] = [:], parts: [BodyID: [Part]] = [:], visible = Set<BodyID>()
+    private var models: [String: (outline: Bool, boxes: [VoxelEngine.Box])] = [:], parts: [BodyID: [Part]] = [:], visible = Set<BodyID>()
     private var hits: [UInt32: Spot] = [:], lights: [Light] = [], beams: [Plume] = []
     private var ambient: [Light] = [], weather: [Plume] = [], lit = false, beaming = false
     private weak var owner: Realm?
@@ -2176,6 +2178,21 @@ final class CityGiantArt: GiantArt, @unchecked Sendable {
         }
     }
     func pick(_ tag: UInt32) -> Spot? { mail.withLockUnchecked { $0.hits[tag] } }
+    func inside(_ contains: (Point) -> Bool) -> [Usher.Seat] {
+        let snapshot = mail.withLockUnchecked { $0.selection }
+        var seats: [Usher.Seat] = []
+        // Parts of one body are contiguous; stop at the first box in the loop.
+        for part in snapshot where seats.last != part.seat {
+            let x = part.instance
+            for box in part.boxes {
+                let middle = (box.low + box.high) * (0.5 / Float(CityScale.groundTexelsPerWorldUnit))
+                if contains(x.position + CityVoxelStack.rotated(middle, angle: Int(x.yaw))) {
+                    seats.append(part.seat); break
+                }
+            }
+        }
+        return seats
+    }
     func sound(at p: SIMD2<Float>, roar: Bool) {
         record(at: p, roar ? .roar : .kaijuStep)
     }
@@ -2211,7 +2228,8 @@ final class CityGiantArt: GiantArt, @unchecked Sendable {
         if owner !== r { parts.removeAll(); models.removeAll(); owner = r; ambient = []; weather = [] }
         let b = p.body, id = b.id, base = b.place, dead = b.isDead
         let tag = UInt32(0x8000_0000) | UInt32(truncatingIfNeeded: id.index) << 9 | UInt32(truncatingIfNeeded: id.generation) << 1 & 510
-        hits[tag] = Spot(ground: [base.x, base.y], seat: .init(row: Int(id.index), generation: UInt8(truncatingIfNeeded: id.generation)), height: base.z)
+        let seat = Usher.Seat(row: Int(id.index), generation: UInt8(truncatingIfNeeded: id.generation))
+        hits[tag] = Spot(ground: [base.x, base.y], seat: seat, height: base.z)
         visible.insert(id)
         var pieces = parts.removeValue(forKey: id) ?? [], slot = 0
         if p.species == "golem", p.moving, pieces.count == 3, let leg = pieces.last,
@@ -2224,7 +2242,7 @@ final class CityGiantArt: GiantArt, @unchecked Sendable {
         func emit(_ key: String, _ stack: () -> CityVoxelStack, _ yaw: Int, _ size: CGFloat, _ at: Point, _ opacity: Float) {
             let name = "realm.giant." + key + (dead ? ".fallen.\(remains)" : rest < 1 ? ".sleep" : "")
             if models[name] == nil {
-                let model = stack(); models[name] = model.drawsOutline; var boxes = model.engineBoxes()
+                let model = stack(); var boxes = model.engineBoxes()
                 if rest < 1 {
                     if remains < 4 { let top = (boxes.lazy.map(\.high.z).max() ?? 0) * Float(remains) / 4; boxes.removeAll { $0.low.z > top } }
                     for i in boxes.indices { boxes[i].low.z *= rest; boxes[i].high.z *= rest; boxes[i].emission = 0 }
@@ -2233,10 +2251,13 @@ final class CityGiantArt: GiantArt, @unchecked Sendable {
                 // the instance: one engine cell is always one world texel, including at zoom.
                 let pitch = Float(size)
                 for i in boxes.indices { boxes[i].low *= pitch; boxes[i].high *= pitch }
+                models[name] = (model.drawsOutline, boxes)
                 r.news.scene.append(.define(name, boxes))
             }
             var x = Instance(model: name, position: place(at), yaw: UInt8(yaw & 15))
-            x.tag = tag; x.solid = false; x.opacity = opacity; x.outline = models[name]!
+            let model = models[name]!
+            x.tag = tag; x.solid = false; x.opacity = opacity; x.outline = model.outline
+            if opacity > 0 { selection.append(Selection(seat: seat, instance: x, boxes: model.boxes)) }
             x.castsShadow = opacity == 1 && !key.hasPrefix("saucer.lights") && p.species != "deepOne" && p.species != "kraken"
             if slot == pieces.count { let number = r.instance(); pieces.append(Part(id: number, instance: x)); r.news.scene.append(.put(number, x)) }
             else if pieces[slot].instance != x { let last = pieces[slot]
@@ -2274,7 +2295,7 @@ final class CityGiantArt: GiantArt, @unchecked Sendable {
                                  emit: (String, () -> CityVoxelStack, Int, CGFloat, Point, Float) -> Void,
                                  shine: (CityPixelLight, Float) -> Void,
                                  beam: (Point, Point, SIMD2<Float>, Float, UInt32) -> Void) {
-        func show(_ key: String, _ stack: @autoclosure () -> CityVoxelStack, _ yaw: Int, _ size: CGFloat, _ at: Point = .zero, opacity: Float = 1) {
+        func show(_ key: String, _ stack: @autoclosure @escaping () -> CityVoxelStack, _ yaw: Int, _ size: CGFloat, _ at: Point = .zero, opacity: Float = 1) {
             emit(key, stack, yaw, size, at, opacity)
         }
         func actor(_ key: String, _ m: ActorModel, _ q: Point = .zero) { show(key, m.stack, m.angle, m.scale, q) }
@@ -2332,6 +2353,7 @@ final class CityGiantArt: GiantArt, @unchecked Sendable {
         if let a = r.news.lights { ambient = a }; if let a = r.news.plumes { weather = a }
         if lit || !lights.isEmpty { r.news.lights = ambient + lights }; if beaming || !beams.isEmpty { r.news.plumes = weather + beams }
         lit = !lights.isEmpty; beaming = !beams.isEmpty; lights.removeAll(keepingCapacity: true); beams.removeAll(keepingCapacity: true)
-        mail.withLockUnchecked { swap(&$0.hits, &hits) }; hits.removeAll(keepingCapacity: true); visible.removeAll(keepingCapacity: true)
+        mail.withLockUnchecked { swap(&$0.hits, &hits); swap(&$0.selection, &selection) }
+        selection.removeAll(keepingCapacity: true); hits.removeAll(keepingCapacity: true); visible.removeAll(keepingCapacity: true)
     }
 }

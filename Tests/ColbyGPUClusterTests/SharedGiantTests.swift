@@ -92,6 +92,10 @@ final class SharedGiantTests: XCTestCase {
                 for stack in [Ship.ufoHull(), Ship.ufoBeacons(frame: Ship.ufoFrame(at: 0, reduceMotion: false)), Ship.ufoCanopy()] { append(ActorModel(stack, scale: Ship.ufoScale), q) }
                 city[2].0.opacity = 0.7
             }
+            if name == "deepOne" {
+                XCTAssertEqual(art.inside { $0.x > 12 && $0.z > 0 }.map(\.row), [Int(p.body.id.index)])
+                XCTAssertTrue(art.inside { $0.x > 100 }.isEmpty)
+            }
             XCTAssertEqual(city.count, game.count, name)
             for (a, b) in zip(city, game) {
                 XCTAssertFalse(a.1.isEmpty, name); XCTAssertEqual(a.1.count, b.1.count, name)

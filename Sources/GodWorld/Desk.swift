@@ -91,7 +91,10 @@ public final class Desk: Companion, @unchecked Sendable { // `realm` belongs to 
         }
         if var d = m.drive { if !m.queuedDeeds.isEmpty { d.deeds = m.queuedDeeds + d.deeds }; r.drive = d }
         if dt > 0 { r.advance(dt) }
-        else if !r.drive.deeds.isEmpty { r.part(HandDomain.self).steer(r) }
+        else if !r.drive.deeds.isEmpty {
+            if r.laws["hand.run.life"] != false { r.part(LifeDomain.self).command(r) }
+            r.part(HandDomain.self).steer(r)
+        }
         r.drive.deeds = []
         let whole = m.redraw && !isNew
         if whole {
