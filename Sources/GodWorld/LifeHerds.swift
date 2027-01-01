@@ -124,8 +124,7 @@ extension LifeDomain {
 
         case .ruined: if case let .structure(x)? = t.subject, Self.ownMarks.contains(t.word) {
             guard let mark = r.structures[x], mark.health <= 0 else { return }
-            for b in r.souls.keys where r.souls[b]?.maker == x { r.souls[b]?.maker = 0 }
-            r.structures[x] = nil; return
+            r.vanish(x); return
         }
             // What hatched from it knows who pulled it down.
             if case let .structure(x)? = t.subject, let by = t.who, r.souls[by]?[.village] ?? 0 != 0 { for b in r.souls.keys where b != by && r.souls[b]?.maker == x { r.feel(b, for: by, -0.7) } }

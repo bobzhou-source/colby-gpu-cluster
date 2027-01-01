@@ -134,17 +134,16 @@ extension RuinDomain {
     /// Something of ours was broken.
     func fell(_ ref: Ref, by id: BodyID?, _ r: Realm) { guard let s = r.structures[ref], s.health <= 0 else { return }; let place = near(r, s.middle)
         func reward(_ goods: [Good: Int]) { let v = id.flatMap { r.souls[$0]?[.village] } ?? r.owner(at: s.middle); if v != 0, r.groups[v] != nil { for (g, n) in goods { r.groups[v]!.goods[g, default: 0] += n } }; if let id { r.souls[id]?.renown += 20; r.cheer(id, 0.5, "It stopped, because of me.") } }
-        if let n = kept.nests[ref], let k = NestKind.all[n.kind] { kept.nests[ref] = nil; r.structures[ref] = nil; reward(k.loot)
+        if let n = kept.nests[ref], let k = NestKind.all[n.kind] { kept.nests[ref] = nil; r.vanish(ref); reward(k.loot)
             for x in errands.keys.sorted() where errands[x]!.nest == ref { errands[x] = nil; guard r.isAlive(x) else { continue }; r.souls[x]?.renown += 5; r.cheer(x, 0.3, "That thing is gone. We did that."); r.remember(x, "I was there when we tore down \(Self.within(Lore.find(.landmark, n.kind)?.name ?? n.kind)).", about: id == x ? nil : id, at: s.middle, weight: 0.8) }
             r.counts["nests fell", default: 0] += 1; for x in everybody(s.middle, 9, r) { r.souls[x.id]?[.safety] += 0.5 }
-            for x in r.souls.keys.sorted() where r.souls[x]?.maker == ref { r.souls[x]?.maker = 0 }
             if n.kind == "tangle" || n.kind == "foundry", !kept.nests.values.contains(where: { $0.kind == n.kind }) {
                 let status = n.kind == "tangle" ? "plugged" : "hired"
                 for x in r.souls.keys.sorted() where r.has(status: status, x) { r.cure(x, status) }
             }
             r.record("\(Lore.find(.landmark, n.kind)?.name ?? n.kind)\(place) is dead. The ground is thinking it over.", 0x9BD45A, at: s.middle, in: .disasters) }
-        else if Self.desires.contains(s.kind) { for x in kept.flock.filter({ $0.value.thing == ref }).keys.sorted() { release(x, s.kind, r) }; for x in r.souls.keys.sorted() where r.has(x, s.kind + "struck") { r.lose(x, s.kind + "struck") }; r.structures[ref] = nil; reward([:]); r.record("\(Lore.find(.landmark, s.kind)?.name ?? s.kind)\(place) is broken. Several people ask what day it is.", 0x9BD45A, at: s.middle) }
-        else if s.kind == "backup" { kept.memories[ref] = nil; r.structures[ref] = nil } else if s.kind == "meteorstone" { r.structures[ref] = nil } }
+        else if Self.desires.contains(s.kind) { for x in kept.flock.filter({ $0.value.thing == ref }).keys.sorted() { release(x, s.kind, r) }; for x in r.souls.keys.sorted() where r.has(x, s.kind + "struck") { r.lose(x, s.kind + "struck") }; r.vanish(ref); reward([:]); r.record("\(Lore.find(.landmark, s.kind)?.name ?? s.kind)\(place) is broken. Several people ask what day it is.", 0x9BD45A, at: s.middle) }
+        else if s.kind == "backup" { kept.memories[ref] = nil; r.vanish(ref) } else if s.kind == "meteorstone" { r.vanish(ref) } }
 
     // MARK: Bitrot
     /// Eats whatever is something and leaves a pit that is nothing. It starves by itself: what is eaten has nothing left to eat.

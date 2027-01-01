@@ -185,7 +185,7 @@ public final class Realm {
         }
         var soul = Soul(species: species); soul.born = years; soul.traits = Set(s.traits)
         soul.sex = arrival?.sex ?? (s.birth == .live || s.birth == .eggs ? (dice.roll() < 0.5 ? .female : .male) : .none)
-        shape?(&soul); enrol(id, soul); tell(Tiding(.born, id, at: p, word: placing || (before != nil && soul.mother == nil) ? "placed" : "")); return id }
+        shape?(&soul); enrol(id, soul); tell(Tiding(.born, id, by: soul.mother, at: p, word: placing || (before != nil && soul.mother == nil) ? "placed" : "")); return id }
     func enrol(_ id: BodyID, _ soul: Soul) { before?.born.append(id); souls[id] = soul; part(LifeDomain.self).census[soul.species, default: 0] += 1
         if GiantPose.usesRig(soul.species) { large.insert(id) }
         // A founder’s constitution belongs to it, not the row assigned on reload or undo.
@@ -572,9 +572,9 @@ public final class Realm {
         } else { undone.append(b); if undone.count > 30 { undone.removeFirst() } }
     }
     /// Goes as if it had never stood: whoever has moved in, was made there or was on the way to it since knows nothing of it any more.
-    private func vacate(_ n: Ref) { guard let x = structures[n] else { return }; part(TownsDomain.self).clear(n, self); if x.picture != 0 { news.scene.append(.remove(x.picture)) }
-        for (id, s) in souls where s.maker == n { souls[id]!.maker = 0 }
-        for (g, x) in groups where x.target == .structure(n) { groups[g]!.target = nil } }
+    func vanish(_ n: Ref) { guard structures[n] != nil else { return }; part(TownsDomain.self).clear(n, self)
+        for (id, s) in souls where s.maker == n { heed(.being(id)); souls[id]!.maker = 0 }
+        for (g, x) in groups where x.target == .structure(n) { heed(.group(g)); groups[g]!.target = nil } }
     func undo() -> String { renamed = [:]; guard let b = undone.popLast() else { return "There is nothing to take back." }
         if let lift = b.lift, !lift.reversible(self, b) {
             isDragged = false
@@ -585,7 +585,7 @@ public final class Realm {
         if b.lift == nil || replay.dabs.last?.stroke.isLast == true { future.append(replay) }
         changes.cancel()
         isDragged = false; if b.pendingStep == steps, b.pendingStart < b.pendingEnd, b.pendingEnd <= told.count { told.removeSubrange(b.pendingStart..<b.pendingEnd) }; for f in b.also.reversed() { f(self) }; unsee(b.deed); if b.skipped != 0 { skip(-b.skipped) }
-        for n in b.made { vacate(n) }
+        for n in b.made { if let x = structures[n]?.picture, x != 0 { news.scene.append(.remove(x)) }; vanish(n) }
         for (i, t) in b.tiles.sorted(by: { $0.key < $1.key }) { land.edit(i) { $0 = t } }; for (i, o) in b.owners { land.owner[i] = o }
         let new = Set(b.born); for id in b.born { erase(id) }
         for n in b.made { if groups[n] != nil { end(n); groups[n] = nil; members[n] = nil; history.removeAll { $0.subject == .group(n) } }
