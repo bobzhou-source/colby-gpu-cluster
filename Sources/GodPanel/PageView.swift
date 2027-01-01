@@ -43,20 +43,124 @@ struct SlideRow: View { let label: String, range: ClosedRange<Double>, now: Doub
     }
 }
 
-/// Several numbers over time. The names below switch their lines on and off.
-struct GraphView: View { let series: [(name: String, colour: UInt32, points: [Float])], height: CGFloat; @State private var hidden: Set<String> = []; @State private var at: CGFloat?; @Environment(\.god) private var god
-    init(_ s: [(name: String, colour: UInt32, points: [Float])], height: CGFloat = 110) { (series, self.height) = (s, height) }
-    var body: some View { let shown = series.filter { !hidden.contains($0.name) && $0.points.count > 1 }, top = max(1, shown.flatMap(\.points).max() ?? 1), low = min(0, shown.flatMap(\.points).min() ?? 0)
-        VStack(alignment: .leading, spacing: 6) {
-            Canvas { c, s in let wide = s.width - 38, tall = s.height - 6
-                for i in 0...2 { let y = 3 + tall * CGFloat(i) / 2; c.stroke(Path { $0.move(to: CGPoint(x: 0, y: y)); $0.addLine(to: CGPoint(x: wide, y: y)) }, with: .color(god.line), lineWidth: 1); c.draw(Text(Self.short(top - (top - low) * Float(i) / 2)).font(.small).foregroundStyle(god.soft), at: CGPoint(x: s.width, y: y), anchor: i == 0 ? .topTrailing : i == 1 ? .trailing : .bottomTrailing) }
-                func y(_ v: Float) -> CGFloat { 3 + tall * CGFloat(1 - (v - low) / (top - low)) }
-                for r in shown { c.stroke(Path { p in p.addLines(r.points.enumerated().map { CGPoint(x: wide * CGFloat($0.offset) / CGFloat(r.points.count - 1), y: y($0.element)) }) }, with: .color(Color(rgb: r.colour)), style: .init(lineWidth: 2, lineJoin: .round)) }
-                if let at, at < wide { c.stroke(Path { $0.move(to: CGPoint(x: at, y: 0)); $0.addLine(to: CGPoint(x: at, y: s.height)) }, with: .color(god.soft), lineWidth: 1) }
-            }.frame(height: height).contentShape(.rect).onContinuousHover { if case let .active(p) = $0 { at = p.x } else { at = nil } }.background(GeometryReader { g in Color.clear.onAppear { width = g.size.width }.onChange(of: g.size.width) { _, w in width = w } }).accessibilityLabel("Graph of " + series.map(\.name).joined(separator: ", "))
-            Flow(gap: 4) { ForEach(series, id: \.name) { r in let isOn = !hidden.contains(r.name); Button { if isOn { hidden.insert(r.name) } else { hidden.remove(r.name) } } label: { HStack(spacing: 5) { RoundedRectangle(cornerRadius: 1.5).fill(Color(rgb: r.colour)).frame(width: 10, height: 3).opacity(isOn ? 1 : 0.3); Text(r.name).foregroundStyle(isOn ? god.ink : god.soft).strikethrough(!isOn); Text(value(r.points)).monospacedDigit().foregroundStyle(god.soft) }.font(.small).padding(.horizontal, 6).frame(minHeight: 28).contentShape(.rect) }.buttonStyle(.plain).accessibilityAddTraits(isOn ? .isSelected : []).deskTip(r.name, value(r.points), action: isOn ? "Hide this line." : "Show this line.") } } } }
-    @State private var width: CGFloat = 1
-    private func value(_ p: [Float]) -> String { guard !p.isEmpty else { return "" }; let i = at.map { Int(($0 / max(1, width - 38) * CGFloat(p.count - 1)).rounded()) } ?? p.count - 1; return Self.short(p[min(p.count - 1, max(0, i))]) }
+/// End labels occupy separate lanes; even six coincident lines keep six readable names.
+struct GraphView: View {
+    typealias Series = (name: String, colour: UInt32, points: [Float])
+    let series: [Series], height: CGFloat, years: [Double], events: [Happening]
+    let visit: ((Happening) -> Void)?
+    @State private var hidden = Set<Int>()
+    @State private var hover: CGFloat?
+    @Environment(\.god) private var god
+    init(_ s: [Series], height: CGFloat = 110, years: [Double] = [], events: [Happening] = [], visit: ((Happening) -> Void)? = nil) {
+        (series, self.height, self.years, self.events, self.visit) = (s, height, years, events, visit)
+    }
+    static func labels(_ ends: [CGFloat], height: CGFloat) -> [CGFloat] {
+        let order = ends.indices.sorted { ends[$0] < ends[$1] }
+        var result = ends, lower: CGFloat = 14
+        for i in order { result[i] = max(lower, ends[i]); lower = result[i] + 28 }
+        var upper = height - 14
+        for i in order.reversed() { result[i] = min(upper, result[i]); upper = result[i] - 28 }
+        return result
+    }
+    var body: some View {
+        let data = series.indices.filter { !series[$0].points.isEmpty }
+        let top = max(1, data.compactMap { series[$0].points.max() }.max() ?? 1)
+        let low = min(0, data.compactMap { series[$0].points.min() }.min() ?? 0)
+        let h = max(height, CGFloat(data.count) * 28)
+        GeometryReader { proxy in
+            let labels = min(210, max(104, proxy.size.width * 0.37))
+            let wide = max(1, proxy.size.width - labels - 46)
+            let ends = data.map { y(series[$0].points.last!, h, low, top) }
+            let lanes = Self.labels(ends, height: h)
+            ZStack(alignment: .topLeading) {
+                Canvas { c, _ in
+                    for i in 0...2 {
+                        let value = top - (top - low) * Float(i) / 2, level = y(value, h, low, top)
+                        c.stroke(Path { p in p.move(to: CGPoint(x: 36, y: level)); p.addLine(to: CGPoint(x: 36 + wide, y: level)) }, with: .color(god.line), lineWidth: 1)
+                        c.draw(Text(Self.short(value)).font(.small).foregroundStyle(god.soft), at: CGPoint(x: 32, y: level), anchor: .trailing)
+                    }
+                    for j in data.indices where !hidden.contains(data[j]) {
+                        let line = series[data[j]], ink = Color(rgb: line.colour)
+                        let points = line.points
+                        var path = Path()
+                        for i in points.indices {
+                            let point = CGPoint(x: 36 + wide * x(i, count: points.count), y: y(points[i], h, low, top))
+                            if i == 0 { path.move(to: point) } else { path.addLine(to: point) }
+                        }
+                        c.stroke(path, with: .color(ink), style: .init(lineWidth: 2, lineJoin: .round))
+                        c.fill(Path(CGRect(x: 34 + wide, y: ends[j] - 2, width: 4, height: 4)), with: .color(ink))
+                        c.stroke(Path { p in
+                            p.move(to: CGPoint(x: 36 + wide, y: ends[j])); p.addLine(to: CGPoint(x: 46 + wide, y: lanes[j]))
+                        }, with: .color(ink), lineWidth: 1)
+                    }
+                    if let hover {
+                        let marker = 36 + wide * hover
+                        c.stroke(Path { p in p.move(to: CGPoint(x: marker, y: 0)); p.addLine(to: CGPoint(x: marker, y: h)) }, with: .color(god.soft), lineWidth: 1)
+                    }
+                }.frame(height: h).contentShape(.rect).onContinuousHover { phase in
+                    if case let .active(p) = phase, p.x >= 36, p.x <= wide + 36 { hover = (p.x - 36) / wide }
+                    else { hover = nil }
+                }
+                ForEach(data.indices, id: \.self) { j in
+                    let i = data[j], line = series[i], shown = !hidden.contains(i)
+                    let value = Self.short(atPointer(line.points))
+                    Button {
+                        if shown { hidden.insert(i) } else { hidden.remove(i) }
+                    } label: {
+                        HStack(spacing: 4) {
+                            Text(line.name).font(.small).strikethrough(!shown).multilineTextAlignment(.leading)
+                                .lineLimit(2).minimumScaleFactor(0.85)
+                            Spacer(minLength: 0)
+                            Text(value).font(.small).monospacedDigit().fixedSize().foregroundStyle(god.soft)
+                        }.foregroundStyle(shown ? god.ink : god.soft).frame(width: labels, height: 28).contentShape(.rect)
+                    }.buttonStyle(.plain).disabled(visit != nil).offset(x: wide + 46, y: lanes[j] - 14)
+                        .deskTip(line.name, value, action: visit == nil ? (shown ? "Hide this line." : "Show this line.") : "Choose lines below.")
+                }
+                if let first = years.first, let last = years.last, last > first {
+                    axis(first, last, wide).offset(x: 36, y: h)
+                }
+            }
+        }.frame(height: h + (years.count > 1 ? 32 : 0))
+    }
+    private func y(_ v: Float, _ h: CGFloat, _ low: Float, _ high: Float) -> CGFloat {
+        10 + (h - 20) * CGFloat((high - v) / (high - low))
+    }
+    private func x(_ i: Int, count: Int) -> CGFloat {
+        if let first = years.first, let last = years.last, last > first, years.count >= count {
+            return CGFloat((years[years.count - count + i] - first) / (last - first))
+        }
+        return count == 1 ? 1 : CGFloat(i) / CGFloat(count - 1)
+    }
+    private func atPointer(_ points: [Float]) -> Float {
+        guard let hover else { return points.last! }
+        var lo = 0, hi = points.count - 1
+        while lo < hi { let m = (lo + hi) / 2; if x(m, count: points.count) < hover { lo = m + 1 } else { hi = m } }
+        if lo > 0, hover < (x(lo, count: points.count) + x(lo - 1, count: points.count)) / 2 { lo -= 1 }
+        return points[lo]
+    }
+    private func axis(_ first: Double, _ last: Double, _ width: CGFloat) -> some View {
+        let slots = max(1, Int(width / 28))
+        let buckets = Dictionary(grouping: events.filter { $0.year >= first && $0.year <= last }) { event in
+            min(slots - 1, Int((event.year - first) / (last - first) * Double(slots)))
+        }
+        return ZStack(alignment: .topLeading) {
+            HStack { Text("Year \(Int(first))"); Spacer(); Text("Year \(Int(last))") }
+                .font(.small).foregroundStyle(god.soft).monospacedDigit().frame(width: width).offset(y: 12)
+            ForEach(buckets.keys.sorted(), id: \.self) { slot in
+                let group = buckets[slot]!, event = group.last!
+                let dot = Rectangle().fill(Color(rgb: event.colour)).frame(width: 4, height: 4).frame(width: 28, height: 28).contentShape(.rect)
+                Group {
+                    if group.count == 1 {
+                        Button { visit?(event) } label: { dot }.buttonStyle(.plain)
+                    } else {
+                        Menu { ForEach(group.indices, id: \.self) { i in Button(group[i].text) { visit?(group[i]) } } } label: { dot }
+                            .menuStyle(.button).buttonStyle(.plain).menuIndicator(.hidden)
+                    }
+                }.offset(x: CGFloat(slot) * width / CGFloat(slots) + width / CGFloat(slots) / 2 - 14, y: -12)
+                    .accessibilityLabel(event.text).deskTip("Year \(Int(event.year))", event.text)
+            }
+        }
+    }
     static func short(_ v: Float) -> String { abs(v) >= 10_000 ? "\(Int(v / 1000))k" : abs(v) >= 10 || v == v.rounded() ? "\(Int(v.rounded()))" : v.formatted(.number.precision(.fractionLength(1))) }
 }
 
@@ -82,7 +186,7 @@ struct PageBody: View { let page: Page, tab: String, pick: (String) -> Void, ope
                 }.padding(.vertical, 8)
                 Divider().overlay(god.line)
             }
-            ScrollView { LazyVStack(alignment: .leading, spacing: 14) { ForEach(Array(Self.shown(page, tab).enumerated()), id: \.offset) { _, s in section(s) } }.padding(12).frame(maxWidth: .infinity, alignment: .leading) }.id(tab)
+            RoomScroll { LazyVStack(alignment: .leading, spacing: 14) { ForEach(Array(Self.shown(page, tab).enumerated()), id: \.offset) { _, s in section(s) } }.padding(12).frame(maxWidth: .infinity, alignment: .leading) }.id(tab)
             if let c = reading {
                 HStack(spacing: 6) {
                     Text(c.name).fontWeight(.semibold).foregroundStyle(god.ink)
