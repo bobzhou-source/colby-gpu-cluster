@@ -45,7 +45,17 @@ public final class Desk: Companion, @unchecked Sendable { // `realm` belongs to 
         }
         public var zones: [UInt32] = [], origin = SIMD2<Float>.zero, width = 0
         public var counts: [String: Int] = [:], statistics: [String: [Int]] = [:], failure: String?; public init() {} }
-    enum History { case undo, redo }
+    /// A history command closes an input batch. An undo followed by painting in
+    /// the same tick must take back the old stroke, not the paint just applied.
+    struct History {
+        enum Change { case undo, redo }
+        let change: Change, strokes: [Stroke], laws: [(String, Bool)], age: Age?, ages: AgeClock?
+        init(_ change: Change, _ m: inout Mail) {
+            self.change = change
+            (strokes, laws, age, ages) = (m.strokes, m.laws, m.age, m.ages)
+            (m.strokes, m.laws, m.age, m.ages) = ([], [], nil, nil)
+        }
+    }
     struct Mail { var lightning: [LightningStrike]?; var restored: [(BodyID, BodyID)] = []; var redraw = false, queuedDeeds: [Drive.Deed] = []; var strokes: [Stroke] = [], laws: [(String, Bool)] = [], age: Age?, ages: AgeClock?, wantsSave = false, saveID: UInt64 = 0, saved: Data?, haste = 1.0, look: Subject?, hover: Stroke?, layer = Layer.none, list: Layer?, chosen: [BodyID] = [], drive: Drive?, history: [History] = [], view = View() }
     let mail = OSAllocatedUnfairLock(uncheckedState: Mail()); private(set) var realm: Realm?
     private var start: Realm.Saved?, beats = 0; private let map: Land, plan: WorldPlan
@@ -103,8 +113,14 @@ public final class Desk: Companion, @unchecked Sendable { // `realm` belongs to 
     } }
     private let picture = OSAllocatedUnfairLock<AimWorld?>(initialState: nil)
     public var aim: AimWorld { picture.withLock { $0 } ?? AimWorld(map, seed: plan.seed) }
-    public func undo() { mail.withLockUnchecked { $0.history.append(.undo) } }
-    public func redo() { mail.withLockUnchecked { $0.history.append(.redo) } }
+    private func enqueue(_ change: History.Change) {
+        mail.withLockUnchecked { m in
+            let command = History(change, &m)
+            m.history.append(command)
+        }
+    }
+    public func undo() { enqueue(.undo) }
+    public func redo() { enqueue(.redo) }
     public func redraw() { mail.withLockUnchecked { $0.redraw = true } }
     public func setLaw(_ id: String, _ on: Bool) { mail.withLockUnchecked { $0.laws.append((id, on)) } }
     public func setAge(_ a: Age) { mail.withLockUnchecked { $0.age = a } }
@@ -163,15 +179,18 @@ public final class Desk: Companion, @unchecked Sendable { // `realm` belongs to 
                 if firstVillage { populate(r) }
             }
         }
-        if !m.laws.isEmpty || m.ages != nil || m.age != nil {
-            let edit = Stroke("world", hit: .world); r.beforehand(edit)
-            for (id, on) in m.laws { r.setLaw(id, on) }
-            if let c = m.ages { r.ages = c }; if let a = m.age { r.setAge(a) }
-            r.afterwards(edit)
+        func apply(_ strokes: [Stroke], _ laws: [(String, Bool)], _ age: Age?, _ ages: AgeClock?) {
+            if !laws.isEmpty || ages != nil || age != nil {
+                let edit = Stroke("world", hit: .world); r.beforehand(edit)
+                for (id, on) in laws { r.setLaw(id, on) }
+                if let ages { r.ages = ages }; if let age { r.setAge(age) }
+                r.afterwards(edit)
+            }
+            for s in strokes { said = r.wield(s) ?? said }
         }
-        for s in m.strokes { said = r.wield(s) ?? said }
-        for change in m.history {
-            said = change == .undo ? r.undo() : r.redo()
+        for command in m.history {
+            apply(command.strokes, command.laws, command.age, command.ages)
+            said = command.change == .undo ? r.undo() : r.redo()
             if !r.renamed.isEmpty { mail.withLockUnchecked { b in
                 for (old, new) in r.renamed {
                     b.restored.append((old, new))
@@ -180,6 +199,7 @@ public final class Desk: Companion, @unchecked Sendable { // `realm` belongs to 
                 }
             } }
         }
+        apply(m.strokes, m.laws, m.age, m.ages)
         if var d = m.drive { if !m.queuedDeeds.isEmpty { d.deeds = m.queuedDeeds + d.deeds }; r.drive = d }
         if dt > 0 { r.advance(dt) }
         else if !r.drive.deeds.isEmpty {
