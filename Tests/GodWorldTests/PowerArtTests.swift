@@ -75,8 +75,10 @@ import GodWorld
         var seen: [Data: String] = [:]
         for power in powers {
             let picture = PowerPicture(power, size: 28)
-            // The rigs of these live in the app; the city draws their portraits.
-            if let species = picture.subjectID.split(separator: ".").last, GiantPose.usesRig(String(species)) { continue }
+            // CityCastTests renders these with the app's actual wardrobe, grove and rigs.
+            let id = picture.subjectID
+            if id == "land.plant.tree" || id == "hand.spawn.human" { continue }
+            if id.hasPrefix("hand.spawn."), GiantPose.usesRig(String(id.dropFirst("hand.spawn.".count))) { continue }
             if picture.kind == nil && picture.portrait == nil {
                 let rows = picture.rows
                 XCTAssertNotEqual(rows, Art.tab(power.tab), power.id)

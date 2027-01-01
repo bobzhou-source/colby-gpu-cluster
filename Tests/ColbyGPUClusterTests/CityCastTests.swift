@@ -1,4 +1,6 @@
+import SwiftUI
 import XCTest
+@testable import GodPanel
 import VoxelEngine
 import WorldSim
 @testable import GodWorld
@@ -12,6 +14,27 @@ final class CityCastTests: XCTestCase {
     private func boxes(_ id: ModelID) throws -> [Box] {
         for case let .define(key, body) in realm.models where key == id { return body }
         return try XCTUnwrap(nil as [Box]?, "Missing figure \(id)")
+    }
+    @MainActor func testCityPowerPictures() throws {
+        lendFigures(realm.models, realm.costumes)
+        lendPowerPlaces(CityPlaceArt())
+        lendPowerModels { GiantPose.usesRig($0) ? CityGiantArt.portrait($0) : nil }
+        let powers = Realm.powers + (CityPower.kind + CityPower.cruel).map { $0.power("City") }
+        var seen: [Data: String] = [:]
+        for power in powers {
+            let picture = PowerPicture(power, size: 28)
+            let id = picture.subjectID
+            if id == "land.plant.tree" || id == "hand.spawn.human" || (id.hasPrefix("hand.spawn.") && GiantPose.usesRig(String(id.dropFirst("hand.spawn.".count)))) {
+                XCTAssertTrue(picture.kind != nil || picture.portrait != nil, "Missing city model: \(power.id)")
+            }
+            let renderer = ImageRenderer(content: picture.frame(width: 32, height: 32).environment(\.displayScale, 2))
+            renderer.scale = 2
+            let pixels = try XCTUnwrap(renderer.cgImage?.dataProvider?.data, power.id) as Data
+            XCTAssertTrue(pixels.contains { $0 != 0 }, "Empty: \(power.id)")
+            if let other = seen.updateValue(power.id, forKey: pixels) {
+                XCTFail("Same picture: \(other), \(power.id)")
+            }
+        }
     }
     func testTownUsesCityBodiesAndGait() throws {
         XCTAssertFalse(Figures.costumes.contains { $0.kind == BodyKind.civilian.rawValue })
