@@ -3,12 +3,7 @@ import SwiftUI
 import VoxelEngine
 import WorldSim
 
-/// The app's colours for the desk, and one of brass for whatever is switched on or in the hand.
-public struct GodTheme: Sendable { public var ground, surface, raised, line, ink, soft, brass: Color
-    public init(ground: Color, surface: Color, raised: Color, line: Color, ink: Color, soft: Color, brass: Color) { (self.ground, self.surface, self.raised, self.line, self.ink, self.soft, self.brass) = (ground, surface, raised, line, ink, soft, brass) } }
-extension EnvironmentValues { @Entry var god = GodTheme(ground: .black, surface: .black, raised: .gray, line: .gray, ink: .white, soft: .gray, brass: .yellow) }
 extension Color { init(rgb: UInt32) { self.init(.sRGB, red: Double(rgb >> 16 & 255) / 255, green: Double(rgb >> 8 & 255) / 255, blue: Double(rgb & 255) / 255) } }
-extension Font { static let small = Font.system(size: 11), plain = Font.system(size: 13), head = Font.system(size: 15, weight: .semibold) }
 
 /// Pictures made of numbers, each made once.
 @MainActor enum Pictures {

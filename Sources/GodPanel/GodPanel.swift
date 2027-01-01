@@ -91,7 +91,6 @@ public struct GodPanel: View { @Bindable var session: GodSession; let theme: God
         }.frame(maxWidth: .infinity)
     } }
 }
-extension View { func plate(_ t: GodTheme) -> some View { background(t.surface, in: .rect(cornerRadius: 10)).clipShape(.rect(cornerRadius: 10)).overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(t.line)).shadow(color: .black.opacity(0.18), radius: 6, y: 2) } }
 
 struct ClockPlate: View { let session: GodSession; @Environment(\.god) private var god
     static func time(_ h: Double) -> String { let m = Int(h * 60) % 1440; return String(format: "%02d:%02d", m / 60, m / 10 % 6 * 10) }

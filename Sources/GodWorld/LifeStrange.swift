@@ -120,6 +120,7 @@ extension LifeDomain {
         r.onUndo { r in for id in r.souls.keys where r.souls[id]?.maker == n { r.souls[id]?.maker = 0 } }
         return n }
     public func wield(_ s: Stroke, _ r: Realm) -> String? { switch s.power {
+        case "life.leave": guard let id = s.beings.first else { return "Choose a giant." }; return sendAway(id, r)
         case _ where s.power.hasPrefix("life.place."): return set(String(s.power.dropFirst(11)), at: s.at, r, byGod: true) == nil ? "It needs dry, empty ground." : nil
         case "life.rise": var all = s.beings; if all.isEmpty { r.people.near(s.at, Float(s.brush.radius) + 0.7) { if !$0.isDead { all.append($0.id) }; return true } }; let some = all.sorted().filter { r.souls[$0].map(isBeast) ?? false && beasts[$0] == nil && walks[$0] == nil }; for id in some { ascend(id, r) }; return some.isEmpty ? (s.isFirst ? "Nobody here is an animal, or not any more." : nil) : nil
         // The same seeded choice the pointer showed, so what was pictured is what arrives.
