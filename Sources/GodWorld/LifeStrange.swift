@@ -45,7 +45,9 @@ extension LifeDomain {
             // Curious animals gather while it hums; near the end it lets go.
             for x in near(14, { isBeast($1) && beasts[$0] == nil && walks[$0] == nil }).prefix(8) { go(x, about(p, 3, r), r) }
             let year = Double(Int(r.years)); if b.numbers["last"] != year, r.time.truncatingRemainder(dividingBy: Realm.month) > 3 { r.structures[b.id]!.numbers["last"] = year; r.structures[b.id]!.tier += 1; let some = near(10) { x, s in isBeast(s) && beasts[x] == nil && walks[x] == nil && !(Creature.of[s.species]?.e.tags.contains(.undead) ?? true) }; let q = SIMD3(p, r.people.footing(near: p)?.z ?? 0); show(.light, q + [0, 0, 1], q + [0, 0, 8], 2, 0x5FC9D6, 2, r)
-                for x in some { if let y = r.place(x) { r.people.launch(x, SIMD3(simd_normalize(y - p + [0.01, 0.01]) * 2, 2)) }; r.afflict(x, "stunned", for: 3) }; var left = some; for _ in 0..<3 where !left.isEmpty { ascend(left.remove(at: r.dice.below(left.count)), r) } }
+                for x in some { if let y = r.place(x) { r.people.launch(x, SIMD3(simd_normalize(y - p + [0.01, 0.01]) * 2, 2)) }; r.afflict(x, "stunned", for: 3) }; var left = some; var risen: [BodyID] = []; for _ in 0..<3 where !left.isEmpty { let x = left.remove(at: r.dice.below(left.count)); ascend(x, r); if !isBeast(r.souls[x]!) { risen.append(x) } }
+                // Whoever woke up together has at least that to talk about.
+                for (a, b) in zip(risen, risen.dropFirst()) where r.isAlive(a) && r.isAlive(b) { body(r).friends(a, b, r) } }
         case "freezer": chill(p, 4) { $0.frost = UInt8(min(200, Int($0.frost) + 25)); $0.heat = max(-56, $0.heat) - 4 }; shootAt(b, .ice, 7, 14, "frozen", 2, r)
         case "kiln": chill(p, 2) { $0.heat = min(57, max(0, $0.heat)) + 3 }; if let i = r.land.index(p), r.land[i].water > 120 { r.batter(b.id, 0.04) }; shootAt(b, .fireball, 11, 22, "burning", 5, r)
         case "sundial": for x in near(9, { !isBeast($1) }) { r.souls[x]?[.safety] += 0.1 }; shootAt(b, .beam, 9, 20, nil, 0, r)
@@ -63,9 +65,13 @@ extension LifeDomain {
     // MARK: Rising
 
     /// Up on two feet, or into some other body that thinks.
-    func ascend(_ id: BodyID, _ r: Realm) { guard r.isAlive(id), let s = r.souls[id], isBeast(s), beasts[id] == nil, walks[id] == nil else { return }; r.heed(.being(id)); if let k = Lore.species[s.species]?.uplifted, r.dice.roll() < 0.6 { r.turn(id, into: k) } else { r.gain(id, r.dice.pick(Self.strange)!.id); r.gain(id, "awake"); if r.souls[id]!.name.isEmpty { r.souls[id]!.name = "Subject \(r.dice.below(900) + 100)" } }
+    func ascend(_ id: BodyID, _ r: Realm) { guard r.isAlive(id), let s = r.souls[id], isBeast(s), beasts[id] == nil, walks[id] == nil else { return }; r.heed(.being(id)); if let k = Lore.species[s.species]?.uplifted, r.dice.roll() < 0.6 { r.turn(id, into: k) } else { r.gain(id, r.dice.pick(Self.strange)!.id); r.gain(id, "awake"); mind(id, r); if r.souls[id]!.name.isEmpty { r.souls[id]!.name = "Subject \(r.dice.below(900) + 100)" } }
         // A herd is no place for somebody with questions.
         if s[.family] != 0 { r.join(id, .family, 0) }; r.cheer(id, 0.6, "I should like to discuss the rent."); r.tell(Tiding(.evolved, id, at: r.place(id))); r.record("\(s.displayName) learned to think and asked who was in charge.", 0x5FC9D6, at: r.place(id), in: .places, of: .being(id)) }
+    /// A beast's make has no reason in it, and without that nobody asks for a place at a fire. All who wake among one kind share a make that has.
+    private func mind(_ id: BodyID, _ r: Realm) { guard let s = r.souls[id], let p = r.place(id), !r.can(id, .reason) else { return }
+        let old = r.groups.values.filter { $0.kind == .make && $0.ended == nil && $0.make?.species == s.species && $0.traits.contains("uplifted") }.map(\.id).min()
+        let g = old ?? { let n = body(r).newMake(s.species, by: id, at: p, r); r.groups[n]!.traits.subtract(Lore.find(.make, "uplifted")?.against ?? []); r.groups[n]!.traits.formUnion(["uplifted", "reason", "memory", "feeling", "speech"]); body(r).settle(n, r); return n }(); r.join(id, .make, g); r.renew(id) }
     /// What it leaves behind here once it is dead.
     func ended(_ id: BodyID, _ s: Soul, _ t: Tiding, _ r: Realm) { if beasts[id] != nil { fell(id, s, t, r) }; aims[id] = nil; lures[id] = nil; ready[id] = nil; walks[id] = nil; grudges[id] = nil; frights[id] = nil; if buried.remove(id) != nil { r.people.hide(id, false) } }
 
@@ -76,6 +82,19 @@ extension LifeDomain {
     public func populate(_ r: Realm, _ much: Double) { guard much > 0 else { return }; survey(r); var tiles: [String: Int] = [:]; for (b, all) in Creature.wild { let n = (grounds[b]?.count ?? 0) * max(1, r.land.tiles.count / 8000); if n > 0 { for k in all { tiles[k, default: 0] += n } } }
         for k in tiles.keys.sorted() { guard let c = Creature.of[k], c.s.birth != .made else { continue }; let want = min(Int(Double(room(c.s, r)) * much), max(4, tiles[k]! / (c.s.rank >= 5 ? 220 : 70))); var n = 0, tries = 0; while n < want, tries < 40 { tries += 1; n += arrive(c, r, min(want - n, c.s.isHerd ? 5 : 2)) } }
         for b in [Biome.blossom, .luckyfield, .clockOrchard] { for _ in 0..<min(4, (grounds[b]?.count ?? 0) / 60) { if let i = r.dice.pick(grounds[b] ?? []) { set("beehive", at: r.land.middle(i), r) } } }; for _ in 0..<min(3, (grounds[.mosswood]?.count ?? 0) / 150) { if let i = r.dice.pick(grounds[.mosswood] ?? []) { set("anthill", at: r.land.middle(i), r) } }; count(r) }
+    /// People for a new world: one band who came together, on dry ground with water and something to eat near by. Couples, a few with a child, each friends with the next. How many goes by the size of the land.
+    @discardableResult public func settlers(_ kind: String, _ r: Realm) -> [BodyID] { guard let c = Creature.of[kind], c.s.isSapient else { return [] }; let f = feet(c, r), d = c.s.diet, mind = body(r); var camp: SIMD2<Float>?, most: Float = 0
+        for _ in 0..<300 { let i = r.dice.below(r.land.tiles.count), t = r.land[i]; guard fits(c.s.habitat, t), !isWet(t), !t.isBuilt, r.land.owner[i] == 0, Self.ill(t, f) < 0.3 else { continue }; let p = r.land.middle(i); var food: Float = 0, firm = 0, hasWater = false
+            for _ in 0..<16 { if let k = r.land.index(about(p, 8, r)) { food += Self.worth(r.land[k], d); if fits(.land, r.land[k]) { firm += 1 } }; if let k = r.land.index(about(p, 10, r)), isWet(r.land[k]) { hasWater = true } }
+            let worth = (0.2 + food) * Float(firm) * (hasWater ? 1 : 0.2); if worth > most { most = worth; camp = p } }
+        guard let camp else { return [] }; let couples = min(12, max(2, 4 * r.land.tiles.count / 16_384)); var band: [BodyID] = [], before: BodyID?
+        func place() -> SIMD2<Float> { for _ in 0..<6 { let q = about(camp, 3, r); if let i = r.land.index(q), fits(.land, r.land[i]) { return q } }; return camp }
+        for n in 0..<couples { guard let a = r.create(kind, at: place(), shape: { $0.sex = .female; $0[.food] = 0.9 }), let b = r.create(kind, at: place(), shape: { $0.sex = .male; $0[.food] = 0.9 }) else { continue }
+            // Young enough to start something.
+            let span = r.lifespan(kind), age = BodyDomain.grownAt(span) + span * (0.06 + 0.12 * Double(r.dice.roll())); for x in [a, b] { r.souls[x]!.born = r.years - age; if r.souls[x]![.make] == 0 { mind.welcome(x, r) } }
+            mind.pair(a, b, r); band += [a, b]; if n % 2 == 0, let x = mind.child(a, b, r) { r.souls[x]!.born = r.years - BodyDomain.grownAt(span) * (0.2 + 0.5 * Double(r.dice.roll())); band.append(x) }
+            if let before { mind.friends(before, a, r) }; before = b }
+        for x in band { for y in band where x != y && (r.souls[x]!.feelings[y] ?? 0) < 0.35 { r.souls[x]!.feelings[y] = 0.35 } }; return band }
     func fits(_ habitat: Habitat, _ tile: Tile) -> Bool { Self.fits(habitat, tile) }
     static func fits(_ habitat: Habitat, _ tile: Tile) -> Bool { switch habitat {
         case .land: !isWet(tile) && !tile.isBarred
@@ -83,21 +102,50 @@ extension LifeDomain {
         case .both: isWet(tile) || !tile.isBarred
         case .air: true
     } }
-    /// A company of one kind somewhere in one of its homes; how many found room.
-    @discardableResult func arrive(_ c: Creature, _ r: Realm, _ n: Int) -> Int { guard n > 0, let b = r.dice.pick(c.s.biomes.filter { grounds[$0]?.isEmpty == false }) else { return 0 }; var at: SIMD2<Float>?
-        for _ in 0..<12 { guard let i = r.dice.pick(grounds[b]!) else { break }; if fits(c.s.habitat, r.land[i]) { at = r.land.middle(i); break }
+    /// How the land feels to one of a kind, before there is one.
+    private func feet(_ c: Creature, _ r: Realm) -> Feet { var s = Soul(); s.traits = Set(c.s.traits); return feet(s, c, r) }
+    /// Where newcomers of a kind set foot in the world on their way to `home`: a port for those who use ports, the nearest edge they can walk from, or the beach where the sea left them. Those of the water and those somebody made are simply there.
+    private func gate(_ c: Creature, to home: SIMD2<Float>, _ r: Realm) -> SIMD2<Float> { if c.s.biomes.contains(.portfield), let i = r.dice.pick(grounds[.portfield] ?? []), fits(c.s.habitat, r.land[i]) { return r.land.middle(i) }
+        guard c.s.habitat != .water, c.s.birth != .made else { return home }; let f = feet(c, r), w = r.land.width, h = r.land.depth, shores = r.part(TownsDomain.self).charted(r).land, part = r.land.index(home).map { shores[$0] }; var out: SIMD2<Float>?, near = Float.infinity
+        func look(_ i: Int) { let q = r.land.middle(i), d = simd_distance(q, home); if d < near, fits(c.s.habitat, r.land[i]), c.s.habitat == .air || shores[i] == part || (c.s.habitat == .both && r.land[i].soil.isSea), Self.ill(r.land[i], f) < Self.unbearable { near = d; out = q } }
+        guard w > 2, h > 2 else { return home }; for _ in 0..<80 { let k = r.dice.below(2 * (w + h)); look(k < w ? w + k : k < 2 * w ? (h - 2) * w + k - w : k < 2 * w + h ? (k - 2 * w) * w + 1 : (k - 2 * w - h) * w + w - 2) }; if let out { return out }
+        for _ in 0..<300 { let i = r.dice.below(r.land.tiles.count); guard !r.land[i].soil.isSea else { continue }; var isBeach = false; r.land.around(i) { if r.land[$0].soil.isSea { isBeach = true } }; if isBeach { look(i) } }; return out ?? home }
+    /// A company of one kind somewhere in one of its homes, or on its way there from outside; how many found room.
+    @discardableResult func arrive(_ c: Creature, _ r: Realm, _ n: Int, isNew: Bool = false) -> Int { let f = feet(c, r); guard n > 0, let b = r.dice.pick(c.s.biomes.filter { grounds[$0]?.isEmpty == false }) else { return 0 }; var at: SIMD2<Float>?
+        for _ in 0..<12 { guard let i = r.dice.pick(grounds[b]!) else { break }; if fits(c.s.habitat, r.land[i]), Self.ill(r.land[i], f) < Self.unbearable { at = r.land.middle(i); break }
             if c.s.habitat == .water, let w = tile(near: r.land.middle(i), 14, r, tries: 30, worth: { isWet($0) ? 1 : 0 }) { at = r.land.middle(w); break } }
-        guard let at else { return 0 }; var done = 0, herd: Ref = 0
+        guard let home = at else { return 0 }; let at = isNew ? gate(c, to: home, r) : home, isWalking = simd_distance(at, home) > 3; var done = 0, herd: Ref = 0
         for k in 0..<n { var q = k == 0 ? at : about(at, 2.5, r); if r.land.index(q).map({ fits(c.s.habitat, r.land[$0]) }) != true { q = at }; guard let id = r.create(c.s.id, at: q, shape: { $0.sex = c.s.birth == .live || c.s.birth == .eggs ? (done % 2 == 0 ? .female : .male) : .none; $0[.food] = 0.7 }) else { continue }; done += 1
-            r.souls[id]!.born = r.years - Double(r.stats(id)[.lifespan] * (0.15 + r.dice.roll() * 0.3)); if c.s.isHerd, r.isLaw("life.herds") { if herd == 0 { herd = r.found(.family, "The Newly Arrived \(c.e.name)s", by: id) { $0.leader = id; $0.numbers["wild"] = 1 }; herds.insert(herd) }; r.join(id, .family, herd) } }; return done }
-    /// Once a month: kinds that have died out wander in again, and rarely somebody odd.
+            r.souls[id]!.born = r.years - Double(r.stats(id)[.lifespan] * (0.15 + r.dice.roll() * 0.3)); if c.s.isHerd, r.isLaw("life.herds") { if herd == 0 { herd = r.found(.family, "The Newly Arrived \(c.e.name)s", by: id) { $0.leader = id; $0.numbers["wild"] = 1 }; herds.insert(herd) }; r.join(id, .family, herd) }
+            // It knows where it is going, and was born to that ground and not to the edge of the map.
+            if isWalking { if b.info.adaptation != nil { r.gain(id, b.bornTrait) }; r.souls[id]!.needs[Need.food.rawValue] = 0.9; let q = k == 0 ? home : about(home, 2, r); r.souls[id]!.urge = "life.home"; r.souls[id]!.task = "Heading home"; aims[id] = Aim(urge: "life.home", until: r.time + 20 + Double(simd_distance(at, home)) * 1.5, at: r.land.index(q).map { fits(c.s.habitat, r.land[$0]) } == true ? q : home) } }; return done }
+    /// Once a month: of which wild kinds a pair is left that can have young together, where the last few of a kind are, and which kinds do well.
+    func pairs(_ r: Realm) { paired.removeAll(keepingCapacity: true); few.removeAll(keepingCapacity: true); var some: [String: [BodyID]] = [:]
+        for (k, n) in census where n > 0 { guard let c = Creature.of[k], !c.s.isSapient else { continue }; if n > 40 { paired.insert(k) } else { some[k] = [] }; if n >= 6, c.s.rank >= 2, !c.s.biomes.isEmpty { thrived.insert(k) } }
+        for (id, s) in r.souls where some[s.species] != nil && r.isAlive(id) && s.turnsBack == nil { some[s.species]!.append(id) }
+        for (k, ids) in some { let c = Creature.of[k]!; guard c.s.birth == .live || c.s.birth == .eggs else { if ids.count > 1 || c.s.birth != .made && !ids.isEmpty { paired.insert(k) }; continue }
+            // Too old is as good as gone; the young and the unhatched still count.
+            let able = ids.sorted().filter { r.years - r.souls[$0]!.born < Double(r.stats($0)[.lifespan]) }, mothers = able.filter { r.souls[$0]!.sex == .female }, fathers = able.filter { r.souls[$0]!.sex == .male }
+            if mothers.contains(where: { a in fathers.contains { !BodyDomain.isKin(a, $0, r) } }) { paired.insert(k) }; if ids.count <= 12 { few[k] = able.filter { r.souls[$0]!.isGrown && !r.souls[$0]!.isEgg } } } }
+    /// Whether killing one more could be the end of its kind here.
+    public func isScarce(_ species: String) -> Bool { guard let c = Creature.of[species], !c.s.isSapient, !c.s.biomes.isEmpty else { return false }; let n = census[species] ?? 0; return n > 0 && (n < 5 || n <= 40 && !paired.contains(species)) }
+    /// The last of a kind that once did well here. Somebody notices, and whoever did it has to live with the quiet.
+    func last(_ s: Soul, _ t: Tiding, _ r: Realm) { let k = s.species; guard census[k] ?? 0 <= 0, let c = Creature.of[k], thrived.remove(k) != nil else { return }; lost[k] = r.years; let name = c.e.name.lowercased()
+        guard let killer = t.other, let o = r.souls[killer] else { r.record("The last \(name) died" + (t.cause.map { " " + GoreDomain.word($0.rawValue) } ?? "") + ". Nobody noticed until later.", 0xB98B45, at: t.at, in: .places, of: t.who.map { Subject.being($0) }); return }
+        guard r.has(killer, tag: .person) else { r.record("The last \(name) was eaten, or near enough. \(Creature.of[o.species]?.e.name ?? "Something") did it and is already hungry again.", 0xB98B45, at: t.at, in: .places, of: .being(killer)); return }
+        r.record("\(o.displayName)" + (r.groups[o[.village]].map { " of \($0.name)" } ?? "") + " killed the last \(name). Supper was eaten in silence.", 0xB98B45, at: t.at, in: .places, of: .being(killer)); r.remember(killer, "Killed the last \(name)", about: nil, at: t.at, weight: 0.9)
+        if o[.village] != 0 { for x in (r.members[o[.village]] ?? []).sorted() where r.isAlive(x) { r.cheer(x, -0.08, "That was the last \(name). It is quiet out there.") } } }
+    /// Once a month: a kind with no pair left gets company from beyond the edge, and rarely somebody odd turns up.
     func arrivals(_ r: Realm) { guard r.isLaw("life.arrivals"), r.plan.shape != .blank else { return }; for b in Biome.allCases { guard let all = Creature.wild[b], grounds[b]?.count ?? 0 >= 8, r.dice.roll() < 0.35, let k = r.dice.pick(all), let c = Creature.of[k], c.s.birth != .made || k == "sweeper" || k == "drone" || k == "courtier" else { continue }
-            if census[k] ?? 0 < 2 { let n = arrive(c, r, c.s.isHerd ? 4 : 2); if n > 0 { arrived[k, default: 0] += 1 } } } }
+            let had = census[k] ?? 0; guard !paired.contains(k), had < room(c.s, r), arrive(c, r, c.s.isHerd ? 4 : 2, isNew: true) > 0 else { continue }; paired.insert(k)
+            if had <= 0, let since = lost.removeValue(forKey: k) { let gone = Int(r.years - since); r.record(gone < 2 ? "Back already: the \(c.e.name.lowercased())." : "Seen again after \(gone) years: the \(c.e.name.lowercased()).", 0x8FB36A, at: r.souls.filter { $0.value.species == k && r.isAlive($0.key) }.map(\.key).min().flatMap { r.place($0) }, in: .places) } } }
     /// Big things are drawn by what the ground has become.
-    func omens(_ r: Realm) { guard r.isLaw("life.giants"), r.plan.shape != .blank, r.years > 5, r.dice.roll() < 0.12, beasts.count < 3 else { return }; let area = max(1, grounds.values.reduce(0) { $0 + $1.count }); func share(_ b: Biome) -> Float { Float(grounds[b]?.count ?? 0) / Float(area) }
+    func omens(_ r: Realm) { guard r.isLaw("life.giants"), r.plan.shape != .blank, beasts.count < 3 else { return }; let area = max(1, grounds.values.reduce(0) { $0 + $1.count }); func share(_ b: Biome) -> Float { Float(grounds[b]?.count ?? 0) / Float(area) }
         var hot = 0, n = 0, metal = false; for i in stride(from: Int(r.steps % 37), to: r.land.tiles.count, by: 37) { n += 1; let t = r.land[i]; if t.heat > 30 || t.fire > 0 || t.cover == .solder { hot += 1 }; if t.isBuilt { metal = true } }
-        var calls: [String] = []; if Float(hot) / Float(max(1, n)) > 0.04 { calls += ["kaiju", "wyrm"] }; if share(.mosswood) > 0.2 { calls.append("golem") }; if share(.abyssShore) > 0.03, r.isNight { calls.append("deepOne") }; if r.age == .yellowSign || share(.carcosa) > 0.05 { calls.append("yellowKing") }; if metal, r.age == .twinMoons { calls.append("saucer") }
-        if let k = r.dice.pick(calls), census[k] ?? 0 == 0 { summon(k, r) } }
+        // The louder the ground calls, the sooner somebody comes: from nothing at the edge of hearing to one month in eight.
+        var calls: [(kind: String, force: Float)] = []; func call(_ k: String, _ much: Float, over least: Float) { if much > least { calls.append((k, min(1, much / least - 1))) } }
+        let heat = Float(hot) / Float(max(1, n)); call("kaiju", heat, over: 0.04); call("wyrm", heat, over: 0.04); call("golem", share(.mosswood), over: 0.2); if r.isNight { call("deepOne", share(.abyssShore), over: 0.03) }; if r.age == .yellowSign { calls.append(("yellowKing", 1)) } else { call("yellowKing", share(.carcosa), over: 0.05) }; if metal, r.age == .twinMoons { calls.append(("saucer", 1)) }
+        if let k = r.dice.pick(calls), r.dice.roll() < 0.12 * k.force, census[k.kind] ?? 0 == 0 { summon(k.kind, r) } }
 
     // MARK: Powers
 

@@ -46,4 +46,44 @@ final class LifeTests: XCTestCase {
             for (kind, count) in peak { XCTAssertLessThanOrEqual(count, Lore.species[kind]!.limit, "seed \(seed): \(kind)") }
         }
     }
+
+    // MARK: Cause and effect
+
+    private func field(_ shape: (Int, inout Tile) -> Void = { _, _ in }) -> Trial { let t = Trial()
+        for law in ["sky.weather", "land.grass", "land.seeds", "land.plants", "land.trees", "ruin.natural", "ruin.other", "horror.visitors", "life.arrivals", "life.giants"] { t.r.setLaw(law, false) }
+        for i in t.r.land.tiles.indices { t.r.land.edit(i) { shape(i % 64, &$0) } }; return t }
+    /// Steps until `done` holds, at most `seconds`.
+    private func wait(_ t: Trial, _ seconds: Int, _ done: () -> Bool) -> Bool { for _ in 0..<(seconds * 10) { if done() { return true }; t.run(0.1) }; return done() }
+
+    func testFlightDoesNotEndInEtchant() { let t = field { x, tile in if x >= 38 { tile.cover = .etchant; tile.depth = 4 } }, r = t.r, life = r.part(LifeDomain.self), hen = r.create("hen", at: [32, 32])!
+        life.frights[hen] = [30, 32]; r.souls[hen]![.safety] = 0.3; var far: Float = 0, ran = false
+        for _ in 0..<80 { t.run(0.1); if r.souls[hen]?.urge == "life.flee" { ran = true }; far = max(far, r.place(hen)?.x ?? 99) }; XCTAssertTrue(ran); XCTAssertLessThan(far, 38) }
+    func testAStrangerLeavesTheEmbersAndANativeStays() { let t = field { x, tile in if x < 30 { tile.biome = .emberfield } }, r = t.r, life = r.part(LifeDomain.self), cow = r.create("cow", at: [25, 32])!, native = r.create("scorpion", at: [10, 32])!
+        XCTAssertTrue(wait(t, 30) { r.place(cow).map { $0.x >= 30 } ?? false })
+        let tile = r.land[r.land.index([10, 32])!]; XCTAssertLessThan(LifeDomain.ill(tile, life.feet(r.souls[native]!, Creature.of["scorpion"]!, r)), LifeDomain.unbearable) }
+    func testAWoundedWolfLiesDown() { let t = field(), wolf = t.r.create("wolf", at: [32, 32])!; t.r.souls[wolf]![.food] = 0.9; t.hamlet.hurt(wolf, 0.6, push: .zero, cause: .crush)
+        XCTAssertTrue(wait(t, 60) { t.r.souls[wolf]?.urge == "life.rest" || t.r.has(status: "asleep", wolf) && t.r.part(LifeDomain.self).aims[wolf]?.urge == "life.rest" }) }
+    func testACowLeavesBareGroundForGrass() { let t = field { x, tile in if x >= 44 { tile.growth = .grass; tile.stage = 200 } }, cow = t.r.create("cow", at: [18, 32])!; t.r.souls[cow]![.food] = 0.5
+        XCTAssertTrue(wait(t, 150) { t.r.souls[cow].map { $0[.food] > 0.6 } ?? false }); XCTAssertGreaterThan(t.r.place(cow)?.x ?? 0, 40) }
+    func testASproutIsNoMealAndRootsStay() { var tile = Tile(); tile.growth = .grass; tile.stage = 200; let full = LifeDomain.worth(tile, .grass); tile.stage = 30; XCTAssertEqual(LifeDomain.worth(tile, .grass), full / 2, accuracy: 0.001); tile.stage = 10; XCTAssertEqual(LifeDomain.worth(tile, .grass), 0)
+        let t = field { _, tile in tile.growth = .grass; tile.stage = 60 }, cow = t.r.create("cow", at: [32, 32])!; t.r.souls[cow]![.food] = 0.3; XCTAssertTrue(wait(t, 60) { t.r.souls[cow].map { $0[.food] > 0.4 } ?? false })
+        // One cow takes more than one tile's worth, and nothing by the root.
+        XCTAssertGreaterThan(t.r.land.tiles.filter { $0.growth == .grass && $0.stage < 20 }.count, 1); XCTAssertFalse(t.r.land.tiles.contains { $0.growth == .none }) }
+    func testBrothersAndSistersAreNoPair() { let t = field(), r = t.r, life = r.part(LifeDomain.self), mother = r.create("hen", at: [20, 20])! { $0.sex = .female }
+        for k in 0..<2 { r.create("hen", at: [21, 20]) { $0.sex = k == 0 ? .female : .male; $0.mother = mother } }; life.count(r); life.pairs(r); XCTAssertFalse(life.paired.contains("hen")); XCTAssertTrue(life.isScarce("hen"))
+        r.create("hen", at: [50, 50]) { $0.sex = .male }; life.count(r); life.pairs(r); XCTAssertTrue(life.paired.contains("hen")) }
+    func testNewcomersWalkInFromTheEdge() throws { let c = try XCTUnwrap(Creature.of["wolf"]), home = try XCTUnwrap(c.s.biomes.first), t = Trial(), r = t.r, life = r.part(LifeDomain.self); r.setLaw("sky.weather", false)
+        for i in r.land.tiles.indices where abs(i % 64 - 32) < 6 && abs(i / 64 - 32) < 6 { r.land.edit(i) { $0.biome = home } }; life.survey(r); XCTAssertEqual(life.arrive(c, r, 2, isNew: true), 2)
+        let all = r.souls.keys.filter { r.souls[$0]?.species == "wolf" }; for x in all { let p = try XCTUnwrap(r.place(x)); XCTAssertLessThan(min(p.x, p.y, 64 - p.x, 64 - p.y), 5) }
+        XCTAssertTrue(wait(t, 150) { all.contains { r.place($0).map { simd_distance($0, [32, 32]) < 10 } ?? false } }) }
+    func testFishingTakesFromTheShoal() { let t = field { x, tile in if x < 30 { tile.soil = .ocean } }, r = t.r; t.hamlet.water = { $0.x < 30 }; let seal = r.create("seal", at: [32, 32])!; r.souls[seal]![.food] = 0.4
+        XCTAssertTrue(wait(t, 120) { r.part(TownsDomain.self).shoals.values.contains { $0 < 1 } }) }
+    func testSettlersKnowEachOther() { let t = field { x, tile in if x < 10 { tile.soil = .ocean } else if x < 30 { tile.growth = .bush; tile.stage = 200 } }, r = t.r; t.hamlet.water = { $0.x < 10 }; let band = r.part(LifeDomain.self).settlers("human", r); XCTAssertGreaterThanOrEqual(band.count, 4)
+        for x in band { let s = r.souls[x]!; XCTAssertTrue(s.isGrown ? s.lover.map(band.contains) ?? false : s.mother.map(band.contains) ?? false); for y in band { XCTAssertLessThan(simd_distance(r.place(x)!, r.place(y)!), 12) } } }
+    func testADragonGetsHungry() { let t = field(), dragon = t.r.create("wyrm", at: [32, 32])!; XCTAssertGreaterThan(t.r.stats(dragon)[.hunger], 0) }
+    func testTheLastOfAKindIsMissed() { let t = field(), r = t.r, life = r.part(LifeDomain.self), wolf = r.create("wolf", at: [32, 32])!, man = r.create("human", at: [33, 32])!; r.souls[man]!.name = "Ada"; life.count(r); life.thrived = ["wolf"]
+        r.harm(wolf, 1e6, .claw, by: man); t.run(0.5); XCTAssertNotNil(life.lost["wolf"]); XCTAssertTrue(r.souls[man]!.memories.contains { $0.what?.contains("last wolf") ?? false }) }
+    func testWhoeverWakesCanReason() { let t = field(), deer = t.r.create("deer", at: [32, 32])!; t.run(1); XCTAssertFalse(t.r.can(deer, .reason)); t.r.part(LifeDomain.self).ascend(deer, t.r); XCTAssertTrue(t.r.can(deer, .reason)) }
+    func testColdAnimalsDigIn() { let t = field { _, tile in tile.frost = 220 }, r = t.r, life = r.part(LifeDomain.self), sheep = r.create("sheep", at: [32, 32])!; r.souls[sheep]![.warmth] = 0.24
+        XCTAssertTrue(wait(t, 40) { life.buried.contains(sheep) }); XCTAssertTrue(r.people.being(sheep)?.isIndoors ?? false) }
 }
