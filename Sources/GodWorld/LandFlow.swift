@@ -114,7 +114,11 @@ extension LandDomain {
         if t.frost > 0, left > 0 {
             let snow = min(Int(t.frost), left * 4, 64)
             melt(i, snow, r)
-            return left - (snow + 3) / 4
+            // A buried spark also loses heat to the snow above it. Loose powder
+            // lets more air through than packed snow; a single layer is exposed.
+            let buried = Int(t.frost) - snow
+            let smothered = buried > 0 ? Int(Float(buried) * r.dice.roll() / 4) : 0
+            return max(0, left - (snow + 3) / 4 - smothered)
         }
         return left
     }

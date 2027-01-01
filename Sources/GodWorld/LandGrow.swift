@@ -141,7 +141,8 @@ extension LandDomain {
     }
     private func grow(_ i: Int, _ t: Tile, _ w: Float, _ x: Rules, _ r: Realm) { let g = t.growth, c = x.climate
         if g == .none { guard t.biome != .none, t.cover == .none, t.char < 90, t.fire == 0 else { return }; let roll = r.dice.roll()
-            if x.seeds, roll < 0.05 * c.growth / Self.year { sprout(i, r, x) } else if x.ores, roll > 1 - 0.0036 / Self.year, ores(near: i, r) < 2 { if let o = pick(t.biome.info.ores, r), rootsFit(o, i, r) { r.land.plant(i, o) } }; return }
+            // Thick growth supports more seedlings even before the canopy closes.
+            if x.seeds, roll < 0.05 * c.growth * (x.dense ? 1.5 : 1) / Self.year { sprout(i, r, x) } else if x.ores, roll > 1 - 0.0036 / Self.year, ores(near: i, r) < 2 { if let o = pick(t.biome.info.ores, r), rootsFit(o, i, r) { r.land.plant(i, o) } }; return }
         if g == .bones { if r.dice.roll() < 0.12 / Self.year { r.land.edit(i) { $0.growth = .none; $0.stage = 0 } }; return }
         guard g.isPlant, t.fire == 0 else { return }; let home = t.strain == .none ? t.biome : t.strain, pace = (g == .wheat && (t.cover != .field || r.land.owner[i] == 0) ? x.pace(.grass) : x.pace(g)) * c.growth
         // A stranger in the wrong country, a field gone wild, frost and drought.
