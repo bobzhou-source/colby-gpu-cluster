@@ -157,7 +157,7 @@ extension BodyDomain {
         switch u {
         case "body.landfall": guard let i = bank(p, id, r) else { return false }; a.tile = i; a.goal = r.land.middle(i); head(id, a.goal, run: true, r); return true
         case "body.flee": guard let m = more[id], let foe = m.foe, r.isAlive(foe), let q = r.place(foe), simd_distance(p, q) < 10, !dares(id, foe, r) else { return false }; a.who = foe; r.people.order(id, .flee(SIMD3(q.x, q.y, 0))); return true
-        case "body.hitback": guard let m = more[id], let foe = m.foe, r.isAlive(foe), let q = r.place(foe), simd_distance(p, q) < 7, dares(id, foe, r) else { return false }; return to(foe, run: true)
+        case "body.hitback": guard let m = more[id], let foe = m.foe, r.isAlive(foe), let q = r.place(foe), case let d = simd_distance(p, q), d < 7 && dares(id, foe, r) || d < Self.cry && together(id, foe, r) else { return false }; return to(foe, run: true)
         case "body.provisions": return true
         case "body.forage": guard r.has(id, tag: .person) || diet != Lore.species[s.species]?.diet else { return false }; return meal(diet)
         case "body.nibble": return meal(diet.intersection([.grass, .leaves, .flowers, .nectar, .fruit, .algae])); case "body.gnaw": return meal(diet.intersection([.wood, .minerals, .earth, .solder])); case "body.plug": return meal([.current])
@@ -200,12 +200,12 @@ extension BodyDomain {
         case "body.called": guard let h = r.structures.values.filter({ x in Lore.find(.landmark, x.kind)?.affects.contains { $0.hasPrefix("trait.") && s.traits.contains(String($0.dropFirst(6))) } ?? false }).min(by: { (simd_distance($0.middle, p), $0.id) < (simd_distance($1.middle, p), $1.id) }) else { return false }; a.goal = h.middle; head(id, a.goal, r); return true
         case "body.sow": return tile(sight) { t, i in t.growth == .flower && i != r.land.index(p) }
         case "body.look": guard let x = sights.last(where: { r.time - $0.time < 60 && simd_distance($0.at, p) < 30 && simd_distance($0.at, p) > 3 }), !avoids(x.at), r.isMade(id, "curious") || r.part(RuinDomain.self).danger(near: x.at, r) == nil else { return false }; let d = simd_normalize(p - x.at); a.goal = x.at + d * 2.5; head(id, a.goal, r); return true
-        case "body.trail": guard let m = [s.mother, s.father].compactMap({ $0 }).first(where: r.isAlive), let q = r.place(m), simd_distance(p, q) < 30 else { return false }; a.who = m; r.people.order(id, .follow(m)); return true
-        case "body.play": a.who = who(id, 8, r) { o, x in !x.isGrown && !isBusy(o, r) ? r.dice.roll() : nil }; if let o = a.who { return to(o, run: true) }; return wander(2.5, about: p)
+        case "body.trail": guard let m = [s.mother, s.father].compactMap({ $0 }).first(where: { r.isAlive($0) && mayTrail(s, $0, r) }), let q = r.place(m), simd_distance(p, q) < 30 else { return false }; a.who = m; r.people.order(id, .follow(m)); return true
+        case "body.play": a.who = who(id, 8, r) { o, x in !x.isGrown && !isBusy(o, r) ? r.dice.roll() : nil }; if let o = a.who { return to(o, run: true) }; return wander(2.5, about: yard(s, p, r))
         case "body.kick": if let h = r.structures.values.lazy.filter({ simd_distance_squared($0.middle, p) < 64 && $0.health > 0.2 }).min(by: { $0.id < $1.id }) { a.goal = h.middle; a.tile = Int(h.id); a.stage = 1; r.people.order(id, .strike(SIMD3(h.middle.x, h.middle.y, 0))); return true }; return wander(2, about: p)
         case "body.tantrum": a.who = who(id, 5, r) { o, x in x.isGrown ? -r.regard(id, o) : nil }; return to(a.who, run: true) || wander(2, about: p)
         case "body.light": return tile(6) { t, i in !t.isBuilt && [.grass, .bush, .tree, .wheat, .flower].contains(t.growth) && t.fire == 0 && t.water < 10 && (r.land.owner[i] == 0 || r.land.owner[i] != s[.village] || s.traits.contains("matchhappy")) }
-        case "body.stroll": guard s.mood > -0.45 else { return false }; return wander(s.traits.contains("wanderer") ? 24 : 9, about: p); case "body.potter": return wander(3, about: r.structures[s.home]?.middle ?? r.groups[s[.village]].map { simd_distance($0.middle, p) < 20 ? $0.middle : p } ?? p); case "body.frolic", "body.parade": return wander(5, about: p)
+        case "body.stroll": guard s.mood > -0.45 else { return false }; return wander(s.traits.contains("wanderer") && s.isGrown ? 24 : 9, about: yard(s, p, r)); case "body.potter": return wander(3, about: r.structures[s.home]?.middle ?? r.groups[s[.village]].map { simd_distance($0.middle, p) < 20 ? $0.middle : p } ?? p); case "body.frolic", "body.parade": return wander(5, about: p)
         default: r.people.order(id, .stay); return true } }
 
     private struct Show { let status: StatusID, seconds: Double, mine: String, theirs: String? }
@@ -221,7 +221,14 @@ extension BodyDomain {
         if s.statuses["drowning"] != nil, u != "body.landfall", Lore.urge[u]?.layer == .now { return .done }
         switch u {
         case "body.landfall": return isAt(id, a.goal, 0.7, r) ? .done : .going
-        case "body.flee": guard let f = a.who, r.isAlive(f), let q = r.place(f) else { r.souls[id]![.safety] += 0.3; return .done }; if simd_distance(p, q) > 11 || now - a.began > 7 { r.souls[id]![.safety] += 0.4; return .done }; r.people.order(id, .flee(SIMD3(q.x, q.y, 0))); return .going
+        case "body.flee": guard let f = a.who, r.isAlive(f), let q = r.place(f) else { r.souls[id]![.safety] += 0.3; return .done }
+            // Behind a door he waits until it has gone. Outside he runs for one, and without one simply away.
+            let towns = r.part(TownsDomain.self), isIn = towns.inside[id]?.urge == u, refuge = isIn ? nil : shelter(id, s, p, from: q, r)
+            if simd_distance(p, q) > 11 || now - a.began > (isIn ? 30 : refuge == nil ? 7 : 12) { r.souls[id]![.safety] += 0.4; return .done }
+            if isIn { r.people.order(id, .stay); return .going }
+            guard let goal = refuge, goal.house != nil || simd_distance(goal.at, p) > 1.5 else { r.people.order(id, .flee(SIMD3(q.x, q.y, 0))); return .going }
+            if let h = goal.house, simd_distance(goal.at, p) < 1.3 { towns.enter(id, h, u, r) } else { head(id, goal.at, run: true, r) }
+            return .going
         case "body.hitback", "body.fight", "body.tantrum": guard let f = a.who else { if stay(3) { muse(id, "tantrum", r); return .done }; return .going }
             guard r.isAlive(f), let x = r.souls[f], isNear(f, 16) else { if u == "body.fight" { muse(id, "wongrudge", r) }; return .done }
             // Neighbours stop before it is murder, unless one is cruel or the hatred is complete.
@@ -279,7 +286,7 @@ extension BodyDomain {
                 else if ![.none, .stone, .copper, .silicon, .gold, .cobalt, .moonstone, .bones].contains(r.land[i].growth) { r.land.edit(i) { $0.stage = $0.stage < 250 ? $0.stage + 4 : $0.stage } } }; if r.groups[s[.village]] != nil { r.groups[s[.village]]!.goods[.manure, default: 0] += 1 }; return .done
         case "body.sow": guard isAt(id, a.goal, 1.4, r) else { return .going }; guard stay(1) else { return .going }; var free: [Int] = []; r.land.around(a.tile) { let t = r.land[$0]; if t.growth == .none || t.growth == .grass, !t.isBuilt, !t.soil.isSea, t.biome != .none { free.append($0) } }; if let i = r.dice.pick(free) { let of = r.land[a.tile].strain; r.land.edit(i) { $0.growth = .flower; $0.stage = 1; $0.strain = of }; r.tell(Tiding(.sprouted, id, by: id, at: r.land.middle(i))) }; if r.diet(id).contains(.nectar) { r.souls[id]![.food] += 0.15 }; return .done
         case "body.look": guard isAt(id, a.goal, 2, r) else { return .going }; guard stay(3) else { return .going }; muse(id, "looked", r); return .done
-        case "body.trail": guard let m = a.who, r.isAlive(m) else { return .done }; if now - a.began > 9 { r.souls[id]![.company] += 0.4; r.souls[id]![.safety] += 0.2; return .done }; return .going
+        case "body.trail": guard let m = a.who, r.isAlive(m), mayTrail(s, m, r) else { return .done }; if now - a.began > 9 { r.souls[id]![.company] += 0.4; r.souls[id]![.safety] += 0.2; return .done }; return .going
         case "body.play": guard isAt(id, a.goal, 1.5, r) || now - a.began > 6 else { return .going }; if a.stage < 3 { a.stage += 1; a.goal = p + SIMD2(r.dice.roll() - 0.5, r.dice.roll() - 0.5) * 5; head(id, a.goal, run: true, r); a.began = now; return .going }; muse(id, "played", r); r.souls[id]![.company] += a.who == nil ? 0.1 : 0.4; if let o = a.who, r.isAlive(o) { muse(o, "played", r); r.feel(id, for: o, 0.1); r.feel(o, for: id, 0.1); befriendIfClose(id, o, r) }; return .done
         case "body.kick": guard isAt(id, a.goal, a.stage == 1 ? 4 : 1.4, r) else { return .going }; guard stay(1.5) else { return .going }; if a.stage == 1 { r.batter(Ref(a.tile), 0.01, by: id) }; if r.dice.roll() < 0.15 { r.harm(id, 3, .crush) }; muse(id, "kicked", r); return .done
         case "body.throwhat": if a.stage == 0 { a.stage = 1; if let q = r.people.footing(near: p + SIMD2(r.dice.roll() - 0.5, r.dice.roll() - 0.5) * 6) { r.afflict(id, "tantrum", for: 2); r.people.near(SIMD2(q.x, q.y), 1.5) { if $0.id != id { r.feel($0.id, for: id, -0.05) }; return true } } }; guard stay(2) else { return .going }; muse(id, "hat", r); return .done
@@ -476,7 +483,7 @@ extension BodyDomain {
         } }
     }
     /// Whether the two would look at each other at all.
-    private func suits(_ a: BodyID, _ s: Soul, _ b: BodyID, _ x: Soul, _ r: Realm) -> Bool { if s.sex == .none || x.sex == .none || r.isMade(a, "anytwo") { return true }; return s.sex == x.sex ? likesOwn(a) && likesOwn(b) : !likesOwn(a) && !likesOwn(b) }
+    func suits(_ a: BodyID, _ s: Soul, _ b: BodyID, _ x: Soul, _ r: Realm) -> Bool { if s.sex == .none || x.sex == .none || r.isMade(a, "anytwo") { return true }; return s.sex == x.sex ? likesOwn(a) && likesOwn(b) : !likesOwn(a) && !likesOwn(b) }
     /// What a thinks of b as a match.
     private func charm(_ a: BodyID, _ b: BodyID, _ r: Realm) -> Float { guard let s = r.souls[a], let x = r.souls[b] else { return -1 }; let coats = r.groups[s[.make]]?.traits.contains { $0.hasPrefix("coat") && r.groups[x[.make]]?.traits.contains($0) == true } == true
         return 0.2 + r.regard(a, b) + r.stats(b)[.charm] * 0.03 + likeness(s, x) + (coats ? 0.1 : 0) - Float(abs(s.born - x.born)) * 0.012 - (more[b]?.dirt ?? 0) * 0.2 }

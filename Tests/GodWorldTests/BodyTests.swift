@@ -166,6 +166,64 @@ final class BodyLivesTests: XCTestCase {
         for _ in 0..<200 { t.run(0.1); r.people.heal(id, 1); if r.people.being(id)?.isIndoors == true, r.souls[id]!.urge == "towns.shelter", !r.clouds.isEmpty { isCovered = true } }
         XCTAssertTrue(isCovered); t.run(12); XCTAssertNotEqual(r.souls[id]!.urge, "towns.shelter")
     }
+    /// A village with a house, two grown-ups, and a child that is nobody's yet. Nobody thinks for himself.
+    private func hamletWithAHouse() throws -> (t: Trial, folk: [BodyID], child: BodyID, village: Ref, door: SIMD2<Float>, out: SIMD2<Float>) {
+        let t = Trial(), r = t.r, towns = r.part(TownsDomain.self), all = try people(t, [32, 34], [33, 34], [32, 35])
+        let v = try XCTUnwrap(towns.settle(nil, at: [32, 32], r)), town = try XCTUnwrap(towns.towns[v]); towns.survey(town, r)
+        let house = try XCTUnwrap(towns.raise("house", try XCTUnwrap(towns.spot("house", town, r)), v, done: 1, r))
+        if !town.builds.contains(house) { town.builds.append(house) }
+        for id in all { r.join(id, .village, v) }; t.run(1.5)
+        for id in all { r.join(id, .make, 0); r.souls[id]!.traits = []; r.cure(id, "asleep"); for n in Need.allCases { r.souls[id]![n] = 1 } }
+        r.souls[all[2]]!.isGrown = false; r.souls[all[2]]!.born = r.years - 4; for id in all { r.renew(id) }
+        let door = towns.door(house, r), out = simd_normalize(door - r.structures[house]!.middle)
+        return (t, Array(all.prefix(2)), all[2], v, door, out)
+    }
+    func testASmallOneRunsForTheDoorAndNotJustAway() throws {
+        let (t, _, child, _, door, out) = try hamletWithAHouse(), r = t.r, body = r.part(BodyDomain.self), at = door + out * 4
+        r.people.place(child, at: SIMD3(at, 0)); let wolf = try XCTUnwrap(r.create("wolf", at: at + out * 4)); r.driven.append(wolf)
+        body.more[child, default: .init()].foe = wolf; body.more[child]!.foeUntil = r.time + 60; r.souls[child]![.safety] = 0.1; r.souls[child]!.urge = "body.flee"
+        var isIn = false; for _ in 0..<30 where !isIn { _ = body.pursue("body.flee", child, r); t.run(1.0 / 3); isIn = r.people.being(child)?.isIndoors == true }
+        XCTAssertTrue(isIn, "at \(r.place(child) ?? .zero), the door is at \(door)")
+        for _ in 0..<6 { XCTAssertEqual(body.pursue("body.flee", child, r), .going, "the wolf is still there"); t.run(1.0 / 3); XCTAssertEqual(r.people.being(child)?.isIndoors, true) }
+        r.people.place(wolf, at: SIMD3(2, 2, 0)); XCTAssertEqual(body.pursue("body.flee", child, r), .done)
+    }
+    func testNobodyRunsPastTheBeastToGetHome() throws {
+        let (t, _, child, _, door, out) = try hamletWithAHouse(), r = t.r, body = r.part(BodyDomain.self), at = door + out * 5
+        XCTAssertNotNil(body.shelter(child, r.souls[child]!, at, from: at + out * 3, r)); XCTAssertNil(body.shelter(child, r.souls[child]!, at, from: at - out * 2, r))
+    }
+    func testTheVillageComesForAChildBeforeItIsBitten() throws {
+        let (t, folk, child, _, _, _) = try hamletWithAHouse(), r = t.r, body = r.part(BodyDomain.self)
+        r.people.place(child, at: SIMD3(32, 44, 0)); let wolf = try XCTUnwrap(r.create("wolf", at: [34, 44])); r.driven.append(wolf); t.run(0.5); t.hamlet.hurt(wolf, 0.9, push: .zero, cause: .crush)
+        XCTAssertTrue(body.isMatch(body.force(folk[0], r) + body.force(folk[1], r), for: wolf, r)); XCTAssertEqual(body.force(child, r), 0)
+        r.driven = [wolf, child]; for id in folk { r.souls[id]!.urge = "" }
+        r.tell(Tiding(.hunted, child, by: wolf, at: [34, 44])); var came = Set<BodyID>()
+        for _ in 0..<60 { t.run(1.0 / 30); for id in folk where r.souls[id]?.urge == "body.hitback" { came.insert(id) } }
+        XCTAssertEqual(came.count, 2, "ten metres away, and nobody got up"); XCTAssertTrue(folk.contains { simd_distance(r.place($0)!, [32, 44]) < 9 })
+    }
+    func testAChildThatSeesABeastDoesNotWaitToBeBitten() throws {
+        let (t, _, child, village, _, _) = try hamletWithAHouse(), r = t.r, body = r.part(BodyDomain.self), wolf = try XCTUnwrap(r.create("wolf", at: [35, 35]))
+        r.driven = [wolf]; body.more[child]?.foe = nil; body.callIn(near: [34, 35], from: wolf, of: village, r)
+        XCTAssertEqual(body.more[child]?.foe, wolf); XCTAssertLessThan(r.souls[child]![.safety], 0.35)
+    }
+    func testNobodyTakesAChildAlongToTheWoods() throws {
+        let (t, folk, child, _, _, _) = try hamletWithAHouse(), r = t.r, body = r.part(BodyDomain.self); r.souls[child]!.mother = folk[0]
+        r.people.place(folk[0], at: SIMD3(32, 32, 0)); XCTAssertEqual(body.pursue("body.trail", child, r), .going)
+        r.people.place(folk[0], at: SIMD3(32, 58, 0)); XCTAssertNotEqual(body.pursue("body.trail", child, r), .going)
+        // And it plays where the fire can be seen, or on the way back there.
+        let s = r.souls[child]!; XCTAssertEqual(body.yard(s, [33, 34], r), [33, 34]); XCTAssertLessThan(simd_distance(body.yard(s, [32, 52], r), [32, 32]), 12)
+    }
+    func testWhoKilledAWolfInAngerHasNothingAgainstTheNeighbours() throws {
+        let t = Trial(), r = t.r, all = try people(t, [20, 20], [21, 20]), a = all[0], hen = try XCTUnwrap(r.create("hen", at: [20.5, 20]))
+        r.afflict(a, "angry", for: 30); for _ in 0..<40 where r.isAlive(hen) { r.harm(hen, 1000, .claw, by: a) }; t.run(0.3)
+        XCTAssertFalse(r.isAlive(hen)); XCTAssertFalse(r.has(status: "raging", a))
+    }
+    func testTheRagingKnowTheirOwnAndNobodyTouchesAChild() throws {
+        let t = Trial(), r = t.r, gifts = r.part(GiftsDomain.self), all = try people(t, [32, 32], [33, 32], [34, 32], [36, 32]), a = all[0], friend = all[1], child = all[2], stranger = all[3]
+        let v = try XCTUnwrap(r.part(TownsDomain.self).settle(nil, at: [32, 30], r)); for id in [a, friend] { r.join(id, .village, v) }; r.souls[child]!.isGrown = false; r.renew(child)
+        r.souls[a]!.feelings = [friend: 0.5, child: -0.9]; r.cure(a, "angry"); r.afflict(a, "raging", for: 30)
+        XCTAssertEqual(gifts.enemy(a, r), stranger); r.people.place(stranger, at: SIMD3(60, 60, 0)); XCTAssertNil(gifts.enemy(a, r))
+        r.souls[a]!.feelings[friend] = -0.9; XCTAssertEqual(gifts.enemy(a, r), friend, "whom he cannot stand he still goes for")
+    }
     func testNeighboursDoNotSettleAQuarrelWithLightning() throws {
         let t = Trial(), r = t.r, gifts = r.part(GiftsDomain.self), all = try people(t, [20, 20], [23, 20]), a = all[0], b = all[1]
         // Their first second of life gives them a make and a temper by lot. These two are ordinary neighbours.

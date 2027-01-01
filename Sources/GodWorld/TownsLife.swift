@@ -56,13 +56,16 @@ extension TownsDomain {
                     warnBystanders(at: p, r)
                 } else { alarm(at: p, r) }
             }
-        case .hurt:
-            guard let victim = t.who, let attacker = t.other, let p = t.at, victim != attacker,
+        case .hurt, .hunted:
+            // A beast that has picked one of them out is seen before it bites.
+            guard let victim = t.who, let attacker = t.other, let p = t.event == .hunted ? r.place(victim) : t.at, victim != attacker, t.event == .hurt || r.has(victim, tag: .person),
                   let v = r.souls[victim]?[.village], v != 0, r.isAlive(attacker), r.thinker != nil,
                   r.has(attacker, tag: .monster) || !r.has(attacker, tag: .person) && r.souls[attacker]?[.village] != v || t.cause == .drained || r.souls[attacker]?.urge == "body.desperate" else { continue }
             let body = r.part(BodyDomain.self)
-            // A wolf at the fire is everybody's wolf, and the scream wakes those who sleep out there.
-            let near = r.around(p, 5).map(\.id).filter { id in
+            body.callIn(near: p, from: attacker, of: v, r)
+            // A wolf at the fire is everybody's wolf, and the scream wakes those who sleep out there. A child's is heard across the village.
+            let isSmall = r.souls[victim]?.isGrown == false && r.has(victim, tag: .person)
+            let near = r.around(p, isSmall ? BodyDomain.cry - 2 : 5).map(\.id).filter { id in
                 guard id != victim, id != attacker, let s = r.souls[id], s[.village] == v,
                       r.isAlive(id), !r.driven.contains(id), !r.held.contains(id), !s.hushed.contains("body.hitback") else { return false }
                 return s.statuses["asleep"] != nil || Lore.urge[s.urge]?.layer != .now
@@ -215,7 +218,7 @@ extension TownsDomain {
         let muck = (r.groups[v]!.numbers["muck"] ?? 0) + Double(eaters.values.reduce(0, +)) * 0.06; r.groups[v]!.numbers["muck"] = muck; if muck > 6 + Double(n) * 0.5, let h = r.dice.pick(t.builds.filter { r.structures[$0]?.kind == "house" }), let i = r.land.index(door(h, r)) { r.land.edit(i) { $0.taint = UInt8(min(255, Int($0.taint) + 25)) } }
         reckon(t, folk, r)
         // Burning grass stops nobody from planning a roof; a burning house does.
-        if !t.builds.contains(where: { (r.structures[$0]?.fire ?? 0) > 0 }) { t.hasFoes = foes(t, r); if !t.hasFoes { plan(t, folk, r) } }; hire(t, r); hunger(t, folk, food, r); table(t, folk, r)
+        if !t.builds.contains(where: { (r.structures[$0]?.fire ?? 0) > 0 }) { t.hasFoes = foes(t, r); if !t.hasFoes { plan(t, folk, r) } }; hire(t, r); hunger(t, folk, food, r); remnant(t, folk, r); table(t, folk, r)
         if month % 12 == 0 { newcomers(t, folk, food, r); send(t, folk, r); lend(t, r); for (k, x) in [("people", Float(n)), ("land", Float(t.zone.count)), ("food", Float(food)), ("money", Float(r.groups[v]!.money)), ("houses", Float(t.builds.filter { r.structures[$0]?.kind == "house" && works($0, r) }.count))] { var y = r.groups[v]!.years["towns." + k] ?? []; y.append(x); r.groups[v]!.years["towns." + k] = Array(y.suffix(300)) } }
         if month % 3 == 0 { launch(t, r) }; if r.isLaw("towns.homeground"), let home = r.groups[v]?.leader.flatMap({ r.souls[$0] }).flatMap({ Lore.species[$0.species]?.biomes.first }), t.builds.contains(where: { r.structures[$0]?.kind == "hall" && works($0, r) }), let i = r.dice.pick(t.zone), r.land[i].soil == .soil { r.land.edit(i) { $0.biome = home } } }
     func stock(_ v: Ref, _ g: Good, _ n: Int, _ r: Realm) { guard n > 0, r.groups[v] != nil else { return }; let t = towns[v], stores = t?.builds.reduce(0) { r.structures[$1]?.kind == "store" && works($1, r) ? $0 + 1 : $0 } ?? 0, have = r.groups[v]!.goods[g] ?? 0, now = max(have, min(have + n, 60 + stores * 60)); r.groups[v]!.goods[g] = now; t?.got += Self.feeds(g, now - have) }
@@ -356,11 +359,28 @@ extension TownsDomain {
             else if r.years - was > 0.6, folk.count > 4, r.dice.roll() < 0.4, let id = r.dice.pick(folk.filter { r.souls[$0]!.isGrown && r.souls[$0]!.office.isEmpty && r.souls[$0]!.needs[Need.food.rawValue] < 0.3 }) { let other = haven(for: id, r); r.join(id, .village, 0); origin[id] = v; asked[id] = other; r.cheer(id, -0.1, other.flatMap { r.groups[$0]?.name }.map { "They say there is soup in \($0)." } ?? "There had to be soup somewhere else."); r.remember(id, "Left \(name) hungry", about: nil, at: r.place(id), weight: 0.8) } } }
 
     /// The nearest other village on foot with a bed and bread for one more, and a door that opens: to relatives first, and theirs opens to anybody of the family.
-    private func haven(for id: BodyID, _ r: Realm) -> Ref? { guard let s = r.souls[id], let p = r.place(id) else { return nil }; let map = charted(r), here = r.land.index(p).map { map.land[$0] }, family = s[.family]; var kin = Set<Ref>()
+    private func haven(for id: BodyID, beds: Int = 1, _ r: Realm) -> Ref? { guard let s = r.souls[id], let p = r.place(id) else { return nil }; let map = charted(r), here = r.land.index(p).map { map.land[$0] }, family = s[.family]; var kin = Set<Ref>()
         let open = order.filter { w in guard w != s[.village], let g = r.groups[w], g.ended == nil, g.numbers["famine"] == nil, r.land.index(g.middle).map({ map.land[$0] }) == here, !r.part(GiftsDomain.self).isShut(w, r) else { return false }
             let folk = people(w, r), coming = asked.values.reduce(0) { $1 == w ? $0 + 1 : $0 }; if family != 0, folk.contains(where: { r.souls[$0]?[.family] == family }) { kin.insert(w) }
-            return Int(g.numbers["room"] ?? 0) > coming && food(w, r) > folk.count && (kin.contains(w) || welcomes(s, to: w, among: folk, r, id: id)) }
+            // A child sleeps in somebody's bed, and hardly anybody asks it whose people it is.
+            let isOpen = kin.contains(w) || welcomes(s, to: w, among: folk, r, id: id) || !s.isGrown && !r.isAtWar(s[.kingdom], g.parent) && folk.first.map { r.regard($0, id) > -0.2 } ?? true
+            return Int(g.numbers["room"] ?? 0) >= coming + beds && food(w, r) > folk.count && isOpen }
         return open.min { a, b in (kin.contains(a) ? 0 : 1, simd_distance(r.groups[a]!.middle, p), a) < (kin.contains(b) ? 0 : 1, simd_distance(r.groups[b]!.middle, p), b) } }
+
+    /// A handful with no bread, or with nobody left to start a family with, does not sit and wait for the end: they lock up and go together to where there are people. Strangers get time to turn up first; children without one grown-up are fetched within the season.
+    private func remnant(_ t: Town, _ folk: [BodyID], _ r: Realm) { let v = t.id, all = folk.filter { r.souls[$0]?[.village] == v && r.souls[$0]?.isEgg == false && r.isAlive($0) }, grown = all.filter { r.souls[$0]!.isGrown }, body = r.part(BodyDomain.self)
+        let isStarving = r.groups[v]!.numbers["famine"].map { r.years - $0 > 0.6 } ?? false
+        guard let first = grown.first ?? all.first, grown.count <= 4, !r.part(GiftsDomain.self).isShut(v, r), isStarving || !grown.contains(where: { a in grown.contains { a < $0 && body.mightPair(a, $0, r) } }) else { r.groups[v]!.numbers["alone"] = nil; return }
+        let since = r.groups[v]!.numbers["alone"] ?? r.years; r.groups[v]!.numbers["alone"] = since
+        guard r.years - since >= (grown.isEmpty ? 0.25 : isStarving ? 0 : 1.5), !all.contains(where: { r.driven.contains($0) || r.held.contains($0) }), let to = haven(for: first, beds: grown.count, r), let old = r.groups[v], let new = r.groups[to] else { return }
+        let who = grown.isEmpty ? all.count == 1 ? "\(new.name) took in \(r.say(first)), the last child of \(old.name)." : "\(new.name) took in the children of \(old.name). There was nobody else left to ask."
+            : all.count == 1 ? "\(r.say(first)) locked up \(old.name) and moved to \(new.name)." : "The last of \(old.name) locked up and moved to \(new.name), all \(all.count) of them."
+        r.record(who, 0xC9B98A, at: old.middle, in: .places, of: .group(v), also: to)
+        for id in all { leave(id, r); let s = r.souls[id]!
+            // A king of nobody is a neighbour with a hat.
+            if !s.office.isEmpty, s.office != "king" || new.parent != s[.kingdom] { r.part(StatesDomain.self).office(id, "", r); r.join(id, .kingdom, new.parent) }
+            if s.home != 0 { r.structures[s.home]?.residents.removeAll { $0 == id }; r.souls[id]!.home = 0 }
+            r.souls[id]!.job = ""; r.join(id, .village, to); r.remember(id, "Left \(old.name), and there was nobody to wave", about: nil, at: old.middle, weight: 0.8) } }
 
     // MARK: Plans
     private func heaviest(_ w: [(kind: String, weight: Float)], _ r: Realm) -> (kind: String, weight: Float)? { var x = r.dice.roll() * w.reduce(0) { $0 + $1.weight }; for a in w { x -= a.weight; if x < 0 { return a } }; return w.last }

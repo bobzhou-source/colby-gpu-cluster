@@ -244,6 +244,28 @@ final class TownsTests: XCTestCase {
         live(t, 240) { _ in r.groups[v]!.goods = [:]; for id in a where r.isAlive(id) && r.souls[id]![.village] != w { r.souls[id]![.food] = 0.2 } }
         XCTAssertTrue(a.contains { r.souls[$0]?[.village] == w }, "nobody arrived"); XCTAssertTrue(r.history.contains { $0.text.contains("came to \(r.groups[w]!.name) and stayed") })
     }
+    /// Two villages a walk apart: a few at the one, five with beds and bread at the other.
+    private func lastOnes(_ n: Int, grown: Bool) throws -> (t: Trial, few: [BodyID], from: Ref, to: Ref) {
+        let t = country(96), r = t.r, d = towns(t); r.laws["towns.migrants"] = false; let a = band(t, n, 14, 48), b = band(t, 5, 78, 48)
+        for id in a { r.souls[id]!.isGrown = grown }
+        let v = try XCTUnwrap(d.settle(a[0], at: [16.5, 48.5], r)), w = try XCTUnwrap(d.settle(b[0], at: [80.5, 48.5], r)); for id in a.dropFirst() { r.join(id, .village, v) }; for id in b.dropFirst() { r.join(id, .village, w) }
+        let town = try XCTUnwrap(d.towns[w]); d.survey(town, r); for _ in 0..<3 { _ = d.raise("house", try XCTUnwrap(d.spot("house", town, r)), w, tier: 2, done: 1, r) }
+        r.groups[v]!.goods = [.bread: 60]; r.groups[w]!.goods = [.bread: 300]; return (t, a, v, w)
+    }
+    func testChildrenWithoutAGrownUpAreTakenIn() throws {
+        let (t, few, _, w) = try lastOnes(3, grown: false), r = t.r
+        live(t, 60) { _ in for id in r.souls.keys { r.souls[id]![.food] = 0.9 } }
+        for id in few { XCTAssertEqual(r.souls[id]?[.village], w) }
+    }
+    func testTheLastOneMovesToWherePeopleAreAndNotAtOnce() throws {
+        let (t, few, v, w) = try lastOnes(1, grown: true), r = t.r, id = few[0]
+        live(t, 60) { _ in for x in r.souls.keys { r.souls[x]![.food] = 0.9 } }; XCTAssertEqual(r.souls[id]?[.village], v, "strangers might still turn up")
+        live(t, 90) { _ in for x in r.souls.keys { r.souls[x]![.food] = 0.9 } }; XCTAssertEqual(r.souls[id]?[.village], w)
+    }
+    func testACoupleStaysWhereItIs() throws {
+        let (t, few, v, _) = try lastOnes(2, grown: true), r = t.r; r.souls[few[0]]!.sex = .female; r.souls[few[1]]!.sex = .male; r.souls[few[0]]!.lover = few[1]; r.souls[few[1]]!.lover = few[0]
+        live(t, 150) { _ in for x in r.souls.keys { r.souls[x]![.food] = 0.9 } }; for id in few { XCTAssertEqual(r.souls[id]?[.village], v) }
+    }
     func testTheEndOfAFamineIsAFeast() {
         let (t, v, _) = shores(), r = t.r; live(t, 6); r.groups[v]!.numbers["famine"] = r.years; r.groups[v]!.goods = [.bread: 60]; var feasted = false
         live(t, 20) { _ in for id in r.souls.keys { r.souls[id]![.food] = 0.8 }; if r.souls.values.contains(where: { $0.urge == "towns.feast" }) { feasted = true } }

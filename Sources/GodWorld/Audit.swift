@@ -11,8 +11,17 @@ struct Audit {
         add(t.event.rawValue)
         switch t.event {
         case .born, .hatched, .grew, .starved: add("\(t.event).\(who)")
-        case .died: add("died.\(who).\(t.cause.map { "\($0)" } ?? "age")")
+        case .died: let cause = t.cause.map { "\($0)" } ?? "age"; add("died.\(who).\(cause)")
+            // Of people also: how old, and on their own land or out of it.
+            if let id = t.who, let s = r.souls[id], r.has(id, tag: .person) { let isHome = s[.village] != 0 && (t.at ?? r.place(id)).flatMap { r.land.index($0) }.map { r.land.owner[$0] == s[.village] } ?? false
+                add("fate.\(who).\(s.isGrown ? "grown" : "child").\(isHome ? "home" : "away").\(cause)") }
         case .killed: add("killed.\(who) by \(t.other.flatMap { r.souls[$0]?.species } ?? "?")")
+            // And by whom, in what state, and doing what. A killer already dead is somebody's blood or a curse going off.
+            if let id = t.who, let o = t.other, let s = r.souls[id], let x = r.souls[o], r.has(id, tag: .person) {
+                let by = r.has(o, tag: .monster) ? "monster" : !r.has(o, tag: .person) ? "beast" : s[.village] != 0 && s[.village] == x[.village] ? "neighbour" : "stranger"
+                let state = !r.isAlive(o) ? "dead" : ["mad", "raging", "tantrum", "angry"].first { r.has(status: $0, o) } ?? (r.isAtWar(s[.kingdom], x[.kingdom]) ? "war" : r.has(o, tag: .cruel) ? "cruel" : "calm")
+                add("killer.\(who).\(s.isGrown ? "grown" : "child").\(by).\(state).\(x.urge)") }
+        case .blast: add("blast.\(t.word.isEmpty ? "plain" : t.word).\(t.other.map { r.isAlive($0) ? "alive" : "dead" } ?? "nobody")")
         case .founded, .ended, .spell, .disaster, .built, .made, .ruined, .plotted, .aged: if !t.word.isEmpty { add("\(t.event).\(t.word)") }
         case .turned: add("turned.\(t.word) to \(who)")
         default: break

@@ -82,7 +82,7 @@ extension GiftsDomain {
         if (r.souls[id]?.statuses["fighting"] ?? 0) < r.time + 1 { r.afflict(id, "fighting", for: 2) }; let d = simd_distance(p, q); guard d < 10, let arts = r.build(id)?.arts, !arts.isEmpty else { continue }
         if r.dice.roll() < 0.12, castInAnger(id, foe, d, arts, r) { continue }
         guard canMove(id, r), r.dice.roll() < skill(id, r) * 1.5 else { continue }; let w = apart(id, foe, r); let onSnow = r.land.index(p).map { r.land[$0].frost > 60 } ?? false
-        let open = arts.filter { switch $0 { case "dash": d > 1.6 && d < 6; case "leap": d > 1.2 && d < 4; case "backstep": d < 1.2 && (r.people.being(id)?.health ?? 1) < 0.6; case "throwbomb": d > 3.5 && d < 8 && !isQuarrel(id, foe, r); case "throwtorch": d > 2 && d < 6; case "throwstone": d > 1.5 && d < 7; case "throwsnow": onSnow && d > 1.5 && d < 7; default: false } }
+        let open = arts.filter { switch $0 { case "dash": d > 1.6 && d < 6; case "leap": d > 1.2 && d < 4; case "backstep": d < 1.2 && (r.people.being(id)?.health ?? 1) < 0.6; case "throwbomb": d > 3.5 && d < 8 && !isQuarrel(id, foe, r); case "throwtorch": d > 2 && d < 6 && !isQuarrel(id, foe, r); case "throwstone": d > 1.5 && d < 7; case "throwsnow": onSnow && d > 1.5 && d < 7; default: false } }
         guard let m = r.dice.pick(open) else { continue }
         switch m { case "dash": r.people.launch(id, SIMD3(-w * min(5, d * 1.6), 0.8)); case "leap": r.people.launch(id, SIMD3(-w * d * 1.1, 3)); land("leap", id, foe, q, 0.6, r); case "backstep": r.people.launch(id, SIMD3(w * 3, 0.8))
             default: let shot: Shot = switch m { case "throwbomb": .bomb; case "throwtorch": .fireball; case "throwstone": .stone; default: .snowball }
@@ -101,8 +101,10 @@ extension GiftsDomain {
                 case "leap": if let hit { r.harm(hit, strength * 0.8, .crush, by: f.by); r.afflict(hit, "stunned", for: 1) }; case "throwsnow": if let hit { r.harm(hit, 1, .frost, by: f.by); r.afflict(hit, "slowed", for: 3); r.souls[hit]?[.warmth] -= 0.1 }
                 default: strike(f.art, f.by, hit ?? (Spells.all[f.art]?.isHostile == true ? nil : f.target), f.at, r) } }
 
-    /// Somebody to be angry at: whoever hurt him, or the nearest he cannot stand; the raving take anybody. No beast that he and the neighbours together are no match for.
-    func enemy(_ id: BodyID, _ r: Realm) -> BodyID? { let body = r.part(BodyDomain.self); if let f = fights[id]?.foe, r.isAlive(f), body.takesOn(id, f, r) { return f }; guard let p = r.place(id) else { return nil }; let isMad = r.has(status: "mad", id) || r.has(status: "raging", id) || r.has(status: "tantrum", id); var best: (BodyID, Float)?
-        r.people.near(p, 3 + r.stats(id)[.sight] * 0.6) { b in guard b.id != id, !b.isDead, !b.isIndoors, r.isAlive(b.id), !r.has(status: "invisible", b.id) else { return true }; let d = simd_distance(SIMD2(b.place.x, b.place.y), p); if d < best?.1 ?? .infinity, isMad || r.regard(id, b.id) < -0.2 && !isTooHot(b.id, for: id, r) && !isBeaten(b.id, by: id, r) && body.takesOn(id, b.id, r) { best = (b.id, d) }; return true }
+    /// Somebody to be angry at: whoever hurt him, or the nearest he cannot stand. The raging take any stranger but know their own, and only the raving take anybody: nobody else lays hands on a child. No beast that he and the neighbours together are no match for.
+    func enemy(_ id: BodyID, _ r: Realm) -> BodyID? { let body = r.part(BodyDomain.self); if let f = fights[id]?.foe, r.isAlive(f), body.takesOn(id, f, r) { return f }; guard let p = r.place(id) else { return nil }; let isMad = r.has(status: "mad", id), isRaging = r.has(status: "raging", id) || r.has(status: "tantrum", id), isPerson = r.has(id, tag: .person), v = r.souls[id]?[.village] ?? 0; var best: (BodyID, Float)?
+        func isOwn(_ o: BodyID) -> Bool { isPerson && (v != 0 && r.souls[o]?[.village] == v || BodyDomain.isKin(id, o, r)) }
+        func isChild(_ o: BodyID) -> Bool { isPerson && r.souls[o]?.isGrown == false && r.has(o, tag: .person) }
+        r.people.near(p, 3 + r.stats(id)[.sight] * 0.6) { b in guard b.id != id, !b.isDead, !b.isIndoors, r.isAlive(b.id), !r.has(status: "invisible", b.id) else { return true }; let d = simd_distance(SIMD2(b.place.x, b.place.y), p); if d < best?.1 ?? .infinity, isMad || !isChild(b.id) && (isRaging && !isOwn(b.id) || r.regard(id, b.id) < -0.2 && !isTooHot(b.id, for: id, r) && !isBeaten(b.id, by: id, r) && body.takesOn(id, b.id, r)) { best = (b.id, d) }; return true }
         return best?.0 }
 }
