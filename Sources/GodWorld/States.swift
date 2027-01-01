@@ -105,7 +105,7 @@ public final class StatesDomain: Domain {
             var flag = Heraldry.new(beside: Array(flying.suffix(40)), &r.dice)
             if x.kind == .kingdom {
                 let colours: [UInt32] = [0xD9574A, 0xE3B23C, 0x4C8FD9, 0xA873D1, 0x5FB87A, 0xE58BB0, 0x46B8B8, 0xB98A5A]
-                let ground = r.land.index(middle(g, r)).map { i in
+                let ground: [UInt32] = r.land.index(middle(g, r)).map { i -> [UInt32] in
                     var local = [LandDomain.colour(r.land[i])]
                     r.land.around(i) { local.append(LandDomain.colour(r.land[$0])) }
                     return local
