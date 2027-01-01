@@ -59,9 +59,11 @@ extension BodyDomain {
 
     // MARK: Having children
     static func most(_ id: BodyID, _ r: Realm) -> Int { max(0, Int(r.stats(id)[.fertility] * 5 + 0.5)) }
+    /// People go by what the past year put on the table, as long as they are not hungry this minute. An animal goes by today.
+    private func isFed(_ s: Soul, _ k: Species) -> Bool { k.isSapient ? s[.food] >= 0.35 && (s.nutrition ?? s[.food]) >= 0.4 : s[.food] >= 0.5 }
     /// Whether somebody could have a child now.
-    public func mayBear(_ id: BodyID, _ r: Realm) -> Bool { guard r.isAlive(id), let s = r.souls[id], s.isGrown, !s.isEgg, let k = Lore.species[s.species], k.birth != .made, k.birth != .none, k.birth != .pattern, s[.food] >= 0.5, r.isLaw(k.isSapient ? "body.births" : "body.littleones"), !["afterglow", "pregnant", "budding", "rooting"].contains(where: { r.has(status: $0, id) }), more[id]?.due == nil else { return false }
-        guard s.turnsBack == nil, s.children < Self.most(id, r), r.years - s.born < Double(r.stats(id)[.lifespan]) * 0.75, crowd[s.species, default: 0] < k.limit, r.souls.count < 23_000 else { return false }
+    public func mayBear(_ id: BodyID, _ r: Realm) -> Bool { guard r.isAlive(id), let s = r.souls[id], s.isGrown, !s.isEgg, let k = Lore.species[s.species], k.birth != .made, k.birth != .none, k.birth != .pattern, isFed(s, k), r.isLaw(k.isSapient ? "body.births" : "body.littleones"), !["afterglow", "pregnant", "budding", "rooting"].contains(where: { r.has(status: $0, id) }), more[id]?.due == nil else { return false }
+        guard s.turnsBack == nil, s.children - (more[id]?.buried ?? 0) < Self.most(id, r), r.years - s.born < Double(r.stats(id)[.lifespan]) * 0.75, crowd[s.species, default: 0] < k.limit, r.souls.count < 23_000 else { return false }
         if let m = r.groups[s[.make]], let x = m.make, (r.members[m.id] ?? []).count >= x.limit { return false }
         return true }
     /// Two have got together, or one alone has. Some makes need time: then nothing comes back and the young arrive by themselves.
