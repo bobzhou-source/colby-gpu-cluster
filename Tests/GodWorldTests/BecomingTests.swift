@@ -57,12 +57,26 @@ final class BecomingTests: XCTestCase {
         let own = r.people.being(a)!.look
         r.people.turn(v, into: .civilian, look: 0x003A); r.souls[v]!.job = "miner"; r.souls[v]!.isGrown = true
         var tuning = Tuning(); Figures.dress(v, &tuning, r); let look = r.people.being(v)!.look
-        h.takeFace(a, v, r); Figures.dress(a, &tuning, r)
+        r.time = 1
+        for _ in 0..<5 {
+            _ = h.pursue("horror.prowl", a, r)
+            XCTAssertEqual(signs(t), [.struggle]); XCTAssertNotNil(r.people.being(v))
+            r.steps += 8
+        }
+        _ = h.pursue("horror.prowl", a, r); Figures.dress(a, &tuning, r)
         XCTAssertEqual(signs(t), [.face, .scrap]); XCTAssertEqual(rows(t)[Int(a.index)].kind, BodyKind.shapeshifter.rawValue)
         r.steps += 15; XCTAssertEqual(rows(t)[Int(a.index)].look, look); XCTAssertNil(r.people.being(v))
         r.souls[a]!.job = "fisher"; Figures.dress(a, &tuning, r); XCTAssertNotEqual(r.people.being(a)!.look, look)
-        r.steps = 44; XCTAssertTrue(signs(t).contains(.smile)); h.unmask(a, found: true, r); XCTAssertEqual(signs(t), [.unmask, .scrap])
+        r.steps = 78; XCTAssertTrue(signs(t).contains(.smile)); h.unmask(a, found: true, r); XCTAssertEqual(signs(t), [.unmask, .scrap])
         r.steps += 24; XCTAssertEqual(r.people.being(a)!.look, own); XCTAssertEqual(signs(t), [])
+    }
+    func testBorrowedAnimalStageDoesNotOverwriteOriginalBuild() {
+        let t = Trial(), r = t.r, id = r.create("werewolf", at: [8, 8])!
+        r.people.turn(id, into: .werewolf, look: 0x0D1A)
+        r.turn(id, into: "bat", forSeconds: 6)
+        r.people.turn(id, into: .bat, look: 0x001A)
+        r.turn(id, into: "werewolf")
+        XCTAssertEqual(r.people.being(id)?.look, 0x0D1A)
     }
     func testFoldOnFirstRunAndDebounce() {
         let t = Trial(), r = t.r, id = r.create("vampire", at: [8, 8])!, k = Int(id.index)

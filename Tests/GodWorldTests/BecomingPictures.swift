@@ -25,7 +25,7 @@ final class BecomingPictures: XCTestCase {
         case .fold, .unfold: rows[k].kind = BodyKind.vampire.rawValue
         case .drink, .breath: rows[k].kind = BodyKind.vampire.rawValue; rows[k].posture = Posture.feeding.rawValue; rows[k].yaw = 96; r.setLaw("gore.off", sign == .breath)
         case .soul: rows[k].posture = Posture.dead.rawValue
-        case .struggle: rows[o].kind = BodyKind.shapeshifter.rawValue
+        case .struggle: rows[o].kind = BodyKind.shapeshifter.rawValue; r.afflict(a, "held", for: 2)
         default: break
         }
         if sign == .smile || sign == .scrap {
@@ -52,12 +52,12 @@ final class BecomingPictures: XCTestCase {
         let scale: CGFloat = 6, size = CGSize(width: CGFloat(W) / 2, height: CGFloat(H) / 2)
         let camera = Camera(scale: scale, translation: CGSize(width: size.width / 2, height: size.height / 2), viewport: size, displayScale: 2)
         var sky = Sky(); sky.sun = simd_normalize(SIMD3(0.4, -0.5, 0.7)); sky.shadow = SIMD2(-0.6, 0.7); sky.shadowOpacity = 0.3; sky.local = 1
-        let side = 80, total = side * side, turf: [UInt32] = [0x98B86E, 0x97B567, 0x9AB971, 0x9EB974]
+        let side = 160, total = side * side, turf: [UInt32] = [0x98B86E, 0x97B567, 0x9AB971, 0x9EB974]
         let paint: [UInt32] = (0..<total).map { i in
             let shade = (i * 3 + (i / side) * 7) % turf.count
             return (7 << 24) | turf[shade]
         }
-        engine.apply([.sky(sky), .terrain(origin: [-40, -40], cell: 1, columns: side, heights: .init(repeating: 0, count: total), paint: paint, water: .init(repeating: -9999, count: total))])
+        engine.apply([.sky(sky), .terrain(origin: [-80, -80], cell: 1, columns: side, heights: .init(repeating: 0, count: total), paint: paint, water: .init(repeating: -9999, count: total))])
         let used: [UInt8] = [BodyKind.civilian, .shapeshifter, .skeleton, .vampire, .werewolf, .mummy].map(\.rawValue) + [ChangeArt.kind]
         let costumes = Figures.costumes.filter { used.contains($0.kind) }, models = Set(costumes.flatMap { $0.frames.flatMap { $0 } })
         engine.apply(Figures.models.filter { if case let .define(key, _) = $0 { return models.contains(key) }; return false })

@@ -41,18 +41,19 @@ enum ChangeArt {
         }
         switch sign {
         case .face, .unmask:
-            let v = sign == .face ? t : 1 - t, z = 15 + 6 * v + 6 * hump
+            let v = sign == .face ? t : 1 - t, z = 16 + 5 * v + 3 * hump
             sweep(v)
             // Two pieces of a porcelain face meet. Cutouts stay dark in daylight.
             for side in sides {
-                let u = side * (2 + (1 - v) * 9)
+                let u = side * (2 + (1 - v) * 7)
                 for j in 0..<3 {
                     let x = u + side * Float(j - 1) * 1.4
                     dot(x, z - 4, 0x359A96, 2, j == 2 ? 6 : 8, 5, 60)
                     dot(x, z - (j == 2 ? 2 : 3), cream, 2, j == 2 ? 5 : 7, 6)
                 }
                 dot(u + side * 0.6, z, dark, 2, 2, 7, 0)
-                dot(u - side, z - 3, 0xAC5352, 2, 1, 7, 10)
+                dot(u - side, z - 2, 0xAC5352, 2, 1, 7, 10)
+                dot(u + side, z - 1, 0xAC5352, 1, 1, 7, 10)
                 dot(side * (5 + v * 5), 8 + 11 * v, 0x7DFFEB, 1, 3)
             }
         case .struggle:
@@ -62,9 +63,9 @@ enum ChangeArt {
             }
         case .smile:
             let w: Float = frame == 0 || frame == 7 ? 2 : 4
-            s.put(3, -w / 2, 31, 2, w, 2, dark)
-            s.put(5, -w / 2, 32, 1, w, 1, 0xE2FFDC, glow: 160)
-            if frame > 2 && frame < 6 { for side in sides { s.put(4, side * 2, 33, 2, 1, 1, 0x7EFFD3, glow: 235) } }
+            s.put(3, -w / 2, 32, 2, w, 2, dark)
+            s.put(5, -w / 2, 33, 1, w, 1, 0xE2FFDC, glow: 160)
+            if frame > 2 && frame < 6 { for side in sides { s.put(4, side * 2, 34, 2, 1, 1, 0x7EFFD3, glow: 235) } }
         case .scrap:
             let z = max(0, 11 - 5 * Float(frame)), w: Float = frame < 6 ? 6 : frame == 6 ? 4 : 2
             s.put(-3, -2, z + 14, w, 4, 1, CrowdCostume.coat)
@@ -193,12 +194,18 @@ enum ChangeArt {
                 dot(cos(a) * r, z, sign == .rite ? 0xED6725 : 0xEFDCC3, 2, 4, sin(a) * 6)
                 dot(cos(a) * r, z + 4, sign == .rite ? gold : 0x5895DD, 2, 2, sin(a) * 6)
             }
-        case .level, .heal:
+        case .level:
             for side in sides { for j in 0..<4 {
                 let v = Float(j), h = 6 + t * 15 + v * 2
-                dot(side * (5 + v - 2 * hump), h, sign == .level ? gold : 0x47C789, 3, 3)
-                dot(side * (6 + v - 2 * hump), h + 2, sign == .level ? 0xFFF5B6 : 0xBBFFA2, 2, 1)
+                dot(side * (5 + v - 2 * hump), h, gold, 3, 3)
+                dot(side * (6 + v - 2 * hump), h + 2, 0xFFF5B6, 2, 1)
             } }
+        case .heal:
+            for j in 0..<5 {
+                let k = Float(j), a = t * 5 + k * 1.3, u = cos(a) * 8, h = 5 + t * 10 + k * 3
+                dot(u, h, 0x47C789, 3, 3, sin(a) * 6)
+                dot(u + 1, h + 2, 0xBBFFA2, 2, 2, sin(a) * 6)
+            }
         case .claim:
             let z = 12 * (1 - t)
             dot(8, z, 0x875032, 2, 10, 1, 25)

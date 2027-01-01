@@ -212,7 +212,11 @@ public final class Realm {
     public func turn(_ id: BodyID, into species: String, forSeconds s: Double = 0, by other: BodyID? = nil) { guard let k = Lore.species[species], let was = souls[id]?.species, was != species, let b = people.being(id) else { return }; heed(.being(id))
         if !dead.contains(id) { let life = part(LifeDomain.self); life.census[was, default: 0] -= 1; life.census[species, default: 0] += 1 }
         changes.turn(b, into: k.kind, species, self)
-        people.turn(id, into: k.kind, look: b.look); souls[id]!.was = souls[id]!.was ?? was; souls[id]!.turnsBack = s > 0 ? time + s : nil; if souls[id]!.was == species { souls[id]!.was = nil }
+        if souls[id]!.was == nil { souls[id]!.was = was; souls[id]!.wasLook = b.look }
+        let back = souls[id]!.was == species
+        people.turn(id, into: k.kind, look: back ? souls[id]!.wasLook ?? b.look : b.look)
+        souls[id]!.turnsBack = s > 0 ? time + s : nil
+        if back { souls[id]!.was = nil; souls[id]!.wasLook = nil }
         for t in Lore.species[was]?.traits ?? [] where !k.traits.contains(t) { souls[id]!.traits.remove(t) }; souls[id]!.traits.formUnion(k.traits); souls[id]!.species = species; renew(id); tell(Tiding(.turned, id, by: other, at: place(id), word: was)) }
     public func remember(_ id: BodyID, _ m: Memory) { guard souls[id] != nil else { return }; heed(.being(id)); souls[id]!.memories.append(m); if souls[id]!.memories.count > 12, let i = souls[id]!.memories.indices.min(by: { souls[id]!.memories[$0].weight < souls[id]!.memories[$1].weight }) { souls[id]!.memories.remove(at: i) } }
     public func cheer(_ id: BodyID, _ change: Float, _ thought: String) {

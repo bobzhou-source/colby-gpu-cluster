@@ -31,7 +31,7 @@ enum Change: UInt8, CaseIterable {
 final class Changes {
     struct Beat {
         let sign: Change, who: BodyID, other: BodyID?, start: UInt64, origin: SIMD3<Float>, serial: UInt8
-        var before: (kind: BodyKind, look: UInt16)?
+        let before: (kind: BodyKind, look: UInt16)?, size: UInt8, coat: UInt32
     }
     var enabled = true { didSet { if !enabled && oldValue { cancel() } } }
     private var active: [Beat] = [], serial: UInt8 = 16
@@ -43,9 +43,13 @@ final class Changes {
         guard enabled, let cloth = FiguresPeoples.byKind[face.kind]?.cloth else { return }
         if scraps.count == 8 { scraps.removeFirst() }
         serial = serial == 255 ? 16 : serial + 1
-        let banner = r.souls[face.id].flatMap { s in r.groups[s[.kingdom]]?.banner ?? r.groups[s[.village]]?.banner }
-        let colour = banner?.colour ?? cloth[Int(face.look & 255) % cloth.count].x
+        let colour = banner(face.id, r) ?? cloth[Int(face.look & 255) % cloth.count].x
         scraps.append((face.place * 64 + [11, -5, -24], r.frames, colour, serial))
+    }
+
+    private func banner(_ id: BodyID, _ r: Realm) -> UInt32? {
+        guard let s = r.souls[id] else { return nil }
+        return r.groups[s[.kingdom]]?.banner.colour ?? r.groups[s[.village]]?.banner.colour
     }
 
     func turn(_ was: Being, into kind: BodyKind, _ species: String, _ r: Realm) {
@@ -74,7 +78,7 @@ final class Changes {
         }
     }
     func hear(_ t: Tiding, _ r: Realm) {
-        guard t.word != "news" else { return }
+        guard t.who != nil || t.event == .discovered, t.word != "news" else { return }
         if t.event == .discovered, let ear = t.other { show(.secret, ear, r); return }
         guard let id = t.who else { return }
         switch t.event {
@@ -123,7 +127,9 @@ final class Changes {
             guard let i = active.firstIndex(where: { $0.sign.priority < rank }) else { return }; replace = i
         }
         serial = serial == 255 ? 16 : serial + 1
-        let beat = Beat(sign: sign, who: id, other: other, start: frame, origin: b.place, serial: serial, before: before)
+        let size = before == nil ? 1 : r.builds[id]?.stats[.size] ?? 1
+        let beat = Beat(sign: sign, who: id, other: other, start: frame, origin: b.place, serial: serial,
+                        before: before, size: UInt8(clamping: Int((size * 32).rounded())), coat: before == nil ? 0 : banner(id, r) ?? 0)
         if let i = replace { active[i] = beat } else { active.append(beat) }
     }
 
@@ -168,7 +174,7 @@ final class Changes {
             let baseZ = body.z
             if sign != .soul && body.posture == Posture.dead.rawValue { continue }
             if let old = beat.before, t < 0.5 {
-                body.kind = old.kind.rawValue; body.look = old.look; body.tint = 0; body.coat = 0; body.size = 0
+                body.kind = old.kind.rawValue; body.look = old.look; body.tint = 0; body.coat = beat.coat; body.size = beat.size
                 if sign == .face { body.posture = Posture.standing.rawValue }
             }
             let pulse = 1 - abs(2 * t - 1)
@@ -184,10 +190,16 @@ final class Changes {
                 let d = place(body) - place(rows[o]), pull = (simd_length_squared(d) > 1 ? simd_normalize(d) : SIMD3<Float>(1, 0, 0)) * (pulse * 10)
                 body.posture = Posture.grabbed.rawValue; body.phase = t < 0.5 ? 0 : 140
                 body.x = Int16(clamping: Int(body.x) + Int(pull.x)); body.y = Int16(clamping: Int(body.y) + Int(pull.y))
-                rows[o].posture = Posture.striking.rawValue; rows[o].phase = UInt8(t * 255)
+                guard rows[o].kind == BodyKind.shapeshifter.rawValue, rows[o].posture != Posture.dead.rawValue,
+                      r.has(status: "held", beat.who), simd_length_squared(d) < 96 * 96 else { continue }
+                rows[o].posture = r.gore == .off ? Posture.walking.rawValue : Posture.striking.rawValue
+                rows[o].phase = UInt8(t * 255)
+                rows[o].yaw = UInt8(truncatingIfNeeded: Int(atan2(d.y, d.x) * 128 / .pi))
+                rows[o].x = Int16(clamping: Int(rows[o].x) + Int(pull.x * 0.55))
+                rows[o].y = Int16(clamping: Int(rows[o].y) + Int(pull.y * 0.55))
             } else if beat.before != nil || sign == .stone || sign == .crumble || sign == .vampire {
                 body.edge = UInt8(215 * pulse)
-                if sign == .stone || sign == .crumble { body.tint = UInt32(255 * (sign == .stone ? t : 1 - t)) << 24 | 0x9A9A92 }
+                if sign == .stone || sign == .crumble { body.tint = UInt32(153 * (sign == .stone ? t : 1 - t)) << 24 | 0x9A9A92 }
                 else if pulse > 0.35 { body.tint = UInt32(200 * (pulse - 0.35)) << 24 | ChangeArt.colour(sign) }
             }
             var p = place(body)
@@ -198,7 +210,10 @@ final class Changes {
                     else if sign == .drink { continue }
                 } else if sign == .drink { continue }
                 if sign == .drink {
-                    if r.gore == .off { sign = .breath }
+                    if r.gore == .off {
+                        sign = .breath
+                        if body.kind == BodyKind.vampire.rawValue { body.posture = Posture.aiming.rawValue }
+                    }
                     else { body.tint = UInt32(130 * pulse) << 24 | 0xD5364C }
                 }
             }
@@ -219,12 +234,16 @@ final class Changes {
             rows[n - 1].coat = scrap.colour
         }
         // A beat late, as if remembering that this face was meant to smile.
-        for id in horror.masks.keys where (now + UInt64(id.index)) % 110 >= 78 {
+        for id in horror.masks.keys where (now + UInt64(id.index) * 37) % 110 >= 78 {
             guard let i = row(id), let pose = Posture(rawValue: rows[i].posture), pose == .walking || pose == .standing || pose == .running,
                   rows[i].kind != BodyKind.shapeshifter.rawValue, r.has(id, "borrowedface") else { continue }
             let b = rows[i], scale = b.size == 0 ? Float(1) : Float(b.size) / 32
-            let phase = UInt8(((now + UInt64(id.index)) % 110 - 78) * 8)
-            put(.smile, place(b) - [0, 0, 24 * scale], phase, UInt8(id.index % 14) + 2, yaw: b.yaw, size: b.size)
+            let phase = UInt8(((now + UInt64(id.index) * 37) % 110 - 78) * 8)
+            guard let k = BodyKind(rawValue: b.kind), let person = FiguresPeoples.byKind[k] else { continue }
+            let height = person.leg + person.trunk - 18
+            var p = place(b)
+            p.z += (height * 64 / 36 - 24) * scale
+            put(.smile, p, phase, UInt8(id.index % 14) + 2, yaw: b.yaw, size: b.size)
         }
         return n
     }
