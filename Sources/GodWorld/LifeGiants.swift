@@ -183,7 +183,8 @@ extension LifeDomain {
         switch b.mode {
         case .chase: guard let x = b.prey, r.isAlive(x), let q = r.place(x), r.time < b.until else { b.mode = .roam; b.prey = nil; return }; _ = move(id, p, q, run: true, near: 4, r); if simd_distance(p, q) < 9, r.time >= b.shot { b.shot = r.time + Realm.duration(1.5); ray(id, q, 45, r) }
         case .leave: if isOff(id, p, b, r) { gone(id, &b, "The flying saucer finished its survey and flew away.", r) }
-        case .strafe: if r.time >= b.shot { b.shot = r.time + Realm.duration(1.6); if let s = r.structures.values.filter({ $0.health > 0 && simd_distance($0.middle, p) < 7 }).min(by: { (simd_distance($0.middle, p), $0.id) < (simd_distance($1.middle, p), $1.id) }) { ray(id, s.middle, 40, r) } else if let x = nearest(id, 6, r, { _, s in !isBeast(s) }), let q = r.place(x) { ray(id, q, 40, r) } }
+        // It measures roofs and borrows people. It shoots at people only when they shot first.
+        case .strafe: if r.time >= b.shot { b.shot = r.time + Realm.duration(1.6); if let s = r.structures.values.filter({ $0.health > 0 && simd_distance($0.middle, p) < 7 }).min(by: { (simd_distance($0.middle, p), $0.id) < (simd_distance($1.middle, p), $1.id) }) { ray(id, s.middle, 40, r) } }
             if r.time >= b.next { b.next = r.time + 3; abduct(id, p, &b, r) }
             if move(id, p, b.at, run: true, r) || r.time > b.until { b.runs -= 1; b.mode = .roam; b.until = 0; if b.runs <= 0 { b.village = 0; b.naps += 1 } }
         default: if b.runs > 0, let m = r.groups[b.village]?.middle { if simd_distance(p, m) > 16 { _ = move(id, p, m, run: true, r); return }; b.mode = .strafe; b.at = m + direction(m - p) * 12; b.until = r.time + 9; return }

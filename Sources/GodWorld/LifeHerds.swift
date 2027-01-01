@@ -9,7 +9,7 @@ extension LifeDomain {
     func feel(_ id: BodyID, _ r: Realm) { guard r.isAlive(id), !r.held.contains(id), let s = r.souls[id], !s.isEgg, let c = Creature.of[s.species], !c.s.isSapient, let p = r.place(id), let i = r.land.index(p) else { return }; let t = r.land[i]
         if buried.contains(id), !s.urge.isEmpty, !Self.dens.contains(s.urge), !r.has(status: "asleep", id) { surface(id, r) }
         var danger: SIMD2<Float>?
-        let isBad = c.s.habitat != .water && Self.ill(t, feet(s, c, r)) >= Self.unbearable
+        let isBad = c.s.habitat != .water && Self.isRough(t, r) && Self.ill(t, feet(s, c, r)) >= Self.unbearable
         if isBad { danger = p } else if c.isTimid { let sight = min(9, r.stats(id)[.sight]); r.people.near(p, sight) { b in guard b.id != id, !b.isDead, let o = r.souls[b.id], !c.friends.contains(o.species) else { return true }
             // What goes about at night is no animal. It need not be after anything: near is enough.
             guard let k = Creature.of[o.species] else { let q = SIMD2(b.place.x, b.place.y); guard simd_distance(q, p) < 5, !HorrorDomain.gentle.contains(o.species), !HorrorDomain.vermin.contains(o.species), r.has(b.id, tag: .monster) else { return true }; danger = q; return false }
@@ -57,11 +57,15 @@ extension LifeDomain {
 
     /// What feet are made for. Whoever is at home somewhere knows how to walk there.
     struct Feet { var isStony = false, isFiery = false, isFurred = false, flies = false, isFilthy = false, isHighlander = false, isEmber = false, country: [Biome] = [], air: Float = 0 }
-    func feet(_ s: Soul, _ c: Creature, _ r: Realm) -> Feet { let t = c.e.tags; func knows(_ b: Biome) -> Bool { c.s.biomes.contains(b) || s.traits.contains(b.bornTrait) }
+    func feet(_ s: Soul, _ c: Creature, _ r: Realm) -> Feet { let t = c.e.tags; func knows(_ b: Biome) -> Bool { c.s.biomes.contains(b) || s.traits.contains(Self.bornIn[Int(b.rawValue)]) }
         let isFiery = t.contains(.hot) || s.traits.contains("fireproof")
         return Feet(isStony: t.contains(.stone) || t.contains(.giant), isFiery: isFiery, isFurred: t.contains(.cold) || s.traits.contains("frostproof"), flies: t.contains(.flying) || c.s.habitat == .air || s.traits.contains("flyer"), isFilthy: t.contains(.filthy), isHighlander: knows(.rustland) || knows(.frostrack), isEmber: isFiery || knows(.emberfield), country: c.s.biomes, air: r.age.climate.warmth) }
+    /// Spelling these out anew for every step of every animal is what made walking dear.
+    private static let bornIn: [TraitID] = Biome.allCases.map(\.bornTrait)
     /// From here on nobody stays who can leave.
     static let unbearable: Float = 0.6
+    /// Whether ground could be unbearable to anybody at all. Most could not, and then nobody needs to look at feet.
+    static func isRough(_ t: Tile, _ r: Realm) -> Bool { t.fire > 0 || t.cover == .solder || t.cover == .etchant || t.biome == .emberfield || Float(t.heat) + t.biome.warmth + r.age.climate.warmth > 16 }
     /// How badly ground treats these feet, as far as an animal can tell: 0 not at all, 1 get off.
     static func ill(_ t: Tile, _ f: Feet) -> Float { if t.fire > 0, !f.isFiery { return 1 }; var n: Float = 0
         if !f.flies { if t.cover == .solder, !f.isFiery { return 1 }; if t.cover == .etchant { n = 0.9 }; if !f.isStony, !f.isHighlander { if t.soil == .summit { n = max(n, 0.5) } else if t.soil == .mountain { n = max(n, 0.4) } } }
@@ -101,7 +105,9 @@ extension LifeDomain {
 
     func hear(_ t: Tiding, _ r: Realm) { switch t.event {
         case .born, .turned: if let id = t.who, let s = r.souls[id] { enrol(id, s, r) }
-        case .hurt: guard let id = t.who, let by = t.other, r.isAlive(id), r.isAlive(by), id != by, let s = r.souls[id], let c = Creature.of[s.species] else { return }; if t.cause != .etch, r.souls[by]?.species == "etchblob" { r.harm(id, 3, .etch, by: by) }; if beasts[id] != nil { struck(id, by, t.amount, r); return }; guard !c.s.isSapient else { return }
+        case .hurt: guard let id = t.who, let by = t.other, r.isAlive(id), r.isAlive(by), id != by, let s = r.souls[id], let c = Creature.of[s.species] else { return }; if t.cause != .etch, r.souls[by]?.species == "etchblob" { r.harm(id, 3, .etch, by: by) }; if beasts[id] != nil { struck(id, by, t.amount, r); return }
+            // Whoever can do the sum does not stay for the second bite.
+            if c.s.isSapient { if !body(r).takesOn(id, by, r) { let safety = min(0.3, r.souls[id]?[.safety] ?? 1); r.souls[id]?[.safety] = safety }; return }
             let q = r.place(by); if c.isTimid, (creature(by, r)?.s.rank ?? 0) >= c.s.rank { frights[id] = q; r.souls[id]?[.safety] = min(0.3, s[.safety]) } else { grudge(id, by, r) }
             // A herd that stands its ground does so together.
             if r.isLaw("life.herds"), c.s.isHerd, !c.isTimid, s[.family] != 0 { for x in r.members[s[.family]] ?? [] where x != id && r.isAlive(x) && grudges[x] == nil && far(x, q ?? .zero, r) < 10 { grudge(x, by, r) } }
@@ -153,7 +159,9 @@ extension LifeDomain {
     func quarrel(_ v: Life, _ r: Realm, sight: Float, seconds: Double = 10, isPetty: Bool = false, _ dislike: (BodyID, Soul) -> Float) -> Pursuit { let heart = hasHeart(v); if let a = aims[v.id], a.urge == v.urge, a.phase == 2 { return r.time < a.until ? .going : finish(v.id) }
         guard let a = aim(v.id, v.urge, r, { var out: BodyID?, most: Float = 0; r.people.near(v.p, sight) { b in if b.id != v.id, !b.isDead, let o = r.souls[b.id], !o.isEgg { let n = dislike(b.id, o) * (1.2 - simd_distance(SIMD2(b.place.x, b.place.y), v.p) / sight); if n > most, !(heart && isRunning(b.id, r)) { most = n; out = b.id } }; return true }; return out.map { Aim(urge: v.urge, until: r.time + seconds, who: $0) } }), let x = a.who else { return .failed }
         guard r.isAlive(x), let q = r.place(x), simd_distance(q, v.p) < sight * 2 else { return finish(v.id) }
-        if heart { if health(v.id, r) < Self.beaten { return retreat(v, from: q, r) }; let like = isPetty ? liking(v.id, x, r) : 0, isMild = isPetty && like > -0.6
+        if heart { if health(v.id, r) < Self.beaten { return retreat(v, from: q, r) }; let like = isPetty ? liking(v.id, x, r) : 0
+            // The blows of the quarrel itself are no reason to hate.
+            let isMild = isPetty && like + (v.s.bruises?[x] ?? 0) > -0.6
             // Two rounds, and in each the jaws and the body both hit.
             let isFrail = isMild && health(x, r) * r.stats(x)[.health] <= r.stats(v.id)[.damage] * 4, hasFelt = isMild && r.lastBlow[x]?.by == v.id && (isFrail || health(x, r) < 0.7 || isDown(x, by: v.id, r)), isBluff = isFrail && !hasFelt && simd_distance(q, v.p) < 2
             if isBluff { r.afflict(x, "afraid", for: 4); if r.has(x, tag: .person) { r.cheer(x, -0.05, "It stopped right in front of me. I have understood.") } }
@@ -168,7 +176,10 @@ extension LifeDomain {
         let reach = v.c.s.diet.contains(.grass) && !v.c.s.diet.contains(.meat) ? min(sight, 5) : sight
         return quarrel(v, r, sight: reach, isPetty: true) { [self] x, o in guard isWhole, let k = Creature.of[o.species], k.s.rank <= v.c.s.rank + 2, k.s.rank + 4 > v.c.s.rank || v.c.foes.contains(o.species), !(isPeace && k.s.isSapient) else { return 0 }
         // Whoever mends people frowns at some of them, and fights only what cannot be mended.
-        if isHealer, !k.e.tags.contains(.undead), !k.e.tags.contains(.monster) { return 0 }; let n = liking(v.id, x, r); return n < -0.4 ? -n : 0 } }
+        if isHealer, !k.e.tags.contains(.undead), !k.e.tags.contains(.monster) { return 0 }; let n = liking(v.id, x, r); guard n < -0.4 else { return 0 }
+        // Not liking the look of somebody is no reason to go into a village full of them.
+        if n + (v.s.bruises?[x] ?? 0) > -0.6, let i = r.place(x).flatMap(r.land.index), r.land.owner[i] != 0, r.land.owner[i] != v.s[.village] { return 0 }
+        return -n } }
     /// Nobody starts anything with a leg missing.
     private func isFit(_ v: Life, _ r: Realm) -> Bool { !hasHeart(v) || health(v.id, r) > 0.5 }
     /// Into a village, for somebody it has a score to settle with or for something that lies there, and out again. Without either it has no business there.
@@ -204,8 +215,11 @@ extension LifeDomain {
     func kindle(_ v: Life, _ r: Realm) -> Pursuit { guard r.age != .greatRain, let a = aim(v.id, v.urge, r, { let f = feet(v.s, v.c, r)
             return tile(near: v.p, 24, r, tries: 24, feet: f) { t in guard t.fire == 0, t.water < 30, t.frost < 60, !t.isBuilt else { return 0 }; switch t.growth { case .tree: return 1; case .bush, .wheat: return 0.7; case .grass: return 0.4; default: return 0 } }.flatMap { r.land.owner[$0] == 0 ? Aim(urge: v.urge, until: r.time + 20, at: r.land.middle($0), tile: $0) : nil } }) else { return .failed }
         if simd_distance(a.at, v.p) > 1.6 { return go(v.id, a.at, r) ? .going : finish(v.id, .failed) }; r.land.edit(a.tile) { $0[.fire] = max($0[.fire], 0.6); $0.isTouched = true }; ate(v.id, 0.5, .wood, r); return finish(v.id) }
-    func ambush(_ v: Life, _ r: Realm) -> Pursuit { guard var a = aims[v.id], a.urge == v.urge else { aims[v.id] = Aim(urge: v.urge, until: r.time + 14); r.people.order(v.id, .stay); return .going }; if r.time > a.until { return finish(v.id) }; let d = diet(v.id, r)
-        if a.who == nil { a.who = nearest(v.id, 2.4, r) { x, o in isPrey(x, o, v, d, r) || (v.s[.food] < 0.8 && !r.isLaw("life.peace") && !isBeast(o) && liking(v.id, x, r) < -0.35) }; guard let x = a.who else { return .going }; ready[v.id] = 0; r.people.order(v.id, .attack(x)); strike(v, x, r, 2.5); a.until = r.time + 5; aims[v.id] = a }
+    func ambush(_ v: Life, _ r: Realm) -> Pursuit { guard var a = aims[v.id], a.urge == v.urge else { aims[v.id] = Aim(urge: v.urge, until: r.time + 14); r.people.order(v.id, .stay); return .going }; if r.time > a.until { return finish(v.id) }; if a.phase == 2 { return .going }; let d = diet(v.id, r)
+        // Whoever is too big to swallow and treads on it is bitten once. Then it is time to be somewhere else. Only a monster stays to finish.
+        if a.who == nil, !v.c.e.tags.contains(.monster), !r.isLaw("life.peace"), let x = nearest(v.id, 1.1, r, { [self] x, o in !isBeast(o) && !isPrey(x, o, v, d, r) && liking(v.id, x, r) < -0.35 }), let q = r.place(x), strike(v, x, r, 2.5) {
+            let like = liking(v.id, x, r); if like < -0.2 { r.feel(v.id, for: x, -0.2 - like) }; return retreat(v, from: q, r) }
+        if a.who == nil { a.who = nearest(v.id, 2.4, r) { x, o in isPrey(x, o, v, d, r) || (v.c.e.tags.contains(.monster) && v.s[.food] < 0.8 && !r.isLaw("life.peace") && !isBeast(o) && liking(v.id, x, r) < -0.35) }; guard let x = a.who else { return .going }; ready[v.id] = 0; r.people.order(v.id, .attack(x)); strike(v, x, r, 2.5); a.until = r.time + 5; aims[v.id] = a }
         guard let x = a.who, let q = r.place(x) else { return finish(v.id) }; if !r.isAlive(x) { ate(v.id, 0.6, .meat, by: x, r); return finish(v.id) }; if far(v.id, q, r) > 5 { return finish(v.id) }; go(v.id, q, run: true, r); strike(v, x, r); return .going }
 
     // MARK: Children

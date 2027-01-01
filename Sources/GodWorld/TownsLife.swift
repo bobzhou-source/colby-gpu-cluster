@@ -59,15 +59,20 @@ extension TownsDomain {
         case .hurt:
             guard let victim = t.who, let attacker = t.other, let p = t.at, victim != attacker,
                   let v = r.souls[victim]?[.village], v != 0, r.isAlive(attacker), r.thinker != nil,
-                  r.has(attacker, tag: .monster) || r.has(attacker, tag: .beast) && r.souls[attacker]?[.village] != v || t.cause == .drained || r.souls[attacker]?.urge == "body.desperate" else { continue }
+                  r.has(attacker, tag: .monster) || !r.has(attacker, tag: .person) && r.souls[attacker]?[.village] != v || t.cause == .drained || r.souls[attacker]?.urge == "body.desperate" else { continue }
             let body = r.part(BodyDomain.self)
             // A wolf at the fire is everybody's wolf, and the scream wakes those who sleep out there.
-            for (id, _) in r.around(p, 5) {
+            let near = r.around(p, 5).map(\.id).filter { id in
                 guard id != victim, id != attacker, let s = r.souls[id], s[.village] == v,
-                      r.isAlive(id), !r.driven.contains(id), !r.held.contains(id), !s.hushed.contains("body.hitback"),
-                      case let isSleeper = s.statuses["asleep"] != nil, isSleeper || Lore.urge[s.urge]?.layer != .now,
-                      body.dares(id, attacker, r) else { continue }
-                if isSleeper { r.cure(id, "asleep") }
+                      r.isAlive(id), !r.driven.contains(id), !r.held.contains(id), !s.hushed.contains("body.hitback") else { return false }
+                return s.statuses["asleep"] != nil || Lore.urge[s.urge]?.layer != .now
+            }
+            guard !near.isEmpty else { continue }
+            // What nobody would take on alone, several do, if together they are a match for it.
+            let all = near.reduce(body.force(victim, r)) { $0 + body.force($1, r) }, isEnough = !r.has(attacker, tag: .person) && body.isMatch(all, for: attacker, r)
+            for id in near {
+                guard body.dares(id, attacker, r) || isEnough && body.force(id, r) > 0 && !r.part(GiftsDomain.self).isTooHot(attacker, for: id, r) else { continue }
+                if r.souls[id]?.statuses["asleep"] != nil { r.cure(id, "asleep") }
                 leave(id, r)
                 body.more[id, default: BodyDomain.More()].foe = attacker
                 body.more[id]!.foeUntil = r.time + 12
