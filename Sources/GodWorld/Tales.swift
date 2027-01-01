@@ -83,12 +83,16 @@ public final class TalesDomain: Domain {
                 recordSpecies(soul.species, r)
             }
             if !t.word.isEmpty { witness(t, r) }
+            if Self.described.contains(t.event) { learn(["event.\(t.event.rawValue)"], r) }
             announce(t, r); follow(t, r)
         }
         if r.steps % 30 == 0 { for (e, n) in pending { r.counts["event.\(e.rawValue)", default: 0] += n }; pending = [:] }
         if let s = r.watched, s != looked || r.steps % 60 == 0 { looked = s; discover(s, r) } else if r.watched == nil { looked = nil }
         if let s = settles, r.steps >= s { take(r) }
         if r.steps % 150 == 75 { award(r) }; if r.tidings.contains(where: { $0.event == .month }) { sample(r); visit(r) }; if r.tidings.contains(where: { $0.event == .year }) { yearly(r) } }
+
+    /// What happens to everybody at once and has a page in the book.
+    private static let described = Set(Lore.all(.event).compactMap { Event(rawValue: $0.id) })
 
     /// A child of somebody, or whatever came out of an egg or a nest. Whoever walked in, rose from a grave or was set down was not born here, and an egg is only a promise.
     private static func isBirth(_ t: Tiding, _ r: Realm) -> Bool {

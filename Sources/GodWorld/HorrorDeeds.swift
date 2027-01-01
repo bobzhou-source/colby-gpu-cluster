@@ -219,7 +219,7 @@ extension HorrorDomain {
         default: return prey(12, 1, .claw, anybody) } }
     private func isAfloat(_ id: BodyID, _ r: Realm) -> Bool { guard let i = r.place(id).flatMap(r.land.index) else { return false }; if r.land[i].soil.isSea { return true }; var n = false; r.land.around(i) { if r.land[$0].soil.isSea { n = true } }; return n }
     /// It hides its life somewhere near and tells nobody.
-    func box(at p: SIMD2<Float>, _ r: Realm) -> Ref { let q = p + SIMD2(r.dice.roll() - 0.5, r.dice.roll() - 0.5) * 24, i = r.land.index(q).flatMap { r.land[$0].soil.isSea ? nil : $0 } ?? r.land.index(p) ?? 0, n = r.ref(); var x = Item(id: n, kind: "soulcase", slot: .amulet, name: "Soul case", material: "gold", holder: .ground(i)); x.made = r.years; x.isEverlasting = true; r.items[n] = x; return n }
+    func box(at p: SIMD2<Float>, _ r: Realm) -> Ref { let q = p + SIMD2(r.dice.roll() - 0.5, r.dice.roll() - 0.5) * 24, i = r.land.index(q).flatMap { r.land[$0].soil.isSea ? nil : $0 } ?? r.land.index(p) ?? 0, n = r.ref(); var x = Item(id: n, kind: "soulcase", slot: .amulet, name: "Soul case", material: "gold", holder: .ground(i)); x.made = r.years; x.isEverlasting = true; x.worth = Things.worth(x); r.items[n] = x; return n }
     /// Moves into a life: name, job, house and all who knew it.
     private func takeFace(_ id: BodyID, _ v: BodyID, _ r: Realm) { guard let s = r.souls[v], let face = r.people.being(v), let own = r.people.being(id) else { return }
         // Borrow the dress, not the powers or ownership of the things that made it.
