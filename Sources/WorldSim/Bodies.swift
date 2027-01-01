@@ -111,6 +111,12 @@ extension Life {
         }
     }
 
+    /// How fast the doll of row `i` is going, or nil where none carries it.
+    func tumble(_ i: Int, _ c: Columns) -> SIMD3<Float>? {
+        let d = Int(minds[i].doll); guard minds[i].doll != Store.none, d < dollCount, dolls[d].row == Int32(i), dolls[d].generation == c.generation[i] else { return nil }
+        return (joints[d * Doll.points + 3] - joints[(Self.maxDolls + d) * Doll.points + 3]) / Frame.dt
+    }
+
     /// One step of a doll: fall, keep its links, and never end up on the far side of anything solid. Writes only its own points.
     private func swing(_ f: Frame, _ d: Int) {
         let p = joints + d * Doll.points, was = joints + (Self.maxDolls + d) * Doll.points, fall = Frame.gravity * Frame.dt * Frame.dt

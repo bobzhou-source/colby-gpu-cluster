@@ -110,6 +110,8 @@ extension CrowdWorld: Populace {
     public var rows: Int { store.rows }
     public func being(_ i: Int) -> Being? { guard i >= 0, i < store.rows, c.flags[i].contains(.alive), !c.kind[i].isThing else { return nil }
         var b = Being(id: store.id(i), kind: c.kind[i], place: SIMD3(c.place[i].x, c.place[i].y, c.height[i]), velocity: SIMD3(c.velocity[i].x, c.velocity[i].y, c.lift[i]), health: Float(c.health[i]) / 255, posture: c.posture[i], look: c.look[i], home: c.home[i] == Store.none ? nil : Int(c.home[i]))
+        // Whoever a doll carries moves as its hips do.
+        if let v = life.tumble(i, c) { b.velocity = v }
         b.isIndoors = c.posture[i] == .working; if b.isIndoors, folk.isOn, folk.isOwn(i, c) { b.posture = c.health[i] == 0 ? .dead : .standing }; return b }
     public func being(_ id: BodyID) -> Being? { store.contains(id) ? being(Int(id.index)) : nil }
     /// The same wall-clipped step that moves a crowd costume, before quantising for the GPU.
@@ -327,8 +329,11 @@ extension CrowdWorld: Populace {
         c.place[i] = q; c.height[i] = position.z; e.pointee.level = low; e.pointee.home = q; e.pointee.turns = 0; e.pointee.held = 0; e.pointee.patience = 0; if c.gait[i].raise > 0 { c.gait[i].level() } }
 
     public func airborne(_ id: BodyID) -> UInt8? {
-        guard let i = row(id), c.flags[i].contains(.airborne) else { return nil }
-        return c.posture[i].rawValue
+        guard let i = row(id) else { return nil }
+        if c.flags[i].contains(.airborne) { return c.posture[i].rawValue }
+        // Limp in a doll's hands and not yet at rest.
+        guard c.posture[i] != .dead, let v = life.tumble(i, c), simd_length(v) > 0.5 else { return nil }
+        return Posture.down.rawValue
     }
     public func resumeThrow(_ id: BodyID, velocity: SIMD3<Float>, posture: UInt8) {
         guard let i = row(id), let pose = Posture(rawValue: posture) else { return }
