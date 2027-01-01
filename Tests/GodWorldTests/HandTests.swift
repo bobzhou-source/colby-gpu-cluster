@@ -229,7 +229,7 @@ final class HandTests: XCTestCase {
 
     func testSpawnHoverNeverPointsToAWanderingMember() throws {
         let t = Trial(), r = t.r, hand = r.part(HandDomain.self)
-        let a = try XCTUnwrap(r.create("sheep", at: [12,12]))
+        let a = try XCTUnwrap(hand.bring("sheep", at: [12,12], nil, r))
         let make = try XCTUnwrap(r.souls[a]?[.make])
         let stroke = Stroke("hand.spawn.sheep", at: [13,12])
         r.groups[make]?.middle = [45,45]
@@ -285,6 +285,12 @@ final class HandTests: XCTestCase {
         h.send(.leftMouseDragged, CGPoint(x: tip.x+3, y: tip.y-3), shift: true)
         h.send(.leftMouseDragged, CGPoint(x: tip.x+3, y: tip.y+3), shift: true)
         h.send(.leftMouseUp, CGPoint(x: tip.x-3, y: tip.y+3), shift: true)
+        h.step(); XCTAssertTrue(s.desk.view.chosen.isEmpty, "Only brushed the head")
+        let feet = h.project(b.place)
+        h.send(.leftMouseDown, CGPoint(x: feet.x-40, y: tip.y-8), shift: true)
+        h.send(.leftMouseDragged, CGPoint(x: feet.x+40, y: tip.y-8), shift: true)
+        h.send(.leftMouseDragged, CGPoint(x: feet.x+40, y: feet.y+12), shift: true)
+        h.send(.leftMouseUp, CGPoint(x: feet.x-40, y: feet.y+12), shift: true)
         h.step(); XCTAssertEqual(s.desk.view.chosen, [a])
         s.desk.choose([]); s.refresh()
         try h.take("hand.kill"); h.send(.mouseMoved, tip)

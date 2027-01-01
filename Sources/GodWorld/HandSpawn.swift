@@ -261,8 +261,9 @@ extension HandDomain {
             }
             return "Begins a new line of \(Words.species(kind))." }
         let n = { self.meant(s, r).count }
-        switch part[1] { case "magnet", "pack", "clone", "erase", "kill", "heal", "revive", "traits", "statuses", "turn", "groups", "home", "favourite": let k = n(); return k == 0 ? "Nobody here." : k == 1 ? "One is meant." : "\(k) are meant."
-        case "unpack": return basket.isEmpty ? "The basket is empty." : "\(name(basket[0], r)) comes out first."; case "stamp": return cut == nil ? "Copy some land first." : "Lays \(cut!.tiles.count) tiles down."
+        switch part[1] { case "magnet", "pack": let k = loose(s, r).count; return k == 0 ? "Nothing loose here." : "\(k) to pick up."
+        case "clone", "erase", "kill", "heal", "revive", "traits", "statuses", "turn", "groups", "home", "favourite": let k = n(); return k == 0 ? "Nobody here." : k == 1 ? "One is meant." : "\(k) are meant."
+        case "unpack": return basket.isEmpty ? "The basket is empty." : "\(basket[0].name(r)) comes out first."; case "stamp": return cut == nil ? "Copy some land first." : "Lays \(cut!.tiles.count) tiles down."
         case "send": return r.people.footing(near: s.at) == nil ? "Nobody can stand there." : nil; default: return nil } }
 
     // MARK: Whole groups
