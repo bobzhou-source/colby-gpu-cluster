@@ -134,7 +134,7 @@ struct Deed: Identifiable {
             let ids = GodSession.pinOrder.compactMap { s.slots[$0] } + s.recent
             var seen: Set<String> = []
             for id in ids where rows.count < 8 && seen.insert(id).inserted {
-                guard let power = s.power(named: id), power.use != .instant, power.use != .toggle else { continue }
+                guard let power = s.power(named: id), power.needsHold || power.use != .instant && power.use != .toggle else { continue }
                 row(rows.count, id, Families.short(power), id, "hand.raised", "Take tool") { s.choose(power) }
             }
         default: break

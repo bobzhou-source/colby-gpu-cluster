@@ -66,7 +66,7 @@ extension GodSession {
             return true
         }
         guard let power = quick.power else { return false }
-        if ["city.crash", "ruin.bigbutton", "gifts.coin"].contains(power.id) {
+        if power.needsHold {
             say("Hold to use this power."); return false
         }
         if power.id.hasPrefix("city.") { host.cityDeed(power.id, at); return true }
