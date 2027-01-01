@@ -607,7 +607,7 @@ private struct GameMenu: View {
     }
 }
 extension ClusterIdentity { fileprivate static var pretend: Self { .init(clusterUsername: "qzhou29", localUsername: "") } }
-extension AppPalette { var god: GodTheme { .init(ground: background, surface: surface, raised: elevated, line: divider, ink: primary, soft: secondary, brass: .adaptive(light: 0x8A6414, dark: 0xE0B65C)) } }
+extension AppPalette { var god: GodTheme { adapts ? GodTheme { dark, light in .adaptive(light: light, dark: dark) } : .walnut } }
 /// A city as it was built, with what is in it now.
 private struct RetainedCity { var scape: CityScape
     let paths: CitySceneStaticPaths

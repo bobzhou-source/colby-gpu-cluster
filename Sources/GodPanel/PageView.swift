@@ -1,19 +1,11 @@
 import GodWorld
 import SwiftUI
 
-/// One button look for the whole desk: flat, darker while pressed, brass when it is on.
-struct DeskButton: ButtonStyle { var isOn = false, isWide = false, isBad = false; @Environment(\.god) private var god; @Environment(\.isEnabled) private var isEnabled
-    func makeBody(configuration c: Configuration) -> some View { Skin(c: c, isOn: isOn, isWide: isWide, isBad: isBad) }
-    private struct Skin: View { let c: Configuration, isOn, isWide, isBad: Bool; @Environment(\.god) private var god; @Environment(\.isEnabled) private var isEnabled; @State private var isOver = false
-        var body: some View { c.label.font(.plain).foregroundStyle(isOn ? god.brass : isBad ? Color(rgb: 0xD1493F) : god.ink).lineLimit(1).padding(.horizontal, 10).frame(maxWidth: isWide ? .infinity : nil, minHeight: 28)
-            .background(isOn ? AnyShapeStyle(god.brass.opacity(0.16)) : AnyShapeStyle(god.raised.opacity(isOver ? 1 : 0.7)), in: .rect(cornerRadius: 6)).overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(isOn ? god.brass.opacity(0.7) : god.line, lineWidth: 1))
-            .brightness(c.isPressed ? -0.08 : 0).opacity(isEnabled ? 1 : 0.45).contentShape(.rect).onHover { isOver = $0 } } } }
-extension ButtonStyle where Self == DeskButton { static var desk: DeskButton { .init() }; static func desk(isOn: Bool = false, isWide: Bool = false, isBad: Bool = false) -> DeskButton { .init(isOn: isOn, isWide: isWide, isBad: isBad) } }
 /// A small picture that is a button.
-struct SignButton: View { let sign, name: String, isOn: Bool, deed: () -> Void; @Environment(\.god) private var god; @State private var isOver = false
+struct SignButton: View { let sign, name: String, isOn: Bool, deed: () -> Void
     let hint: String
     init(_ sign: String, _ name: String, isOn: Bool = false, hint: String = "", _ deed: @escaping () -> Void) { (self.sign, self.name, self.isOn, self.hint, self.deed) = (sign, name, isOn, hint, deed) }
-    var body: some View { Button(action: deed) { Image(systemName: sign).font(.system(size: 13, weight: .medium)).foregroundStyle(isOn ? god.brass : god.ink).frame(width: 28, height: 28).background(isOn ? god.brass.opacity(0.16) : isOver ? god.raised : .clear, in: .rect(cornerRadius: 6)).contentShape(.rect) }.buttonStyle(.plain).onHover { isOver = $0 }.deskTip(name, hint).accessibilityLabel(name).deskID(name).accessibilityAddTraits(isOn ? .isSelected : []) } }
+    var body: some View { Button(action: deed) { Image(systemName: sign).font(.system(size: 13, weight: .medium)).frame(width: 28, height: 28) }.buttonStyle(PixelButton(isOn: isOn, inset: 0)).deskTip(name, hint).accessibilityLabel(name).deskID(name) } }
 /// Rows that break where they must.
 struct Flow: SwiftUI.Layout { var gap: CGFloat = 6
     func sizeThatFits(proposal p: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize { let w = p.width ?? .infinity, r = places(w, subviews); return CGSize(width: w.isFinite ? w : r.map(\.maxX).max() ?? 0, height: r.map(\.maxY).max() ?? 0) }

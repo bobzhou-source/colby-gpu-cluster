@@ -420,8 +420,7 @@ import XCTest
 
 /// Every window of the desk as a picture, without a screen. Runs on the cloud Mac, which nobody sits at.
 @MainActor final class PanelPictures: XCTestCase {
-    static let light = GodTheme(ground: Color(rgb: 0xF4EFE4), surface: Color(rgb: 0xFAF7EF), raised: Color(rgb: 0xEAE3D3), line: Color(rgb: 0x23222B).opacity(0.16), ink: Color(rgb: 0x23222B), soft: Color(rgb: 0x5F5B52), brass: Color(rgb: 0x8A6414))
-    static let dark = GodTheme(ground: Color(rgb: 0x1D1C1B), surface: Color(rgb: 0x262523), raised: Color(rgb: 0x35332F), line: Color(rgb: 0xEFEADF).opacity(0.14), ink: Color(rgb: 0xEFEADF), soft: Color(rgb: 0xB3AEA2), brass: Color(rgb: 0xE0B65C))
+    static let light = GodTheme.parchment, dark = GodTheme.walnut
     private struct Whole: View { let session: GodSession, theme: GodTheme, land: CGImage?, flat: CGAffineTransform
         var body: some View { ZStack { theme.ground
             Canvas { c, _ in if let land { c.withCGContext { g in g.concatenate(flat); g.interpolationQuality = .none; g.translateBy(x: 0, y: CGFloat(land.height)); g.scaleBy(x: 1, y: -1); g.draw(land, in: CGRect(x: 0, y: 0, width: land.width, height: land.height)) } } }
