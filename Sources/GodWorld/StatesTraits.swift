@@ -11,7 +11,7 @@ public enum Way: String, CaseIterable, Sendable { case housing, claims, towers, 
     case loyalty, opinion, strangers, kin, foreign, queen, king
     /// How readily members are won over, how well they win others; how a book of theirs reads.
     case hold, convert, pull, joy, lesson, sparesReaders, anyReader
-    case tax, tribute, limit, warlust, armySize, smithing, dreamers, blast, copying
+    case tax, tribute, limit, warlust, armySize, smithing, blast, copying
     /// These start at nothing and add up; the others start at 1 and multiply.
     var isSum: Bool { switch self { case .housing, .claims, .hold, .convert, .pull, .joy, .lesson, .warlust, .armySize: false; default: true } }
     /// Where in politics it counts.
