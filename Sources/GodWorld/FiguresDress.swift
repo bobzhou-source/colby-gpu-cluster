@@ -27,6 +27,9 @@ extension Figures {
     /// Called whenever the numbers of somebody are worked out again. Figures nobody has worn before are made here.
     static func dress(_ id: BodyID, _ t: inout Tuning, _ r: Realm) { guard let s = r.souls[id], let b = r.people.being(id) else { return }
         fit(&t, s, b.kind)
+        let mask = s.traits.contains("borrowedface") ? r.part(HorrorDomain.self).masks[id] : nil
+        // Borrow the cut, never the mass, reach or inherited abilities.
+        if mask?.guise == s.species, let size = mask?.stature { t.modelSize = stature(size, species: s.species) }
         let banner = [s[.kingdom], s[.village]].lazy.compactMap { $0 == 0 ? nil : r.groups[$0]?.banner }.first; if let banner, t.coat == 0 { t.coat = max(1, banner.colour) }
         if b.kind == .bat {
             let form: UInt16 = s.was == "vampire" ? 1 : 0
@@ -37,7 +40,6 @@ extension Figures {
             t.travel = travel(b.kind, b.look)
             t.hops = hops(b.kind, young: !s.isGrown) && !s.isEgg
             sail(id, b, r); return }
-        let mask = s.traits.contains("borrowedface") ? r.part(HorrorDomain.self).masks[id] : nil
         let w = wear(s, b.look, r, mask: mask), look = UInt16(w.byte) << 8 | b.look & 0xFF
         t.travel = travel(b.kind, look)
         func swatch(_ slot: Item.Slot) -> UInt32 { UInt32(s.items[slot].flatMap { r.items[$0] }.flatMap { Things.rank[$0.material] } ?? 0) }
