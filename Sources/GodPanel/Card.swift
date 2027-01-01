@@ -39,8 +39,9 @@ struct SubjectCard: View {
                 } else {
                     HStack { Text("Looking closer…"); Spacer(); SignButton("xmark", "Close") { session.close() } }.padding(14)
                 }
-            }.frame(width: 300).frame(maxHeight: max(120, limit)).plate(god).reservesMapSpace()
+            }.frame(width: 300).plate(god).reservesMapSpace().deskID("Subject card")
                 .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { h in measured = h; place(point) }
+                .frame(maxHeight: max(120, limit), alignment: .top)
                 .onChange(of: point, initial: true) { _, p in place(p) }
                 .onChange(of: size) { _, _ in home = nil; place(point) }
                 .offset(x: origin.x, y: origin.y)
@@ -177,8 +178,8 @@ private struct CardContent: View {
                     let label = word + String(line.value.prefix { $0 != ":" })
                     VStack(alignment: .leading, spacing: 2) {
                         HStack(spacing: 3) {
-                            if let art = meterPicture(line.label), let p = session.power(named: art) { PowerPicture(p, size: 16) }
-                            Text(label).font(.small).fontWidth(.condensed).lineLimit(1).minimumScaleFactor(0.9)
+                            if let art = meterPicture(line.label), let rows = PowerArt.art[art] { PixelIcon(rows: rows, size: 16) }
+                            Text(label).font(.small).lineLimit(1)
                         }
                         if line.bar != nil { Meter(value, colour: value < 0.3 ? god.bad : value < 0.6 ? god.warn : god.good) }
                     }.frame(maxWidth: .infinity, alignment: .leading).deskTip(line.label, line.value)
@@ -194,6 +195,9 @@ private struct CardContent: View {
                         Button { session.link(target) } label: {
                             HStack(spacing: 4) {
                                 if case let .banner(banner)? = line.picture { BannerView(banner, size: 28) }
+                                else if case let .being(kind, look, _, _)? = line.picture {
+                                    FigureView(kind: kind, look: look, size: 32).background(god.ground)
+                                }
                                 else if case let .being(id) = target {
                                     let face = session.desk.aim.face(id)
                                     FigureView(kind: face?.kind ?? .civilian, look: face?.look ?? 0, size: 32).background(god.ground)
@@ -226,7 +230,7 @@ private struct CardContent: View {
         case "Health", "Condition": "hand.heal"
         case "Mood": "hand.favourite"
         case "Food": "gifts.feed"
-        case "Wood": "land.tree"
+        case "Wood": "land.axe"
         default: nil
         }
     }
@@ -246,13 +250,13 @@ private struct CardContent: View {
     }
     private func button(_ d: Deed) -> some View {
         let follow = d.id == "follow" && session.following
-        return action(follow ? "Following" : d.name, d.picture, isOn: follow, perform: d.perform)
+        return action(d.name, d.picture, isOn: follow, perform: d.perform)
             .disabled(d.whyNot != nil).deskTip(d.name, d.whyNot ?? d.hint)
     }
     @ViewBuilder private func action(_ name: String, _ art: String, isOn: Bool = false, perform: @escaping () -> Void) -> some View {
         Group {
             if compact {
-                Button(action: perform) { Text(name).font(.buttonName).fontWidth(.condensed).minimumScaleFactor(0.8).frame(maxWidth: .infinity) }
+                Button(action: perform) { Text(name).font(.buttonName).frame(maxWidth: .infinity) }
                     .buttonStyle(PixelButton(isOn: isOn, inset: 2))
             } else {
                 ToolCell(name, isOn: isOn, action: perform) {
@@ -296,7 +300,8 @@ private struct CardContent: View {
         }
         let grouped = edit.filter(names.contains)
         let hasChange = deeds.contains { $0.id == "change" || $0.id == "changeAll" }
-        return tab == "More" ? names.filter { !hasChange || !grouped.contains($0) } : grouped + editing.filter { !grouped.contains($0) }
+        let editable = grouped + editing.filter { !grouped.contains($0) }
+        return tab == "More" ? names.filter { !hasChange || !editable.contains($0) } : editable
     }
     @ViewBuilder private func expanded(_ deeds: [Deed]) -> some View {
         let tab = session.pageTab
@@ -308,7 +313,7 @@ private struct CardContent: View {
                         Flow(gap: 4) { ForEach(deeds.filter { !primary.contains($0.id) && $0.id != "story" }) { d in
                             Button(d.name, action: d.perform).buttonStyle(.desk).disabled(d.whyNot != nil).deskTip(d.name, d.whyNot ?? d.hint).deskID("action." + d.name)
                         } }
-                        if let p = page.place, !primary.contains("go") { Button("Go there") { session.go(to: p) }.buttonStyle(.desk) }
+                        if let p = page.place, !deeds.contains(where: { $0.id == "go" }) { Button("Go there") { session.go(to: p) }.buttonStyle(.desk) }
                     }
                     if !many.isEmpty && tab == "More" { topicButton("List") }
                     ForEach(choices, id: \.self) { name in topicButton(name) }
