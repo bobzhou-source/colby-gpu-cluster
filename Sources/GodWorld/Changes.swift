@@ -103,7 +103,9 @@ final class Changes {
         case .gave: if t.word != "tax" { show(.gift, id, r, other: t.other) }
         case .converted: if t.word != "stone" && t.word != "vampire" { show(.belief, id, r) }
         case .levelled: show(.level, id, r)
-        case .healed: show(.heal, id, r)
+        case .healed:
+            if let i = active.firstIndex(where: { $0.who == id && $0.sign == .soul }) { active.remove(at: i) }
+            show(.heal, id, r)
         case .starved: show(.hunger, id, r)
         case .made: show(.forge, id, r)
         case .claimed: show(.claim, id, r)
@@ -315,8 +317,7 @@ final class Changes {
                 body.edge = UInt8(70 * pulse)
                 if sign == .stone || sign == .crumble { body.tint = UInt32(153 * (sign == .stone ? t : 1 - t)) << 24 | 0x9A9A92 }
                 else if pulse > 0.35 { body.tint = UInt32(200 * (pulse - 0.35)) << 24 | ChangeArt.colour(sign) }
-            }
-            else if sign != .drink {
+            } else if sign != .drink {
                 gesture(&body, sign, stage, pulse, beat.other.flatMap(row).map { rows[$0] })
             }
             var p = place(body)

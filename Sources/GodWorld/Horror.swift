@@ -18,7 +18,8 @@ public final class HorrorDomain: Domain {
     struct Vein: Codable { var sire: BodyID?; var made: Double; var meals: Int = 0 }
     struct Bites: Codable { var n: Int, by: BodyID? }
     struct Mask: Codable { var name: String, until: Double, doubt: Float = 0
-        var ownLook: UInt16?, weapon: String?, armour: Bool?, material: String? }
+        var ownLook: UInt16?, weapon: String?, armour: Bool?, material: String?
+        var guise: String?, stature: Float? }
     /// Something that comes back: a wendigo not burnt, a lich whose box still ticks.
     struct Return: Codable { var species, name: String, at: SIMD2<Float>, due: Double, level: Int, box: Ref = 0, body: BodyID? }
     struct Kept: Codable { var veins: [BodyID: Vein], bites: [BodyID: Bites], masks: [BodyID: Mask], returns: [Return], dread: [Ref: Float], scene: [Ref: SIMD2<Float>], suspects: [BodyID: Float], grudges: [BodyID: BodyID], calm: [BodyID: Double], packs: Set<BodyID>, boxes: [BodyID: Ref], fresh: Set<BodyID>, buried: Set<BodyID>, isCalled: Bool, bloodMoon: Bool?, rite: SIMD2<Float>?, voices: [BodyID: BodyID]?, work: [BodyID: Int]?, deaths: [BodyID: Int]? }

@@ -213,7 +213,9 @@ extension HorrorDomain {
     private func takeFace(_ id: BodyID, _ v: BodyID, _ r: Realm) { guard let s = r.souls[v], let face = r.people.being(v), let own = r.people.being(id) else { return }
         // Borrow the dress, not the powers or ownership of the things that made it.
         let weapon = s.items[.weapon].flatMap { r.items[$0] }, armour = (s.items[.armour] ?? s.items[.helmet]).flatMap { r.items[$0] }
-        let mask = Mask(name: s.name.isEmpty ? "the neighbour" : s.name, until: r.time + 260, ownLook: own.look, weapon: weapon?.kind, armour: armour != nil, material: (weapon ?? armour)?.material)
+        let mask = Mask(name: s.name.isEmpty ? "the neighbour" : s.name, until: r.time + 260, ownLook: own.look,
+                        weapon: weapon?.kind, armour: armour != nil, material: (weapon ?? armour)?.material,
+                        guise: s.species, stature: r.stats(v)[.size])
         let p = SIMD2(face.place.x, face.place.y), led = r.groups.values.filter { $0.leader == v }.map(\.id).sorted()
         r.changes.lost(face, r)
         r.erase(v); r.souls[id]![.food] = 1; r.turn(id, into: s.species); r.gain(id, "borrowedface"); r.people.place(id, at: face.place)

@@ -88,6 +88,26 @@ final class BecomingTests: XCTestCase {
         r.steps += 45; t.hamlet.bodies[k].b.posture = .standing; XCTAssertEqual(signs(t), [.unfold])
         r.turn(id, into: "bat"); XCTAssertEqual(signs(t), [.fold]); r.turn(id, into: "vampire"); XCTAssertEqual(signs(t), [.unfold])
     }
+    func testDrinkerReleasesVictimAndCoughHasTwoBends() {
+        let t = Trial(), r = t.r, a = r.create("vampire", at: [10, 10])!, v = r.create("human", at: [10.5, 10])!
+        let ai = Int(a.index), vi = Int(v.index)
+        r.changes.cancel(); r.tell(Tiding(.drained, v, by: a))
+        r.steps += 13
+        let grip = rows(t)
+        XCTAssertEqual(grip[ai].look >> 8, UInt16(ChangeBody.drink.rawValue))
+        XCTAssertEqual(grip[vi].look >> 8, UInt16(ChangeBody.limp.rawValue))
+        XCTAssertNotEqual(grip[vi].tint, 0)
+        r.steps += 16
+        let released = rows(t)
+        XCTAssertEqual(released[vi].kind, BodyKind.civilian.rawValue)
+        XCTAssertEqual(released[ai].look >> 8, UInt16(ChangeBody.wipe.rawValue))
+        r.steps += 5; r.afflict(v, "sick", for: 60)
+        r.steps += 6; XCTAssertEqual(rows(t)[vi].look >> 8, UInt16(ChangeBody.cough.rawValue))
+        r.steps += 5; XCTAssertEqual(rows(t)[vi].posture, Posture.staggered.rawValue)
+        r.steps += 4; XCTAssertEqual(rows(t)[vi].look >> 8, UInt16(ChangeBody.coughAgain.rawValue))
+        r.steps += 15; XCTAssertEqual(rows(t)[vi].kind, BodyKind.civilian.rawValue)
+        XCTAssertTrue(r.has(status: "sick", v))
+    }
     func testNoFlickerOrTransferToAReusedRow() {
         let t = Trial(), r = t.r, a = r.create("human", at: [9, 9])!
         r.tell(Tiding(.learned, a)); var buf = [CrowdBody](repeating: CrowdBody(generation: 2), count: t.hamlet.rows + 1)
