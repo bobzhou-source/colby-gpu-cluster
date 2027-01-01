@@ -160,6 +160,15 @@ import XCTest
         try w.press("quick.t.click"); XCTAssertEqual(g.power?.id, "t.click")
         g.unpin(4); w.settle(); XCTAssertTrue(w.ids("quick.").isEmpty)
     }
+    func testFullWorldPreviewDoesNotPromiseAnotherBody() throws {
+        let s = Sitting()
+        var aim = s.desk.aim
+        aim.freePlaces = 0
+        let preview = aim.preview(Stroke("hand.spawn.sheep", at: [12, 12]), style: .ghost)
+        let ghost = try XCTUnwrap(preview.ghosts.first)
+        XCTAssertTrue(try XCTUnwrap(preview.why).contains("full"))
+        XCTAssertEqual(ghost.failure, preview.why); XCTAssertEqual(preview.number, 0)
+    }
     func testMapChoicesStayInTheMap() throws {
         let s = Sitting(); _ = PanelPictures.fill(s)
         let g = s.session, w = host(g); defer { w.close() }
@@ -626,7 +635,11 @@ import XCTest
         }
         try room("empty-search") { _ in Self.now.search(); Self.now.query = "turnip pie" }
         try room("rule-search") { _ in Self.now.search(); Self.now.query = Realm.lawBook.first?.name ?? "rules" }
-        try room("empty-story") { s in s.desk.mail.withLockUnchecked { $0.view.history = [] }; Self.now.refresh(); Self.now.book = .story }
+        try room("city-unavailable") { _ in Self.now.tab = .world }
+        try room("hold") { _ in
+            guard let p = Self.now.power(named: "ruin.bigbutton") else { return }
+            Self.now.take(p); Self.now.down(CGPoint(x: size.width * 0.4, y: size.height * 0.4)); Self.now.tick(0.1)
+        }
         try room("scene") { _ in Self.now.show(.kingdoms); Self.now.say("The rain has opinions today.") }
         let available = Set(Families.all(Realm.powers).map(\.tab))
         for t in PowerTab.allCases where t != .chosen && available.contains(t) {

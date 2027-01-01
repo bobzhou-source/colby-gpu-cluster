@@ -466,6 +466,7 @@ public final class CrowdWorld: Simulation {
     /// Bytes of simulation state, all fields included.
     public var bytes: Int { store.bytes + grid.bytes + footing.bytes + density.bytes + mood.bytes + streams.bytes + paths.bytes + life.bytes + sides.bytes + roofs.bytes + windows.bytes + movers.bytes + folk.bytes + store.capacity * 16 }
     public var population: Int { store.live }
+    public var freePlaces: Int { store.capacity - store.live }
     public var pathsBuilding: Bool { !paths.isSettled }
 
     // MARK: Step
