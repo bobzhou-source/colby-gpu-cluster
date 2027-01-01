@@ -6,7 +6,9 @@ import WorldSim
 // What creeps: the four nests with their unseen workers, bitrot, and the four things nobody can resist. And the stone that remembers.
 
 struct Walker: Codable { var tile, way, left: Int }
-struct Nest: Codable { var kind: String, walkers: [Walker] = [], hatch: Double, brood: [BodyID] = [], held = 0 }
+struct Nest: Codable { var kind: String, walkers: [Walker] = [], hatch: Double, brood: [BodyID] = [], held = 0
+    /// Who has seen it and not been home since; villages that know; when each of them last sent people.
+    var seen: [BodyID]?, known: [Ref]?, sent: [Ref: Double]? }
 /// How one nest differs from another: mostly in how its workers walk, which gives each its own shape on the map.
 struct NestKind: Sendable { let id: String, cover: Cover, guest: String, workers, limit: Int
     /// Steps of the world between two of a worker's; months between two of the brood.
@@ -63,7 +65,7 @@ extension RuinDomain {
             if beat % 30 == 0 { n.brood.removeAll { !r.isAlive($0) }; r.structures[ref]!.brood = n.brood.count; heart(k, ref, s, r)
                 if (r.structures[ref]?.health ?? 0) > 0, r.time >= n.hatch { n.hatch = r.time + Realm.month * k.brood * Double(0.8 + 0.4 * r.dice.roll()); if n.brood.count < 5 { let a = r.dice.roll() * 6.28; if let id = r.create(k.guest, at: s.middle + SIMD2(cos(a), sin(a)) * 2.2, shape: { $0.maker = ref }) { n.brood.append(id); r.tell(Tiding(.hatched, id, at: s.middle, subject: .structure(ref))) } } }
             }
-            kept.nests[ref] = n } }
+            kept.nests[ref] = n; if beat % 30 == 0 { report(ref, s, r) } } }
     /// One step of a worker. It turns the ground into its own and at the end of its walk begins again at the nest.
     private func walk(_ w: inout Walker, _ number: Int, _ k: NestKind, _ ref: Ref, _ s: Structure, _ r: Realm) {
         if w.left <= 0 || kept.creep[w.tile] != ref { w = Walker(tile: r.land.index(s.middle)!, way: r.dice.below(4), left: k.limit) }
@@ -88,6 +90,34 @@ extension RuinDomain {
         if s.fire > 0 { r.structures[ref]!.fire = max(0, s.fire - 0.04) }
         if harm > 0 { r.batter(ref, harm) } else { r.structures[ref]!.health = min(1, s.health + 0.002) }
         if (r.steps / 30 + UInt64(ref)) % 3 == 0 { for b in everybody(s.middle, 9, r).prefix(40) where r.has(b.id, tag: .person) { r.souls[b.id]?[.safety] -= 0.12 } } }
+    /// Somebody has seen the nest, or met its young.
+    func notice(_ id: BodyID, _ ref: Ref, _ r: Realm) { guard let n = kept.nests[ref], r.isAlive(id), let v = r.souls[id]?[.village], v != 0, n.known?.contains(v) != true, n.seen?.contains(id) != true, r.has(id, tag: .person) else { return }
+        kept.nests[ref]!.seen = Array((n.seen ?? []).suffix(23)) + [id] }
+    private static func within(_ name: String) -> String { name.hasPrefix("The ") ? "the " + name.dropFirst(4) : name }
+    /// Whoever saw it tells at home. Then it is the village's business: once a month it asks itself whether it can spare enough people to end it.
+    private func report(_ ref: Ref, _ s: Structure, _ r: Realm) {
+        if (r.steps / 30 + UInt64(ref)) % 3 == 0 { for b in everybody(s.middle, 9, r).prefix(40) { notice(b.id, ref, r) } }
+        guard let n = kept.nests[ref] else { return }; let name = Lore.find(.landmark, n.kind)?.name ?? n.kind
+        for id in n.seen ?? [] { guard r.isAlive(id), let p = r.place(id), let v = r.souls[id]?[.village], v != 0, let g = r.groups[v], kept.nests[ref]!.known?.contains(v) != true else { kept.nests[ref]!.seen!.removeAll { $0 == id }; continue }
+            guard r.owner(at: p) == v else { continue }
+            kept.nests[ref]!.seen!.removeAll { $0 == id }; kept.nests[ref]!.known = (kept.nests[ref]!.known ?? []) + [v]; r.remember(id, "I found \(Self.within(name)) and told everybody.", about: nil, at: s.middle, weight: 0.7)
+            r.record("\(name) is growing\(near(r, s.middle)). \(r.say(id)) saw it and told everybody in \(g.name).", 0xE88A3A, at: s.middle, of: .being(id)) }
+        guard (r.steps / 30 + UInt64(ref)) % 5 == 0 else { return }
+        for v in kept.nests[ref]!.known ?? [] where r.time - (n.sent?[v] ?? -.infinity) > 30 && menace(for: v, r) == ref { guard let g = r.groups[v], let all = r.members[v], !all.contains(where: { errands[$0]?.nest == ref && r.souls[$0]?.urge == "ruin.smash" }) else { continue }
+            // Nobody goes alone: there must be more of them than it has young.
+            let need = n.brood.filter(r.isAlive).count + 1, spare = r.part(TownsDomain.self).canSpare(v, r); guard spare >= need else { continue }
+            let fit = all.filter { id in guard r.isAlive(id), let x = r.souls[id] else { return false }; return x.isGrown && x[.army] == 0 && x.office.isEmpty && !x.traits.contains("coward") && !["asleep", "plugged", "hired", "lured"].contains { x.statuses[$0] != nil } && (r.people.being(id)?.health ?? 0) > 0.6 && ![.now, .pressing].contains(Lore.urge[x.urge]?.layer) && r.has(id, tag: .person) }
+            guard fit.count >= need else { continue }
+            let party = fit.map { (id: $0, brave: r.has($0, "brave") ? 1 : 0, damage: r.stats($0)[.damage]) }.sorted { ($0.brave, $0.damage, $1.id) > ($1.brave, $1.damage, $0.id) }.prefix(min(spare, max(4, need * 2))).map(\.id)
+            if n.sent?[v] == nil { r.record("\(party.count == 1 ? "One person sets" : "\(party.count) people set") out from \(g.name) to tear down \(Self.within(name)).", 0xE88A3A, at: g.middle, of: .group(v)) }
+            kept.nests[ref]!.sent = (kept.nests[ref]!.sent ?? [:]).merging([v: r.time]) { $1 }; send(party, to: ref, r) } }
+    /// The nest this village knows of and has to fear: what a party or an army should go for.
+    func menace(for village: Ref, _ r: Realm) -> Ref? { guard let m = r.groups[village]?.middle else { return nil }; var best: Ref?, distance: Float = 40
+        for (ref, n) in kept.nests where n.known?.contains(village) == true { guard let s = r.structures[ref], s.health > 0 else { continue }; let d = simd_distance(s.middle, m); if d < distance || d == distance && ref < best ?? .max { best = ref; distance = d } }; return best }
+    /// They go there and tear it down, however far it is.
+    func send(_ ids: [BodyID], to nest: Ref, _ r: Realm) { guard let n = kept.nests[nest], let s = r.structures[nest], s.health > 0 else { return }; let name = Lore.find(.landmark, n.kind)?.name ?? n.kind
+        for id in ids { guard r.isAlive(id), let x = r.souls[id], x.isGrown, !r.held.contains(id), !r.driven.contains(id), !x.hushed.contains("ruin.smash"), Lore.urge[x.urge]?.layer != .now, (r.people.being(id)?.health ?? 0) >= 0.5 else { continue }
+            errands[id] = (nest, r.time + Realm.year * 2); r.souls[id]!.urge = "ruin.smash"; r.souls[id]!.task = "On the way to tear down \(Self.within(name))" } }
     /// Ground of a nest, once a second.
     func tend(_ i: Int, _ t: Tile, _ r: Realm) { guard !bare(r), let k = NestKind.ofCover[t.cover] else { return }; let owner = kept.creep[i], isAlive = owner.map { kept.nests[$0] != nil } ?? false
         func clear(_ char: Float) { kept.creep[i] = nil; r.land.edit(i) { $0.cover = .none; $0.depth = 0; $0[.char] += char; $0.isTouched = true } }
@@ -104,7 +134,9 @@ extension RuinDomain {
     /// Something of ours was broken.
     func fell(_ ref: Ref, by id: BodyID?, _ r: Realm) { guard let s = r.structures[ref], s.health <= 0 else { return }; let place = near(r, s.middle)
         func reward(_ goods: [Good: Int]) { let v = id.flatMap { r.souls[$0]?[.village] } ?? r.owner(at: s.middle); if v != 0, r.groups[v] != nil { for (g, n) in goods { r.groups[v]!.goods[g, default: 0] += n } }; if let id { r.souls[id]?.renown += 20; r.cheer(id, 0.5, "It stopped, because of me.") } }
-        if let n = kept.nests[ref], let k = NestKind.all[n.kind] { kept.nests[ref] = nil; r.structures[ref] = nil; reward(k.loot); r.counts["nests fell", default: 0] += 1; for x in everybody(s.middle, 9, r) { r.souls[x.id]?[.safety] += 0.5 }
+        if let n = kept.nests[ref], let k = NestKind.all[n.kind] { kept.nests[ref] = nil; r.structures[ref] = nil; reward(k.loot)
+            for x in errands.keys.sorted() where errands[x]!.nest == ref { errands[x] = nil; guard r.isAlive(x) else { continue }; r.souls[x]?.renown += 5; r.cheer(x, 0.3, "That thing is gone. We did that."); r.remember(x, "I was there when we tore down \(Self.within(Lore.find(.landmark, n.kind)?.name ?? n.kind)).", about: id == x ? nil : id, at: s.middle, weight: 0.8) }
+            r.counts["nests fell", default: 0] += 1; for x in everybody(s.middle, 9, r) { r.souls[x.id]?[.safety] += 0.5 }
             for x in r.souls.keys.sorted() where r.souls[x]?.maker == ref { r.souls[x]?.maker = 0 }
             if n.kind == "tangle" || n.kind == "foundry", !kept.nests.values.contains(where: { $0.kind == n.kind }) {
                 let status = n.kind == "tangle" ? "plugged" : "hired"
@@ -151,13 +183,18 @@ extension RuinDomain {
         for ref in ours { guard let s = r.structures[ref], s.health > 0, fits(s) else { continue }; let d = simd_distance(s.middle, p); if d < distance || (d == distance && ref < (best?.id ?? .max)) { distance = d; best = s } }; return best }
     public func pursue(_ urge: UrgeID, _ id: BodyID, _ r: Realm) -> Pursuit { guard let me = r.souls[id], let p = r.place(id) else { return .failed }
         func walk(to s: Structure, run: Bool) -> Bool { let d = inside(s, p); if d > 1.2 { let q = simd_clamp(p, s.low, s.high), edge = q + (p - q) * (0.6 / d); r.people.order(id, .go(r.people.footing(near: edge) ?? SIMD3(edge, 0), run: run)); return false }; return true }
+        func hurt() -> Pursuit { guard (r.people.being(id)?.health ?? 1) < 0.35 else { return .going }; errands[id] = nil; return .done }
         switch urge {
-        case "ruin.smash": guard !kept.nests.isEmpty || !kept.flock.isEmpty, me.isGrown, !r.has(id, "coward"), let s = nearest(id, r, within: 18, { kept.nests[$0.id] != nil || Self.desires.contains($0.kind) && kept.flock[id] == nil }) else { return .failed }
+        case "ruin.smash": let sent = errands[id]; if let sent, kept.nests[sent.nest] == nil || r.time > sent.until || me[.food] < 0.12 { errands[id] = nil; return .done }
+            guard !kept.nests.isEmpty || !kept.flock.isEmpty, me.isGrown, sent != nil || !r.has(id, "coward"), let s = sent.flatMap({ r.structures[$0.nest] }) ?? nearest(id, r, within: 18, { kept.nests[$0.id] != nil || Self.desires.contains($0.kind) && kept.flock[id] == nil }) else { return .failed }
+            // First its young, if they are in the way.
+            if let sent, let foe = kept.nests[sent.nest]!.brood.first(where: { r.isAlive($0) && r.place($0).map { simd_distance($0, p) < 4 } ?? false }) { r.people.order(id, .attack(foe)); return hurt() }
+            if inside(s, p) > 6 { _ = walk(to: s, run: false); return .going }
             if inside(s, p) > 1.4 { r.people.order(id, .strike(SIMD3(s.middle, floor(p, r)))); return .going }
             r.people.order(id, .strike(SIMD3(s.middle, floor(p, r)))); r.batter(s.id, r.stats(id)[.damage] / 1500, by: id)
             // They tear up what they stand on.
             if let i = r.land.index(p), r.land[i].cover.isCreep, !bare(r), r.dice.roll() < 0.15 { kept.creep[i] = nil; r.land.edit(i) { $0.cover = .none; $0.depth = 0 } }
-            return (r.people.being(id)?.health ?? 1) < 0.35 ? .done : .going
+            return hurt()
         case "ruin.homing": guard r.has(status: "plugged", id), let s = nearest(id, r, { $0.kind == "tangle" }) else { r.cure(id, "plugged"); return .failed }
             guard walk(to: s, run: false) else { return .going }; r.cure(id, "plugged"); r.souls[id]?.maker = s.id; r.turn(id, into: "fleshbeast"); return .done
         case "ruin.shift": guard r.has(status: "hired", id), let s = nearest(id, r, { $0.kind == "foundry" }) else { r.cure(id, "hired"); return .failed }

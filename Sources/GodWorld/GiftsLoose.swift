@@ -37,9 +37,10 @@ struct LooseShape: Sendable {
 final class LooseGear {
     private typealias Folk = FiguresPeoples
     private struct Look: Hashable { let kind, material: String, light: UInt8 }
-    private struct Drop: Equatable { let id: Ref, tile: Int, look: Look }
+    /// `sunk`: how far the weather has taken it, in quarters. It settles into the ground before it is gone.
+    private struct Drop: Equatable { let id: Ref, tile: Int, look: Look, sunk: UInt8; var depth: Float { Float(sunk) * 0.02 } }
     private struct Model { let name: ModelID, size: SIMD3<Float>, boxes: [Box] }
-    private struct Placed { let id: InstanceID, tile: Int; var instance: Instance }
+    private struct Placed { let id: InstanceID, tile: Int, depth: Float; var instance: Instance }
     private var models: [Look: Model] = [:], placed: [Ref: Placed] = [:]
     private var drops: [Drop] = [], previous: [Drop] = [], visible: [Ref] = []
     private(set) var bounds: [Ref: LooseShape] = [:]
@@ -113,9 +114,10 @@ final class LooseGear {
         var changed = whole
         if whole || r.itemsChanged {
             drops.removeAll(keepingCapacity: true)
+            let packs = r.part(GiftsDomain.self).packs
             for (id, item) in r.items {
-                guard case let .ground(t) = item.holder else { continue }
-                drops.append(Drop(id: id, tile: t, look: Look(kind: item.kind, material: item.material, light: Self.light(item))))
+                guard case let .ground(t) = item.holder, packs[id] == nil else { continue }
+                drops.append(Drop(id: id, tile: t, look: Look(kind: item.kind, material: item.material, light: Self.light(item)), sunk: item.isLasting ? 0 : UInt8((1 - item.wear) * 3.99)))
             }
             r.itemsChanged = false
             // Compare in table order before sorting. A rehash just costs one extra layout.
@@ -125,7 +127,7 @@ final class LooseGear {
         if !changed {
             if terrainChanged {
                 for k in visible {
-                    var p = placed[k]!, x = p.instance; let z = height(p.tile), dz = z - x.position.z
+                    var p = placed[k]!, x = p.instance; let z = height(p.tile) - p.depth, dz = z - x.position.z
                     if dz == 0 { continue }
                     x.position.z = z; p.instance = x; placed[k] = p
                     bounds[k]!.low.z += dz; bounds[k]!.high.z += dz; bounds[k]!.at.z = z; r.news.scene.append(.put(p.id, x))
@@ -146,12 +148,12 @@ final class LooseGear {
                 let d = drops[first + j], m = model(d, r), old = placed[d.id]
                 let scale = min(1.55, 32 / m.size.x, 34 * width / m.size.y)
                 let offset = SIMD2<Float>(j == 0 ? 0 : j == 1 ? 0.04 : -0.04, (Float(j) + 0.5) * width - 0.5)
-                let at = SIMD3(r.land.middle(tile) + offset, z), size = m.size * (scale / 36)
+                let at = SIMD3(r.land.middle(tile) + offset, z - d.depth), size = m.size * (scale / 36)
                 var x = Instance(model: m.name, position: at, scale: scale); x.solid = false
                 let low = at - size * SIMD3(0.5, 0.5, 0)
                 visible.append(d.id); bounds[d.id] = LooseShape(low: low, high: low + size, at: at, scale: scale, boxes: m.boxes)
                 if whole || old?.instance != x {
-                    let id = old?.id ?? r.instance(); placed[d.id] = Placed(id: id, tile: tile, instance: x)
+                    let id = old?.id ?? r.instance(); placed[d.id] = Placed(id: id, tile: tile, depth: d.depth, instance: x)
                     r.news.scene.append(.put(id, x))
                 }
             }

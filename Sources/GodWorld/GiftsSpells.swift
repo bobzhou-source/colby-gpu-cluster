@@ -13,7 +13,7 @@ enum Spells {
     private static func spell(_ id: String, _ name: String, _ line: String, _ does: [Rule.Then], _ shape: (inout Entry) -> Void = { _ in }) -> Entry { Entry(.spell, id, name, line) { $0.tags = [.mage]; $0.urges = ["gifts.cast": 1]; $0.ending = does; $0.affectedBy = ["status.silenced", "status.sparkling", "status.spent"]; shape(&$0) } }
     static let entries: [Entry] = [
         spell("teleport", "Somewhere else", "Leaves a small, surprised gust of wind.", [.cure("slowed"), .ground(.magic, 0.2, radius: 0)]),
-        spell("fire", "Ember dart", "Small, fast and very keen to meet you.", [.other(.afflict("burning", 6)), .other(.health(-10, .burn)), .other(.ground(.fire, 0.3, radius: 0))]) { $0.affects = ["illness.fanfever"] },
+        spell("fire", "Ember dart", "Small, fast and very keen to meet you.", [.other(.afflict("burning", 6)), .other(.health(-10, .burn)), .other(.ground(.fire, 0.3, radius: 0))]),
         spell("bloodrain", "Mending rain", "Red, warm and good for the knees. Bring a hat.", [.health(30, .hand), .near(.living, radius: 3, .health(12, .hand)), .ground(.blood, 0.25, radius: 2), .cure("rusting")]) { $0.affectedBy.append("item.mosscrook") },
         spell("curse", "Butterside", "From now on everything lands the wrong way up.", [.other(.afflict("cursed", 60))]) { $0.affectedBy.append("item.bonerattle") },
         spell("silence", "Hush", "Takes the words out of somebody's mouth and keeps them.", [.other(.afflict("silenced", 20))]),

@@ -18,7 +18,7 @@ struct Bomb: Sendable { var id: String, radius, harm: Float, dig: Int, push: Flo
         Bomb(id: "parcel", radius: 3, harm: 160, dig: 2, push: 3, strength: 2), Bomb(id: "clock", radius: 3, harm: 160, dig: 2, push: 3, strength: 2), Bomb(id: "squeaker", radius: 1.6, harm: 140, dig: 1, push: 3, strength: 1), Bomb(id: "bath", radius: 4, harm: 35, dig: 1, push: 5, strength: 1),
         Bomb(id: "marble", radius: 1.5, harm: 600, dig: 1, push: 3, strength: 3, isBare: true), Bomb(id: "meteor", radius: 5, harm: 260, dig: 3, push: 4, strength: 3, force: [.harm, .ground, .fire]), Bomb(id: "pebble", radius: 3, harm: 130, dig: 2, push: 3, strength: 2, force: [.harm, .ground, .fire])].map { ($0.id, $0) }) }
 /// Something on its way down.
-struct Faller: Codable { var what: String, at, velocity: SIMD3<Float>, by: BodyID?, bounces = 0, generation = 0, picture: InstanceID = 0, stroke = 0 }
+struct Faller: Codable { var what: String, at, velocity: SIMD3<Float>, by: BodyID?, bounces = 0, generation = 0, picture: InstanceID = 0, stroke = 0, deed: Int? }
 extension Faller {
     mutating func advance() -> SIMD2<Float> {
         let dt: Float = 1 / 30
@@ -46,7 +46,8 @@ extension RuinDomain {
 
     func explode(_ told: Tiding, _ r: Realm) { guard let p = told.at else { return }; var t = told
         // Whoever stepped on something set off what lies there.
-        if t.word.isEmpty, t.radius == 0, let i = r.land.index(p), case let c = Self.charge(r.land[i].cover), !c.isEmpty { t.word = c; r.land.edit(i) { $0.cover = .none; $0.depth = 0 } }
+        if t.word.isEmpty, t.radius == 0, let i = r.land.index(p), case let c = Self.charge(r.land[i].cover), !c.isEmpty { t.word = c; r.land.edit(i) { $0.cover = .none; $0.depth = 0 }; let known = t, deed = kept.laid?.removeValue(forKey: i)
+            return r.inYourName(deed ?? t.deed) { explode(known, r) } }
         let b = bomb(t), e = Lore.find(.power, b.id) ?? Lore.find(.cover, b.id), tiles = r.land.under(p, Brush(radius: Int(b.radius.rounded(.up)), shape: b.shape)), z = floor(p, r); var walls = Set<Int>()
         func share(_ q: SIMD2<Float>) -> Float { b.shape == .square ? 1 : max(0, 1 - simd_distance(p, q) / (b.radius + 0.5)) }
         // Strong walls stand, and what is behind them is spared most of it.
@@ -56,6 +57,7 @@ extension RuinDomain {
         if !b.force.isDisjoint(with: [.harm, .fire, .erase]) || b.push > 0 { let victims = everybody(p, b.shape == .square ? (b.radius + 0.5) * 1.415 : b.radius + 0.5, r, living: false)
             for x in victims { let q = SIMD2(x.place.x, x.place.y), d = q - p, far = simd_length(SIMD3(d, x.place.z - z)); if b.shape == .square, max(abs(d.x), abs(d.y)) > b.radius + 0.5 { continue }
                 if e0 { r.erase(x.id); r.counts["erased", default: 0] += 1; continue }
+                if !x.isDead, r.has(status: "shielded", x.id) { continue }
                 var f = max(0, 1 - far / (b.radius + 0.5)); guard f > 0 else { continue }; if !walls.isEmpty, isBehind(walls, from: p, to: q, r) { f *= 0.25 }
                 let way = far > 0.05 ? SIMD3(d / max(0.05, simd_length(d)), 0.7) : SIMD3(0, 0, 1), push = way * b.push * (0.4 + 0.6 * f) / max(0.5, x.isDead ? 1 : r.stats(x.id)[.mass])
                 if !x.isDead, b.harm > 0, b.force.contains(.harm) {
@@ -101,14 +103,14 @@ extension RuinDomain {
         if r.dice.roll() < 0.2 { r.create("crab", at: p) } }
 
     // MARK: Falling
-    func drop(_ what: String, at p: SIMD3<Float>, velocity v: SIMD3<Float> = .zero, by id: BodyID? = nil, generation: Int = 0, _ r: Realm) { guard kept.falling.count < 200 else { return }; kept.falling.append(Faller(what: what, at: p, velocity: v, by: id, generation: generation, stroke: stroke)) }
+    func drop(_ what: String, at p: SIMD3<Float>, velocity v: SIMD3<Float> = .zero, by id: BodyID? = nil, generation: Int = 0, _ r: Realm) { guard kept.falling.count < 200 else { return }; kept.falling.append(Faller(what: what, at: p, velocity: v, by: id, generation: generation, stroke: stroke, deed: r.deed)) }
     func fall(_ r: Realm) { guard !kept.falling.isEmpty else { return }; let all = kept.falling; kept.falling = []; var left: [Faller] = []
         for var f in all { let q = f.advance()
             func end() { if f.picture != 0 { r.news.scene.append(.remove(f.picture)) } }
             guard r.land.index(q) != nil else { end(); continue }
             if f.what == "rocket" { if f.at.z > floor(q, r) + 7 { end(); bloom(f.at, r); continue } }
             else if f.at.z <= floor(q, r), f.velocity.z < 0 { f.at.z = floor(q, r)
-                if f.bounce() { detonate("marble", at: q, by: f.by, r) } else { end(); land(f, q, r); continue } }
+                let now = f, isBack = f.bounce(); if isBack { r.inYourName(f.deed) { detonate("marble", at: q, by: now.by, r) } } else { end(); r.inYourName(f.deed) { land(now, q, r) }; continue } }
             if f.what == "meteor" || f.what == "pebble" {
                 let turn = UInt8(truncatingIfNeeded: Int(r.seconds * 6) * 16)
                 show(&f.picture, "ruin.meteor", f.at, yaw: turn, scale: r.placeArt?.meteorScale(grand: f.what == "meteor") ?? 1, r)
@@ -133,13 +135,15 @@ extension RuinDomain {
     /// A charge looks about itself once a second.
     func watch(_ i: Int, _ t: Tile, _ r: Realm) { if t.fire > 12 || t.heat >= 60 { light(i, after: 0, r); return }
         switch t.cover { case .bath: if t.water > 20 { light(i, after: 0, r) }
-        case .clock: if t.depth <= 1 { light(i, after: 0, r) } else { r.land.edit(i) { $0.depth -= 1 } }
+        // Its depth is in real seconds, and two of them pass between two looks.
+        case .clock: if t.depth <= 2 { light(i, after: 0, r) } else { r.land.edit(i) { $0.depth -= 2 } }
         default: break } }
     /// Lightning of our own sending: rites and storms.
     func bolt(_ p: SIMD2<Float>, isGreat: Bool, _ r: Realm) { r.part(SkyDomain.self).strike(p, isGreat ? 3 : 1, r) }
     func fuses(_ r: Realm) { guard !kept.due.isEmpty else { return }; let now = kept.due.filter { $0.at <= r.time }; guard !now.isEmpty else { return }; kept.due.removeAll { $0.at <= r.time }
         for i in Set(now.map(\.tile)).sorted() { goOff(i, r) } }
-    private func goOff(_ i: Int, _ r: Realm) { let c = r.land[i].cover; guard c.isCharge else { return }; let p = r.land.middle(i); r.land.edit(i) { $0.cover = .none; $0.depth = 0 }
+    private func goOff(_ i: Int, _ r: Realm) { let c = r.land[i].cover; guard c.isCharge else { return }; r.land.edit(i) { $0.cover = .none; $0.depth = 0 }; let deed = kept.laid?.removeValue(forKey: i); r.inYourName(deed) { goOff(i, c, r) } }
+    private func goOff(_ i: Int, _ c: Cover, _ r: Realm) { let p = r.land.middle(i)
         switch c {
         case .wick: r.note("cover.wick"); if !bare(r) { r.land.edit(i) { $0[.char] += 0.3 } }; flash(SIMD3(p, floor(p, r) + 0.1), 0.3, 0xF3CF55, .glow, lasts: 0.4)
             r.editNeighbours(i) { n in let t = r.land[n]; if t.cover.isCharge { light(n, after: 0.12, r) } else if !bare(r), t.growth != .none, !t.soil.isSea, t.water < 40 { r.land.edit(n) { $0.fire = max($0.fire, 90) } } }
