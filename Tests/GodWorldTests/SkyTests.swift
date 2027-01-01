@@ -5,6 +5,23 @@ import WorldSim
 @testable import GodWorld
 
 final class SkyTests: XCTestCase {
+    func testLongNoonAndBlackoutChangeTheSkyNotTheClock() {
+        let t = Trial(side: 16), r = t.r
+        r.time = Realm.day * 2 / 3
+        XCTAssertEqual(r.hour, 0, accuracy: 0.0001)
+        XCTAssertTrue(r.isNight)
+        r.setAge(.longNoon)
+        XCTAssertFalse(r.isNight)
+        XCTAssertEqual(r.skyHour, 12)
+        XCTAssertEqual(LandDomain.firelight(r), 0)
+        XCTAssertEqual(r.hour, 0, accuracy: 0.0001)
+        r.time = Realm.day / 6
+        r.setAge(.blackout)
+        XCTAssertTrue(r.isNight)
+        XCTAssertEqual(r.skyHour, 0)
+        XCTAssertEqual(LandDomain.firelight(r), 1)
+        XCTAssertEqual(r.hour, 12, accuracy: 0.0001)
+    }
     /// What an age changes, in numbers: people, plants, clouds and warmth after some while of it.
     private func mark(_ a: Age) -> [String] { let t = Trial(); t.r.ages.isHeld = true; for i in 0..<t.r.land.tiles.count { t.r.land.edit(i) { $0.biome = .meadow } }; let h = t.r.create("human", at: [20, 20])!; t.r.setAge(a); t.run(2); let s = t.r.stats(h); t.run(60); let kinds = Set(t.r.clouds.values.map(\.kind)).sorted()
         return [Stat.loyalty, .pace, .sight, .haste, .fertility, .spark, .will].map { "\($0) \(s[$0])" } + ["warm \(t.r.warmth(5))", "grow \(a.climate.growth) \(a.climate.crops)"] + kinds }

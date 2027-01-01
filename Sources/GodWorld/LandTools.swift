@@ -151,9 +151,7 @@ extension LandDomain {
 
     /// In daylight the flame lights itself, not the ground. Warm pools of light return at twilight.
     static func firelight(_ r: Realm) -> Float {
-        if r.age == .blackout { return 1 }
-        if r.age == .longNoon { return 0 }
-        let h = Float(r.hour), t = min(1, max(0, max(7 - h, h - 19) * 0.5))
+        let h = Float(r.skyHour), t = min(1, max(0, max(7 - h, h - 19) * 0.5))
         return t * t * (3 - 2 * t) }
 
     /// The hottest fuel still standing in each patch feeds its own flame and smoke column.

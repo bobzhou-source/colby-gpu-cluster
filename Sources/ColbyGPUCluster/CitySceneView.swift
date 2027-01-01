@@ -352,7 +352,7 @@ enum CitySceneChoice: String, CaseIterable {
     /// The city's own time. It stops with the world and never runs faster than the clock on the wall.
     var now: Date { let t = CACurrentMediaTime(); date += min(t - seen, 1.5) * min(1, session?.desk.haste ?? 1); seen = t; return date }
     /// What the sky shows, 0..<24.
-    var hour: Double? { guard let v = session?.desk.view else { return nil }; return v.age == .blackout ? 0 : v.hour }
+    var hour: Double? { session?.desk.view.skyHour }
     /// The ages of the god's world that are weather too.
     func updateWeather(_ apply: (CityDecree.Weather?) -> Void) {
         guard let now = session?.desk.view.age, now != age else { return }
