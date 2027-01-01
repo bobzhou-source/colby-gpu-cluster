@@ -264,10 +264,17 @@ extension StatesDomain {
         return true
     }
     func camp(_ v: Ref, _ r: Realm) {
-        guard ruler(v, r) == nil else { return }
-        let grown = adults(v, r).filter { thinks($0, r) && r.souls[$0]!.office.isEmpty }; guard grown.count >= 3 else { return }
+        let grown = adults(v, r).filter { thinks($0, r) }
+        // Whoever lit the first fire is in charge already, as long as he still sits at it.
+        var founder = ruler(v, r)
+        if let lead = founder, !grown.contains(lead) {
+            if r.souls[lead]?.office == "leader", r.souls[lead]?[.village] == v { office(lead, "", r) }
+            r.groups[v]!.leader = nil; founder = nil
+        }
+        if let lead = founder, ["leader", "king"].contains(r.souls[lead]!.office) { return }
+        guard grown.count >= 3 else { return }
         let skill = { (id: BodyID) -> Float in let s = r.stats(id); return s[.stewardship] + s[.diplomacy] }
-        guard let id = grown.max(by: { (skill($0), -r.souls[$0]!.born, $1) < (skill($1), -r.souls[$1]!.born, $0) }) else { return }
+        guard let id = founder ?? grown.filter({ r.souls[$0]!.office.isEmpty }).max(by: { (skill($0), -r.souls[$0]!.born, $1) < (skill($1), -r.souls[$1]!.born, $0) }) else { return }
         let isFirst = r.groups[v]!.numbers["led"] == nil
         r.groups[v]!.leader = id; office(id, "leader", r); set(v, "led", r.years, r)
         if isFirst { r.record("\(called(id, r)) decides where the fire goes in \(title(v, r)). Nobody has said “king” yet.", 0xE8C79A, at: middle(v, r), in: .places, of: .group(v)) }

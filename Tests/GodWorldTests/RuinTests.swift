@@ -13,6 +13,16 @@ final class RuinTests: XCTestCase {
     func testABlastDigsThrowsAndKillsByDistance() { let (t, _) = green(), near = still(t, 20.5, 20.5), mid = still(t, 23.6, 20.5), far = still(t, 30, 20.5); t.wield("ruin.thumper", 20.5, 20.5, radius: 0); t.run(2.5)
         XCTAssertFalse(t.r.isAlive(near)); let h = t.hamlet.being(mid)?.health ?? 1; XCTAssertLessThan(h, 1); XCTAssertGreaterThan(h, 0); XCTAssertEqual(t.hamlet.being(far)?.health, 1); XCTAssertGreaterThan(simd_length(t.hamlet.being(mid)!.velocity), 0.3)
         let i = t.r.land.index([20.5, 20.5])!, out = t.r.land.index([30.5, 20.5])!; XCTAssertLessThan(t.r.land[i].rise, 0); XCTAssertEqual(t.r.land[i].growth, .none); XCTAssertGreaterThan(t.r.land[i].char, 60); XCTAssertEqual(t.r.land[out].growth, .grass) }
+    func testOnlyOldBurntGroundStandsUpAndOnlyOnce() {
+        let (t, d) = green(), r = t.r, i = r.land.index([24.5, 24.5])!, all = r.land.under([24.5, 24.5], Brush(radius: 4))
+        func risen() -> Int { r.souls.values.filter { $0.species == "fireElemental" }.count }
+        for k in all { r.land.edit(k) { $0.char = 150 } }
+        func burnt(_ years: Double) { d.kept.burnt = Dictionary(all.map { (d.patch($0, r), r.years - years) }, uniquingKeysWith: { $1 }) }
+        burnt(0.2); d.ember(i, r); XCTAssertEqual(risen(), 0, "it still smokes")
+        burnt(1.5); d.ember(i, r); XCTAssertEqual(risen(), 1)
+        for k in all { XCTAssertLessThan(r.land[k].char, 60); d.ember(k, r) }
+        XCTAssertEqual(risen(), 1, "one fire stands up once")
+    }
     func testUnbreakableGroundIsNotBroken() { let (t, _) = green(laws: ["ruin.mercy": true]), a = still(t, 20.5, 20.5), was = t.r.land.tiles.map(\.growth); t.wield("ruin.button", 20.5, 20.5); t.run(3); XCTAssertFalse(t.r.isAlive(a)); XCTAssertEqual(t.r.land.tiles.map(\.growth), was); XCTAssertEqual(t.r.land.tiles.map(\.rise).min(), 0) }
     func testAStrongWallShelters() { let (t, d) = green(), a = still(t, 23.5, 20.5), b = still(t, 17.5, 20.5); for y in 17...24 { let i = t.r.land.index([22.5, Float(y) + 0.5])!; t.r.land.edit(i) { $0.cover = .wallLight; $0.depth = 255 } }
         d.detonate("thumper", at: [20.5, 20.5], t.r); t.run(0.1); XCTAssertGreaterThan(t.hamlet.being(a)!.health, t.hamlet.being(b)!.health + 0.2); XCTAssertEqual(count(t, .wallLight), 8)

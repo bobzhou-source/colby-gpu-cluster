@@ -117,6 +117,23 @@ final class GiftsTests: XCTestCase {
 
     /// Everybody stands still but for these urges.
     private func hushed(but urges: String...) -> Set<UrgeID> { Set(Lore.urges.map(\.id)).subtracting(urges) }
+    func testNobodyWaitsForAThingOfFireOrWrestlesIt() throws {
+        let t = Trial(), r = t.r, fire = try XCTUnwrap(r.create("fireElemental", at: [20, 20]) { $0.hushed = self.hushed() })
+        let a = human(t, 24, 20) { $0.isGrown = true; $0.traits = []; $0.hushed = self.hushed(but: "gifts.douse", "gifts.fight") }
+        r.afflict(a, "asleep", for: 200); gifts(t).engage(a, fire, r); XCTAssertFalse(r.has(status: "fighting", a))
+        t.run(10)
+        XCTAssertFalse(r.has(status: "asleep", a), "woken before the first hit"); XCTAssertEqual(health(t, fire), 1)
+        XCTAssertGreaterThan(simd_distance(try XCTUnwrap(r.place(a)), try XCTUnwrap(r.place(fire))), 8, "out of its reach")
+    }
+    func testWaterPutsAThingOfFireOut() throws {
+        let t = Trial(), r = t.r, fire = try XCTUnwrap(r.create("fireElemental", at: [26, 20]) { $0.hushed = self.hushed() })
+        for i in r.land.under([16, 20], Brush(radius: 1)) { r.land.edit(i) { $0.soil = .shallows; $0.rise = -1; $0.water = 85 } }
+        let a = human(t, 20, 20) { $0.isGrown = true; $0.traits = []; $0.hushed = self.hushed(but: "gifts.douse") }
+        for _ in 0..<40 where health(t, fire) == 1 && r.isAlive(fire) { t.run(0.5) }
+        XCTAssertTrue(r.history.contains { $0.text.contains("bucket of water over the Fire Elemental") })
+        XCTAssertTrue(r.isAlive(a)); XCTAssertLessThan(r.isAlive(fire) ? health(t, fire) : 0, 1)
+        let b = human(t, 50, 50) { $0.hushed = self.hushed() }; r.afflict(b, "wet", for: 5); t.run(3); XCTAssertEqual(health(t, b), 1, "others only get wet")
+    }
     func testPeopleKeepAwayFromTheSickButNotFromTheirOwn() { let t = workshop(), g = gifts(t), a = human(t, 20, 20) { $0.hushed = self.hushed() }, b = human(t, 21.2, 20) { $0.isGrown = true; $0.hushed = self.hushed(but: "gifts.avoid") }, c = human(t, 30, 30) { $0.friend = a }
         XCTAssertFalse(g.shuns(b, a, t.r)); t.r.afflict(a, "sick", for: 60); XCTAssertTrue(g.shuns(b, a, t.r)); XCTAssertFalse(g.shuns(c, a, t.r), "a friend stays"); t.run(5); XCTAssertGreaterThan(simd_distance(t.r.place(a)!, t.r.place(b)!), 2.5) }
     func testTheSickLieInBedAndTheHouseholdCatchesIt() throws { let t = Trial(), r = t.r, g = gifts(t), towns = r.part(TownsDomain.self); for i in r.land.tiles.indices { r.land.edit(i) { $0.biome = .meadow } }
