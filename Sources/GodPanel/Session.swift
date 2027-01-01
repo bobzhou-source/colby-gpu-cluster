@@ -178,6 +178,8 @@ public enum BookTab: String, CaseIterable, Sendable {
     private(set) var pointerAt: CGPoint?
     private(set) var loop: [SIMD2<Float>] = []
     private(set) var trace: [CGPoint] = []
+    private(set) var loopCount = 0
+    @ObservationIgnored private var counted = 0
     private(set) var pull: (from: SIMD2<Float>, to: SIMD2<Float>)?
     private(set) var held: Float = 0
 
@@ -186,7 +188,14 @@ public enum BookTab: String, CaseIterable, Sendable {
     private(set) var candidate: Power?
     private(set) var variants: [String: String] = [:]
     private(set) var choosing: PowerFamily? { didSet { typed = ""; gridChoice = choosing.map(variant) } }
-    static let gridColumns = 8
+    /// Five at the normal size. Only packs that cannot keep a 28-point target at
+    /// the minimum window use the denser layout, shared by keys and pointer.
+    static func gridColumns(_ family: PowerFamily) -> Int {
+        let crew = family.members.contains("hand.spawn.hazmat") ? cityCrew.count : 0
+        let count = family.members.count - crew
+        let rows = crew == 0 ? 8 : 7
+        return min(family.members.count, max(5, (count + rows - 1) / rows))
+    }
     /// These are the people of the live city, rather than the other peoples of a realm.
     static let cityCrew = ["hand.spawn.human": "Townsfolk", "hand.spawn.worker": "Tech", "hand.spawn.rifle": "Soldier",
                            "hand.spawn.heavy": "Heavy", "hand.spawn.hazmat": "Hazmat", "hand.spawn.firefighter": "Firefighter", "hand.spawn.medic": "Medic"]
@@ -215,13 +224,14 @@ public enum BookTab: String, CaseIterable, Sendable {
         switch k {
         case .left, .right, .up, .down:
             let crew = order.prefix { Self.cityCrew[$0] != nil }.count
+            let columns = Self.gridColumns(f)
             let by: Int
             switch k {
             case .left: by = -1
             case .right: by = 1
-            case .up where current >= crew && current < crew + Self.gridColumns && crew > 0: by = min(crew - 1, current - crew) - current
-            case .up: by = -Self.gridColumns
-            default: by = current < crew ? crew : Self.gridColumns
+            case .up where current >= crew && current < crew + columns && crew > 0: by = min(crew - 1, current - crew) - current
+            case .up: by = -columns
+            default: by = current < crew ? crew + min(columns - 1, current) - current : columns
             }
             let i = (current + by % total + total) % total
             if let p = power(named: order[i]) { pointTo(p) }
@@ -238,7 +248,13 @@ public enum BookTab: String, CaseIterable, Sendable {
         gridChoice = typed.isEmpty ? variant(f) : all.first { $0.name.range(of: typed, options: [.anchored, .caseInsensitive, .diacriticInsensitive]) != nil } ?? all.first { Self.matches($0, typed) }
         return true
     }
-    var query = "" { didSet { if oldValue != query { catalogue = false; candidate = nil } } }
+    var query = "" { didSet {
+        if oldValue != query {
+            catalogue = false; candidate = nil; searchTab = nil
+            places = Find.matches(query.trimmingCharacters(in: .whitespaces), in: self)
+        }
+    } }
+    private(set) var places: [Find] = []
     var catalogue = false
     var searchTab: String? { didSet { candidate = nil } }
     var isSearching = false { didSet { if oldValue != isSearching { candidate = nil; choosing = nil } } }
@@ -259,7 +275,17 @@ public enum BookTab: String, CaseIterable, Sendable {
         if room != nil { close() }
         tab = tab == next ? nil : next
     }
-    func chooseResult() { if let p = candidate ?? results.first { take(p) } }
+    func chooseResult() {
+        if let candidate { take(candidate); return }
+        let best = results.first
+        if let match = firstPlace(before: best) { match.go(self) }
+        else if let best { take(best) }
+    }
+    func firstPlace(before power: Power?) -> Find? {
+        guard searchTab == nil, let first = places.first else { return nil }
+        guard let power else { return first }
+        return Find.rank(first.name, query) < Find.rank(power.name, query) ? first : nil
+    }
     func showCatalogue() { query = ""; searchTab = nil; catalogue = true; candidate = nil }
     private func selectPower(_ by: Int) {
         if !browsing { tab = power?.tab ?? .land }
@@ -378,7 +404,7 @@ public enum BookTab: String, CaseIterable, Sendable {
         usher.hand(s); say("Click to drop.")
     }
     func beginPair(_ power: Power, at p: SIMD2<Float>, from subject: Subject) {
-        drop(); shut(); tab = nil; take(power); first = p
+        drop(); shut(); tab = nil; choose(power); first = p
         usher.hand(Stroke(power.id, at: p, hit: subject), part: .first)
     }
     @ObservationIgnored private var motion: (at: SIMD2<Float>, time: Double, velocity: SIMD2<Float>)?
@@ -469,19 +495,25 @@ public enum BookTab: String, CaseIterable, Sendable {
         return hits.filter { $0.tab.rawValue == searchTab }
     }
     /// By name first, then by what the hint says.
-    func found(_ q: String) -> [Power] { let q = q.trimmingCharacters(in: .whitespaces); guard !q.isEmpty else { return recent.compactMap(power(named:)) }
+    func found(_ q: String) -> [Power] { let q = q.trimmingCharacters(in: .whitespaces); guard !q.isEmpty else { return recent.lazy.compactMap { self.power(named: $0) }.prefix(8).map { $0 } }
         func rank(_ p: Power) -> Int? {
-            if p.name.range(of: q, options: [.caseInsensitive, .anchored, .diacriticInsensitive]) != nil { return 0 }
-            if Self.matches(p, q) { return 1 }
-            return p.group.localizedStandardContains(q) || p.hint.localizedStandardContains(q) ? 2 : nil
+            let rank = Find.rank(p.name, q)
+            if rank < 3 { return rank }
+            if Self.matches(p, q) { return 3 }
+            return p.group.localizedStandardContains(q) || p.hint.localizedStandardContains(q) ? 4 : nil
         }
         return powers.enumerated().compactMap { i, p in rank(p).map { ($0, i, p) } }.sorted { ($0.0, $0.1) < ($1.0, $1.1) }.map(\.2) }
     func power(named id: String) -> Power? { byID[id] }
 
+    func opensChoices(_ family: PowerFamily) -> Bool {
+        guard !family.single, variants[family.id] == nil else { return false }
+        let p = variant(family)
+        return family.isCreature || family.members.count > 5 || p.use == .instant || p.use == .toggle
+    }
     /// One click on a family: the member last used, or a choice when nothing can be done without one.
     func take(_ f: PowerFamily) {
         let p = variant(f)
-        if !f.single, f.isCreature || f.members.count > 5 || p.use == .instant || p.use == .toggle { showGrid(f); return }
+        if opensChoices(f) { showGrid(f); return }
         choosing = nil
         if power?.id == p.id { drop() } else { take(p) }
     }
@@ -599,7 +631,7 @@ public enum BookTab: String, CaseIterable, Sendable {
         if power == nil, shift || tool == .loop {
             quick.adds = shift
             quick.toggle = shift ? person(spot)?.id : nil
-            gesture = .loop; trace = [at]; loop = spot.map { [$0.ground] } ?? []; return
+            gesture = .loop; trace = [at]; loop = spot.map { [$0.ground] } ?? []; loopCount = 0; counted = 0; return
         }
         guard let p = power else {
             gesture = .press(at, spot); return
@@ -1099,6 +1131,9 @@ public enum BookTab: String, CaseIterable, Sendable {
             if readTime >= 6 { news.removeFirst(); readTime = 0; quick.newsTarget = nil }
             else if quick.newsTarget != h.place { quick.newsTarget = h.place; quick.openNews = { [weak self] in self?.readHeadline() } }
         } else if quick.newsTarget != nil { quick.newsTarget = nil }
+        if trace.count > 2, trace.count != counted, beat % 3 == 0, let crowd = host.crowd {
+            loopCount = Silhouette.inside(trace, host, crowd).count; counted = trace.count
+        }
         if wheel != nil { trackWheel() }
         quick.finishDragIfReleased()
         if let at = pointerAt, let spot = pointed(at) {

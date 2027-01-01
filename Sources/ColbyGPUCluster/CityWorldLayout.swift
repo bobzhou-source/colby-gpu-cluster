@@ -5704,6 +5704,13 @@ struct CityWardrobe { let models: [SceneChange], costumes: [CrowdCostume]
   static let shared = CityWardrobe()
   private let townsfolk: [ModelID: CityVoxelActors]
   static let realm = Figures.extending(shared.models, shared.costumes) { shared.townsfolk[$0]!.ready() }
+  /// Both guards brace the same way in the crowd. Show the heavy taking aim at a flying target.
+  static func powerModel(_ species: String) -> [VoxelEngine.Box]? {
+    guard species == "heavy" else { return GiantPose.usesRig(species) ? CityGiantArt.portrait(species) : nil }
+    let guardFigure = CityVoxelActors(crowd: .worker, .idle, seed: 2, duty: .military, elevatedAim: true)
+    var boxes = guardFigure.build().engineBoxes()
+    for i in boxes.indices { boxes[i].color = guardCloth(boxes[i].color) }
+    return boxes }
   /// Wall colours a loose piece may have; the first stands for walls nobody named.
   private static let walls: [UInt32] = [0x969081, 0xB8BEC6, 0xC4CDD2, 0xD1C7B2, 0xC68A78, 0xD6A184, 0xE2C691, 0xA9B89A, 0x8FA8B8, 0xA59BB5, 0x7C8794, 0xE6E0D4]
   static func wallTone(_ paint: UInt32) -> UInt8 { func far(_ c: UInt32) -> Int { [UInt32(16), 8, 0].reduce(0) { let d = Int(paint >> $1 & 255) - Int(c >> $1 & 255); return $0 + d * d } }

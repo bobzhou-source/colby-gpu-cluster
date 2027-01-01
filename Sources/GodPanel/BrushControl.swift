@@ -29,7 +29,7 @@ struct BrushControl: View {
             BrushPrint(shape: shape, radius: session.brush.radius).frame(width: 24, height: 24)
             Text("\(width)").font(.small).foregroundStyle(god.soft)
         }.padding(.horizontal, 5).frame(height: 28).fixedSize()
-            .background(god.raised, in: .rect(cornerRadius: 6))
+            .background(god.raised).overlay(Rectangle().strokeBorder(god.edge, lineWidth: 2))
             .overlay { BrushInput(widen: session.widen) { expanded.toggle() } }
             .accessibilityElement(children: .ignore).accessibilityLabel("Brush")
             .accessibilityValue("\(shape.rawValue), \(width) tiles wide")
@@ -51,13 +51,13 @@ struct BrushOptions: View {
                     ForEach(Brush.Shape.allCases, id: \.self) { s in
                         Button { session.brush.shape = s } label: {
                             VStack(spacing: 4) { BrushPrint(shape: s, radius: 4).frame(width: 24, height: 24); Text(s.rawValue.capitalized).font(.small) }
-                                .frame(width: 58, height: 52).background(session.brush.shape == s ? god.brass.opacity(0.18) : god.raised, in: .rect(cornerRadius: 6)).contentShape(.rect)
-                        }.buttonStyle(.plain).accessibilityAddTraits(session.brush.shape == s ? .isSelected : []).deskID("shape.\(s.rawValue)")
+                                .frame(width: 58, height: 52).contentShape(.rect)
+                        }.buttonStyle(PixelButton(isOn: session.brush.shape == s, height: 52, inset: 0)).deskID("shape.\(s.rawValue)")
                     }
                 }
             }
             HStack { Text("Width"); Slider(value: Binding { Double(session.brush.radius) } set: { session.brush.radius = Int($0) }, in: 0...Double(GodSession.widest), step: 1).accessibilityLabel("Brush radius"); Text("\(session.brush.radius * 2 + 1)").frame(width: 24) }
-        }.font(.plain).foregroundStyle(god.ink).tint(god.brass).frame(width: 244).padding(12).background(god.surface)
+        }.font(.plain).foregroundStyle(god.ink).tint(god.brass).frame(width: 244).padding(12).plate(god, corners: false)
     }
 }
 

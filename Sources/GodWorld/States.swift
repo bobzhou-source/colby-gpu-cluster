@@ -17,6 +17,8 @@ public final class StatesDomain: Domain {
     // Worked out again from the realm.
     var alive: [GroupKind: [Ref]] = [:], armyOf: [Ref: Ref] = [:], area: [Ref: Int] = [:], touching: Set<SIMD2<Ref>> = [], shore: [Int32] = [], isListed = false
     var shelves: [Ref: [Ref]] = [:], temples: [Ref: SIMD2<Float>] = [:], yards: [Ref: SIMD2<Float>] = [:]
+    /// A matching neighbour may change the map shade once, not every time the border moves.
+    var shades: [Ref: (banner: UInt32, map: UInt32)] = [:]
     var stepsSincePlan = 0, perStep = 1, chores: [(Chore, Ref)] = [], news: [Tiding] = [], busy: [BodyID: Double] = [:], foes: [BodyID: (BodyID, Double)] = [:], waiting: Set<Ref> = [], painter: Ref = 0, lap = 1.0, lapped = -1.0
     /// Armies use the same routes and ships as settlers.
     var waitingForShip: Set<Ref> = []

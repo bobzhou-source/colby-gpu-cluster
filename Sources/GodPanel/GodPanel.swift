@@ -17,6 +17,7 @@ extension View {
 /// The desk of the god: clock, drawers of powers, map and windows over the scene. It speaks only to the `Desk`, through its session.
 public struct GodPanel: View { @Bindable var session: GodSession; let theme: GodTheme
     @State private var over: Power?
+    @Environment(\.accessibilityReduceMotion) private var reducedMotion
     public init(_ s: GodSession, theme: GodTheme) { (session, self.theme) = (s, theme) }
     public var body: some View { GeometryReader { g in let isLarge = g.size.width >= 760
             ZStack(alignment: .topLeading) {
@@ -47,23 +48,31 @@ public struct GodPanel: View { @Bindable var session: GodSession; let theme: God
                     ZoomPlate(session: session).plate(theme).reservesMapSpace()
                         .frame(maxWidth: .infinity, alignment: .trailing).padding(.top, 56).padding(.trailing, 8)
                 }
-                if session.showsMap && room == nil && !session.browsing {
-                    MapPlate(session: session, width: min(640, size.width - (wide ? 64 : 16)), compact: !wide).reservesMapSpace()
-                        .frame(maxWidth: .infinity, alignment: .trailing).padding(.top, 56).padding(.trailing, wide ? 56 : 8)
-                }
-                if let room {
-                    if room == .page { SubjectCard(session: session, size: size).id(session.subject) }
-                    else {
-                        window(room).frame(width: wide ? 600 : size.width - 16)
-                            .frame(maxHeight: wide ? min(560, size.height - 200) : size.height - 132)
-                            .plate(theme).reservesMapSpace().frame(maxWidth: .infinity, alignment: .top)
-                            .padding(.top, wide ? 104 : 52)
+                ZStack(alignment: .topTrailing) {
+                    if session.showsMap && room == nil && !session.browsing {
+                        MapPlate(session: session, width: min(640, size.width - (wide ? 64 : 16)), compact: !wide).reservesMapSpace()
+                            .frame(maxWidth: .infinity, alignment: .trailing).padding(.top, 56).padding(.trailing, wide ? 56 : 8)
+                            .transition(reveal)
                     }
-                }
-                if let h = session.headline, session.retrySave == nil {
-                    NewsPlate(session: session, event: h).plate(theme, corners: false).reservesMapSpace()
-                        .frame(maxWidth: .infinity).padding(.top, session.showsMap ? 140 : 56)
-                }
+                }.slidesIn(when: session.showsMap)
+                ZStack(alignment: .topLeading) {
+                    if let room {
+                        if room == .page { SubjectCard(session: session, size: size).id(session.subject).transition(reveal) }
+                        else {
+                            window(room).frame(width: wide ? 600 : size.width - 16)
+                                .frame(maxHeight: wide ? min(560, size.height - 200) : size.height - 132)
+                                .plate(theme).reservesMapSpace().frame(maxWidth: .infinity, alignment: .top)
+                                .padding(.top, wide ? 104 : 52).transition(reveal)
+                        }
+                    }
+                }.slidesIn(when: room != nil)
+                Group {
+                    if let h = session.headline, session.retrySave == nil {
+                        NewsPlate(session: session, event: h).plate(theme, corners: false).reservesMapSpace()
+                            .frame(maxWidth: .infinity).padding(.top, session.showsMap ? 140 : 56)
+                            .transition(reducedMotion ? .identity : .opacity.combined(with: .offset(y: -4)))
+                    }
+                }.animation(reducedMotion ? nil : .easeOut(duration: 0.16), value: session.headline?.text)
                 if !session.isSaving, let retry = session.retrySave, session.room != .shelf {
                     HStack { Text(session.note ?? "Not saved.").foregroundStyle(theme.bad); Button("Try again", action: retry).buttonStyle(.desk) }
                         .padding(8).frame(maxWidth: min(420, size.width - 16)).plate(theme, corners: false).reservesMapSpace()
@@ -73,7 +82,7 @@ public struct GodPanel: View { @Bindable var session: GodSession; let theme: God
         }.frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading).overlay(alignment: .bottom) {
             if !session.hasWheel {
                 Group {
-                    if !session.view.driven.isEmpty { DrivePlate(session: session).padding(6).frame(width: tray) }
+                    if !session.view.driven.isEmpty { DrivePlate(session: session, wide: wide).padding(6).frame(width: tray) }
                     else { PowerDesk(session: session, width: tray, isLarge: wide, over: $over) }
                 }.plate(theme).reservesMapSpace().padding(.bottom, wide ? 6 : 2)
             }
@@ -87,9 +96,11 @@ public struct GodPanel: View { @Bindable var session: GodSession; let theme: God
                     if dragging { QuickTools(session: session, over: $over).background(theme.surface) }
                     FamilyPicker(session: session, family: family, available: CGSize(width: size.width, height: size.height - keep - (dragging ? 34 : 0)))
                 }.reservesMapSpace().padding(.bottom, keep).id(family.id)
+                    .transition(reducedMotion ? .identity : .opacity.combined(with: .offset(y: 4)))
             }
-        }
+        }.slidesIn(when: session.choosing != nil)
     }
+    private var reveal: AnyTransition { reducedMotion ? .identity : .opacity.combined(with: .offset(y: -4)) }
     private func window(_ r: GodSession.Room) -> some View { VStack(spacing: 0) {
         if r == .basket {
             HStack(spacing: 8) {
@@ -155,6 +166,16 @@ struct ToolPlate: View {
         }.padding(6).frame(width: 286, height: 40)
     }
 }
+private struct PanelMotion: ViewModifier {
+    let open: Bool
+    @Environment(\.accessibilityReduceMotion) private var reducedMotion
+    func body(content: Content) -> some View {
+        content.animation(reducedMotion ? nil : .easeOut(duration: open ? 0.12 : 0.08), value: open)
+    }
+}
+private extension View {
+    func slidesIn(when open: Bool) -> some View { modifier(PanelMotion(open: open)) }
+}
 struct ZoomPlate: View {
     let session: GodSession
     var body: some View {
@@ -204,7 +225,11 @@ struct MapPlate: View { let session: GodSession, width: CGFloat, compact: Bool; 
                     }
                     if let scale = Self.scales[session.layer] {
                         ForEach(scale, id: \.0) { word, colour in
-                            HStack(spacing: 3) { Rectangle().fill(Color(rgb: colour)).frame(width: 12, height: 12); Text(word).font(.buttonName) }
+                            HStack(spacing: 3) {
+                                Rectangle().fill(colour == 0 ? .clear : Color(rgb: colour)).frame(width: 12, height: 12)
+                                    .overlay(Rectangle().strokeBorder(god.soft, lineWidth: 1))
+                                Text(word).font(.buttonName)
+                            }
                         }
                     }
                 }.padding(.horizontal, 8).frame(height: 36).plate(god, corners: false)
@@ -212,9 +237,9 @@ struct MapPlate: View { let session: GodSession, width: CGFloat, compact: Bool; 
         }.frame(maxWidth: width, alignment: .trailing).fixedSize(horizontal: !compact, vertical: true)
     }
     static let scales: [Layer: [(String, UInt32)]] = [
-        .warmth: [("Cold", 0x1E87FF), ("Mild", 0xE6EBFF), ("Hot", 0xFF1E00)],
+        .warmth: [("Cold", 0x2030C4), ("Mild", 0), ("Hot", 0xC43020)],
         .crowds: [("Few", 0x503C40), ("Some", 0xA76E40), ("Crowded", 0xFFA040)],
-        .sickness: [("Exposed", 0x9BD45A), ("Tainted", 0x4E9A45), ("Sick", 0xD1493F)]
+        .sickness: [("Clear", 0), ("Tainted", 0x4E9A45), ("Sick", 0xD1493F)]
     ]
     private func group(_ title: String, _ icon: String, _ on: Bool, _ action: @escaping () -> Void) -> some View {
         Button(action: action) {
@@ -234,10 +259,58 @@ struct MapPlate: View { let session: GodSession, width: CGFloat, compact: Bool; 
             .deskTip(title, check ? (on ? "Hide these signs." : "Show these signs.") : "Colour the land by this layer.")
     }
 }
-struct DrivePlate: View { let session: GodSession; @Environment(\.god) private var god
-    var body: some View { VStack(spacing: 8) { Text(session.view.driven.count == 1 ? "You are walking in somebody's shoes." : "You lead \(session.view.driven.count) of them.").font(.plain).foregroundStyle(god.ink); Flow { ForEach([("Strike", Drive.Deed.strike), ("Shoot", .shoot), ("Jump", .jump), ("Dash", .dash), ("Spring back", .back), ("Talk", .talk), ("Take", .take), ("Shout", .shout), ("Spell", .spell)], id: \.0) { n, d in Button(n) { session.act(d) }.buttonStyle(.desk) }; if let id = session.view.driven.first { Button("Inspect") { session.open(.being(id), tab: "Who") }.buttonStyle(.desk) }; Button("Leave them") { session.act(.leave) }.buttonStyle(.desk(isOn: true)) } } } }
+struct DrivePlate: View {
+    let session: GodSession
+    @Environment(\.god) private var god
+    let wide: Bool
+    private static let moves: [(String, String, String, Drive.Deed)] = [
+        ("Strike", "Click", "hand.fight", .strike), ("Shoot", "V", "gifts.arm", .shoot), ("Jump", "Space", "land.gliderUp", .jump),
+        ("Dash", "F", "gifts.coffee", .dash), ("Back", "C", "hand.flick", .back), ("Talk", "T", "hand.befriend", .talk),
+        ("Take", "E", "hand.magnet", .take), ("Shout", "Q", "gifts.fear", .shout), ("Spell", "R", "gifts.sparks", .spell)
+    ]
+    var body: some View {
+        if let id = session.view.driven.first {
+            let face = session.desk.aim.face(id)
+            let page = session.view.page.flatMap { $0.subject == .being(id) ? $0 : nil }
+            let health = face?.health ?? page?.summary.meters.first?.bar
+            let extra = session.view.driven.count - 1
+            let name = (face?.name ?? page?.title ?? "Leading") + (extra == 0 ? "" : " + \(extra)")
+            let layout = wide ? AnyLayout(HStackLayout(spacing: 4)) : AnyLayout(VStackLayout(spacing: 4))
+            layout {
+                HStack(spacing: 4) {
+                    if let kind = face?.kind ?? page?.portrait {
+                        FigureView(kind: kind, look: face?.look ?? 0, size: 48)
+                    }
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(name).font(.plain.weight(.semibold)).lineLimit(1).deskTip(name, "Move with W, A, S, D or the arrow keys.")
+                        if let health {
+                            Meter(health, colour: health < 0.3 ? god.bad : god.good)
+                                .deskTip("Health", "\(Int(health * 100)) of 100")
+                        }
+                        if wide { leave }
+                    }
+                    if !wide { leave }
+                }.frame(width: wide ? 146 : nil)
+                HStack(spacing: 2) {
+                    ForEach(Self.moves, id: \.0) { name, key, art, deed in
+                        Button { session.act(deed) } label: {
+                            VStack(spacing: 0) {
+                                if let rows = PowerArt.art[art] { PixelIcon(rows: rows, size: 32) }
+                                Text(name).font(.buttonName)
+                                Text(key).font(.buttonName).foregroundStyle(god.soft)
+                            }.frame(maxWidth: .infinity)
+                        }.buttonStyle(PixelButton(height: 64, inset: 0)).accessibilityLabel("\(name), \(key)")
+                    }
+                }
+            }
+        }
+    }
+    private var leave: some View {
+        Button("Leave  Esc") { session.act(.leave) }.buttonStyle(PixelButton(inset: 6)).fixedSize()
+    }
+}
 
-/// Hover, the hand and its variants share a single line above two rows of pictures.
+/// The tray stays put when the drawer folds into a hand.
 struct PowerDesk: View {
     @Bindable var session: GodSession
     let width: CGFloat, isLarge: Bool
@@ -287,7 +360,7 @@ struct PowerDesk: View {
                     if session.isSearching { session.isSearching = false } else { session.search() }
                 }
             }.padding(.horizontal, isLarge ? 8 : 4).padding(.vertical, 6)
-        }.frame(width: width)
+        }.frame(width: width).slidesIn(when: session.browsing)
     }
     private func tab(_ n: String, _ art: [String], isOn: Bool, _ deed: @escaping () -> Void) -> some View {
         Button(action: deed) {
@@ -305,7 +378,7 @@ struct PowerDesk: View {
         return VStack(spacing: 0) {
             if session.choosing == nil {
                 HStack(spacing: 6) {
-                SearchField(hint: "Find a power", text: $session.query, takesKeys: true)
+                SearchField(hint: "Find anything", text: $session.query, takesKeys: true)
                     .frame(width: isLarge ? 220 : 145)
                     .onSubmit { session.chooseResult() }
                     .onExitCommand { _ = session.back() }
@@ -329,8 +402,13 @@ struct PowerDesk: View {
                 }
                 }.padding(.horizontal, 10).padding(.bottom, 3)
             }
-            powerGrid(session.suggestions(matches), group: session.searchTab, reset: session.showCatalogue)
-                .id([session.query, session.searchTab ?? ""])
+            if !session.places.isEmpty && session.searchTab == nil {
+                WorldMatches(session: session, power: matches.first).padding(.horizontal, 8)
+            }
+            if !matches.isEmpty || session.places.isEmpty || session.searchTab != nil {
+                powerGrid(session.suggestions(matches), group: session.searchTab, reset: session.showCatalogue)
+                    .id([session.query, session.searchTab ?? ""])
+            }
         }
     }
     private func powerGrid(_ powers: [Power], group: String?, reset: @escaping () -> Void) -> some View {
@@ -417,14 +495,28 @@ private struct PowerGrid: View {
         return Button {
             if let f { session.take(f) } else { session.take(q) }
         } label: {
-            NamedPicture(power: q, name: f?.name ?? Families.short(q), height: height, walking: hover)
+            VStack(spacing: 0) {
+                NamedPicture(power: q, name: f?.name ?? Families.short(q), height: height - (session.isSearching ? 14 : 0), walking: hover)
+                if session.isSearching {
+                    Text(q.tab == .chosen ? "Hand" : q.tab.rawValue).font(.buttonName).foregroundStyle(god.soft).frame(height: 14)
+                }
+            }
                 .overlay(alignment: .topTrailing) {
-                    if let slot = session.slots.first(where: { $0.value == q.id })?.key { Text("\(slot)").font(.small).padding(2) }
-                    else if f?.single == false { Image(systemName: "chevron.up").font(.system(size: 9, weight: .bold)).padding(3).foregroundStyle(god.soft) }
+                    if let slot = session.slots.first(where: { $0.value == q.id })?.key {
+                        Text("\(slot)").font(.small).padding(2).background(god.ground).frame(maxWidth: .infinity, alignment: .leading)
+                    }
                 }.contentShape(.rect)
         }.buttonStyle(PixelButton(isOn: active, height: height, inset: 0)).accessibilityLabel(name).deskTip(.tool(q, family: f, in: session), pointed: session.candidate?.id == q.id && session.choosing == nil)
             .accessibilityAddTraits(active ? .isSelected : []).deskID("power.\(q.id)")
             .onHover { over = $0 ? q : over?.id == q.id ? nil : over }
             .pinActions(q, session)
+            .overlay(alignment: .topTrailing) {
+                if let f, !f.single {
+                    Button { session.showGrid(f) } label: {
+                        Image(systemName: "chevron.up").font(.system(size: 10, weight: .bold)).padding(2).background(god.ground)
+                            .frame(width: 28, height: 28, alignment: .topTrailing).contentShape(.rect(cornerRadius: 14))
+                    }.buttonStyle(.plain).accessibilityLabel("Choose \(f.name)").deskID("choices.\(f.id)")
+                }
+            }
     }
 }

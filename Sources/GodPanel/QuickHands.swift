@@ -73,20 +73,21 @@ extension GodSession {
         }
         guard let power = quick.power else { return false }
         if power.needsHold {
-            say("Hold to use this power."); return false
+            choose(power); say("Hold to use this power."); return true
         }
-        if power.id.hasPrefix("city.") { host.cityDeed(power.id, at); return true }
         switch power.use {
-        case .instant, .toggle: say("Click \(power.name) to use it everywhere."); return false
+        case .instant, .toggle: take(power); return true
         case .pair:
             choose(power); down(at); up(at); return true
         case .hold, .sling:
             choose(power); say(power.use == .hold ? "Hold to use this power." : "Drag and release to throw."); return true
         case .brush, .click, .basket:
+            if power.id.hasPrefix("city.") { host.cityDeed(power.id, at); return true }
             var stroke = self.stroke(power, spot, last: true)
-            stroke.amount = 1; stroke.brush.radius = 0
+            stroke.amount = 1; stroke.brush = Brush(radius: 0)
             if let seat = spot.seat, let f = desk.aim.face(row: seat.row, generation: seat.generation) { stroke.hit = .being(f.id) }
             if power.requiresPerson(second: false) && stroke.hit == nil { say("Choose somebody first."); return false }
+            if power.id == "hand.magnet", let loose = spot.loose { stroke.hit = loose }
             desk.wield(stroke, singular: power.aim == .person, inheriting: false); life.used += 1
             return true
         }

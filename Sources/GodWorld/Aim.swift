@@ -133,6 +133,7 @@ public struct Footprint: Sendable {
 /// Read-only simulation-side snapshot. No Realm, queue hop, or live population access during a pointer event.
 public struct AimWorld: Sendable {
     let ground: SpawnGround, seed: UInt64
+    var freePlaces = Int.max
     public var land: Land { ground.land }
     var next: Ref = 1, towns: [(Ref, SIMD2<Float>, Double)] = []
     /// The same names and identities for pointing, the wheel and eyedropper. Reused between publications.
@@ -268,6 +269,7 @@ public struct AimWorld: Sendable {
     init(_ land: Land, seed: UInt64) { ground = SpawnGround(land: land, seed: seed); self.seed = seed }
     init(_ r: Realm, names previous: Directory?) {
         ground = SpawnGround(r); seed = r.plan.seed; next = r.nextRef
+        if let crowd = r.people as? CrowdWorld { freePlaces = crowd.freePlaces }
         city = r.plan.shape == .city; art = r.placeArt
         if let previous, previous.people.count == r.souls.count { names = previous } else { names = Directory(r) }
         let hand = r.part(HandDomain.self); kept = hand.keptNow?.value; cut = hand.cut?.tiles
@@ -325,6 +327,11 @@ public struct AimWorld: Sendable {
         let id = s.power, kind = String(id.split(separator: ".").last ?? "")
         switch style {
         case .ghost:
+            func preview(_ plan: SpawnPlan, species: String, kind: BodyKind) {
+                let giant = GiantPose.usesRig(species) ? species : nil
+                let failure = out.number >= freePlaces ? "This world is full. Let time pass or remove some." : plan.failure
+                out.add(Ghost(place: plan.place, yaw: plan.yaw, size: giant == nil ? plan.size : 1, failure: failure, kind: kind, look: plan.look, giant: giant))
+            }
             if id == "hand.stamp" || id == "land.stamp" { printStamp(s, i, &out) }
             else if id == "hand.unpack" {
                 for (n,p) in s.unpacking(land, count: basket.count, seed: seed).enumerated() {
@@ -338,8 +345,7 @@ public struct AimWorld: Sendable {
                 let species = id.hasPrefix("hand.spawn.") ? kind : s.value?["species"]?.pick ?? "human"
                 guard let k = Lore.species[species]?.kind else { out.why = "Unknown creature"; return out }
                 for x in SpawnPlan.make(species, stroke: s, on: ground, seed: ground.seed) {
-                    let giant = GiantPose.usesRig(species) ? species : nil
-                    out.add(Ghost(place: x.place, yaw: x.yaw, size: giant == nil ? x.size : 1, failure: x.failure, kind: k, look: x.look, giant: giant))
+                    preview(x, species: species, kind: k)
                 }
             } else if id.hasPrefix("land.plant."), let g = Growth.allCases.first(where: { "\($0)" == kind }) {
                 let (stage, indices) = s.planting(g, on: ground, seed: seed)
@@ -352,11 +358,8 @@ public struct AimWorld: Sendable {
                 if indices.isEmpty { out.why = "Needs open, fertile ground" }
             } else if id == "life.stock" {
                 guard let (c, plans) = s.stocking(on: ground) else { out.why = "Nothing wild belongs to this ground"; return out }
-                for plan in plans {
-                    let giant = GiantPose.usesRig(c.s.id) ? c.s.id : nil
-                    out.add(Ghost(place: plan.place, yaw: plan.yaw, size: giant == nil ? plan.size : 1, failure: plan.failure, kind: c.s.kind, look: plan.look, giant: giant))
-                }
-                if out.number == 0 { out.why = "No room to stand" }
+                for plan in plans { preview(plan, species: c.s.id, kind: c.s.kind) }
+                if out.number == 0 && out.why == nil { out.why = "No room to stand" }
             } else { out.add(building(kind, i, s)) }
         case .paint:
             var brush = s.brush

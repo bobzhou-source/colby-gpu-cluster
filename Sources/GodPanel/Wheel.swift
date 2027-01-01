@@ -98,12 +98,30 @@ struct Deed: Identifiable {
             row(5, town ? "towns.burn" : "hand.thing.fire", "Set alight", "towns.burn", "flame", "Start fire", why: site?.fireBlock, value: town ? nil : .number(100))
             change()
         case let .group(id):
-            guard let v = aim.village(id) else { return [] }
+            guard let kind = aim.groupKind(id) else { return [] }
             go()
+            func pair(_ id: String) {
+                guard let power = s.power(named: id) else { return }
+                s.beginPair(power, at: p, from: subject); s.say("Choose the second kingdom.")
+            }
+            guard let v = aim.village(id) else {
+                if kind == .kingdom {
+                    row(1, "states.ally", "Ally", "states.ally", "person.2", "Pick an ally") { pair("states.ally") }
+                    row(3, "states.war", "War", "states.war", "flag", "Pick a rival") { pair("states.war") }
+                    row(4, "states.peace", "Peace", "states.peace", "leaf", "End all wars")
+                }
+                story()
+                if let layer = TalesDomain.layer(for: kind), GodSession.colours.contains(layer) {
+                    row(5, "show", "Show on map", "states.paint", "map", "Show \(layer.rawValue.lowercased())") {
+                        s.show(layer); s.go(to: p)
+                    }
+                }
+                change(); return rows
+            }
             row(1, "towns.stock", "Send gift", "gifts.feed", "gift", "Give 10 grain", value: .cell(v.grain + 10, "grain"))
             story()
             let war = Deed(id: "states.war", name: "One rival", symbol: "flag", hint: "Pick a rival", picture: "states.war", slot: 0, whyNot: nil, children: []) {
-                if let power = s.power(named: "states.war") { s.beginPair(power, at: p, from: subject); s.say("Choose the second kingdom.") }
+                pair("states.war")
             }
             let all = Deed(id: "states.spite", name: "Everyone", symbol: "flame", hint: "Fight all", picture: "states.spite", slot: 2, whyNot: nil, children: []) { s.apply("states.spite", to: subject, at: p) }
             row(3, "war", "Start war…", "states.war", "flag", "Choose sides", why: v.kingdom == 0 ? "No kingdom" : nil, children: [war, all])
@@ -221,7 +239,7 @@ extension GodSession {
         case let .being(id):
             if view.chosen.count > 1 && view.chosen.contains(id) { return "\(view.chosen.count) chosen" }
             return aim.face(id)?.name ?? "Gone"
-        case let .group(g): return aim.village(g)?.name ?? "Village"
+        case let .group(g): return aim.village(g)?.name ?? (page?.subject == w.subject ? page?.title : nil) ?? "Group"
         case let .structure(g): return aim.site(g)?.name ?? "Building"
         case let .item(g): return aim.item(g)?.name ?? "Item"
         case let .tile(i):
@@ -289,7 +307,7 @@ extension GodSession {
     }
     func wheelKey(_ key: Key) -> Bool {
         guard let w = wheel else { return false }
-        let slots = wheelRows(w).map(\.slot)
+        let slots = wheelRows(w).map(\.slot).sorted()
         switch key.code {
         case .escape: wheel = nil
         case .enter, .space: pickWheel(w.slot)

@@ -33,10 +33,11 @@ public struct GodPad: NSViewRepresentable { let session: GodSession
         public override func updateTrackingAreas() { super.updateTrackingAreas(); trackingAreas.forEach(removeTrackingArea); addTrackingArea(NSTrackingArea(rect: .zero, options: [.mouseMoved, .mouseEnteredAndExited, .activeInKeyWindow, .inVisibleRect], owner: self)) }
         private func at(_ e: NSEvent) -> CGPoint { convert(e.locationInWindow, from: nil) }
         public override func mouseDown(with e: NSEvent) {
-            guard contact == nil else { return }
+            let secondary = e.buttonNumber == 1 || e.modifierFlags.contains(.control)
+            guard contact == nil, !secondary || session?.acting != true else { return }
             contact = .button(e.buttonNumber)
             window?.makeFirstResponder(self)
-            if e.buttonNumber == 1 || e.modifierFlags.contains(.control) { session?.rightDown(at(e)) }
+            if secondary { session?.rightDown(at(e)) }
             else { session?.down(at(e), shift: e.modifierFlags.contains(.shift), option: e.modifierFlags.contains(.option), clicks: e.clickCount) }
         }
         public override func mouseDragged(with e: NSEvent) {
@@ -73,13 +74,13 @@ public struct GodPad: NSViewRepresentable { let session: GodSession
             return contact == kind
         }
         func pinch(at p: CGPoint, magnification: CGFloat, phase: NSEvent.Phase) {
-            guard session?.hasWheel != true, accepts(.pinch, phase: phase), magnification != 0 else { return }
+            guard accepts(.pinch, phase: phase), session?.hasWheel != true, magnification != 0 else { return }
             session?.moved(p); zoom(1 + magnification, p)
         }
         func wheel(at p: CGPoint, delta: CGSize, precise: Bool, shift: Bool, phase: NSEvent.Phase, momentum: NSEvent.Phase) {
-            guard session?.hasWheel != true, momentum.isEmpty else { return }
+            guard momentum.isEmpty else { return }
             let kind: Contact = precise || shift ? .pan : .wheel
-            guard accepts(kind, phase: phase), delta != .zero else { return }
+            guard accepts(kind, phase: phase), session?.hasWheel != true, delta != .zero else { return }
             session?.moved(p, shift: shift)
             if precise { session?.panView(delta) }
             else if shift {
