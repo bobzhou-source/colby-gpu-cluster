@@ -8,7 +8,8 @@ import WorldSim
 /// `size`: 0.6 ... 6. It carries what it picked up.
 struct Whirl: Codable { var id: Ref, at: SIMD2<Float>, way: Float, size: Float, left: Float, water: Float = 0, solder = 0, stroke = 0, deed: Int? = nil }
 /// Something that works on an area for a while: "quake", "heatwave". `isGentle`: strips and frightens, moves no ground.
-struct Trouble: Codable { var kind: String, at: SIMD2<Float>, radius, left: Float, isGentle: Bool, stroke = 0, deed: Int? = nil }
+/// `began`: no two quakes at one spot break the ground along the same lines.
+struct Trouble: Codable { var kind: String, at: SIMD2<Float>, radius, left: Float, isGentle: Bool, stroke = 0, deed: Int? = nil, began: Double? = nil }
 struct Sleigh: Codable { var at: SIMD2<Float>, way: Float, next: Double, picture: InstanceID = 0, stroke = 0, deed: Int? = nil }
 /// A disaster until the last of it is over: who was in it, what it cost and who helped. `isVisit`: somebody came, and is the disaster.
 struct Woe: Codable { var what: String, at: SIMD2<Float>, radius: Float, began, last: Double, deed: Int?, stroke = 0, isVisit: Bool, guests, there: [BodyID]
@@ -53,7 +54,7 @@ extension RuinDomain {
         default: break }
         guard let p = at ?? spot(r, isWild: !["quake", "heatwave", "meteor", "whirl"].contains(id)) else { return false }
         switch id {
-        case "quake": kept.troubles.append(Trouble(kind: id, at: p, radius: isNatural ? 7 : 10, left: 6, isGentle: isNatural, stroke: stroke, deed: r.deed))
+        case "quake": kept.troubles.append(Trouble(kind: id, at: p, radius: isNatural ? 7 : 10, left: 6, isGentle: isNatural, stroke: stroke, deed: r.deed, began: r.time))
         case "heatwave": kept.troubles.append(Trouble(kind: id, at: p, radius: isNatural ? 7 : 10, left: 20, isGentle: isNatural, stroke: stroke, deed: r.deed))
         case "meteor", "reader":
             let small = isNatural || id == "reader", delta = simd_min(SIMD2<Float>(repeating: 6), p - r.land.origin)
@@ -210,7 +211,7 @@ extension RuinDomain {
     private func shake(_ t: Trouble, _ r: Realm) {
             switch t.kind {
             case "bolt", "greatbolt": if t.left <= 0 { bolt(t.at, isGreat: t.kind == "greatbolt", r) }
-            case "quake": for _ in 0..<Int(t.radius) { let a = r.dice.roll() * 6.28, q = t.at + SIMD2(cos(a), sin(a)) * t.radius * r.dice.roll().squareRoot(); guard let i = r.land.index(q), !bare(r) else { continue }; let up: Int8 = Dice.hash(UInt64(i / 7), UInt64(t.at.x.bitPattern)) % 2 == 0 ? 1 : -1, roll = r.dice.roll()
+            case "quake": for _ in 0..<Int(t.radius) { let a = r.dice.roll() * 6.28, q = t.at + SIMD2(cos(a), sin(a)) * t.radius * r.dice.roll().squareRoot(); guard let i = r.land.index(q), !bare(r) else { continue }; let up: Int8 = Dice.hash(UInt64(i / 7), UInt64(t.at.x.bitPattern) ^ (t.began ?? 0).bitPattern) % 2 == 0 ? 1 : -1, roll = r.dice.roll()
                     r.land.edit(i) { if roll < 0.2 { $0.growth = .none; $0.stage = 0; $0.isTouched = true }; if $0.cover == .road, roll < 0.1 { $0.cover = .none; $0.depth = 0 }; if !t.isGentle, roll < 0.12, !$0.isBuilt, !$0.cover.isWall { $0.rise = max(-3, min(12, $0.rise + up)); $0.isTouched = true } }; if roll < 0.02, r.land[i].cover.isCharge { light(i, after: 0, r) } }
                 if r.frames % 15 == 0 { for b in everybody(t.at, t.radius, r) { r.afflict(b.id, "confused", for: 5); r.afflict(b.id, "afraid", for: 3); r.souls[b.id]?[.safety] -= 0.1; if !t.isGentle, r.dice.roll() < 0.15 { r.harm(b.id, 8, .crush, push: SIMD3(0, 0, 2)) } }
                     for s in r.structures.values.sorted(by: { $0.id < $1.id }) where inside(s, t.at) < t.radius { r.batter(s.id, t.isGentle ? 0.004 : 0.03) } }

@@ -76,6 +76,12 @@ extension TownsDomain {
             if r.thinker == nil { r.souls[id]!.needs[Need.sleep.rawValue] = min(1, s.needs[Need.sleep.rawValue] + 0.012) }; let isMorning = urge == "towns.nap" ? r.isNight : !r.isNight; return s.needs[Need.sleep.rawValue] >= 0.98 || isMorning && s.needs[Need.sleep.rawValue] > 0.5 ? .done : .going
         case "towns.mend": return find("infirmary", t, near: p, r) != nil ? into("infirmary", 12) : s.home != 0 && works(s.home, r) ? { d.thing = s.home; return into("house", 12) { r.mend(id, 10) } }() : .failed
         case "towns.warm": if d.thing == 0, s.home != 0, works(s.home, r) { d.thing = s.home }; return d.thing != 0 && r.structures[d.thing]?.kind != "fire" ? into("house", 9) : beside("fire", 9) {}
+        case "towns.shelter": let sky = r.part(SkyDomain.self)
+            if d.phase == 1 { return works(d.thing, r) && r.structures[d.thing]!.fire == 0 ? sky.isThundering(over: p, r) ? .going : .done : .failed }
+            if d.thing == 0 { let roofs = t.builds.filter { b in works(b, r) && r.structures[b]!.fire == 0 && ["house", "hall", "store", "temple", "library"].contains(r.structures[b]!.kind) }
+                guard let b = roofs.contains(s.home) ? s.home : nearest(roofs, p, r), simd_distance(door(b, r), p) < 30 else { return .failed }; d.thing = b }
+            guard sky.isThundering(over: p, r) else { return .done }; guard works(d.thing, r), r.structures[d.thing]!.fire == 0 else { return .failed }
+            guard walk(id, door(d.thing, r), run: true, r) else { return .going }; enter(id, d.thing, urge, r); d.phase = 1; return .going
         case "towns.pray": return into("temple", 7) { r.souls[id]!.needs[Need.belief.rawValue] = 1; r.cheer(id, 0.08, "It is good to have told somebody.") }
         case "towns.study": return into("library", 10) { r.tell(Tiding(.learned, id, at: p)); r.souls[id]!.experience += 3 }
         case "towns.train": return beside("dummy", 6) { r.souls[id]!.experience += 2; if r.dice.roll() < 0.05 { r.batter(d.thing, 0.15, by: id) } }

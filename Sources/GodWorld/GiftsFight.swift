@@ -58,8 +58,17 @@ extension GiftsDomain {
         if r.time - (judged[id] ?? -9) < Realm.duration(0.2) { return }; if t.amount > 0, let m = evades(id, c, from: foe, r) { r.people.heal(id, t.amount); did(m, id, foe, at: nil, r) } }
     func engage(_ id: BodyID, _ foe: BodyID, _ r: Realm) { if isTooHot(foe, for: id, r) { return }; if !r.has(status: "fighting", id) { r.afflict(id, "fighting", for: 6) }; fights[id] = (foe, r.time + 5) }
 
+    /// Neither is cruel, and the hatred is not complete.
+    func isMild(_ id: BodyID, _ foe: BodyID, _ r: Realm) -> Bool { !r.has(id, tag: .cruel) && !r.has(foe, tag: .cruel) && r.regard(id, foe) > -0.95 }
+    /// Words and fists between people, not a fight for life: no war, nobody out of his mind, nobody out to eat the other.
+    func isQuarrel(_ id: BodyID, _ foe: BodyID, _ r: Realm) -> Bool { guard let a = r.souls[id], let b = r.souls[foe], !r.isAtWar(a[.kingdom], b[.kingdom]), !["body.desperate", "body.sip"].contains(b.urge) else { return false }
+        return [id, foe].allSatisfy { r.has($0, tag: .person) && !r.has($0, tag: .monster) && !r.has($0, tag: .undead) && !r.has(status: "mad", $0) && !r.has(status: "raging", $0) } && isMild(id, foe, r) }
+    func isBeaten(_ foe: BodyID, by id: BodyID, _ r: Realm) -> Bool { (r.people.being(foe)?.health ?? 0) < 0.45 && isQuarrel(id, foe, r) }
+    /// He has made his point.
+    func settle(_ id: BodyID, _ foe: BodyID, _ r: Realm) { fights[id] = nil; r.cure(id, "fighting"); r.cure(id, "angry"); r.people.order(id, .stay); if fights[foe]?.foe == id { fights[foe] = nil; r.cure(foe, "fighting") } }
+
     /// While two are at each other, each looks for an opening three times a second. The hitting itself is the crowd's.
-    func brawl(_ r: Realm) { guard r.frames % 10 == 0 else { return }; for id in fights.keys.sorted() { guard let (foe, until) = fights[id], until > r.time, r.isAlive(id), r.isAlive(foe), let p = r.place(id), let q = r.place(foe) else { fights[id] = nil; continue }
+    func brawl(_ r: Realm) { guard r.frames % 10 == 0 else { return }; for id in fights.keys.sorted() { guard let (foe, until) = fights[id], until > r.time, r.isAlive(id), r.isAlive(foe), let p = r.place(id), let q = r.place(foe), !isBeaten(foe, by: id, r) else { fights[id] = nil; continue }
         if (r.souls[id]?.statuses["fighting"] ?? 0) < r.time + 1 { r.afflict(id, "fighting", for: 2) }; let d = simd_distance(p, q); guard d < 10, let arts = r.build(id)?.arts, !arts.isEmpty else { continue }
         if r.dice.roll() < 0.12, castInAnger(id, foe, d, arts, r) { continue }
         guard canMove(id, r), r.dice.roll() < skill(id, r) * 1.5 else { continue }; let w = apart(id, foe, r); let onSnow = r.land.index(p).map { r.land[$0].frost > 60 } ?? false
@@ -84,6 +93,6 @@ extension GiftsDomain {
 
     /// Somebody to be angry at: whoever hurt him, or the nearest he cannot stand; the raving take anybody.
     func enemy(_ id: BodyID, _ r: Realm) -> BodyID? { if let f = fights[id]?.foe, r.isAlive(f) { return f }; guard let p = r.place(id) else { return nil }; let isMad = r.has(status: "mad", id) || r.has(status: "raging", id) || r.has(status: "tantrum", id); var best: (BodyID, Float)?
-        r.people.near(p, 3 + r.stats(id)[.sight] * 0.6) { b in guard b.id != id, !b.isDead, !b.isIndoors, r.isAlive(b.id), !r.has(status: "invisible", b.id) else { return true }; let d = simd_distance(SIMD2(b.place.x, b.place.y), p); if d < best?.1 ?? .infinity, isMad || r.regard(id, b.id) < -0.2 && !isTooHot(b.id, for: id, r) { best = (b.id, d) }; return true }
+        r.people.near(p, 3 + r.stats(id)[.sight] * 0.6) { b in guard b.id != id, !b.isDead, !b.isIndoors, r.isAlive(b.id), !r.has(status: "invisible", b.id) else { return true }; let d = simd_distance(SIMD2(b.place.x, b.place.y), p); if d < best?.1 ?? .infinity, isMad || r.regard(id, b.id) < -0.2 && !isTooHot(b.id, for: id, r) && !isBeaten(b.id, by: id, r) { best = (b.id, d) }; return true }
         return best?.0 }
 }
