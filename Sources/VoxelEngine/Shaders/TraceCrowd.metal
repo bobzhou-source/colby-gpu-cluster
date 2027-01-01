@@ -22,12 +22,17 @@ static inline void partBox(uint part, float4 body, thread float3& lo, thread flo
   if (part == 0) { lo.z = neck; return; } if (part == 5) { lo.z = belt; return; } if (part == 3 || part == 4) { hi.z = belt; if (left) hi.y = 0; else lo.y = 0; return; }
   lo.z = belt; hi.z = neck; if (part > 5) { lo.x = body.w + 4; if (left) hi.y = 0; else lo.y = 0; } else if (left) hi.y = -3; else lo.y = 3; }
 static inline float2 partSpan(uint part, float4 body, float3 o, float3 inv) { float3 lo, hi; partBox(part, body, lo, hi); float3 a = (lo - o) * inv, b = (hi - o) * inv, n = min(a, b), f = max(a, b); return float2(max(n.x, max(n.y, n.z)), min(f.x, min(f.y, f.z))); }
+static inline int missingPart(float3 q, uint lost, float4 body) {
+  for (int k = 0; k < 8; k++) {
+    if (!((lost >> (k < 6 ? k : k - 5)) & 1)) continue;
+    float3 lo, hi; partBox(uint(k), body, lo, hi);
+    if (all(q >= lo) && all(q < hi)) return k; }
+  return -1; }
 // The figure without what `lost` names, or only the part `only`. raw: the ray ends in the wound itself.
-static bool carve(device const Model& m, device const Scene& S, float3 o, float3 d, uint lost, int only, float4 body, thread Found& f, thread bool& raw, float grain) {
+static bool carve(device const Model& m, device const Scene& S, float3 o, float3 d, uint lost, int only, float4 body, thread Found& f, thread bool& raw, float grain, float from = -1e9) {
   float voxel = m.origin.w * grain; d = select(d, float3(1e-6), abs(d) < 1e-6); float3 inv = 1 / d, mo = o / voxel - m.origin.xyz, md = d / voxel; raw = false; f = {1e9, 0, 0, 0, 0};
   if (only >= 0) { bool found = false; for (int k = only; k < 8; k += 5) { float2 t = partSpan(uint(k), body, o, inv); Found g = {min(t.y, f.t), 0, 0, 0, 0}; if (t.x < t.y && t.x < f.t && walkModel(m, S, mo, md, t.x, min(t.y, f.t), g)) { f = g; raw = g.t < t.x + 0.05; found = true; } if (only < 1 || only > 2) break; } return found; }
-  float from = -1e9; for (int i = 0; i < 12; i++) { f = {1e9, 0, 0, 0, 0}; if (!walkModel(m, S, mo, md, from, 1e9, f)) return false; float3 q = o + d * (f.t + 0.02); int gone = -1;
-    for (int k = 0; k < 8 && gone < 0; k++) { if (!((lost >> (k < 6 ? k : k - 5)) & 1)) continue; float3 lo, hi; partBox(uint(k), body, lo, hi); if (all(q >= lo) && all(q < hi)) gone = k; }
+  for (int i = 0; i < 12; i++) { f = {1e9, 0, 0, 0, 0}; if (!walkModel(m, S, mo, md, from, 1e9, f)) return false; int gone = missingPart(o + d * (f.t + 0.02), lost, body);
     if (gone < 0) { raw = raw && f.t < from + 0.05; return true; } from = max(partSpan(uint(gone), body, o, inv).y, f.t) + 1e-3; raw = true; }
   return false; }
 
@@ -232,7 +237,7 @@ fragment CrowdP crowdBody(CrowdV in [[stage_in]], constant Frame& F [[buffer(0)]
 
 struct CrowdF { float4 at [[position]]; float3 foot [[flat]]; float2 lean [[flat]]; float r [[flat]];
   float2 turn [[flat]], span [[flat]], heading [[flat]]; float3 left [[flat]], right [[flat]], kneeL [[flat]], kneeR [[flat]];
-  float hip [[flat]], belt [[flat]], big [[flat]], cell [[flat]]; uint record [[flat]]; };
+  float hip [[flat]], belt [[flat]], big [[flat]], cell [[flat]]; uint record [[flat]], lost [[flat]]; float2 neckLean [[flat]]; };
 vertex CrowdF crowdShade(uint v [[vertex_id]], uint i [[instance_id]], constant Frame& F [[buffer(0)]], device const Scene& S [[buffer(1)]], device const CrowdBody* before [[buffer(2)]], device const CrowdBody* now [[buffer(3)]], constant CrowdView& C [[buffer(4)]], device const ushort* outfit [[buffer(8)]],
                          device const uint4* entries [[buffer(9)]], device const uint2* builds [[buffer(10)]], device const CrowdSheet* poses [[buffer(11)]], device const uint2* cloth [[buffer(12)]]) {
   CrowdF o = {}; o.at = float4(-2, -2, 0, 1); CrowdSpot b = crowdSpot(i, C, before, now, outfit, entries, builds, poses, cloth); if (!b.here) return o;
@@ -255,6 +260,7 @@ vertex CrowdF crowdShade(uint v [[vertex_id]], uint i [[instance_id]], constant 
     o.turn = float2(cos(t), sin(t)); o.big = b.big; o.foot = b.foot; o.belt = sheet.body.y;
     o.cell = max(C.step.y * b.big, C.step.z);
     o.record = laid || piece ? 0 : sheet.record;
+    o.lost = piece ? 0 : row.flags & 63; o.neckLean = sheet.body.zw;
     o.span = float2(sheet.close.x & 65535, sheet.close.x >> 16) / 8;
     if (laid) o.span = float2(17, 7); else if (piece) o.span = float2(5, 4);
     else if (!sheet.close.x) o.span = float2(5);
@@ -296,6 +302,8 @@ fragment float4 crowdFoot(CrowdF in [[stage_in]], constant Frame& F [[buffer(0)]
     float3 walk = turnBack(rel, in.heading);
     // On two legs the soles touch, not the body: an oval under it would read as a second, round shadow.
     float contact = in.hip > 0 ? max(soleShade(walk, in.left), soleShade(walk, in.right)) : contactTone(q.xy / axes) * (1 - ramp(1, 10, abs(q.z)));
+    float4 body = float4(0, in.belt, in.neckLean);
+    if (in.lost && missingPart(float3(q.xy, 0), in.lost, body) >= 0) contact = 0;
     bool sunny = under.info & LIT;
     float amount = contact * (sunny ? 0.48 : 0.30);
     // Keep a bird's landing point readable rather than sending it a whole hill away at dusk.
@@ -311,8 +319,11 @@ fragment float4 crowdFoot(CrowdF in [[stage_in]], constant Frame& F [[buffer(0)]
           Legs legs = {in.left, in.right, in.kneeL, in.kneeR, in.hip}; float u; float3 n; uint colour;
           hit = onLegs(walk, turnBack(F.sunRay.xyz, in.heading), legs, 1, u, n, colour) && u >= -0.5;
           o.z += in.belt - in.hip; low = max(0.0, in.belt - 1 - o.z); }
-        if (!hit) hit = walkModel(m, S, o / m.origin.w - m.origin.xyz, ray / m.origin.w, low, 1e9, f);
-      } else if (q.z < 4) { float2 d = (o.xy + ray.xy * 3) / axes; hit = dot(d, d) <= 1; }
+        if (in.lost) {
+          bool raw;
+          hit = carve(m, S, o, ray, in.lost, -1, body, f, raw, 1, low);
+        } else if (!hit) hit = walkModel(m, S, o / m.origin.w - m.origin.xyz, ray / m.origin.w, low, 1e9, f);
+      } else if (!in.lost && q.z < 4) { float2 d = (o.xy + ray.xy * 3) / axes; hit = dot(d, d) <= 1; }
       if (hit) {
         float cast = mix(F.ink.w, max(0.21, F.ink.w * 0.92) / (1 + gap / 350), air);
         amount = max(amount, sunny ? cast : cast * 0.65); }

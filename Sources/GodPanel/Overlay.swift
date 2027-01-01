@@ -36,7 +36,49 @@ import WorldSim
         var cloth = c.cloth.isEmpty ? SIMD2<UInt32>(0x6e7f99, 0x3e4657) : c.cloth[Int(b.look & 255) % c.cloth.count]
         if b.coat != 0 { cloth.x = b.coat & 0xffffff }
         let way = ((Int(b.yaw) + 8) >> 4) & 15
-        return Pose(key: "\(model):\(way):\(cloth.x):\(cloth.y):\(b.metal)", boxes: boxes, way: way, cloth: cloth, metal: b.metal)
+        let lost = b.flags & 63
+        let visible = lost == 0 ? boxes : carved(boxes, lost, c.joints[model])
+        return Pose(key: "\(model):\(way):\(cloth.x):\(cloth.y):\(b.metal):\(lost)", boxes: visible, way: way, cloth: cloth, metal: b.metal)
+    }
+    // Subtract the half-open regions used by TraceCrowd.partBox. A box may cross a
+    // joint: retain the slabs outside the cut for clicks, loop selection and outlines.
+    private static func carved(_ boxes: [Box], _ lost: UInt16, _ joints: SIMD3<Float>?) -> [Box] {
+        var result = boxes
+        func cut(_ low: SIMD3<Float>, _ high: SIMD3<Float>) {
+            var kept = [Box]()
+            for var box in result {
+                let a = simd_max(low, box.low), b = simd_min(high, box.high)
+                if (b - a).min() <= 0 { kept.append(box); continue }
+                for axis in 0..<3 {
+                    if box.low[axis] < a[axis] {
+                        var slab = box; slab.high[axis] = a[axis]; kept.append(slab); box.low[axis] = a[axis]
+                    }
+                    if box.high[axis] > b[axis] {
+                        var slab = box; slab.low[axis] = b[axis]; kept.append(slab); box.high[axis] = b[axis]
+                    }
+                }
+            }
+            result = kept
+        }
+        let height = joints == nil ? boxes.map(\.high.z).max() ?? 0 : 0
+        let j = joints ?? SIMD3(height * 0.36, height * 0.72, 0)
+        let n: Float = -1000, p: Float = 1000
+        if j.x < 0 {
+            if lost & 1 != 0 { cut([7,-4.5,n], [p,4.5,p]) }
+            if lost & 32 != 0 { cut([-2,n,n], [p,p,p]) }
+            if lost & 2 != 0 { cut([-2,n,n], [7,-3.5,p]); cut([7,n,n], [14,-4.5,p]) }
+            if lost & 4 != 0 { cut([-2,3.5,n], [7,p,p]); cut([7,4.5,n], [14,p,p]) }
+            if lost & 8 != 0 { cut([n,n,n], [-2,0,p]) }
+            if lost & 16 != 0 { cut([n,0,n], [-2,p,p]) }
+        } else {
+            if lost & 1 != 0 { cut([n,n,j.y], [p,p,p]) }
+            if lost & 32 != 0 { cut([n,n,j.x], [p,p,p]) }
+            if lost & 2 != 0 { cut([n,n,j.x], [p,-3,j.y]); cut([j.z+4,n,j.x], [p,0,j.y]) }
+            if lost & 4 != 0 { cut([n,3,j.x], [p,p,j.y]); cut([j.z+4,0,j.x], [p,p,j.y]) }
+            if lost & 8 != 0 { cut([n,n,n], [p,0,j.x]) }
+            if lost & 16 != 0 { cut([n,0,n], [p,p,j.x]) }
+        }
+        return result
     }
     struct Ray {
         static let slope: Float = 3.4 / 5.5

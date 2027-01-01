@@ -323,7 +323,11 @@ final class HandTests: XCTestCase {
         let pose = try XCTUnwrap(Silhouette.pose(row))
         let head = try XCTUnwrap(pose.boxes.max { $0.high.z < $1.high.z })
         let tip = h.project(b.place + (head.low + head.high) / 72)
-        let tile = try XCTUnwrap(s.host.spot(tip)).ground
+        let spot = try XCTUnwrap(s.host.spot(tip)), tile = spot.ground
+        var cut = row; cut.flags = 32
+        XCTAssertNotNil(Silhouette.pick(spot) { $0(Int(a.index), row, b.place) })
+        XCTAssertNil(Silhouette.pick(spot) { $0(Int(a.index), cut, b.place) })
+        XCTAssertFalse(try XCTUnwrap(Silhouette.pose(cut)).boxes.isEmpty, "the legs remain")
         let other = try XCTUnwrap(r.create("human", at: tile) { $0.name = "Bo" })
         h.rows = [(Int(other.index), row, SIMD3(tile,0)), (Int(a.index), row, b.place)]
         for _ in 0..<8 { h.step() }

@@ -164,6 +164,20 @@ final class CoreTests: XCTestCase {
     /// Draw until every pose on screen is traced.
     private func finish(_ r: Rig, file: StaticString = #filePath, line: UInt = #line) { for _ in 0..<300 { if !r.frame(0).moving { return }; usleep(1000) }; XCTFail("the crowd never came to rest", file: file, line: line) }
 
+    func testRemovedPartsLeaveNeitherPictureNorShadow() throws {
+        let r = try crowded(gear(), scale: 2.55)
+        var sky = r.engine.world.sky; sky.contactShadows = true
+        r.engine.apply([.sky(sky)]); r.settle()
+        let empty = r.picture
+        stand(r, 4.5, 0.5); finish(r)
+        XCTAssertTrue(r.picture != empty)
+        var row = CrowdBody(x: 288, y: 32, z: 11, kind: 1, generation: 1)
+        row.flags = 32 | 8 | 16 // above the belt and both legs
+        XCTAssertTrue(r.engine.crowd.step(capacity: 4, at: r.time, duration: 0) { $0[0] = row; return 1 })
+        finish(r)
+        XCTAssertEqual(zip(r.picture, empty).filter { $0 != $1 }.count, 0)
+    }
+
     /// A body shows on open ground, near its feet and nowhere else, and not at all behind a tower. Neither traces a tile.
     func testCrowdShowsOnOpenGroundAndHidesBehindATower() throws { let g = try gear()
         for scale in [0.3, 0.6, 2.55] as [CGFloat] { let r = try crowded(g, scale: scale), empty = r.picture, traced = r.engine.tally.traced
