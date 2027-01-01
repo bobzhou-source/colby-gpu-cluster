@@ -19,9 +19,9 @@ struct HumanHazards {
             living += 1
             if s.sex == .female, s.isGrown, r.years - s.born < Double(r.stats(id)[.lifespan]) * 0.75 {
                 if let lover = s.lover, r.isAlive(lover) { pairedAdults += 1 } else { singleAdults += 1 }
-                if s[.food] < 0.5 { noFood += 1 }
+                if s[.food] < 0.35 || (s.nutrition ?? s[.food]) < 0.4 { noFood += 1 }
                 if (r.groups[s[.village]]?.numbers["room"] ?? 1) <= 0 { noRoom += 1 }
-                if s.children >= BodyDomain.most(id, r) { smallFamilies += 1 }
+                if s.children - (body.more[id]?.buried ?? 0) >= BodyDomain.most(id, r) { smallFamilies += 1 }
             }
             if s.sex == .female, body.mayBear(id, r) {
                 available += 1
@@ -119,7 +119,40 @@ final class BodyLivesTests: XCTestCase {
         r.souls[a]!.born = r.years - Double(r.stats(a)[.lifespan]) * 0.95; r.setLaw("body.age", false); r.souls[a]!.skills = [0, 0, 6, 0]; r.renew(a)
         r.souls[c]!.isGrown = false; r.souls[c]!.born = r.years - 1; r.souls[c]!.skills = [0, 0, 0, 0]; r.renew(c)
         XCTAssertTrue(r.has(a, tag: .elder)); XCTAssertLessThan(r.stats(a)[.pace], pace)
-        pursue("body.tell", a, t); XCTAssertGreaterThan(r.souls[c]!.skills[2], 0)
+        // The hand lets go of the child: whoever is held fast has no ears for a story.
+        r.driven = [a]; pursue("body.tell", a, t); XCTAssertGreaterThan(r.souls[c]!.skills[2], 0)
+    }
+    func testWhoeverIsVisitedPutsWorkDownForIt() throws {
+        let t = Trial(), all = try people(t, [9, 9], [10, 9]), (a, b) = (all[0], all[1]), r = t.r, body = r.part(BodyDomain.self)
+        r.souls[a]![.company] = 0.2; r.driven = [a]; r.souls[b]!.urge = "body.stroll"; r.people.order(b, .go(SIMD3(20, 20, 0)))
+        XCTAssertEqual(body.pursue("body.chat", a, r), .going); XCTAssertEqual(r.souls[b]!.urge, "body.chat"); let spot = try XCTUnwrap(r.place(b))
+        t.run(1); XCTAssertEqual(body.pursue("body.chat", a, r), .going); XCTAssertEqual(r.souls[b]!.urge, "body.chat"); XCTAssertLessThan(simd_distance(try XCTUnwrap(r.place(b)), spot), 0.5)
+        pursue("body.chat", a, t); XCTAssertNil(body.acts[a]); t.run(1); XCTAssertNotEqual(body.acts[b]?.isGuest, true, "the talk is over"); XCTAssertGreaterThan(r.souls[a]![.company], 0.5)
+    }
+    func testTheBraveKeepTheirHandsOffAFire() throws {
+        let t = Trial(), a = try people(t, [9, 9])[0], r = t.r, body = r.part(BodyDomain.self)
+        r.souls[a]!.traits = ["brave"]; r.renew(a)
+        let fire = try XCTUnwrap(r.create("fireElemental", at: [13, 9])), wolf = try XCTUnwrap(r.create("wolf", at: [9, 13]))
+        XCTAssertTrue(body.dares(a, wolf, r)); XCTAssertFalse(body.dares(a, fire, r))
+    }
+    func testAYearOfFoodCountsForAChildNotTheLastMeal() throws {
+        let t = Trial(), a = try people(t, [9, 9])[0], r = t.r, body = r.part(BodyDomain.self)
+        r.souls[a]![.food] = 0.4; r.souls[a]!.nutrition = 0.5; XCTAssertTrue(body.mayBear(a, r), "a camp that lives on berries")
+        r.souls[a]![.food] = 1; r.souls[a]!.nutrition = 0.2; XCTAssertFalse(body.mayBear(a, r), "one good supper after a famine")
+        r.souls[a]![.food] = 0.2; r.souls[a]!.nutrition = 0.8; XCTAssertFalse(body.mayBear(a, r), "hungry this minute")
+    }
+    func testAnEmptyCradleLeavesRoom() throws {
+        let t = Trial(), a = try people(t, [9, 9])[0], r = t.r, body = r.part(BodyDomain.self)
+        let c = try XCTUnwrap(r.create("human", at: [11, 9]) { $0.mother = a; $0.isGrown = false; $0.born = r.years }); t.run(1.2)
+        r.souls[a]!.children = BodyDomain.most(a, r); XCTAssertFalse(body.mayBear(a, r)); XCTAssertTrue(r.isAlive(c))
+        r.harm(c, 1e6, .age); t.run(0.1); XCTAssertEqual(body.more[a]?.buried, 1); r.souls[a]!.children = BodyDomain.most(a, r); XCTAssertTrue(body.mayBear(a, r))
+    }
+    func testTwoCampsWithoutBedsDoNotKeepACoupleApart() throws {
+        let t = Trial(), all = try people(t, [9, 9], [10, 9]), (a, b) = (all[0], all[1]), r = t.r, body = r.part(BodyDomain.self)
+        for (id, sex) in [(a, Sex.female), (b, .male)] { r.souls[id]!.sex = sex; body.more[id, default: .init()].preference = 1; r.join(id, .village, r.found(.village, "Camp") { $0.middle = [9, 9] }) }
+        r.souls[a]!.feelings[b] = 0.9; r.souls[b]!.feelings[a] = 0.9; XCTAssertNotEqual(r.souls[a]![.village], r.souls[b]![.village])
+        r.driven = [a]; pursue("body.court", a, t)
+        XCTAssertEqual(r.souls[a]!.lover, b); XCTAssertEqual(r.souls[a]![.village], r.souls[b]![.village])
     }
     func testAChildhoodShowsInTheGrownUp() throws {
         let t = Trial(), all = try people(t, [9, 9], [20, 20]), r = t.r, body = r.part(BodyDomain.self)

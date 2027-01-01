@@ -24,7 +24,9 @@ public final class BodyDomain: Domain {
         /// Years at each trade; what it is living through; which great events already left their mark; why it has a trait.
         var trades: [String: Double]?, past: Past?, marks: [String]?, why: [TraitID: String]?
         /// Since when it has its lover, and whom it mourns.
-        var wed: Double?, graveOf: BodyID? }
+        var wed: Double?, graveOf: BodyID?
+        /// Children it outlived. They do not count towards a full house.
+        var buried: Int? }
     /// How long, or how often, until it is grown. Of a grown-up only hunger and battles are counted.
     struct Past: Codable { var hungry: Float = 0, scared: Float = 0, lonely: Float = 0, played: Float = 0, lost: Float = 0, battles: Float = 0, famine: Float = 0, lastBattle = -1e9 }
     // Shared by would-be helpers. A newly unhappy person becomes visible at
@@ -206,6 +208,7 @@ public final class BodyDomain: Domain {
             }
             if let k = killer, k != who { r.feel(who, for: k, -0.7) } }
         if let l = s.lover { if r.souls[l]?.lover == id { r.souls[l]!.lover = nil }; grieve(l, "lostlove", 90) }; if let f = s.friend { if r.souls[f]?.friend == id { r.souls[f]!.friend = nil }; grieve(f, "lostfriend", 60) }
+        for parent in [s.mother, s.father] { if let parent, r.isAlive(parent) { more[parent, default: More()].buried = (more[parent]?.buried ?? 0) + 1 } }
         grieve(s.mother, "lostchild", 90); grieve(s.father, "lostchild", 90); for c in r.members[s[.make]] ?? [] where r.souls[c]?.mother == id || r.souls[c]?.father == id { grieve(c, "lostparent", 60) }
         for (o, v) in s.feelings.sorted(by: { $0.key < $1.key }) where v < -0.6 && r.isAlive(o) && (r.souls[o]?.feelings[id] ?? 0) < -0.5 { muse(o, "rivaldied", r) } }
     /// Different growths on free ground about a place.
