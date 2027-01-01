@@ -27,10 +27,16 @@ enum Customs {
         case "clan.bigbones": e.affects += ["urge.body.forage", "status.starving"]
         case "clan.bloodpact": e.affects.append("job.chief")
         case "clan.stonefists", "clan.bonebreakers": e.affects += ["urge.states.fight", "job.woodcutter"]
-        case "clan.starblood", "clan.fizzblood": e.affects += ["building.house", "building.hall"]
+        case "clan.starblood": e.affects += ["building.house", "building.hall"]; e.affectedBy += ["trait.shortcircuit", "trait.meltdown"]
+        case "clan.fizzblood": e.affects += ["building.house", "building.hall"]
         case "clan.goodpress": e.affects.append("urge.states.preach")
-        case "clan.longlived", "language.longsentences": e.affects += ["job.heir", "job.king"]
-        case "clan.nospark": e.affects += ["urge.gifts.cast", "status.spent"]
+        case "clan.longlived": e.affects += ["job.heir", "job.king"]; e.affectedBy.append("trait.longlived")
+        case "language.longsentences": e.affects += ["job.heir", "job.king"]
+        case "clan.nospark": e.affects += ["urge.gifts.cast", "status.spent"]; e.affectedBy.append("trait.spellbreaker")
+        case "language.skyfall": e.affectedBy += ["power.meteor", "power.pebble"]
+        case "language.ghostwords", "language.copywords": e.affectedBy.append("urge.states.read")
+        case "kingdom.hightax", "kingdom.hightribute": e.affectedBy.append("trait.greedy")
+        case "kingdom.lowtax", "kingdom.lowtribute": e.affectedBy.append("trait.generous")
         case "clan.secondwind": e.affects += ["urge.states.march", "urge.states.guard"]
         case "clan.sparkfathers", "clan.sparkmothers": e.affects.append("urge.gifts.cast")
         case "culture.eldersfirst": e.affects.append("urge.body.chat")
@@ -81,7 +87,7 @@ enum Customs {
         c(.culture, "Crowns", "sons", "Crowns for Sons", "It has always been so, since about Thursday.", [.queen: -22]) { $0.against = ["daughters"]; $0.affects = ["job.king", "job.heir"] },
         c(.culture, "Crowns", "daughters", "Crowns for Daughters", "He may be prince of something small.", [.king: -22]) { $0.against = ["sons"]; $0.affects = ["job.king", "job.heir"] },
         c(.culture, "Crowns", "youngest", "Last Come, First Crowned", "The baby gets it. The baby always gets it.") { $0.affects = ["job.king", "job.heir", "job.chief"]; $0.regard = [.child: 0.2] },
-        c(.culture, "Crowns", "splitbrain", "Split Brain", "Every child gets a piece. Nobody gets the good piece.") { $0.rarity = .rare; $0.against = ["unbroken"]; $0.affects = ["job.king", "job.heir", "plot.rebellion"]; $0.rules = [Rule(.to(.rebelled), .mood(0.1, "Well, that is how we got ours."))] },
+        c(.culture, "Crowns", "splitbrain", "Split Brain", "Every child gets a piece. Nobody gets the good piece.") { $0.rarity = .rare; $0.against = ["unbroken"]; $0.affects = ["job.king", "job.heir", "plot.rebellion"]; $0.rules = [Rule(.to(.rebelled), .mood(0.1, "Well, that is how we got ours.")), Rule(.by(.rebelled), .mood(0.1, "A piece of our own. Not the good piece."))] },
         c(.culture, "Crowns", "unbroken", "Always Somebody", "The chair is never cold.", [.loyalty: 5]) { $0.rarity = .rare; $0.against = ["splitbrain"]; $0.affects = ["job.king", "job.heir"]; $0.rules = [Rule(.seen(.crowned), .mood(0.15, "There. Continuity."))] },
         c(.culture, "Learning", "handeddown", "Handed Down", "Her hands knew it before she did.") { $0.affects = ["job.heir", "job.king"]; $0.rules = [Rule(.to(.grew), .tell(.learned))] },
         c(.culture, "Learning", "bookworms", "Bookworms", "They read the label, the box and the invoice.", [.lesson: 2, .sparesReaders: 1]) { $0.urges = ["states.read": 3]; $0.rules = [Rule(.to(.learned), .need(.company, 0.1))] },
@@ -193,7 +199,7 @@ enum Customs {
     static let all: [Row] = cultures + clans + languages + religions + kingdoms
     static let ways: [String: [Way: Double]] = Dictionary(uniqueKeysWithValues: all.map { ($0.entry.key, $0.ways) })
     static func way(_ w: Way, _ kind: GroupKind, _ traits: Set<String>) -> Double { guard let k = kind.traits else { return w.isSum ? 0 : 1 }; var x = w.isSum ? 0.0 : 1.0; for t in traits.sorted() { if let v = ways[k.rawValue + "." + t]?[w] { x = w.isSum ? x + v : x * v } }; return x }
-    /// One to three of its own for a new group, none of the legendary; more and wilder under the law of loose ideas.
+    /// One to three of its own for a new group, more under the law of loose ideas. None of the legendary: those come from what happens to a group.
     static func random(_ k: GroupKind, _ n: Int, _ d: inout Dice) -> [String] { guard let kind = k.traits else { return [] }; let all = Self.all.filter { $0.entry.kind == kind && $0.entry.rarity != .legendary }.map(\.entry); var out: [Entry] = []
         for _ in 0..<n * 3 where out.count < n { if let e = d.pick(all), !out.contains(where: { $0.id == e.id || $0.against.contains(e.id) || e.against.contains($0.id) }), e.rarity == .common || d.below(1 + e.rarity.rawValue) == 0 { out.append(e) } }; return out.map(\.id) }
 }
