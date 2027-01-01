@@ -155,8 +155,12 @@ final class CrowdPass {
         let base = UInt32(builds.count)
         for i in builds.indices { builds[i].x += base }
         builds.append(contentsOf: runs.lazy.map { SIMD2($0, 0) })
-        buildTable = builds.isEmpty ? nil : device.buffer(builds)
         hasLargeFigures = costumes.contains { $0.ownLegs }
+        cuts = builds.count
+        if hasLargeFigures { builds += repeatElement(.zero, count: poses.count * 2) }
+        buildTable = builds.isEmpty ? nil : device.buffer(builds)
+        figureIDs = hasLargeFigures ? Set(known.keys) : []
+        originals = originals.filter { figureIDs.contains($0.key) }
         clear() }
     private var buildTable: MTLBuffer?, active: [Int] = []
     private var hasLargeFigures = false
@@ -172,9 +176,38 @@ final class CrowdPass {
         let p = poses[i]; return p.number >= 0 && (p.level != 0 || p.carvedAt == latest) ? (p.number, 0) : nil
     } + closeUps.wanted }
 
+    // The city doesn't need size variants. Keep only the game's actual figure sources,
+    // including worn equipment; don't retain changes to ground or buildings.
+    private var figureIDs: Set<ModelID> = [], originals: [ModelID: [Box]] = [:], cuts = 0
+    func remember(_ changes: [SceneChange]) {
+        guard hasLargeFigures else { return }
+        for case let .define(id, boxes) in changes where figureIDs.contains(id) { originals[id] = boxes }
+    }
     /// Which model a body wears now. The shader picks by the same arithmetic.
-    func pose(_ b: CrowdBody) -> Int? { var o = outfit[Int(b.kind) * 32 + Int(min(b.posture, 31))], phase = Int(b.phase); if o == Self.tornOff { o = b.health & 7 < 6 ? outfit[Int(b.spare > 0 ? b.spare : b.health >> 4) * 32] : 0; phase = 0 }; guard o > 0, o != Self.tornOff, b.generation != 0 else { return nil }
+    private func basePose(_ b: CrowdBody) -> Int? { var o = outfit[Int(b.kind) * 32 + Int(min(b.posture, 31))], phase = Int(b.phase); if o == Self.tornOff { o = b.health & 7 < 6 ? outfit[Int(b.spare > 0 ? b.spare : b.health >> 4) * 32] : 0; phase = 0 }; guard o > 0, o != Self.tornOff, b.generation != 0 else { return nil }
         let e = entries[Int(o) - 1], f = builds[Int(e.x) + Int(b.look >> 8) % Int(e.y)]; return Int(builds[Int(f.x) + ((phase * Int(f.y)) >> 8)].x) }
+    /// Four optional pose indices per original. Only cuts actually on screen get a
+    /// sheet or bricks; the whole crowd in that outfit shares a single entry.
+    func pose(_ b: CrowdBody, in world: World? = nil) -> Int? {
+        guard let base = basePose(b) else { return nil }
+        guard b.size != 0, b.size != 32, hasLargeFigures else { return base }
+        let slot = FigureSize.slot(b.size), row = cuts + base * 2 + slot / 2
+        let current = builds[row][slot & 1]
+        if current != 0 { return Int(current) }
+        let source = poses[base]
+        guard let world, let boxes = originals[source.id] else { return base }
+        let id = "cut.\(b.size).\(source.id)"
+        let cut = FigureSize.cut(boxes, size: Float(b.size) / 32, joints: source.joints)
+        if world.modelNumber(id) == nil { world.apply([.define(id, cut.boxes)], at: world.now) }
+        let index = poses.count
+        poses.append(Pose(id: id, joints: cut.joints, recipe: source.recipe.map { _ in
+            FineFigure.Recipe(coarse: cut.boxes, lies: (cut.joints?.x ?? 0) < 0)
+        }))
+        if dyed.contains(source.id) { dyed.insert(id) }
+        ways += repeatElement(.max, count: 16); wantedWays.append(0); wayDirty = true
+        builds[row][slot & 1] = UInt32(index); buildTable = nil
+        return index
+    }
     private static let tornOff = UInt16.max
     /// Bodies that lack something, and the parts themselves, are traced on the spot and need their bricks as long as they are seen.
     private func isCarved(_ b: CrowdBody) -> Bool { b.flags & 63 != 0 || outfit[Int(b.kind) * 32] == Self.tornOff }
@@ -190,8 +223,11 @@ final class CrowdPass {
         if seen != step.serial || seenView != v || shadows != casting { (seen, seenView, casting) = (step.serial, v, shadows); let pad = SIMD2<Float>(repeating: hasLargeFigures ? 64 : 12), low = v.low - pad, high = v.high + pad
             for i in active { wantedWays[i] = 0; poses[i].sheet.close = .zero; poses[i].sheet.record = 0; poses[i].wantedAt = -1; poses[i].carvedAt = -1 }
             active.removeAll(keepingCapacity: true)
-            for b in step.rows { guard close || b.size > 32 || b.kind >= 32, let p = pose(b) else { continue }; let laid = poses[p].isLaid, carved = laid || isCarved(b), at = Extent(low: Self.place(b), high: Self.place(b)).projected.low
-                if all(at .> low) && all(at .< high) { if shows, !laid { wantedWays[p] |= 1 << ((UInt16(b.yaw) + 8) >> 4 & 15) }
+            for b in step.rows where b.generation != 0 && (close || b.size > 32 || b.kind >= 32) {
+                let at = Extent(low: Self.place(b), high: Self.place(b)).projected.low
+                if all(at .> low) && all(at .< high), let p = pose(b, in: world) {
+                    let laid = poses[p].isLaid, carved = laid || isCarved(b)
+                    if shows, !laid { wantedWays[p] |= 1 << ((UInt16(b.yaw) + 8) >> 4 & 15) }
                     if poses[p].wantedAt != frame { poses[p].wantedAt = frame; active.append(p) }
                     if carved || shadows { poses[p].carvedAt = frame } } }
             active.sort(); latest = frame }
@@ -274,7 +310,8 @@ final class CrowdPass {
     static func calm(_ zoom: Float) -> Float { let t = simd_clamp(1.8 - zoom, 0, 1); return t * t * (3 - 2 * t) }
     private func drawBodies(_ e: MTLRenderCommandEncoder, _ c: PassContext, _ v: View, _ table: SkyTable, _ block: FrameArena.Block, _ now: (from: CrowdSteps.Step?, to: CrowdSteps.Step, u: Float)) {
         let (from, to, u) = now, blank = sheets ?? c.rays; c.use(e); tally.drawn = to.count
-        var F = c.frame, V = View2(step: SIMD4(u, cell, v.sample * Float(v.side), Self.calm(v.zoom)), target: SIMD4(Float(c.viewport.x), Float(c.viewport.y), 0, 0), counts: SIMD4(UInt32(from?.count ?? 0), UInt32(to.count), 0, 0))
+        var F = c.frame, V = View2(step: SIMD4(u, cell, v.sample * Float(v.side), Self.calm(v.zoom)), target: SIMD4(Float(c.viewport.x), Float(c.viewport.y), 0, 0), counts: SIMD4(UInt32(from?.count ?? 0), UInt32(to.count), hasLargeFigures ? UInt32(cuts) : 0, 0))
+        if buildTable == nil, !builds.isEmpty { buildTable = device.buffer(builds) }
         guard let buildTable else { return }
         let tables = [block.put(outfit), block.put(entries), (buildTable, 0), block.put(poses.map(\.sheet)), block.put(cloth)], old = from ?? to
         e.setVertexBytes(&F, length: MemoryLayout<FrameConstants>.stride, index: 0); e.setFragmentBytes(&F, length: MemoryLayout<FrameConstants>.stride, index: 0); e.setVertexBytes(&V, length: MemoryLayout<View2>.stride, index: 4); e.setFragmentBytes(&V, length: MemoryLayout<View2>.stride, index: 4)
@@ -306,7 +343,7 @@ final class CrowdPass {
 
     /// The nearest body whose picture covers a point, given how near the scene itself is there (texels along the view ray).
     func pick(_ at: SIMD2<Float>, pixel: Float, behind s: Float) -> (row: Int, generation: UInt8)? { guard let step = steps.held() else { return nil }; defer { steps.finished(nil, step) }
-        var best = s - 0.5, found: (Int, UInt8)?; for (i, b) in step.rows.enumerated() { guard let p = pose(b) else { continue }; let tall = max(poses[p].sheet.body.x, 8) * (b.size == 0 ? 1 : Float(b.size) / 32), wide = max(tall * 0.22 * 5.5 / texels, pixel * 1.5), foot = Extent(low: Self.place(b), high: Self.place(b)).projected.low
+        var best = s - 0.5, found: (Int, UInt8)?; for (i, b) in step.rows.enumerated() { guard let p = pose(b) else { continue }; let tall = max(poses[p].sheet.body.x, 8), wide = max(tall * 0.22 * 5.5 / texels, pixel * 1.5), foot = Extent(low: Self.place(b), high: Self.place(b)).projected.low
             guard abs(at.x - foot.x) <= wide, at.y <= foot.y + wide * 0.6, at.y >= foot.y - max(tall * 5.5 / texels, pixel * 2) - wide * 0.6 else { continue }
             let near = (foot.y - at.y) * texels / 6.8 + Self.place(b).z / Float(2 * 3.4 / 5.5); if near >= best { best = near; found = (i, b.generation) } }
         return found }

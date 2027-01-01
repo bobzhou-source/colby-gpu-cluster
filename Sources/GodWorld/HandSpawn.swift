@@ -137,8 +137,7 @@ public struct SpawnPlan: Sendable, Equatable {
         for trait in Set(k.traits + (s.value?["traits"]?.picks ?? [])).sorted() {
             let e = Lore.find(.trait, trait); add += e?.add[.size] ?? 0; times *= e?.times[.size] ?? 1
         }
-        let rig = GiantPose.usesRig(species), size: Float = rig ? 1 : max(0, (Stats.plain[.size] + add) * times)
-        let adult = BodyRoom(k.kind, size: size)
+        let size = Figures.stature(max(0, (Stats.plain[.size] + add) * times), species: species), adult = BodyRoom(k.kind, size: size)
         let age = s.value?["age"]?.number ?? -1
         let young = age >= 0 && age < lifespan(species) * 0.18 && k.birth != .made && k.birth != .none
         let egg = s.value?["egg"]?.isOn == true
@@ -150,8 +149,9 @@ public struct SpawnPlan: Sendable, Equatable {
             let bits = Dice.hash(key, UInt64(j)), yaw = Float(bits & 65535) * (.pi / 32768)
             let child = young || s.power == "hand.family" && j >= 2 && k.birth != .made && k.birth != .none
             let stage: Figures.Stage = egg ? .egg : child ? .young : .grown
-            let scale: Float = rig || stage == .grown || Figures.hasYoung(k.kind) ? size : size * 0.55
-            let room = scale == size ? adult : BodyRoom(k.kind, size: scale)
+            let scale = FiguresPeoples.dresses(k.kind) || Figures.hasYoung(k.kind) || stage == .grown ? size : Figures.stature(size * 0.55, species: species)
+            let roomSize = stage != .grown && FiguresPeoples.dresses(k.kind) ? scale * 0.75 : scale
+            let room = roomSize == size ? adult : BodyRoom(k.kind, size: roomSize)
             var look = Figures.look(UInt16(truncatingIfNeeded: bits >> 16), k.kind, stage)
             if let x = s.value?["look"]?.number, x >= 0 { look = look & 0xff00 | UInt16(x.rounded().truncatingRemainder(dividingBy: 256)) }
             let sex: Sex
@@ -160,7 +160,7 @@ public struct SpawnPlan: Sendable, Equatable {
             else if s.value?["sex"]?.pick == "female" { sex = .female }
             else if s.value?["sex"]?.pick == "male" { sex = .male }
             else { sex = bits >> 63 == 0 ? .female : .male }
-            if FiguresPeoples.byKind[k.kind] != nil {
+            if FiguresPeoples.dresses(k.kind) {
                 let wear = Figures.plainWear(sex, stage == .grown, look)
                 look = UInt16(wear.byte) << 8 | look & 0xff
             }

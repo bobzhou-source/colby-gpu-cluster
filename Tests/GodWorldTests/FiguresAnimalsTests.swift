@@ -25,7 +25,10 @@ final class FiguresAnimalsTests: XCTestCase {
         XCTAssertNotEqual("\(models[costume(k, .sleeping)!.frames[0][0]]!)", "\(models[costume(k, .standing)!.frames[0][0]]!)", "\(k) sleeps on its feet") } }
 
     func testYoungAreSmallAndEggsAreEggs() { for k in animals { let n = Figures.stages[k]!, f = costume(k, .standing)!.frames; XCTAssertEqual(f.count, 3 * n); XCTAssertTrue(Figures.hasYoung(k))
-        for b in 0..<n { let grown = models[f[b][0]]!, young = models[f[n + b][0]]!; XCTAssertLessThan(bulk(young), bulk(grown), "\(k)"); XCTAssertGreaterThan(tall(young), 2, "\(k) is too small to see"); XCTAssertTrue(f[2 * n + b][0].contains("egg")) } } }
+        for b in 0..<n { let grown = models[f[b][0]]!, young = models[f[n + b][0]]!
+            if k == .butterfly { XCTAssertEqual(bulk(grown), 8); XCTAssertGreaterThan(bulk(young), bulk(grown), "a caterpillar, not a second spark") }
+            else { XCTAssertLessThan(bulk(young), bulk(grown), "\(k)") }
+            XCTAssertGreaterThan(tall(young), 2, "\(k) is too small to see"); XCTAssertTrue(f[2 * n + b][0].contains("egg")) } } }
 
     func testABodyKeepsItsCoatWhileItGrows() { for k in animals { let n = Figures.stages[k]!; for raw in stride(from: UInt16(0), through: 65_000, by: 517) { let born = Figures.look(raw, k); XCTAssertLessThan(Int(born >> 8), n, "a random \(k) must come out grown")
         let egg = Figures.look(born, k, .egg), young = Figures.look(egg, k, .young); XCTAssertEqual(Int(egg >> 8) / n, 2); XCTAssertEqual(Int(young >> 8) / n, 1); XCTAssertEqual(Figures.look(young, k), born); XCTAssertEqual(egg & 255, raw & 255) } }

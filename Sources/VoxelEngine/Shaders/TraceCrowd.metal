@@ -87,8 +87,15 @@ struct CrowdSpot { float3 foot; float height, big; uint pose; uint2 cloth; uint 
 static inline CrowdSpot crowdSpot(uint i, constant CrowdView& C, device const CrowdBody* before, device const CrowdBody* now, device const ushort* outfit, device const uint4* entries, device const uint2* builds, device const CrowdSheet* poses, device const uint2* cloth) {
   CrowdSpot o; o.here = false; CrowdBody b = now[i]; uint k = outfit[uint(b.kind) * 32 + min(uint(b.posture), 31u)]; o.part = -1; if (k == TORN_OFF) { o.part = int(b.health & 7); k = outfit[uint(b.spare ? b.spare : b.health >> 4) * 32]; if (k == TORN_OFF || o.part > 5) k = 0; b.phase = 0; } if (b.generation == 0 || k == 0) return o;
   float3 p = float3(b.x, b.y, b.z); if (C.step.x < 1 && i < C.counts.x) { CrowdBody a = before[i]; if (a.generation == b.generation) p = mix(float3(a.x, a.y, a.z), p, C.step.x); }
-  uint4 e = entries[k - 1]; uint2 f = builds[e.x + (uint(b.look) >> 8) % e.y]; o.pose = builds[f.x + (uint(b.phase) * f.y >> 8)].x; o.cloth = cloth[e.z + (uint(b.look) & 255) % (e.w & 255)]; o.blood = e.w >> 8; if (b.coat) o.cloth.x = (o.cloth.x & 0xFF000000) | (b.coat & 0xFFFFFF); o.big = b.size ? float(b.size) / 32 : 1;
-  if (poses[o.pose].offset == ~0u && poses[o.pose].close.w == 0 && poses[builds[f.x].x].offset != ~0u) o.pose = builds[f.x].x; // not traced yet: the first pose of its cycle is nearer the truth than a block
+  uint4 e = entries[k - 1]; uint2 f = builds[e.x + (uint(b.look) >> 8) % e.y]; o.pose = builds[f.x + (uint(b.phase) * f.y >> 8)].x; o.cloth = cloth[e.z + (uint(b.look) & 255) % (e.w & 255)]; o.blood = e.w >> 8; if (b.coat) o.cloth.x = (o.cloth.x & 0xFF000000) | (b.coat & 0xFFFFFF); o.big = 1;
+  uint first = builds[f.x].x;
+  if (b.size && b.size != 32 && C.counts.z) {
+    uint slot = b.size < 26 ? 0 : b.size < 32 ? 1 : b.size < 44 ? 2 : 3;
+    uint base = C.counts.z + slot / 2;
+    uint cut = builds[base + 2 * o.pose][slot & 1];
+    if (cut) { o.pose = cut; first = builds[base + 2 * first][slot & 1]; if (!first) first = cut; }
+  }
+  if (poses[o.pose].offset == ~0u && poses[o.pose].close.w == 0 && poses[first].offset != ~0u) o.pose = first;
   o.foot = p * (TEXELS / 64); o.height = (o.part >= 0 ? 7 : max(poses[o.pose].body.x, 4.0)) * o.big; o.here = true; return o; }
 static inline float2 crowdPixel(float2 pp, constant Frame& F) { return ((pp - F.cam.xy) / F.cam.z - float2(F.origin.xy)) / float(F.origin.z); }
 static inline float4 crowdClip(float2 q, float2 size) { return float4(q.x / size.x * 2 - 1, 1 - q.y / size.y * 2, 0.5, 1); }

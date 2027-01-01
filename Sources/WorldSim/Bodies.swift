@@ -206,7 +206,8 @@ extension Life {
         let had = minds[i].marks; minds[i].marks |= part.mark; minds[i].bleed(5); tally.severed += 1
         let face = f.facing(i), left = SIMD2(-face.y, face.x), lies = had & Mind.legs != 0 || tall(i, c) < 0.3 && c.posture[i] != .dead
         let (aside, up): (Float, Float) = switch part { case .head: (0, 0.56); case .leftArm: (0.13, 0.4); case .rightArm: (-0.13, 0.4); case .leftLeg: (0.06, 0.16); case .rightLeg: (-0.06, 0.16); case .waist: (0, 0.4) }
-        let q = c.place[i] + left * aside; var at = SIMD3(q.x, q.y, c.height[i] + (lies ? 0.1 : up))
+        let size = f.isOwn(i) && w.folk.isKnown(i, c) ? w.folk.errants[i].tuning.size : 1
+        let q = c.place[i] + left * (aside * size); var at = SIMD3(q.x, q.y, c.height[i] + (lies ? 0.1 : up) * size)
         // An arm can reach where nobody could stand.
         if f.solids.isSolid(at) || f.solids.isSolid(at + SIMD3(0, 0, 0.04)) { at = SIMD3(c.place[i].x, c.place[i].y, c.height[i] + 0.1) }
         remark(w, .severed(f.id(i), part: part, at: at, velocity: velocity), 180)
@@ -218,6 +219,7 @@ extension Life {
         guard let id = w.store.spawn(.limb, at: SIMD2(at.x, at.y), height: at.z) else { return }
         let r = Int(id.index)
         c.flags[r].insert([.limp, .ordered]); c.posture[r] = .dead; c.look[r] = c.look[i]; c.yaw[r] = c.yaw[i]
+        if f.isOwn(i), w.folk.isKnown(i, c) { w.folk.fresh(r, c).pointee.tuning = w.folk.errants[i].tuning }
         // The God Box's kinds need a whole byte: theirs goes to where a limb has no use for a sickness.
         if c.kind[i].rawValue >= 16 { c.health[r] = part.rawValue; c.infection[r] = c.kind[i].rawValue } else { c.health[r] = part.rawValue | c.kind[i].rawValue << 4 }
         c.velocity[r] = SIMD2(velocity.x, velocity.y); c.lift[r] = velocity.z

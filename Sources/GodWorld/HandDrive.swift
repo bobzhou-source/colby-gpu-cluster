@@ -61,12 +61,14 @@ extension HandDomain {
         guard let me = r.people.being(id), let p = r.place(id) else { return }; let st = r.stats(id), to = r.drive.aim - p, l = simd_length(to), walk = simd_length(r.drive.walk) > 0.01 ? simd_normalize(r.drive.walk) : l > 0.01 ? to / l : SIMD2(1, 0), way = l > 0.01 ? to / l : walk
         func others(_ reach: Float) -> [Being] { var a: [Being] = []; r.people.near(p, reach) { if $0.id != id, r.isAlive($0.id) { a.append($0) }; return a.count < 24 }; return a.sorted { (simd_distance_squared(SIMD2($0.place.x, $0.place.y), p), $0.id) < (simd_distance_squared(SIMD2($1.place.x, $1.place.y), p), $1.id) } }
         switch x {
-        case .strike: guard ready(id, 0.5 / Double(max(0.2, st[.haste])), r) else { return }; let reach = 1.3 * max(1, st[.reach]) * max(1, st[.size])
+        case .strike: guard ready(id, 0.5 / Double(max(0.2, st[.haste])), r) else { return }; let reach = 1.3 * max(1, st[.reach]) * (r.build(id)?.stature ?? 1)
             // Whoever stands before it, not behind its back.
             let hit = others(reach).filter { b in let d = SIMD2(b.place.x, b.place.y) - p, n = simd_length(d); return n < 0.3 || simd_dot(d / n, way) > 0.3 }.prefix(max(1, Int(st[.targets])))
             for b in hit { let hard: Float = r.dice.roll() < st[.critical] ? st[.criticalHit] : 1; r.harm(b.id, st[.damage] * hard, .claw, by: id, push: SIMD3(way * (1 + st[.push]), 0.6)); if r.isAlive(b.id) { r.afflict(b.id, "stunned", for: 1) } }
             if hit.isEmpty { let q = p + way * reach * 0.8; r.people.order(id, .strike(SIMD3(q, me.place.z))); if let s = r.structures.values.filter({ all(q .>= $0.low - 0.3) && all(q .<= $0.high + 0.3) && $0.health > 0 }).min(by: { $0.id < $1.id }) { r.batter(s.id, st[.damage] / 400, by: id) } }
-        case .shoot: guard ready(id, 0.7, r) else { return }; let far = min(max(l, 2), st[.sight] * 1.5), z = me.place.z + 0.78 * r.shotHeight(me); r.people.shoot(shot(of: id, r), from: SIMD3(p + way * 0.4, z), to: SIMD3(p + way * far, me.place.z + 0.55 * r.shotHeight(me)), by: id, harm: st[.damage] * 0.8 / 100)
+        case .shoot: guard ready(id, 0.7, r) else { return }
+            let far = min(max(l, 2), st[.sight] * 1.5), body = r.shotRoom(me), base = me.place.z + body.offset
+            r.people.shoot(shot(of: id, r), from: SIMD3(p + way * 0.4, base + 0.78 * body.height), to: SIMD3(p + way * far, base + 0.55 * body.height), by: id, harm: st[.damage] * 0.8 / 100)
         case .jump: guard me.place.z < 0.6 || me.velocity.z == 0 else { return }; r.people.launch(id, SIMD3(r.drive.walk * 2, 4))
         case .dash: guard (r.souls[id]?.puff ?? 0) > 0.15 else { return }; r.souls[id]!.puff -= 0.15; r.people.launch(id, SIMD3(walk * 7, 0.8))
         case .back: guard (r.souls[id]?.puff ?? 0) > 0.1 else { return }; r.souls[id]!.puff -= 0.1; r.people.launch(id, SIMD3(way * -5, 0.8))

@@ -135,9 +135,9 @@ final class Changes {
             guard let i = active.firstIndex(where: { $0.sign.priority < rank }) else { return }; replace = i
         }
         serial = serial == 255 ? 16 : serial + 1
-        let size = before == nil ? 1 : r.builds[id]?.stats[.size] ?? 1
+        let size = before == nil ? 1 : r.builds[id]?.stature ?? 1
         let beat = Beat(sign: sign, who: id, other: other, start: frame, origin: b.place, serial: serial,
-                        before: before, size: UInt8(clamping: Int((size * 32).rounded())), coat: before == nil ? 0 : banner(id, r) ?? 0)
+                        before: before, size: FigureSize.code(size), coat: before == nil ? 0 : banner(id, r) ?? 0)
         if let i = replace { active[i] = beat } else { active.append(beat) }
     }
 

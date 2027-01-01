@@ -10,6 +10,7 @@ enum FiguresPeoples {
     static let models: [SceneChange] = folk.flatMap { define($0.kind, look: 0) }
     static let costumes: [CrowdCostume] = folk.flatMap(costumes) + boats.flatMap(\.costumes)
     static let byKind: [BodyKind: Folk] = Dictionary(uniqueKeysWithValues: folk.map { ($0.kind, $0) })
+    static func dresses(_ kind: BodyKind) -> Bool { kind == .civilian || byKind[kind] != nil }
 
     // MARK: Outfits
     enum Weapon: Int, CaseIterable { case none, sword, axe, hammer, spear, bow, staff, horn }
@@ -73,7 +74,7 @@ enum FiguresPeoples {
     // MARK: Modelling
     /// Clothes in the colour of the banner, a second dye that is fur, skin or trousers, and whatever is forged.
     static let coat = CrowdCostume.coat, second = CrowdCostume.trousers, metal: UInt32 = 0xFD00FD
-    static let ink: UInt32 = 0x231F2B, white: UInt32 = 0xFFF8EA, cream: UInt32 = 0xF3E4C6, leather: UInt32 = 0x7A4A2E, dark: UInt32 = 0x3A2E3A, wood: UInt32 = 0x9A6A3F, gold: UInt32 = 0xF6C343, rose: UInt32 = 0xF08C96, tan: UInt32 = 0xD8B27A
+    static let ink = CityCast.ink, white: UInt32 = 0xFFF8EA, cream = CityCast.cream, leather = CityCast.leather, dark: UInt32 = 0x2E2939, wood: UInt32 = 0x9A6A3F, gold = CityCast.gold, rose: UInt32 = 0xF08C96, tan: UInt32 = 0xD8B27A
 
     struct Clay { var legs: [Range<Int>] = []
         var boxes: [Box] = []
@@ -113,7 +114,7 @@ enum FiguresPeoples {
     enum Under { case legs, coil, puddle, stalks, tentacles }
     struct Folk: Sendable { var kind: BodyKind, cloth: [SIMD2<UInt32>], blood: UInt32
         /// Hips above the ground, hips to neck, half the width, and front to back.
-        var leg: Float = 9, trunk: Float = 9, half: Float = 3, deep: Float = 4, thick: Float = 2, arm: Float = 2, reach: Float = 8
+        var leg: Float = 9, trunk: Float = 8, half: Float = 3, deep: Float = 4, thick: Float = 2, arm: Float = 2, reach: Float = 7
         var foot = Foot.boot, hand = Hand.plain, cut = Cut.tunic, under = Under.legs
         var skin = second, skins: [UInt32] = [], legs: UInt32? = nil, sleeve: UInt32? = nil, belly: UInt32? = nil, trim = cream, styles = 2, stuff = VoxelEngine.Material.matte
         /// Where a crown or helmet sits, from the middle of the neck: its low corner, its length and its width.
@@ -170,29 +171,39 @@ enum FiguresPeoples {
         case .poncho: break
         case .tails: s.mid(back - 1, b - 5, 2, h * 2, 6, coat); s.mid(front - 1, b, 1, 2, n - b, white); s.mid(front - 1, n - 2, 1, 2, 1, ink); s.put(front - 1, 1, b + 2, 1, 1, 1, gold); s.put(front - 1, 1, b + 4, 1, 1, 1, gold)
         case .scarf: s.mid(back - 1, n - 2, d + 2, h * 2, 2, coat); s.put(back - 2, 0, n - 6 + r.sway, 1, 2, 5, coat); s.put(back - 2, 0, n - 6 + r.sway, 1, 2, 1, p.trim) }
-        // What rank puts on top.
-        switch w.dress {
+        rank(&s, r)
+        arms(&s, r, flesh)
+        if p.cut == .poncho { let y = h * 2 + p.arm * 2; s.mid(back - 1, n - 5, d + 2, y, 4, coat); s.mid(back, n - 1, d, h * 2, 1, coat); s.mid(back - 1, n - 4, d + 2, y, 1, p.trim); s.mid(back, n - 7, d, h * 2, 2, coat) }
+        s.at = [p.ahead + r.nod.x, 0, n + r.nod.y]; p.head(&s, r.face)
+        headwear(&s, w, p.cap)
+        s.at = .zero
+        if act == .carry { load(&s, x: front + r.lean + 1, z: b + (r.trunk * 0.3).rounded(), r) }
+        if act == .sleep { s.lay(neck: n, onFront: false, back: -back + 2); bedding(&s, r) }
+        else if act.lies { s.lay(neck: n, onFront: act == .crawl || act == .dead && beat == 1, back: act == .crawl || act == .dead && beat == 1 ? front + 1 : -back) }
+        return FootPose(boxes: s.boxes, legs: act == .walk || act == .run || act == .carry ? s.legs : []) }
+
+    static func rank(_ s: inout Clay, _ r: Rig) {
+        let b = r.belt, n = r.neck, h = r.half, d = r.deep, back = -(d / 2).rounded(), front = back + d, act = r.act
+        switch r.wear.dress {
         case .armour: s.mid(back - 1, b + 2, d + 2, h * 2, n - b - 2, CrowdCostume.plate, .metal); s.mid(front + 1, max(1, b - 4), 1, 2, n - max(1, b - 4) - 2, coat); s.mid(back - 2, max(1, b - 3), 1, 4, n - max(1, b - 3) - 1, coat)
         case .crown where !act.lies && !r.sits: let k = max(0, r.sway) + max(0, r.lean); s.mid(back - 2, 4, 2, h * 2 + 2, n - 6, coat); s.mid(back - 3 - k, 1, 3, h * 2 + 4, max(1, min(6, n - 8)), coat); s.mid(back - 3 - k, 1, 3, h * 2 + 4, 1, white); s.mid(back - 2, n - 3, d + 3, h * 2 + 2, 3, white); s.pair(front, h - 1, n - 2, 1, 1, 1, ink); s.pair(back, h, n - 3, 1, 1, 1, ink); s.mid(front, n - 3, 2, 2, 2, gold)
         case .crown: s.mid(back - 1, n - 3, d + 2, h * 2 + 2, 3, white); s.mid(back - 1, b, 1, h * 2, n - b - 3, coat)
         case .leader: s.limb([front, -h, n - 2], [front, h - 1, b + 1], [1, 1, 2], gold); s.mid(back - 1, b + 1, 1, h * 2, 2, gold)
         case .child: if r.face.style == 0 { s.mid(front, n - 4, 1, 4, 3, white) }
         case .plain: break }
-        arms(&s, r, flesh)
-        if p.cut == .poncho { let y = h * 2 + p.arm * 2; s.mid(back - 1, n - 5, d + 2, y, 4, coat); s.mid(back, n - 1, d, h * 2, 1, coat); s.mid(back - 1, n - 4, d + 2, y, 1, p.trim); s.mid(back, n - 7, d, h * 2, 2, coat) }
-        // Head, and what is on it.
-        s.at = [p.ahead + r.nod.x, 0, n + r.nod.y]; p.head(&s, r.face); let c = p.cap
+    }
+    static func headwear(_ s: inout Clay, _ w: Wear, _ c: SIMD4<Float>) {
         switch w.dress {
         case .crown: s.mid(c.x, c.y, c.z, c.w, 1, gold); for i in 0..<Int(c.z / 2 + 0.5) { s.pair(c.x + Float(i) * 2, c.w / 2 - 1, c.y + 1, 1, 1, i & 1 == 0 ? 2 : 1, gold) }; s.mid(c.x + c.z - 1, c.y + 1, 1, 2, 2, gold); s.mid(c.x + c.z - 1, c.y, 1, 2, 1, 0xE8455A); if c.z > 2, c.w > 2 { s.mid(c.x + 1, c.y, c.z - 2, c.w - 2, 1, 0xB03A5B) }
         case .armour: helmet(&s, c, dye: CrowdCostume.helm)
         case .leader: s.mid(c.x - 1, c.y, c.z + 2, c.w + 2, 1, coat); s.mid(c.x, c.y + 1, c.z, c.w, 2, coat); s.mid(c.x, c.y + 1, c.z, c.w, 1, gold); s.put(c.x, -c.w / 2 - 1, c.y + 1, 1, 1, 5, white)
-        case .child: if r.face.style == 1 { s.mid(c.x + 1, c.y, 3, 2, 1, coat); s.pair(c.x + 1, 1, c.y, 3, 2, 2, coat) }
+        case .child: if w.style == 1 { s.mid(c.x + 1, c.y, 3, 2, 1, coat); s.pair(c.x + 1, 1, c.y, 3, 2, 2, coat) }
         case .plain: break }
-        s.at = .zero
-        if act == .carry { load(&s, x: front + r.lean + 1, z: b + (r.trunk * 0.3).rounded(), r) }
-        if act == .sleep { let k = max(back, -2); s.lay(neck: n, onFront: false, back: -back + 2); s.put(7, -4, 0, 7, 8, 2, white); s.put(-b - 1 + 7 - r.trunk, -h - 2, 0, b + r.trunk - 1, h * 2 + 4, d + 2, coat); s.put(4, -h - 2, 0, 2, h * 2 + 4, d + 3, p.trim); _ = k
-        } else if act.lies { s.lay(neck: n, onFront: act == .crawl || act == .dead && beat == 1, back: act == .crawl || act == .dead && beat == 1 ? front + 1 : -back) }
-        return FootPose(boxes: s.boxes, legs: act == .walk || act == .run || act == .carry ? s.legs : []) }
+    }
+    static func bedding(_ s: inout Clay, _ r: Rig) {
+        let h = r.half, d = r.deep, n = r.neck
+        s.put(7, -4, 0, 7, 8, 2, white); s.put(6 - n, -h - 2, 0, n - 1, h * 2 + 4, d + 2, coat); s.put(4, -h - 2, 0, 2, h * 2 + 4, d + 3, r.p.trim)
+    }
 
     private static func under(_ s: inout Clay, _ r: Rig, _ flesh: UInt32) { let p = r.p, b = r.belt, t = p.thick, h = r.half, d = r.deep, back = -(d / 2).rounded(), c = p.legs ?? flesh, w = r.sway
         switch p.under {
@@ -202,6 +213,10 @@ enum FiguresPeoples {
         case .stalks: for (i, f) in [r.feet.0, r.feet.1].enumerated() { for x in [-3, 2] as [Float] { let start = s.boxes.count; defer { s.legs.append(start..<s.boxes.count) }; let y: Float = i == 0 ? -h - 2 : h, k = (i == 0) == (x < 0) ? f.x : -f.x; s.limb([x, i == 0 ? -h : h - 2, b], [x, y, (b / 2).rounded()], [2, 2, 2], c, p.stuff); s.limb([x, y, (b / 2).rounded()], [x + k / 2, i == 0 ? y - 1 : y + 1, 0], [1, 2, 1], c, p.stuff) } }
         case .legs: let y = h >= 4 || t > 2 ? h - t : 1
             for (i, f) in [r.feet.0, r.feet.1].enumerated() { let start = s.boxes.count; defer { s.legs.append(start..<s.boxes.count) }; let q = i == 0 ? -y - t : y, end = f.y
+                if t == 2, !r.sits, b - end >= 3, p.foot == .boot || p.foot == .bare {
+                    CityCast.step(&s.boxes, y: q, waist: b, swing: f.x, lift: end, pants: c, shoe: p.foot == .boot ? dark : flesh, material: p.stuff)
+                    continue
+                }
                 if r.sits { s.put(back, q, 0, f.x - back, t, t, c, p.stuff) } else { let bird = p.foot == .bird; if bird { s.limb([-1, q, b - 2], [-1, q, b], [t, t, 1], c); s.limb([0, q + (t / 2).rounded(.down), b - 3], [f.x, q + (t / 2).rounded(.down), end], [1, 1, 1], 0xE9A13B) } else { s.limb([-(t / 2).rounded(), q, b], [f.x - (t / 2).rounded(), q, end], [t, t, 1], c, p.stuff) } }
                 let x = r.sits ? f.x : f.x - (t / 2).rounded(), up: Float = r.sits ? 1 : 0
                 switch p.foot {
@@ -256,7 +271,7 @@ enum FiguresPeoples {
             if strikes, beat > 0 { s.put(o.x + 3, o.y - 1, o.z + 2, 1, 1, 1, 0xFFF6CF, glow: 220); s.put(o.x + 5, o.y + 1, o.z - 1, 1, 1, 1, 0xFFE28A, glow: 220); s.put(o.x + 4, o.y, o.z - 3, 1, 1, 1, 0xFFF6CF, glow: 220) }
         case .horn: let m = strikes || r.act == .aim ? at : SIMD3(at.x + 1, at.y - 1, at.z + 2); s.limb([m.x - 4, m.y, m.z], [m.x + 1, m.y, m.z], [1, 2, 2], wood); s.limb([m.x + 2, m.y, m.z], [m.x + 7, m.y, m.z], [1, 2, 2], metal); s.put(m.x + 8, m.y - 1, m.z - 1, 2, 4, 4, metal); s.put(m.x + 10, m.y - 2, m.z - 2, 1, 6, 6, metal); if strikes, beat == 1 { s.put(m.x + 11, m.y - 1, m.z - 1, 3, 4, 4, 0xFFE28A, glow: 220); s.put(m.x + 14, m.y, m.z, 3, 2, 2, white, glow: 220) } } }
 
-    private static func hold(_ s: inout Clay, tool: Tool, _ g: SIMD3<Float>, _ beat: Int) { let l = s.lean; let bent = l == 0 || g.z < s.belt ? 0 : (l * min(1.4, (g.z - s.belt + 1) / s.trunk)).rounded(); s.lean = 0; defer { s.lean = l }
+    static func hold(_ s: inout Clay, tool: Tool, _ g: SIMD3<Float>, _ beat: Int) { let l = s.lean; let bent = l == 0 || g.z < s.belt ? 0 : (l * min(1.4, (g.z - s.belt + 1) / s.trunk)).rounded(); s.lean = 0; defer { s.lean = l }
         let at = SIMD3(g.x + 1 + bent, g.y - 1, g.z), way: SIMD2<Float> = [[-0.4, 0.9], [0.7, 0.7], [1, -0.2]][beat]; func p(_ k: Float, _ off: Float = 0) -> SIMD3<Float> { (at + SIMD3(way.x * k + way.y * off, 0, way.y * k - way.x * off)).rounded(.toNearestOrAwayFromZero) }
         let steel: UInt32 = 0xAEB8C4
         switch tool {
@@ -268,7 +283,7 @@ enum FiguresPeoples {
         case .broom: let x = at.x + [4, 6, 2][beat]; s.limb([at.x - 2, at.y, at.z + 7], [x, at.y, 3], [1, 1, 1], wood); s.put(x - 1, at.y - 1, 2, 3, 3, 2, 0xE8505A); s.put(x - 2, at.y - 2, 0, 5, 5, 2, 0xE7C46A); if beat == 1 { s.put(x + 4, at.y, 1, 1, 1, 1, tan); s.put(x + 5, at.y - 2, 2, 1, 1, 1, tan) } } }
 
     /// A crate with something good in it, a sack, or a jug: whatever this people hauls.
-    private static func load(_ s: inout Clay, x: Float, z: Float, _ r: Rig) { switch Int(r.p.kind.rawValue) % 3 {
+    static func load(_ s: inout Clay, x: Float, z: Float, _ r: Rig) { switch Int(r.p.kind.rawValue) % 3 {
         case 0: s.mid(x, z, 6, 8, 6, 0xB9854E, .wood); s.mid(x + 5, z + 1, 1, 8, 1, 0x8A5C36); s.mid(x + 5, z + 4, 1, 8, 1, 0x8A5C36); s.mid(x, z + 4, 6, 8, 1, 0x8A5C36); s.mid(x + 1, z + 6, 4, 4, 1, 0xE8505A); s.pair(x + 1, 2, z + 6, 3, 1, 2, 0x86BE55); s.put(x + 3, -3, z + 6, 2, 2, 1, gold)
         case 1: s.mid(x, z, 6, 8, 6, 0xDDBF8C); s.mid(x + 1, z + 6, 4, 6, 1, 0xDDBF8C); s.mid(x + 2, z + 7, 2, 2, 1, leather); s.mid(x + 1, z + 8, 4, 4, 1, 0xDDBF8C); s.mid(x + 5, z + 2, 1, 4, 2, 0xB98F5E)
         default: s.mid(x, z, 6, 6, 6, 0xC8693F); s.mid(x + 1, z + 6, 4, 4, 1, 0xC8693F); s.mid(x, z + 3, 6, 6, 1, cream); s.mid(x + 1, z + 7, 4, 4, 1, cream); s.mid(x + 2, z + 7, 2, 2, 2, 0x8CC7E0) } }

@@ -341,7 +341,7 @@ enum CitySceneChoice: String, CaseIterable {
             // A later version of the app may lay the same city out differently. Then its land stands alone.
             if let land, !g.fits(land) { return GodGround(under: land) }; return g } }
     fileprivate func settle(on g: GodGround, shelf: Shelf = .usual, store: UserDefaults? = .standard) { guard session == nil else { return }
-        lendFigures(CityWardrobe.shared.models, CityWardrobe.shared.costumes)
+        lendFigures(CityWardrobe.realm.models, CityWardrobe.realm.costumes)
         lendPowerModels { GiantPose.usesRig($0) ? CityGiantArt.portrait($0) : nil }
         lendPowerPlaces(CityPlaceArt())
         var host = GodHost(); if !g.isWild { host.cityPowers = CityPower.kind.map { $0.power("Kindness to the city") } + CityPower.cruel.map { $0.power("Trouble for the city") } }
@@ -1675,7 +1675,7 @@ final class EngineFeeder: @unchecked Sendable { // `feed` belongs to the lane th
                 box.withLockUnchecked { b in b.walls.dress(rows, n, events)
                     // No duration: a cut or a still city, and neither bleeds.
                     if duration > 0, let gore = b.world?.gore { gore.add(b.fight.bursts(events, rows, n), at: time, over: duration) }; FightMarks.dress(rows, n, figures: figures) }
-                let drawn = figures ? (box.withLockUnchecked { $0.desk }?.dressChanges(rows, n, city: CityWardrobe.shared.costumes) ?? n) : n
+                let drawn = figures ? (box.withLockUnchecked { $0.desk }?.dressChanges(rows, n, city: CityWardrobe.realm.costumes) ?? n) : n
                 art?.hideCostumes(rows, n)
                 return drawn }
         }
@@ -1687,7 +1687,7 @@ final class EngineFeeder: @unchecked Sendable { // `feed` belongs to the lane th
     /// Where the people are drawn.
     func populate(_ world: any VoxelRenderer) {
         if figures { Figures.fitCity(CityWardrobe.shared.models, CityWardrobe.shared.costumes) }
-        world.costumes = CityWardrobe.shared.costumes + (figures ? Figures.costumes : []); let part = Unshared((world.crowd, world as? EngineRenderer)); box.withLockUnchecked { b in
+        world.costumes = figures ? CityWardrobe.realm.costumes + Figures.costumes : CityWardrobe.shared.costumes; let part = Unshared((world.crowd, world as? EngineRenderer)); box.withLockUnchecked { b in
         if figures, b.world != nil, b.world !== part.value.1 { b.restart = true }
         (b.crowd, b.world) = part.value } }
     func step(_ input: CityEngineFeed.Input) {
@@ -1699,7 +1699,7 @@ final class EngineFeeder: @unchecked Sendable { // `feed` belongs to the lane th
         life.drive(feed.movers, over: input.reduceMotion ? 0 : input.interval); life.warn(CityEngineFeed.perils(input))
         // New models are unpacked here, before the main thread meets them.
         box.withLockUnchecked { b in b.cars = cars; b.walls.note(changes); return b.world }?.prepare(changes)
-        if !dressed { dressed = true; life.post(CityWardrobe.shared.models + (figures ? Figures.models : [])) }
+        if !dressed { dressed = true; life.post(figures ? CityWardrobe.realm.models + Figures.models : CityWardrobe.shared.models) }
         life.post(changes, whole: restart)
         life.tell(CityEngineFeed.truth(input), on: layout == input.paths.agentLayoutID ? nil : CityEngineFeed.ground(input)); layout = input.paths.agentLayoutID
         let hosts = input.god?.isWild == true ? [] : input.scape.blocks.map(\.node.name) // in the order of `truth`

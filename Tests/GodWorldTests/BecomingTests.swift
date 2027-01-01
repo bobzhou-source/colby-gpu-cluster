@@ -57,7 +57,10 @@ final class BecomingTests: XCTestCase {
         let t = Trial(), r = t.r, h = r.part(HorrorDomain.self), v = r.create("human", at: [8, 8])!, a = r.create("shapeshifter", at: [8.5, 8])!
         let own = r.people.being(a)!.look
         r.people.turn(v, into: .civilian, look: 0x003A); r.souls[v]!.job = "miner"; r.souls[v]!.isGrown = true
-        var tuning = Tuning(); Figures.dress(v, &tuning, r); let look = r.people.being(v)!.look
+        r.gain(v, "giantblood")
+        var sizing = Tuning(size: r.stats(v)[.size]); Figures.dress(v, &sizing, r)
+        let look = r.people.being(v)!.look
+        var tuning = Tuning()
         r.time = 1
         for _ in 0..<5 {
             _ = h.pursue("horror.prowl", a, r)
@@ -66,10 +69,13 @@ final class BecomingTests: XCTestCase {
         }
         _ = h.pursue("horror.prowl", a, r); Figures.dress(a, &tuning, r)
         XCTAssertEqual(signs(t), [.face, .scrap]); XCTAssertEqual(rows(t)[Int(a.index)].kind, BodyKind.shapeshifter.rawValue)
+        XCTAssertEqual(tuning.modelSize, sizing.modelSize)
+        XCTAssertEqual(tuning.size, 1); XCTAssertFalse(r.has(a, "giantblood"))
         r.steps += 20; XCTAssertEqual(rows(t)[Int(a.index)].look, look); XCTAssertNil(r.people.being(v))
         r.souls[a]!.job = "fisher"; Figures.dress(a, &tuning, r); XCTAssertNotEqual(r.people.being(a)!.look, look)
         r.steps = 78; XCTAssertTrue(signs(t).contains(.smile)); h.unmask(a, found: true, r); XCTAssertEqual(signs(t), [.unmask, .scrap])
         r.steps += 24; XCTAssertEqual(r.people.being(a)!.look, own); XCTAssertEqual(signs(t), [])
+        Figures.dress(a, &tuning, r); XCTAssertEqual(tuning.modelSize, tuning.size)
     }
     func testBorrowedAnimalStageDoesNotOverwriteOriginalBuild() {
         let t = Trial(), r = t.r, id = r.create("werewolf", at: [8, 8])!

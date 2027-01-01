@@ -164,7 +164,7 @@ public final class TalesDomain: Domain {
     static func shade(_ g: Ref, _ r: Realm) -> UInt32 { Self.tint(UInt8(truncatingIfNeeded: Int(g) &* 37)) }
 
     // MARK: Marks
-    public func marks(_ r: Realm) -> [Mark] { var out: [Mark] = []; func above(_ id: BodyID, _ h: Float = 1.5) -> SIMD3<Float>? { r.people.being(id).map { $0.place + SIMD3(0, 0, h * r.stats(id)[.size]) } }
+    public func marks(_ r: Realm) -> [Mark] { var out: [Mark] = []; func above(_ id: BodyID, _ h: Float = 1.5) -> SIMD3<Float>? { r.people.being(id).map { $0.place + SIMD3(0, 0, h * (r.build(id)?.stature ?? 1)) } }
         if on.contains("threads"), case let .being(id)? = r.watched, let s = r.souls[id], let p = above(id, 0.8) { func to(_ o: BodyID?, _ k: Mark.Kind, _ c: UInt32, _ t: String) { if let o, o != id, let q = above(o, 0.8) { out.append(Mark(k, at: p, text: t, colour: c, to: q)) } }
             to(s.lover, .love, 0xD1493F, "love"); to(s.friend, .arrow, 0x5FC9D6, "best friend"); to(s.mother, .family, 0xE889B5, "mother"); to(s.father, .family, 0x3E7BD1, "father"); if let b = r.structures[s.home] { out.append(Mark(.arrow, at: p, text: "home", colour: 0xF3CF55, to: SIMD3(b.middle, 1))) }
             if s[.family] != 0 { for o in (r.members[s[.family]] ?? []).prefix(12) where ![s.mother, s.father, s.lover].contains(o) { to(o, .family, 0x9BD45A, "") } } }

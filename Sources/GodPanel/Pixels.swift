@@ -79,6 +79,7 @@ extension Font { static let small = Font.system(size: 11), plain = Font.system(s
 }
 /// Pictures of the city's own beings, for the panel to show.
 @MainActor public func lendFigures(_ models: [SceneChange], _ costumes: [CrowdCostume]) {
+    for c in costumes { Silhouette.poses[UInt16(c.kind) << 8 | UInt16(c.posture)] = c }
     Pictures.models.merge(Pictures.boxes(models)) { _, city in city }
     Pictures.costumes.merge(Pictures.first(costumes)) { _, city in city }
     // These two share their standing poses with the rifleman and slow zombie.

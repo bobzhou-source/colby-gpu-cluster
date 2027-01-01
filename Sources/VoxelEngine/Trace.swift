@@ -148,7 +148,7 @@ public final class EngineRenderer: VoxelRenderer {
     public var opening: Bool { get { world.opening } set { world.opening = newValue; store.hurry(newValue) } }
     /// Whether a frame may hold the calling thread until its lists and levels are worked out. Off for a view on the main thread.
     public var blocks = true { didSet { store.waits = blocks } }
-    public func apply(_ changes: [SceneChange]) { world.apply(changes, at: clock) }
+    public func apply(_ changes: [SceneChange]) { crowdPass.remember(changes); world.apply(changes, at: clock) }
     /// Bake lightning into the lit picture and relight every frame. The tool sets this to measure the cheap path, which leaves it false.
     public var bakeLightning = false
     private var clock = 0.0, lastScale: CGFloat?, turnedAt = -10.0, thinned = false

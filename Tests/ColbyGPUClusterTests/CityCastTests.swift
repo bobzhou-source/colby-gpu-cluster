@@ -1,0 +1,70 @@
+import XCTest
+import VoxelEngine
+import WorldSim
+@testable import GodWorld
+@testable import ColbyGPUCluster
+
+final class CityCastTests: XCTestCase {
+    private let city = CityWardrobe.shared, realm = CityWardrobe.realm
+    private func costume(_ k: BodyKind, _ p: Posture) throws -> CrowdCostume {
+        try XCTUnwrap(realm.costumes.first { $0.kind == k.rawValue && $0.posture == p.rawValue })
+    }
+    private func boxes(_ id: ModelID) throws -> [Box] {
+        for case let .define(key, body) in realm.models where key == id { return body }
+        return try XCTUnwrap(nil as [Box]?, "Missing figure \(id)")
+    }
+    func testTownUsesCityBodiesAndGait() throws {
+        XCTAssertFalse(Figures.costumes.contains { $0.kind == BodyKind.civilian.rawValue })
+        for c in city.costumes where c.kind <= BodyKind.medic.rawValue {
+            let k = try XCTUnwrap(BodyKind(rawValue: c.kind)), p = try XCTUnwrap(Posture(rawValue: c.posture))
+            let game = try costume(k, p)
+            if k != .civilian { XCTAssertEqual(game, c); continue }
+            XCTAssertEqual(game.cloth, c.cloth)
+            for cut in 0..<FiguresPeoples.Wear.styles {
+                XCTAssertEqual(game.frames[cut], c.frames[cut], "\(k) \(p)")
+                for id in c.frames[cut] { XCTAssertEqual(c.joints[id], game.joints[id]); XCTAssertEqual(c.close[id], game.close[id]) }
+                if p == .dead { XCTAssertEqual(game.frames[Figures.townCuts + cut], c.frames[c.frames.count / 2 + cut]) }
+            }
+        }
+    }
+    func testChildrenKeepTheFaceAndTheFallenStayDown() throws {
+        let child = Int(FiguresPeoples.Wear(dress: .child).byte)
+        let standing = try costume(.civilian, .standing), adult = try boxes(standing.frames[0][0]), small = try boxes(standing.frames[child][0])
+        func height(_ body: [Box]) -> Float { body.map(\.high.z).max()! }
+        XCTAssertLessThan(height(small), height(adult))
+        let face = try XCTUnwrap(adult.first { $0.high - $0.low == SIMD3<Float>(5, 6, 6) })
+        XCTAssertTrue(small.contains { $0.high - $0.low == face.high - face.low && $0.color == face.color })
+        for p in [Posture.sleeping, .down, .dead] {
+            let c = try costume(.civilian, p)
+            for i in [0, child] { XCTAssertLessThan(try height(boxes(c.frames[i][0])), height(small)) }
+            XCTAssertNotEqual(try costume(.dog, p).frames, try costume(.dog, .standing).frames)
+        }
+    }
+    func testFineCrownSwordAndSpearKeepTheirMetalAndTheRifleIsCarved() throws {
+        let town = try costume(.civilian, .standing)
+        for w in [FiguresPeoples.Wear(weapon: .sword), .init(weapon: .spear), .init(dress: .crown), .init(dress: .crown, weapon: .sword)] {
+            let id = town.frames[Int(w.byte)][0], recipe = try XCTUnwrap(town.close[id]), fine = recipe.boxes()
+            let metal = recipe.coarse.filter { $0.material == .metal }
+            XCTAssertFalse(metal.isEmpty)
+            XCTAssertEqual(fine.filter { $0.material == .metal }.map(\.high.z).max(), metal.map { $0.high.z * 2 }.max(), id)
+        }
+        let rifle = try costume(.rifle, .standing), id = rifle.frames[0][0], recipe = try XCTUnwrap(rifle.close[id])
+        let muzzle = try XCTUnwrap(recipe.coarse.filter { $0.material == .metal }.max { $0.high.x < $1.high.x })
+        let fine = recipe.boxes(), tip = muzzle.high.x * 2
+        let end = fine.filter { $0.high.x == tip && $0.material == .metal }
+        XCTAssertFalse(end.isEmpty)
+        XCTAssertTrue(end.allSatisfy { $0.low.y > 2 * muzzle.low.y && $0.high.y < 2 * muzzle.high.y })
+    }
+    func testScoutAndBirdUseTheCityFrames() throws {
+        for k in [BodyKind.alien, .crow] {
+            let walk = try XCTUnwrap(Figures.costumes.first { $0.kind == k.rawValue && $0.posture == Posture.walking.rawValue })
+            for (beat, id) in walk.frames[0].enumerated() {
+                let pose = k == .alien ? CityVoxelFantasy.scout(beat: beat, walking: true, scanning: false) : CityBirdModels.woodBird(beat: beat)
+                var expected = pose.engineBoxes()
+                if k == .crow { for i in expected.indices { expected[i].low *= Float(CityScale.woodBirdScale); expected[i].high *= Float(CityScale.woodBirdScale) } }
+                let model = Figures.models.compactMap { change -> [Box]? in if case let .define(key, b) = change, key == id { return b }; return nil }.first
+                XCTAssertEqual(model, expected, id)
+            }
+        }
+    }
+}

@@ -776,6 +776,7 @@ public final class CrowdWorld: Simulation {
                                  posture: c.posture[i].rawValue, look: c.look[i], health: c.health[i], generation: UInt8(truncatingIfNeeded: c.generation[i]), flags: minds[i].generation == c.generation[i] ? minds[i].marks & Mind.shown : 0)
             if f.isOwn(i) { folk.present(&body, i, c) } else if c.kind[i] == .limb {
                 body.spare = c.infection[i]
+                if folk.isOn, folk.isKnown(i, c) { folk.present(&body, i, c) }
                 if folk.isOn && folk.gore == 0 { body.flags = 0 }
             }
             let g = c.gait[i], onFeet: Bool = switch c.posture[i] { case .standing, .walking, .running, .aiming: true; case .striking: f.traits[Int(c.kind[i].rawValue)].infected; default: false }

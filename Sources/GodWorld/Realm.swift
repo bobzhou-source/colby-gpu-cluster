@@ -225,7 +225,7 @@ public final class Realm {
         people.turn(id, into: k.kind, look: back ? souls[id]!.wasLook ?? b.look : b.look)
         souls[id]!.turnsBack = s > 0 ? time + s : nil
         if back { souls[id]!.was = nil; souls[id]!.wasLook = nil }
-        for t in Lore.species[was]?.traits ?? [] where !k.traits.contains(t) { souls[id]!.traits.remove(t) }; souls[id]!.traits.formUnion(k.traits); souls[id]!.species = species; renew(id); tell(Tiding(.turned, id, by: other, at: place(id), word: was)) }
+        for t in Lore.species[was]?.traits ?? [] where !k.traits.contains(t) { souls[id]!.traits.remove(t) }; souls[id]!.traits.formUnion(k.traits); souls[id]!.species = species; renew(id); _ = build(id); tell(Tiding(.turned, id, by: other, at: place(id), word: was)) }
     public func remember(_ id: BodyID, _ m: Memory) { guard souls[id] != nil else { return }; heed(.being(id)); souls[id]!.memories.append(m); if souls[id]!.memories.count > 12, let i = souls[id]!.memories.indices.min(by: { souls[id]!.memories[$0].weight < souls[id]!.memories[$1].weight }) { souls[id]!.memories.remove(at: i) } }
     public func cheer(_ id: BodyID, _ change: Float, _ thought: String) {
         guard souls[id] != nil else { return }

@@ -37,6 +37,17 @@ enum FiguresMonsters {
                 return act == .stand ? [ids[0], ids[0], ids[0], ids[1], ids[0], ids[1], ids[1], ids[0]] : act == .strike ? [ids[0], ids[1], ids[2], ids[2]] : ids } }
             if a.lacks.contains(.run) { for i in lengths.indices { lengths[i].y = lengths[i].x } }
             steps[a.kind] = lengths
+            if a.neck != 255, !giants.contains(where: { $0.kind == a.kind }), !boats.contains(where: { $0.kind == a.kind }) {
+                let rest = (0..<a.builds).map { build -> [ModelID] in
+                    let id = "realm.monsters.\(a.kind).\(build).sleep"
+                    var s = Clay(); a.shape(&s, .stand, 0, build); s.lay()
+                    models.append(.define(id, s.boxes)); return [id]
+                }
+                var c = CrowdCostume(kind: a.kind.rawValue, posture: Posture.sleeping.rawValue, frames: rest, cloth: a.cloth)
+                c.ownLegs = true; c.edged = a.edged; c.blood = a.blood
+                for id in rest.joined() { c.joints[id] = [0, 255, 0] }
+                costumes.append(c)
+            }
             for act in Act.allCases { let frames = known[act] ?? known[act.instead] ?? known[.stand]!
                 for p in act.postures { var c = CrowdCostume(kind: a.kind.rawValue, posture: p.rawValue, frames: frames, cloth: a.cloth); c.fallen = p == .dead; c.edged = a.edged && act != .dead; c.blood = a.blood; c.ownLegs = true; c.shines = act != .dead
                     // Whoever can lose the head can lose the legs too; of the others, and of those lying or bent down, nothing comes off.
@@ -62,7 +73,7 @@ enum FiguresMonsters {
         return FootPose(boxes: c.boxes, legs: []) }
 
     // MARK: Clay
-    static let coat = CrowdCostume.coat, second = CrowdCostume.trousers, ink: UInt32 = 0x1F1A28, bone: UInt32 = 0xEBDFC0, gore: UInt32 = 0xB3202A, meat: UInt32 = 0xD8545A, cream: UInt32 = 0xF7ECD2, gold: UInt32 = 0xF0B93A, steel: UInt32 = 0xAEB8C6
+    static let coat = CrowdCostume.coat, second = CrowdCostume.trousers, ink = CityCast.ink, bone: UInt32 = 0xEBDFC0, gore: UInt32 = 0xB3202A, meat: UInt32 = 0xD8545A, cream = CityCast.cream, gold = CityCast.gold, steel: UInt32 = 0xAEB8C6
     typealias P = SIMD3<Float>
     static func dim(_ c: UInt32, _ k: Float) -> UInt32 { var o: UInt32 = 0; for s: UInt32 in [0, 8, 16] { o |= UInt32(min(255, max(0, Float(c >> s & 255) * k))) << s }; return o }
     static func chance(_ a: Int, _ b: Int) -> Float { Float(Dice.hash(UInt64(bitPattern: Int64(a)), UInt64(bitPattern: Int64(b))) >> 40) / Float(1 << 24) }
@@ -101,6 +112,10 @@ enum FiguresMonsters {
                 let deep = max(2, chord * (1 - u * 0.62) + (notched && Int(i / 2) % 3 == 1 ? -2 : 0)), rear = x - deep - back * u; pair(rear, y + i, z + lift, deep, 2, 1, Int(i / 2) % 3 == 0 ? spar : skin); pair(x - 1 - back * u, y + i, z + lift, 2, 2, 2, spar); i += 2 } }
         /// Bits and pieces on the ground.
         mutating func heap(_ seed: Int, _ n: Int, wide: Float, tall: Float, _ colours: [UInt32], size: Float = 3) { for i in 0..<n { let a = Float(i) * 2.4, r = wide * (Float(i) / Float(n)).squareRoot(), s = 1 + chanceOf(seed + i) * (size - 1), t = 1 + chanceOf(seed + i + 90) * (size - 1); put(cos(a) * r - s / 2, sin(a) * r * 0.8 - t / 2, max(0, tall * (1 - r / wide) - 1), s, t, 1 + chanceOf(seed + i + 40) * 2, colours[i % colours.count]) } }
+        mutating func cityEyes(_ head: P, color: UInt32 = CityCast.ink, glow: UInt8 = 0) {
+            let (left, right) = CityCast.eyes(x: Int((head.x - 3).rounded()), z: Int(head.z.rounded()), color: color, glow: glow)
+            boxes.append(left); boxes.append(right)
+        }
         /// Two eyes on the front of a face.
         mutating func eyes(_ x: Float, _ z: Float, _ y: Float = 1, _ c: UInt32 = FiguresMonsters.ink, size: SIMD2<Float> = [1, 1], glow: UInt8 = 0) { pair(x, y, z, 1, size.x, size.y, c, glow: glow) }
         /// Rings on the water around whatever floats.
@@ -141,13 +156,21 @@ enum FiguresMonsters {
             let t = thick, hx = -(t / 2).rounded()
             if hasLegs { if act == .feed { s.pair(-4, gap, 0, 6, t, 2, legs); s.pair(-6, gap, 0, 3, t, 1, shoe); s.pair(0, gap, 1, 3, t, 3, legs)
             } else { for (i, side) in [-gap - t, gap].enumerated() { let start = s.boxes.count; defer { s.legs.append(start..<s.boxes.count) }; let f = swing[i], l = lift[i] + rise, bend = act == .stalk ? 3 : l > rise ? 2 : f > 0 ? 1 : Float(0), h = hip - rise
+                if !digi, t == 2, toe == 1, leg <= 11, hip - l >= 3, rise == 0 {
+                    CityCast.step(&s.boxes, y: side, waist: hip, swing: f, lift: l, pants: legs, shoe: shoe)
+                    continue
+                }
                 if digi { s.path([[hx, side, hip - 1], [hx + 3 + f * 0.6, side, rise + h * 0.6], [hx - 2 + f, side, l + h * 0.28], [hx + f, side, l]], [t, t, 2], legs) } else { s.path([[hx, side, hip - 1], [hx + bend + f * 0.5, side, rise + h * 0.5 + (l - rise) * 0.5], [hx + f, side, l + 1]], [t, t, 2], legs) }
                 s.put(hx + f, side, l, t + toe, t, leg > 11 ? 2 : 1, shoe) } } }
             // The trunk bends forward from the hips.
             let n = max(2, Int((torso.z / 3).rounded())), h = torso.z / Float(n), wide = torso.y; var x: Float = 0
             for i in 0..<n { let u = Float(i + 1) / Float(n); x = lean * u + hunch * u * u; let w = i == 0 && n > 2 && wide > 6 ? wide - 2 : wide; s.mid(x - (torso.x / 2).rounded(), hip + h * Float(i), torso.x, w, h + 1, top) }
             let up = hip + torso.z; var hands: [P] = [], shoulders: [P] = []
-            if hasHead { s.mid(x - (head.x / 2).rounded() + 1, up + neck + nod, head.x, head.y, head.z, skin); if neck > 0 { s.mid(x - 1, up - 1, 2, 2, neck + 2, skin) } }
+            if hasHead {
+                if head == [5, 6, 6] { s.boxes.append(CityCast.face(x: Int(x.rounded()), z: Int((up + neck + nod).rounded()), skin: skin)) }
+                else { s.mid(x - (head.x / 2).rounded() + 1, up + neck + nod, head.x, head.y, head.z, skin) }
+                if neck > 0 { s.mid(x - 1, up - 1, 2, 2, neck + 2, skin) }
+            }
             for (i, sign) in [Float(-1), 1].enumerated() { let y = sign < 0 ? -wide / 2 - armThick : wide / 2, S = P(x - (armThick / 2).rounded(), y, up - armThick), H = S + P(d[i].x, d[i].y * sign, d[i].z), forward = abs(d[i].x) > A * 0.4, E = (S + H) / 2 + P(forward ? -1 : 0, sign * (forward ? 0 : 1), forward ? -2 : 0), cloth = sleeve ?? top
                 s.rope(S, E, [armThick, armThick, armThick], cloth); s.rope(E, H, [armThick, armThick, armThick], claw > 0 && sleeve == nil ? cloth : skin); if sleeve != nil { s.rope(E, E + (H - E) * 0.6, [armThick, armThick, armThick], cloth) }
                 s.put(H.x, H.y, H.z, armThick, armThick, armThick, skin)

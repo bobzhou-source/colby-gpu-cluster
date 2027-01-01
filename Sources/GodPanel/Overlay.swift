@@ -13,7 +13,7 @@ import WorldSim
         var key: String, boxes: [Box], way: Int, cloth = SIMD2<UInt32>.zero, metal: UInt32 = 0
     }
     struct Sprite { let image: CGImage, offset: CGPoint }
-    private static let poses = Dictionary(Figures.costumes.map { (UInt16($0.kind) << 8 | UInt16($0.posture), $0) }, uniquingKeysWith: { a,_ in a })
+    static var poses = Dictionary(Figures.costumes.map { (UInt16($0.kind) << 8 | UInt16($0.posture), $0) }, uniquingKeysWith: { a,_ in a })
     private static var cache: [String: Sprite] = [:]
     static func scale(_ b: CrowdBody) -> Float { b.size == 0 ? 1 : Float(b.size) / 32 }
     static func pose(_ b: CrowdBody) -> Pose? {
@@ -32,13 +32,17 @@ import WorldSim
         if Pictures.models[model] == nil {
             Pictures.models.merge(Pictures.boxes(Ghost.clothes(kind, look: b.look))) { a,_ in a }
         }
-        guard let boxes = Pictures.models[model] else { return nil }
+        let id = b.size == 0 ? model : "cut.\(b.size).\(model)"
+        if b.size != 0, Pictures.models[id] == nil, let base = Pictures.models[model] {
+            Pictures.models[id] = FigureSize.cut(base, size: scale(b), joints: c.joints[model]).boxes
+        }
+        guard let boxes = Pictures.models[id] else { return nil }
         var cloth = c.cloth.isEmpty ? SIMD2<UInt32>(0x6e7f99, 0x3e4657) : c.cloth[Int(b.look & 255) % c.cloth.count]
         if b.coat != 0 { cloth.x = b.coat & 0xffffff }
         let way = ((Int(b.yaw) + 8) >> 4) & 15
         let lost = b.flags & 63
         let visible = lost == 0 ? boxes : carved(boxes, lost, c.joints[model])
-        return Pose(key: "\(model):\(way):\(cloth.x):\(cloth.y):\(b.metal):\(lost)", boxes: visible, way: way, cloth: cloth, metal: b.metal)
+        return Pose(key: "\(id):\(way):\(cloth.x):\(cloth.y):\(b.metal):\(lost)", boxes: visible, way: way, cloth: cloth, metal: b.metal)
     }
     // Subtract the half-open regions used by TraceCrowd.partBox. A box may cross a
     // joint: retain the slabs outside the cut for clicks, loop selection and outlines.
@@ -108,10 +112,10 @@ import WorldSim
             let size = scale(b), d = SIMD3(spot.ground, spot.height) - feet
             let x = d.x - d.y, y = (d.x + d.y) * Ray.slope - d.z
             guard abs(x) <= size * 5, y > -size * 8, y < size * 4, let pose = pose(b) else { return }
-            let ray = Ray(pose.way), at = ray.origin(x * 36 / size, y * 36 / size)
+            let ray = Ray(pose.way), at = ray.origin(x * 36, y * 36)
             for box in pose.boxes {
                 guard let hit = ray.hit(box, at) else { continue }
-                let z = feet.z + hit.min() * size / 36
+                let z = feet.z + hit.min() / 36
                 if z > best { best = z; picked = Hit(seat: .init(row: row, generation: b.generation), body: b, feet: feet) }
             }
         }
@@ -129,7 +133,7 @@ import WorldSim
         var front: [SIMD2<Int>: (Int, Float)] = [:], seats: [Usher.Seat] = []
         crowd { row, body, feet in
             guard body.kind != BodyKind.limb.rawValue else { return }
-            let scale = unit * CGFloat(Self.scale(body))
+            let scale = unit
             guard let p = host.project(feet), bounds.insetBy(dx: -180*scale, dy: -288*scale).contains(p), let model = pose(body) else { return }
             let ray = Ray(model.way), index = seats.count
             seats.append(.init(row: row, generation: body.generation))
@@ -176,7 +180,11 @@ import WorldSim
             guard let boxes = Pictures.giant?(giant) else { return nil }
             return sprite(Pose(key: key, boxes: boxes, way: way))
         }
-        if let k = g.kind { return pose(CrowdBody(yaw: UInt8(way * 16), kind: k.rawValue, look: g.look)).flatMap { sprite($0) } }
+        if let k = g.kind {
+            var body = CrowdBody(yaw: UInt8(way * 16), kind: k.rawValue, look: g.look)
+            body.size = FigureSize.code(g.size)
+            return pose(body).flatMap { sprite($0) }
+        }
         let key = g.key + ":\(way)"
         if let image = cache[key] { return image }
         return sprite(Pose(key: key, boxes: g.boxes(), way: way))
@@ -436,11 +444,11 @@ public struct GodOverlay: View { let session: GodSession, theme: GodTheme
             c.fill(shadow, with: .color(.black.opacity(0.36)))
             c.stroke(shadow, with: .color(mint.opacity(0.85)), lineWidth: 1)
             if let b = grip.body, let pose = Silhouette.pose(b), let image = Silhouette.sprite(pose) {
-                drawSprite(image, at: feet, scale: Silhouette.scale(b), target: false, blocked: false)
+                drawSprite(image, at: feet, scale: 1, target: false, blocked: false)
             }
         }
-        for g in plan.ghosts { if let image = Silhouette.sprite(g) { drawSprite(image, at: g.place, scale: g.size, target: false, blocked: g.failure != nil) } }
-        if let image = f.target, let feet = f.spot.feet, let body = f.spot.body { drawSprite(image, at: feet, scale: Silhouette.scale(body), target: true, blocked: false) }
+        for g in plan.ghosts { if let image = Silhouette.sprite(g) { drawSprite(image, at: g.place, scale: g.kind == nil ? g.size : 1, target: false, blocked: g.failure != nil) } }
+        if let image = f.target, let feet = f.spot.feet, f.spot.body != nil { drawSprite(image, at: feet, scale: 1, target: true, blocked: false) }
         if let label = f.label {
             let text = c.resolve(Text(label).font(.system(size: 12, weight: .semibold)).foregroundStyle(plan.why == nil ? mint : coral))
             let w = text.measure(in: CGSize(width: size.width, height: 20)).width + 16

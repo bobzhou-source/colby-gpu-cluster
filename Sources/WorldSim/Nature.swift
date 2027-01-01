@@ -11,14 +11,9 @@ struct Nature {
     /// Has blood to lose. Upright bodies tumble as dolls; the others are thrown in one piece.
     var bleeds = true, isUpright = true
     var isGiant: Bool { mass >= 20 }
-    /// The same fixed-point scale the renderer gets.
-    static func scale(_ size: Float) -> Float {
-        return max(1, min(255, (size * 32).rounded())) / 32
-    }
     func speed(_ kind: BodyKind, _ t: Tuning, run fast: Bool) -> Float {
-        // A longer leg covers more ground, but swings more slowly. Cap the
-        // cadence of very short legs, not the reach of their drawn steps.
-        let cycle = (fast ? t.travel.y : t.travel.x) * Self.scale(t.size) / 36
+        // A longer leg covers more ground, but swings more slowly.
+        let cycle = (fast ? t.travel.y : t.travel.x) * t.modelSize / 36
         let usual = (fast ? run : pace) * 0.625 * max(0.6, t.size.squareRoot())
         let limit: Float = fast ? 4.5 : 2.5
         return (cycle > 0 ? min(usual, limit * min(cycle, 0.6 * cycle.squareRoot())) : usual) * t.pace
