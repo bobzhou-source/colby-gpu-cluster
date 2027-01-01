@@ -652,8 +652,16 @@ public enum BookTab: String, CaseIterable, Sendable {
         let seats = host.crowd.map { Silhouette.inside(path, host, $0) }
         usher.gather(line, seats: seats) { all in desk.choose(old + all.filter { !old.contains($0) }) } }
     private func look(there spot: Spot, details: Bool = false) { let land = usher.land
-        if let x = spot.loose { open(x); return }
         if spot.body?.kind == BodyKind.limb.rawValue, let i = land.index(spot.ground) { open(.tile(i)); return }
+        if spot.seat == nil {
+            if let x = spot.loose { open(x); return }
+            if let site = desk.aim.site(at: spot.ground) { open(.structure(site.id)); return }
+            if let point = pointerAt, let label = labelHits.first(where: { $0.rect.contains(point) }) { open(.group(label.group)); return }
+            if layer != .none, let i = land.index(spot.ground) {
+                let aim = desk.aim, id = aim.land.owner[i]
+                if let v = aim.village(id) { open(.group(layer == .kingdoms && v.kingdom != 0 ? v.kingdom : id)); return }
+            }
+        }
         usher.ask(at: spot.ground, seat: spot.seat, reach: 0) { who in
             Task { @MainActor [weak self] in
                 if let who { self?.open(who, tab: details ? "Mind" : "") }
@@ -849,8 +857,13 @@ public enum BookTab: String, CaseIterable, Sendable {
     func turnTab(_ by: Int) { guard let page else { return }; let all = page.tabs; guard all.count > 1, let i = all.firstIndex(of: pageTab) ?? all.indices.first else { return }; pageTab = all[(i + by + all.count) % all.count] }
     func pickTab(_ t: String) { if t != pageTab { cardPath.append(pageTab); pageTab = t } }
     /// Things of the same sort, in the order of the list they came from.
-    var siblings: [Subject] { let list = view.list.compactMap(\.link); if let s = subject, list.contains(s) { return list }; return view.chosen.map(Subject.being) }
-    func sibling(_ by: Int) { let all = siblings; guard let s = subject, let i = all.firstIndex(of: s), all.count > 1 else { return }; trail[trail.count - 1] = all[(i + by + all.count) % all.count]; desk.look(at: trail.last) }
+    func sibling(_ by: Int) {
+        guard let subject else { return }
+        let all = view.chosen.count > 1 ? view.chosen.map(Subject.being) : desk.aim.sameKind(as: subject)
+        guard let i = all.firstIndex(of: subject), all.count > 1 else { return }
+        let next = all[(i + by + all.count) % all.count]
+        trail[trail.count - 1] = next; flight = next; desk.look(at: next)
+    }
     private func cycle(_ by: Int) { let all = view.chosen.map(Subject.being); guard !all.isEmpty else { return }; let next = subject.flatMap(all.firstIndex(of:)).map { all[($0 + by + all.count) % all.count] } ?? all[0]; if trail.isEmpty { open(next) } else { trail[trail.count - 1] = next; room = .page; desk.look(at: next) } }
     /// A control in a window was used.
     func use(_ power: String, _ v: Value? = nil) { if room == .basket { if let v { fill(power, v) }; return }; var s = Stroke(power, at: page?.place ?? pointer ?? middle, hit: subject, value: v); s.isLast = true; desk.wield(s); life.used += 1 }

@@ -185,8 +185,8 @@ private struct CardContent: View {
                         Button { session.link(target) } label: {
                             HStack(spacing: 4) {
                                 if case let .being(id) = target {
-                                    let kind = session.desk.aim.face(id).flatMap { Lore.species[$0.species]?.kind } ?? .civilian
-                                    FigureView(kind: kind, size: 32).background(god.ground)
+                                    let face = session.desk.aim.face(id)
+                                    FigureView(kind: face?.kind ?? .civilian, look: face?.look ?? 0, size: 32).background(god.ground)
                                 }
                                 VStack(alignment: .leading, spacing: 1) {
                                     Text(line.value).font(.small.weight(.semibold)); Text(line.label.lowercased()).font(.buttonName).foregroundStyle(god.soft)
@@ -206,8 +206,13 @@ private struct CardContent: View {
         }
     }
     private var counts: some View {
-        let groups = Dictionary(grouping: many, by: { session.desk.aim.face($0)?.species ?? "" })
+        let aim = session.desk.aim
+        let groups = Dictionary(grouping: many, by: { aim.face($0)?.species ?? "" })
+        let villages = Set(many.compactMap { aim.face($0)?.village })
         return Flow(gap: 4) {
+            if villages.count == 1, let id = villages.first, let v = aim.village(id) {
+                Chip(v.name) { session.link(.group(id)) }
+            }
             ForEach(groups.keys.sorted(), id: \.self) { key in
                 let name = Lore.find(.species, key)?.name ?? "Beings"
                 Chip("\(groups[key]?.count ?? 0) \(name)") { session.pickTab("List") }
