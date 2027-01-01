@@ -5,7 +5,7 @@ import simd
 public struct Climate: Sendable {
     /// Degrees added everywhere; how fast wild plants grow; what fields give; how fast fire runs.
     public var warmth: Float = 0, growth: Float = 1, crops: Float = 1, fire: Float = 1
-    /// Clouds by weight, and seconds between two of them over a middling world.
+    /// Clouds by weight, and calendar units between two of them over a middling world.
     public var clouds: [(String, Float)] = [], every: Float = 24
     /// How long it lasts by itself, in years.
     public var years = 20.0
@@ -25,7 +25,7 @@ public extension Age {
         case .smog: Climate(warmth: 6, growth: 0.6, crops: 0.6, clouds: [("sootcloud", 6), ("etchcloud", 1), ("raincloud", 1)], every: 12, years: 14, tint: 0x8A8F98)
         case .yellowSign: Climate(warmth: -38, growth: 0.2, crops: 0, clouds: [("snowcloud", 3), ("straycloud", 2), ("sootcloud", 1)], every: 20, years: 10, tint: 0xD9B437) } }()) }) }
 
-/// The twelve months, five seconds each, named after chores.
+/// The twelve months, ten seconds each at normal speed, named after chores.
 public enum Month { public static let names = ["Dusting", "Defrost", "First Bloom", "Humming", "Filter Change", "Long Cable", "Patchwork", "Harvest", "Backup", "Fan Song", "Last Lamp", "Standby"] }
 public extension Realm {
     /// 0...11; the fourth is when the old cabinet hums.

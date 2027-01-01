@@ -308,7 +308,7 @@ private func pinned<T>(_ dayFraction: Double, dayOfYear: Double = CityPalette.mi
                     if g.inspector != nil, let image {
                         let content = ZStack {
                             Image(decorative: image, scale: scale)
-                            GodPanel(session, theme: AppTheme.graphite.palette.god)
+                            GameDesk(session: session, theme: AppTheme.graphite.palette.god)
                         }.frame(width: size.width, height: size.height).environment(\.displayScale, scale).environment(\.colorScheme, .dark)
                         let host = NSHostingView(rootView: content)
                         host.frame = CGRect(origin: .zero, size: size)

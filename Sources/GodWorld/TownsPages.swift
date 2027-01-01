@@ -14,7 +14,14 @@ extension TownsDomain {
         case "found": var who = s.beings.filter(r.isAlive); if who.isEmpty, case let .being(id)? = s.from, r.isAlive(id) { who = [id] }; if who.isEmpty { who = near(s.at, 14, r).filter { r.souls[$0]?[.village] == 0 && r.souls[$0]!.isGrown && isThinker($0, r) } }
             guard let here, r.land[here].takesHouse else { return "No village stands here: too wet, too steep, or taken" }; guard r.land.owner[here] == 0 else { return "This land has a village" }; if who.isEmpty { return "Nobody near who could live here. Put some people down first" }; guard let v = settle(who[0], at: s.at, r) else { return "There is no room for a fire" }; for id in who.dropFirst() { r.join(id, .village, v) }; return nil
         case "raise": let kind: String; if parts.count > 2 { kind = parts[2] } else if case let .text(k)? = s.value { kind = k } else { return "Which building?" }; guard let b = Blueprint.all[kind], let here else { return "Nobody knows how to build that" }
-            let v = village(12) ?? 0, w = r.land.width; for (dx, dy) in [(0, 0), (-1, 0), (0, -1), (-1, -1), (-2, -1), (1, 0), (0, 1)] { let x = here % w + dx - (b.size.x - 1) / 2, y = here / w + dy - (b.size.y - 1) / 2; guard x >= 0, x + b.size.x <= w, y >= 0, y + b.size.y <= r.land.depth else { continue }; let c = y * w + x; if b.place == .shore, water(beside: c, b.size, r) == nil { continue }; if let made = raise(kind, c, v, done: 1, r) { if v != 0 { towns[v]!.builds.append(made); for i in covers(r.structures[made]!, r) where r.land.owner[i] == 0 { r.land.owner[i] = v } }; return nil } }; return b.place == .shore ? "A dock wants firm ground with water beside it" : "No room here: it needs \(b.size.x) by \(b.size.y) dry, free tiles"
+            let v = village(12) ?? 0
+            let site = s.site(in: r.land, here: here, size: b.size, shore: b.place == .shore) { c, _ in
+                guard let made = raise(kind, c, v, done: 1, r) else { return false }
+                if v != 0 { towns[v]!.builds.append(made); for i in covers(r.structures[made]!, r) where r.land.owner[i] == 0 { r.land.owner[i] = v } }
+                return true
+            }
+            if site != nil { return nil }
+            return b.place == .shore ? "A dock wants firm ground with water beside it" : "No room here: it needs \(b.size.x) by \(b.size.y) dry, free tiles"
         case "improve": guard let x = met.first else { return "There is no house here" }; if r.structures[x]!.health <= 0 { return revive(x, r, isFree: true) ? nil : "The ground is not firm enough" }; return enlarge(x, r, isFree: true) ? nil : "It cannot get any better than this"
         case "repair": guard !met.isEmpty else { return "Nothing here to mend" }; for x in met { r.heed(.structure(x)); if r.structures[x]!.health <= 0 { _ = revive(x, r, isFree: true) } else { r.structures[x]!.health = 1; r.structures[x]!.fire = 0; if r.structures[x]!.done < 1 { finish(x, nil, r) } } }; return nil
         case "raze": guard !met.isEmpty else { return "Nothing here to take down" }; for x in met { clear(x, r); all.removeAll { $0 == x } }; return nil

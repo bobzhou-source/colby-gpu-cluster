@@ -39,11 +39,35 @@ enum FiguresPeoples {
     private static func seen(_ p: Folk, _ w: Wear, _ act: Act) -> Wear { var v = w; v.style = w.style % p.styles; if act != .work { v.tool = nil }; if !act.shows { v.weapon = .none }
         if act == .run, v.weapon != .none, v.weapon != .bow { v.weapon = .sword }; if act == .work { if v.tool == nil { v.tool = .hammer }; v.dress = v.dress == .child ? .child : .plain }
         if v.weapon == .none, act == .aim { v.weapon = .none }; return v }
+    // Clothing and weapons do not change the length of a leg. Childhood does.
+    static let steps: [BodyKind: [SIMD2<Float>]] = Dictionary(uniqueKeysWithValues: folk.map { p in
+        (p.kind, [Wear(), Wear(dress: .child)].map { w in
+            SIMD2(cycle(p, w, .walk).measured(), cycle(p, w, .run).measured())
+        })
+    })
+    static func cycle(_ p: Folk, _ w: Wear, _ a: Act) -> FootCycle {
+        FootCycle((0..<a.frames).map { figure(p, w, a, $0) }, running: a == .run)
+    }
     /// The figures of one outfit.
-    static func define(_ kind: BodyKind, look: UInt16) -> [SceneChange] { guard let p = byKind[kind] else { return [] }; let w = Wear.all[Int(look >> 8) % Wear.all.count]; return Act.allCases.flatMap { a in (0..<a.frames).map { .define(name(p, w, a, $0), figure(p, seen(p, w, a), a, $0).boxes) } } }
+    static func define(_ kind: BodyKind, look: UInt16) -> [SceneChange] {
+        guard let p = byKind[kind] else { return [] }; let w = Wear.all[Int(look >> 8) % Wear.all.count]
+        return Act.allCases.flatMap { a -> [SceneChange] in
+            let poses = cycle(p, seen(p, w, a), a)
+            return (0..<poses.count).map { .define(name(p, w, a, $0), poses.pose($0).boxes) }
+        }
+    }
     private static func costumes(_ p: Folk) -> [CrowdCostume] { Act.allCases.flatMap { act -> [CrowdCostume] in
-        let frames = Wear.all.map { w in act.order.map { name(p, w, act, $0) } }; var joints: [ModelID: SIMD3<Float>] = [:]
-        for w in Wear.all { for b in 0..<act.frames { joints[name(p, w, act, b)] = act.lies ? SIMD3(-1, 7, 0) : Rig(p, seen(p, w, act), act, b).joints } }
+        var joints: [ModelID: SIMD3<Float>] = [:]
+        let frames = Wear.all.map { w -> [ModelID] in
+            let stride = steps[p.kind]![w.dress == .child ? 1 : 0]
+            let reach = Int(act == .run ? stride.y : act == .walk || act == .carry ? stride.x : 0) / 4
+            let order = reach > 0 ? Array(0..<4 * reach) : act.order
+            return order.map { b in
+                let id = name(p, w, act, b), key = reach == 0 ? b : ((b + reach / 2) / reach) & 3
+                joints[id] = act.lies ? SIMD3(-1, 7, 0) : Rig(p, seen(p, w, act), act, key).joints
+                return id
+            }
+        }
         return act.postures.map { var c = CrowdCostume(kind: p.kind.rawValue, posture: $0.rawValue, frames: frames, cloth: p.cloth); c.joints = joints; c.blood = p.blood; c.fallen = $0 == .dead; c.ownLegs = true; c.shines = true; return c } } }
 
     // MARK: Modelling
@@ -51,7 +75,8 @@ enum FiguresPeoples {
     static let coat = CrowdCostume.coat, second = CrowdCostume.trousers, metal: UInt32 = 0xFD00FD
     static let ink: UInt32 = 0x231F2B, white: UInt32 = 0xFFF8EA, cream: UInt32 = 0xF3E4C6, leather: UInt32 = 0x7A4A2E, dark: UInt32 = 0x3A2E3A, wood: UInt32 = 0x9A6A3F, gold: UInt32 = 0xF6C343, rose: UInt32 = 0xF08C96, tan: UInt32 = 0xD8B27A
 
-    struct Clay { var boxes: [Box] = []
+    struct Clay { var legs: [Range<Int>] = []
+        var boxes: [Box] = []
         /// Where the next blocks are measured from.
         var at = SIMD3<Float>.zero
         /// Above the belt everything leans forward by so much at the neck.
@@ -129,7 +154,7 @@ enum FiguresPeoples {
             case .climb: belt += Float(beat); feet = beat == 0 ? ([2, 3], [1, 0]) : ([1, 1], [2, 4]); hands = beat == 0 ? ([4, 0, 5], [4, 0, 0]) : ([4, 0, 0], [4, 0, 5]); nod = [0, 1] } } }
 
     // MARK: The figure
-    static func figure(_ p: Folk, _ w: Wear, _ act: Act, _ beat: Int) -> (boxes: [Box], joints: SIMD3<Float>) { let r = Rig(p, w, act, beat); var s = Clay(); s.belt = r.belt; s.trunk = r.trunk; s.lean = r.lean
+    static func figure(_ p: Folk, _ w: Wear, _ act: Act, _ beat: Int) -> FootPose { let r = Rig(p, w, act, beat); var s = Clay(); s.belt = r.belt; s.trunk = r.trunk; s.lean = r.lean
         let b = r.belt, n = r.neck, h = r.half, d = r.deep, back = -(d / 2).rounded(), front = back + d, flesh = p.flesh(r.face.style), isRobed = p.cut == .robe && !r.sits && !act.lies
         under(&s, r, flesh)
         // Trunk and clothes.
@@ -167,16 +192,16 @@ enum FiguresPeoples {
         if act == .carry { load(&s, x: front + r.lean + 1, z: b + (r.trunk * 0.3).rounded(), r) }
         if act == .sleep { let k = max(back, -2); s.lay(neck: n, onFront: false, back: -back + 2); s.put(7, -4, 0, 7, 8, 2, white); s.put(-b - 1 + 7 - r.trunk, -h - 2, 0, b + r.trunk - 1, h * 2 + 4, d + 2, coat); s.put(4, -h - 2, 0, 2, h * 2 + 4, d + 3, p.trim); _ = k
         } else if act.lies { s.lay(neck: n, onFront: act == .crawl || act == .dead && beat == 1, back: act == .crawl || act == .dead && beat == 1 ? front + 1 : -back) }
-        return (s.boxes, r.joints) }
+        return FootPose(boxes: s.boxes, legs: act == .walk || act == .run || act == .carry ? s.legs : []) }
 
     private static func under(_ s: inout Clay, _ r: Rig, _ flesh: UInt32) { let p = r.p, b = r.belt, t = p.thick, h = r.half, d = r.deep, back = -(d / 2).rounded(), c = p.legs ?? flesh, w = r.sway
         switch p.under {
         case .coil: s.mid(back, 3, d, h * 2, b - 3, flesh, p.stuff); s.mid(-5 + w, 0, 10, h * 2 + 4, 3, flesh); s.mid(-3 + w, 1, 6, h * 2, 2, 0xE9D9A0); s.mid(-3, 2, 6, h * 2 + 2, 2, flesh); s.limb([-5 + w, 2, 0], [-10 + w, -3 - w, 0], [3, 3, 2], flesh); s.put(-12 + w, -4 - w, 0, 2, 2, 1, flesh)
         case .puddle: s.mid(back, 1, d, h * 2, b - 1, flesh, p.stuff); s.mid(-4 - abs(w), 0, 8 + abs(w) * 2, h * 2 + 2, 3, flesh, p.stuff); s.mid(-5 + w, 0, 10, h * 2 + 4, 1, flesh, p.stuff)
-        case .tentacles: for (i, y) in ([-4, -2, 0, 2] as [Float]).enumerated() { let k = i & 1 == 0 ? w : -w; s.limb([-1, y, b], [k * 2 + (i & 1 == 0 ? 2 : -3), y, 0], [2, 2, 2], flesh); s.put(k * 2 + (i & 1 == 0 ? 3 : -4), y, 0, 2, 2, 1, flesh) }
-        case .stalks: for (i, f) in [r.feet.0, r.feet.1].enumerated() { for x in [-3, 2] as [Float] { let y: Float = i == 0 ? -h - 2 : h, k = (i == 0) == (x < 0) ? f.x : -f.x; s.limb([x, i == 0 ? -h : h - 2, b], [x, y, (b / 2).rounded()], [2, 2, 2], c, p.stuff); s.limb([x, y, (b / 2).rounded()], [x + k / 2, i == 0 ? y - 1 : y + 1, 0], [1, 2, 1], c, p.stuff) } }
+        case .tentacles: for (i, y) in ([-4, -2, 0, 2] as [Float]).enumerated() { let start = s.boxes.count; defer { s.legs.append(start..<s.boxes.count) }; let k = i & 1 == 0 ? w : -w; s.limb([-1, y, b], [k * 2 + (i & 1 == 0 ? 2 : -3), y, 0], [2, 2, 2], flesh); s.put(k * 2 + (i & 1 == 0 ? 3 : -4), y, 0, 2, 2, 1, flesh) }
+        case .stalks: for (i, f) in [r.feet.0, r.feet.1].enumerated() { for x in [-3, 2] as [Float] { let start = s.boxes.count; defer { s.legs.append(start..<s.boxes.count) }; let y: Float = i == 0 ? -h - 2 : h, k = (i == 0) == (x < 0) ? f.x : -f.x; s.limb([x, i == 0 ? -h : h - 2, b], [x, y, (b / 2).rounded()], [2, 2, 2], c, p.stuff); s.limb([x, y, (b / 2).rounded()], [x + k / 2, i == 0 ? y - 1 : y + 1, 0], [1, 2, 1], c, p.stuff) } }
         case .legs: let y = h >= 4 || t > 2 ? h - t : 1
-            for (i, f) in [r.feet.0, r.feet.1].enumerated() { let q = i == 0 ? -y - t : y, end = f.y
+            for (i, f) in [r.feet.0, r.feet.1].enumerated() { let start = s.boxes.count; defer { s.legs.append(start..<s.boxes.count) }; let q = i == 0 ? -y - t : y, end = f.y
                 if r.sits { s.put(back, q, 0, f.x - back, t, t, c, p.stuff) } else { let bird = p.foot == .bird; if bird { s.limb([-1, q, b - 2], [-1, q, b], [t, t, 1], c); s.limb([0, q + (t / 2).rounded(.down), b - 3], [f.x, q + (t / 2).rounded(.down), end], [1, 1, 1], 0xE9A13B) } else { s.limb([-(t / 2).rounded(), q, b], [f.x - (t / 2).rounded(), q, end], [t, t, 1], c, p.stuff) } }
                 let x = r.sits ? f.x : f.x - (t / 2).rounded(), up: Float = r.sits ? 1 : 0
                 switch p.foot {
