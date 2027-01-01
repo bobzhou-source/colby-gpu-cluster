@@ -78,6 +78,11 @@ final class Hamlet: Populace {
     /// Everybody walks where they were sent; whoever attacks hits when near.
     func walk(_ dt: Float) { let seconds = Float(Realm.seconds(Double(dt))); advanceMissiles(seconds); for i in bodies.indices where bodies[i].isThere && !bodies[i].b.isDead { var goal: SIMD3<Float>?, fast = false
         switch bodies[i].errand { case let .go(p, run)?: goal = p; fast = run; case let .follow(o)?: goal = being(o)?.place; case let .attack(o)?: goal = being(o)?.place; fast = true; if let g = goal, simd_distance(g, bodies[i].b.place) < 0.6 { hurt(o, 0.3 * seconds * bodies[i].tuning.strength, push: .zero, cause: .claw) }
+            case let .steer(v)?:
+                let speed = Nature.of(bodies[i].b.kind).speed(bodies[i].b.kind, bodies[i].tuning, run: true)
+                let step = v * (seconds * speed / max(speed, simd_length(v), 0.001))
+                let destination = bodies[i].b.place + SIMD3(step, 0)
+                move(i, to: simd_clamp(destination, SIMD3(low, -9), SIMD3(high - 0.01, 9)))
             case let .strike(p)?: goal = p; case let .feed(o)?, let .drink(o)?: goal = being(o)?.place
             case let .flee(p)?: goal = bodies[i].b.place * 2 - p; fast = true; default: break }
         if let g = goal { let d = g - bodies[i].b.place, l = simd_length(d); if l > 0.05 { let k = bodies[i].b.kind

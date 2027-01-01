@@ -155,7 +155,9 @@ extension HorrorDomain {
     private func shamble(_ id: BodyID, _ d: Risen, _ p: SIMD2<Float>, _ r: Realm) -> Pursuit {
         var prey, companion: BodyID?
         var best = Float.infinity, closest = Float.infinity
-        let radius = min(10, max(5, r.stats(id)[.sight]))
+        // Blackout shortens sight, not the range of a nearby heartbeat.
+        let heartbeat: Float = 6.5
+        let radius = min(10, max(heartbeat, r.stats(id)[.sight]))
         let order = d.master.flatMap { aim[$0] ?? r.part(GiftsDomain.self).fights[$0]?.foe }
         let bell = d.bell.flatMap { r.structures[$0]?.middle }
         r.people.near(p, radius) { b in
@@ -171,7 +173,7 @@ extension HorrorDomain {
             let blood = x.statuses["bleeding"] != nil, quiet = x.statuses["hushedhouse"] != nil
             let moving = simd_length_squared(b.velocity) > 0.04 || r.has(v, tag: .bright)
             if !heard && !blood {
-                guard distance <= (quiet ? 2 : moving ? radius : 6.5), distance <= 1.25 || !r.has(v, tag: .hidden),
+                guard distance <= (quiet ? 2 : moving ? radius : heartbeat), distance <= 1.25 || !r.has(v, tag: .hidden),
                       self.straight(p, q, sight: true, r) == q else { return true }
             }
             let pull = distance - (v == order ? radius : distance <= 1.25 ? 2 : heard || blood ? 1 : 0)
@@ -188,7 +190,9 @@ extension HorrorDomain {
         if best > 2, let x = gore.nearest(p, within: prey == nil ? 4 : 1.1, {
             $0.rot < 0.35 && $0.meat > 0 && $0.body.map { self.meat($0, r) } == true
         }), let b = x.body, straight(p, x.at, sight: true, r) == x.at {
-            if simd_distance(p, x.at) > 1.1 { walkDead(id, p, to: x.at, r); r.souls[id]?.task = "Following fresh blood"; return .going }
+            if simd_distance(p, x.at) > 1.1 || straight(p, x.at, sight: false, r) != x.at {
+                walkDead(id, p, to: x.at, r); r.souls[id]?.task = "Following fresh blood"; return .going
+            }
             if d.tasted != x.id || prey == nil {
                 risen[id]?.tasted = x.id; aim[id] = b; feed(id, on: x, body: b, at: p, r); return .going
             }
@@ -220,6 +224,16 @@ extension HorrorDomain {
     }
     // Test the short stretch the feet will actually cross. Keep a side until clear of the obstacle.
     private func walkDead(_ id: BodyID, _ p: SIMD2<Float>, to target: SIMD2<Float>, run: Bool = true, _ r: Realm) {
+        if risen[id]?.stage == 0, let species = r.souls[id]?.species, Self.eaters.contains(species) {
+            // .go asks the crowd for a path around a blockage. Steer instead:
+            // the body still collides and slides, but never plans a detour.
+            // Never cover more than the checked stretch in one ten-tick decision.
+            let delta = straight(p, target, sight: false, r) - p
+            let seconds = Float(Realm.seconds(10.0 / 30))
+            let scale = max(1, simd_length(delta) / (run ? 2 : 0.5))
+            r.people.order(id, .steer(delta / (scale * seconds)))
+            return
+        }
         var goal = risen[id]?.stage == 0 ? straight(p, target, sight: false, r) : target
         if let d = risen[id], d.stage > 0, simd_distance(p, target) > 0.1 {
             func clear(_ q: SIMD2<Float>) -> Bool {

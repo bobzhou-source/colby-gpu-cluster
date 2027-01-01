@@ -109,6 +109,17 @@ final class UndeadTests: XCTestCase {
         XCTAssertEqual(after.risen[leader]?.stage, 3); XCTAssertEqual(after.risen[follower]?.leader, leader)
         u.r.setAge(.blackout); u.run(2); XCTAssertGreaterThan(u.r.place(leader)!.x, 18)
     }
+    func testAlarmDoesNotTurnBackABurningWalker() {
+        let t = field(), r = t.r; r.setAge(.blackout)
+        let z = walker(r, [18.5, 20.5]), cow = r.create("cow", at: [24.5, 20.5])!
+        r.driven = [cow]; t.run(1.1)
+        XCTAssertEqual(r.part(HorrorDomain.self).aim[z], cow)
+        r.part(GiftsDomain.self).escapeFire(z, from: [21.5, 20.5], r)
+        XCTAssertFalse(r.has(status: "afraid", z))
+        r.afflict(z, "burning", for: Realm.month); t.run(1)
+        XCTAssertEqual(r.souls[z]?.urge, "horror.dead")
+        XCTAssertGreaterThan(r.place(z)!.x, 18.5)
+    }
     func testFireTeachesOnlyThoseWhoCanLearn() {
         for kind in ["fresh", "dim", "veteran"] {
             let t = field(), r = t.r; r.setAge(.blackout)
