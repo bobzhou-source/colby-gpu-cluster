@@ -677,8 +677,11 @@ public enum BookTab: String, CaseIterable, Sendable {
                 if let v = aim.village(id) { open(.group(layer == .kingdoms && v.kingdom != 0 ? v.kingdom : id)); return }
             }
         }
+        quick.look &+= 1
+        let ticket = quick.look
         usher.ask(at: spot.ground, seat: spot.seat, reach: 0) { who in
             Task { @MainActor [weak self] in
+                guard self?.quick.look == ticket else { return }
                 if let who { self?.open(who, tab: details ? "Mind" : "") }
                 else if let i = land.index(spot.ground) { self?.open(.tile(i)) }
             }

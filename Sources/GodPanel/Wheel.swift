@@ -193,7 +193,10 @@ struct ActionWheel {
 extension GodSession {
     func wheelSubject(_ at: CGPoint, _ spot: Spot?) -> Subject? {
         let aim = desk.aim
-        if let seat = spot?.seat { return aim.face(row: seat.row, generation: seat.generation).map { .being($0.id) } }
+        if let seat = spot?.seat {
+            if let face = aim.face(row: seat.row, generation: seat.generation) { return .being(face.id) }
+            if spot?.body?.kind != BodyKind.limb.rawValue { return nil }
+        }
         if let loose = spot?.loose { return loose }
         if let spot, let site = aim.site(at: spot.ground) { return .structure(site.id) }
         if let label = labelHits.first(where: { $0.0.contains(at) }), aim.village(label.1) != nil { return .group(label.1) }
@@ -279,7 +282,7 @@ extension GodSession {
         } else if w.branch != nil {
             wheel?.branch = nil; wheel?.slot = nil; wheel?.leftCentre = false; wheel?.press = .reading
         } else {
-            wheel = nil; open(w.subject); inspect()
+            wheel = nil; open(w.subject)
         }
     }
     func wheelKey(_ key: Key) -> Bool {
@@ -295,6 +298,7 @@ extension GodSession {
             else if key.command { return false }
         case .left, .up, .right, .down, .tab:
             let back = key.code == .left || key.code == .up || key.code == .tab && key.shift
+            if w.slot == nil && key.code == .tab { wheel?.slot = back ? slots.last : slots.first; return true }
             if let current = w.slot, let i = slots.firstIndex(of: current) {
                 let n = i + (back ? -1 : 1)
                 wheel?.slot = slots.indices.contains(n) ? slots[n] : nil
@@ -317,7 +321,7 @@ extension GodSession {
         switch subject {
         case let .being(id): if let p = aim.face(id)?.place { return SIMD2(p.x, p.y) }
         case let .structure(id): return aim.site(id)?.middle
-        case let .group(id): return aim.village(id)?.middle
+        case let .group(id): return aim.groupPlace(id)
         case let .item(id):
             switch aim.item(id)?.holder {
             case let .being(b)?: return place(of: .being(b))
