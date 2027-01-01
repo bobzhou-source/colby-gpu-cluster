@@ -211,6 +211,8 @@ public final class SolidWorld: WorldQuery, @unchecked Sendable {
 
     private var solids: UnsafeMutablePointer<Solid>, capacity = 1024, used = 0, owners: [Owner?] = [], free: [Int] = [], rows: [InstanceID: Int] = [:], waiting: Set<InstanceID> = []
     private var models: [ModelID: Model] = [:], shapes: [UInt64: Weak] = [:], terrain = Terrain()
+    /// Rows by the model most recently requested, including moves still waiting to be taken.
+    private var users: [ModelID: Set<Int>] = [:]
     private struct Weak { weak var shape: Shape? }
     private let bake: BakeFile?, quarry = Quarry()
     // 2-unit cells over the simulation's whole range, +-512 units.
@@ -326,15 +328,22 @@ public final class SolidWorld: WorldQuery, @unchecked Sendable {
 
     private func model(_ boxes: [Box]?, _ id: ModelID) -> Model? { let s = boxes.map { $0.compactMap(Slab.init) } ?? bake.flatMap { b in b.content(of: id).flatMap { b.model($0) } }?.slabs.slabs(); return s.flatMap { $0.isEmpty ? nil : Model($0, bake) } }
     private func define(_ id: ModelID, _ boxes: [Box]) {
-        // The owner table is already in row order. A change can vacate a row, but never inserts one.
+        // Only users of this model can change. Keep row order: it also determines the free list.
         if boxes.isEmpty {
-            guard models.removeValue(forKey: id) != nil else { return }
-            for r in owners.indices where owners[r]?.latest.model == id { remove(solids[r].id) }
+            guard models.removeValue(forKey: id) != nil, let matches = users[id]?.sorted() else { return }
+            for r in matches { remove(solids[r].id) }
             return
         }
         let known = models[id] != nil, new = model(boxes, id)
         if !known || new?.key != models[id]?.key { models[id] = new }        // The same again keeps the bricks already cut.
-        if known { for r in owners.indices where owners[r]?.latest.model == id && owners[r]!.cuts.isEmpty { change(solids[r].id, r, owners[r]!.latest) } } }
+        if known, let matches = users[id]?.sorted() {
+            for r in matches where owners[r]!.cuts.isEmpty { change(solids[r].id, r, owners[r]!.latest) }
+        }
+    }
+    private func unlink(_ r: Int, from model: ModelID) {
+        users[model]?.remove(r)
+        if users[model]?.isEmpty == true { users[model] = nil }
+    }
     private func shape(_ id: ModelID) -> Shape? {
         if models[id] == nil { models[id] = model(nil, id) }
         guard let m = models[id] else { return nil }; if let s = m.shape { return s }
@@ -343,10 +352,12 @@ public final class SolidWorld: WorldQuery, @unchecked Sendable {
     private func put(_ id: InstanceID, _ i: Instance) {
         guard let r = rows[id] else { guard i.solid, let s = shape(i.model) else { return }
             let r = free.popLast() ?? { if used == capacity { let p = UnsafeMutablePointer<Solid>.allocate(capacity: capacity * 2); p.moveInitialize(from: solids, count: used); solids.deallocate(); solids = p; capacity *= 2 }; used += 1; owners.append(nil); return used - 1 }()
-            rows[id] = r; owners[r] = Owner(latest: i, taken: i, base: s, shape: s); stand(id, r); return }
+            rows[id] = r; users[i.model, default: []].insert(r)
+            owners[r] = Owner(latest: i, taken: i, base: s, shape: s); stand(id, r); return }
         if i.solid { change(id, r, i) } else { remove(id) } }
     private func change(_ id: InstanceID, _ r: Int, _ i: Instance) {
         let o = owners[r]!; owners[r]!.latest = i
+        if i.model != o.latest.model { unlink(r, from: o.latest.model); users[i.model, default: []].insert(r) }
         // Another model replaces the damaged copy, as the renderer's `put` does.
         let next = i.model == o.latest.model && !o.cuts.isEmpty ? o.base : shape(i.model)
         guard let next else { remove(id); return }
@@ -357,9 +368,13 @@ public final class SolidWorld: WorldQuery, @unchecked Sendable {
         if calm || i.collision != nil { take(id, r) } else { owners[r]!.waiting = true; waiting.insert(id) } }
     /// Make the newest place and model count.
     private func take(_ id: InstanceID, _ r: Int) { waiting.remove(id); lift(r); var o = owners[r]!
-        if o.cuts.isEmpty { guard let s = shape(o.latest.model) else { owners[r] = o; rows[id] = nil; owners[r] = nil; free.append(r); return }; (o.base, o.shape) = (s, s) }
+        if o.cuts.isEmpty { guard let s = shape(o.latest.model) else { discard(id, r); return }; (o.base, o.shape) = (s, s) }
         o.waiting = false; o.taken = o.latest; o.fuss = clock - o.takenAt < 900 ? min(6, o.fuss + 1) : 0; o.takenAt = clock; owners[r] = o; stand(id, r) }
-    private func remove(_ id: InstanceID) { guard let r = rows.removeValue(forKey: id) else { return }; waiting.remove(id); lift(r); owners[r] = nil; free.append(r) }
+    private func remove(_ id: InstanceID) { guard let r = rows[id] else { return }; waiting.remove(id); lift(r); discard(id, r) }
+    private func discard(_ id: InstanceID, _ r: Int) {
+        unlink(r, from: owners[r]!.latest.model)
+        rows[id] = nil; owners[r] = nil; free.append(r)
+    }
     /// These edits, when they arrive, are the simulation's own.
     public func expect(_ changes: [SceneChange]) { for case let .edit(id, e) in changes { expected.append((id, e)) }; if expected.count > 256 { expected.removeFirst(expected.count - 256) } }
     public func struck(since r: UInt64) -> [(low: SIMD3<Float>, high: SIMD3<Float>)] { blows.filter { $0.revision > r }.map { ($0.low, $0.high) } }
