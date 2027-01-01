@@ -351,12 +351,13 @@ public final class Realm {
         var dabs: [(stroke: Stroke, dice: Dice)] = []
         var world: (laws: [String: Bool], age: Age, ages: AgeClock)?
         var born: [BodyID] = [], made: [Ref] = []
+        private static let names = Dictionary(Realm.powers.lazy.map { ($0.id, $0.name) }, uniquingKeysWith: { a, _ in a })
         var name: String { title(count: born.count) }
         func title(count: Int) -> String {
             guard let s = dabs.first?.stroke else { return "Change" }
             if s.power == "world" { return "World rules and ages" }
             if s.power == "hand.lift" { return "Move" }
-            let name = Realm.powers.first { $0.id == s.power }?.name ?? Words.title(String(s.power.split(separator: ".").last ?? "Change"))
+            let name = Self.names[s.power] ?? Words.title(String(s.power.split(separator: ".").last ?? "Change"))
             if s.power.hasPrefix("hand.spawn."), count > 1 { return "\(count) \(name.lowercased())" }
             return name
         }
