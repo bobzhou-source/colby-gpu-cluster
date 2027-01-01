@@ -113,6 +113,12 @@ extension HandDomain {
     struct Drop: Codable { var load: [Load], from: SIMD2<Float>, velocity: SIMD2<Float>, time: Double }
     struct Flight { var drop: Drop, lift: Realm.Before.Lift }
     static let height: Float = 2.4
+    static let fallTime: Float = (height / 2.1).squareRoot()
+    static func path(from p: SIMD2<Float>, velocity: SIMD2<Float>, elapsed: Float, land: Land) -> (SIMD2<Float>, Float) {
+        let t = min(elapsed, fallTime)
+        let high = land.origin + SIMD2(Float(land.width),Float(land.depth))
+        return (simd_clamp(p + velocity * t, land.origin + 0.01, high - 0.01), elapsed >= fallTime ? 0 : height - 2.1 * t * t)
+    }
     func loose(_ s: Stroke, _ r: Realm) -> [Cargo] {
         let single = s.power == "hand.lift", crowd = r.people as? CrowdWorld
         var out: [Cargo] = []
@@ -183,7 +189,7 @@ extension HandDomain {
             }
         }
         guard !hung.isEmpty else { return nil }
-        crane = s.at; dangle(r)
+        crane = s.at; pull = s.pull; dangle(r)
         if s.isLast { letGo(s.pull, r) }
         return nil
     }
@@ -206,9 +212,7 @@ extension HandDomain {
         hung = []; self.lift = nil
     }
     func flight(_ d: Drop, _ r: Realm) -> (SIMD2<Float>, Float) {
-        let t = Float(r.seconds - d.time), p = d.from + d.velocity * t
-        let high = r.land.origin + SIMD2(Float(r.land.width),Float(r.land.depth))
-        return (simd_clamp(p, r.land.origin + 0.01, high - 0.01), Self.height - 2.1 * t * t)
+        Self.path(from: d.from, velocity: d.velocity, elapsed: Float(r.seconds - d.time), land: r.land)
     }
     func fall(_ r: Realm) {
         var k = 0
@@ -225,24 +229,38 @@ extension HandDomain {
             r.afterwards(stroke, landing: f.lift)
         }
     }
+    func destination(_ x: Cargo, at point: SIMD2<Float>, _ r: Realm) -> SIMD3<Float> {
+        let p = Self.path(from: point, velocity: .zero, elapsed: 0, land: r.land).0
+        let i = r.land.index(p)!
+        if case let .bones(origin) = x {
+            let target = ([i] + r.land.under(p, Brush(radius: 1))).first { j in
+                !r.land[j].isBuilt && [.none, .flower, .grass].contains(r.land[j].growth)
+            } ?? origin
+            return SIMD3(r.land.middle(target), Float(r.land[target].rise) / 4)
+        }
+        if case .gear = x { return SIMD3(r.land.middle(i), Float(r.land[i].rise) / 4) }
+        return SIMD3(p, r.land[i].soil.isSea ? 0 : r.people.footing(near: p)?.z ?? 0)
+    }
+    func preview(_ x: Load, velocity: SIMD2<Float>, _ r: Realm) -> SIMD3<Float> {
+        let p = Self.path(from: crane, velocity: velocity, elapsed: Self.fallTime, land: r.land).0
+        let target = destination(x.cargo, at: p + x.offset, r)
+        if case let .body(id) = x.cargo, let crowd = r.people as? CrowdWorld { return crowd.landing(id, at: target) ?? target }
+        return target
+    }
     func put(_ x: Cargo, at point: SIMD2<Float>, thrown: Bool, _ r: Realm) {
-        let high = r.land.origin + SIMD2(Float(r.land.width),Float(r.land.depth))
-        let p = simd_clamp(point, r.land.origin + 0.01, high - 0.01)
-        guard let i = r.land.index(p) else { return }
-        let t = r.land[i], q = SIMD3(p, t.soil.isSea ? 0 : r.people.footing(near: p)?.z ?? 0)
+        let q = destination(x, at: point, r), i = r.land.index([q.x,q.y])!
         switch x {
         case let .part(part): (r.people as? CrowdWorld)?.movePart(part.id, to: q, held: false)
         case let .gear(item):
             r.items[item.id] = item; r.part(GiftsDomain.self).lay(item.id, .ground(i), r)
-        case let .bones(origin):
-            let target = ([i] + r.land.under(p, Brush(radius: 1))).first { j in
-                !r.land[j].isBuilt && [.none, .flower, .grass].contains(r.land[j].growth)
-            } ?? origin
-            r.land.edit(target) { $0.growth = .bones; $0.stage = 0; $0.strain = $0.biome }
-            r.before?.lift?.bones.append(target)
+        case .bones:
+            r.land.edit(i) { $0.growth = .bones; $0.stage = 0; $0.strain = $0.biome }
+            r.before?.lift?.bones.append(i)
         case let .body(id):
             r.held.remove(id); guard r.souls[id] != nil else { return }
             r.heed(.being(id)); r.people.place(id, at: q); r.people.order(id, nil); r.cure(id, "carried")
+            guard let p = r.place(id), let landed = r.land.index(p) else { return }
+            let t = r.land[landed]
             if !r.isAlive(id) { r.part(GoreDomain.self).landed(id, at: p, r); return }
             r.souls[id]?.urge = ""; r.cheer(id, -0.08, "Something large put me here."); r.tell(Tiding(.touched, id, at: p))
             guard !t.soil.isSea, !r.isLaw("hand.unhurt") else { return }

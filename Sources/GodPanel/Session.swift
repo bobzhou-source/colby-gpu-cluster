@@ -218,15 +218,16 @@ public struct Key: Equatable, Sendable { public enum Code: Equatable, Sendable {
         }
         motion = (p, now, v)
     }
-    private var momentum: SIMD2<Float> {
-        guard let m = motion else { return .zero }
-        return m.velocity * max(0, 1 - Float(ProcessInfo.processInfo.systemUptime - m.time) * 10)
+    var momentum: SIMD2<Float> {
+        guard let m = motion, ProcessInfo.processInfo.systemUptime - m.time < 0.1 else { return .zero }
+        return m.velocity
     }
     private func carry(_ spot: Spot?, last: Bool = false, cancel: Bool = false) {
         guard let p = spot?.ground ?? motion?.at ?? grip?.ground else { return }
         if !last { moveGrip(p) }
         var s = Stroke("hand.lift", at: p, isFirst: false); s.isLast = last
-        if last { if !cancel { s.pull = momentum }; grip = nil; motion = nil }
+        s.pull = cancel ? .zero : momentum
+        if last { grip = nil; motion = nil }
         usher.hand(s)
     }
     private enum Move { case left, right, up, down }
@@ -380,7 +381,7 @@ public struct Key: Equatable, Sendable { public enum Code: Equatable, Sendable {
             var s = stroke(p, spot, first: first, last: last)
             if first { grip = spot; motion = nil }
             else if last { s.pull = momentum; grip = nil; motion = nil }
-            else if motion?.at != spot.ground { moveGrip(spot.ground) }
+            else if motion?.at != spot.ground { moveGrip(spot.ground); s.pull = momentum }
             usher.hand(s, seat: first ? spot.seat : nil); return
         }
         let target = p.aim == .person

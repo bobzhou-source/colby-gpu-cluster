@@ -112,12 +112,31 @@ import XCTest
     }
     func testThrownCorpseTravelsBeyondPointerAndCannotBeDuplicatedAfterDecay() throws {
         let s = village(), id = try corpse(s), r = s.desk.realm!
-        s.session.down(start); s.session.drag(CGPoint(x: 185, y: 265)); s.session.drag(end); release(s)
-        XCTAssertGreaterThan(try XCTUnwrap(r.place(id)).x, 25.5)
+        s.session.down(start); s.session.drag(CGPoint(x: 185, y: 265)); s.session.drag(end); s.beat(1)
+        let ghost = try XCTUnwrap(s.session.aimFrame()?.destination(for: .being(id)))
+        XCTAssertGreaterThan(ghost.x, 25.5)
+        release(s)
+        XCTAssertEqual(r.place(id), [ghost.x,ghost.y])
         let g = r.part(GoreDomain.self), x = try XCTUnwrap(g.remains.first { $0.body == id })
         g.clear(x.id, r)
         XCTAssertNotEqual(r.undo(), "Taken back.")
         XCTAssertNil(r.souls[id]); XCTAssertFalse(g.remains.contains { $0.id == x.id })
+    }
+    func testBasketPausesTheCursedDeadUntilTheyAreReleased() throws {
+        let s = village(); s.beat()
+        let r = s.desk.realm!, g = r.part(GoreDomain.self)
+        r.setLaw("gore.risen", true)
+        let id = try XCTUnwrap(r.create("human", at: [10.5,10.5]))
+        r.afflict(id, "cursed", for: 60); r.harm(id, 9999, .crush); s.beat(2)
+        let left = try XCTUnwrap(g.stirs.first { $0.body == id }).at - r.time
+        _ = r.wield(Stroke("hand.pack", at: [10.5,10.5], brush: Brush(radius: 0)))
+        XCTAssertFalse(g.raise(id, into: "skeleton", r))
+        s.beat(300)
+        XCTAssertTrue(r.dead.contains(id))
+        XCTAssertEqual(try XCTUnwrap(g.stirs.first { $0.body == id }).at - r.time, left, accuracy: 0.001)
+        _ = r.wield(Stroke("hand.unpack", at: [24.5,26.5]))
+        s.beat(300)
+        XCTAssertTrue(r.isAlive(id)); XCTAssertEqual(r.souls[id]?.species, "skeleton")
     }
     func testBasketStoresLooseObjectsTogetherAndReleasesThemOnce() throws {
         let s = village(), id = try corpse(s), r = s.desk.realm!, hand = r.part(HandDomain.self)
@@ -168,6 +187,15 @@ import XCTest
         XCTAssertLessThan(simd_distance(low,[3,3,0]), 0.2); XCTAssertFalse(r.held.contains(id))
         session.host.crowd = { visit in visit(Int(id.index),row,low) }
         try picture("dropped",session,row,low,scale)
+        // The crowd pushes a body inward at the edge; both ghost and remains follow it.
+        let edge = SIMD2<Float>(23.98, 2)
+        _ = r.wield(Stroke("hand.lift", at: edge, hit: .being(id)))
+        let h = r.part(HandDomain.self), target = h.preview(try XCTUnwrap(h.hung.first), velocity: .zero, r)
+        XCTAssertLessThan(target.x, edge.x)
+        var up = Stroke("hand.lift", at: edge, isFirst: false); up.isLast = true
+        _ = r.wield(up); step(34)
+        XCTAssertEqual(r.place(id), [target.x,target.y])
+        XCTAssertEqual(r.part(GoreDomain.self).remains.first { $0.body == id }?.at, r.place(id))
     }
     private func picture(_ name: String, _ session: GodSession, _ row: CrowdBody, _ place: SIMD3<Float>, _ unit: CGFloat) throws {
         guard let dir = ProcessInfo.processInfo.environment["CGC_STRIP"] else { return }

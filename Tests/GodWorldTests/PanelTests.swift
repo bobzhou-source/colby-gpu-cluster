@@ -181,7 +181,7 @@ import XCTest
         XCTAssertEqual(all.last!.held, 2, accuracy: 0.11); XCTAssertTrue(all.last!.isLast); XCTAssertEqual(all.map(\.held), all.map(\.held).sorted()); XCTAssertEqual(s.session.held, 0) }
     func testAnEmptyHandPansCarriesAndLooks() async throws { let s = Sitting(), who = s.add(10, 10)
         s.drag([(300, 300), (320, 300), (330, 310)]); XCTAssertEqual(s.pans.reduce(.zero) { CGSize(width: $0.width + $1.width, height: $0.height + $1.height) }, CGSize(width: 30, height: 10))
-        s.beat(15)
+        s.beat(15 * Int(Realm.framesPerTick))
         s.session.down(CGPoint(x: 100, y: 100)); s.session.drag(CGPoint(x: 140, y: 100)); s.beat(1)
         let high = try XCTUnwrap(s.hamlet.being(who)).place
         XCTAssertGreaterThan(high.z, 2); XCTAssertEqual(high.x, 14, accuracy: 0.15)

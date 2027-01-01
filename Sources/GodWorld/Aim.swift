@@ -145,6 +145,11 @@ public struct AimWorld: Sendable {
         }
     }
     public private(set) var gear: [Ref: (low: SIMD3<Float>, high: SIMD3<Float>)] = [:], flying: [Parcel] = []
+    public struct Landing: Sendable {
+        public let subject: Subject, still: SIMD3<Float>, moving: SIMD3<Float>
+        public func position(throwing: Bool) -> SIMD3<Float> { throwing ? moving : still }
+    }
+    public private(set) var landings: [Landing] = []
     public func loose(at p: SIMD2<Float>, height: Float, slope: Float) -> Subject? {
         let origin = SIMD3(p,height), inverse = SIMD3(2*slope,2*slope,1)
         var best = height - 0.02, hit: Subject?
@@ -185,7 +190,19 @@ public struct AimWorld: Sendable {
                 }
             }
         }
-        if !hand.hung.isEmpty { flying = show(hand.hung, hand.crane + SIMD2(Float(sin(r.seconds * 5)) * 0.12,0), HandDomain.height) }
+        if !hand.hung.isEmpty {
+            flying = show(hand.hung, hand.crane + SIMD2(Float(sin(r.seconds * 5)) * 0.12,0), HandDomain.height)
+            landings = hand.hung.map { x in
+                let subject: Subject = switch x.cargo {
+                case let .body(id): .being(id)
+                case let .part(part): .being(part.id)
+                case let .gear(item): .item(item.id)
+                case let .bones(i): .tile(i)
+                }
+                let still = hand.preview(x, velocity: .zero, r)
+                return Landing(subject: subject, still: still, moving: hand.pull == .zero ? still : hand.preview(x, velocity: hand.pull, r))
+            }
+        }
         for f in hand.falling { let (p,h) = hand.flight(f.drop,r); flying += show(f.drop.load,p,h) }
         for v in r.part(TownsDomain.self).order { if let g = r.groups[v] { towns.append((v, g.middle, g.numbers["people"] ?? Double(BodyKind.civilian.rawValue))) } }
     }

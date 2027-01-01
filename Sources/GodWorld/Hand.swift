@@ -42,6 +42,7 @@ public final class HandDomain: Domain {
     // What the hand holds at the moment, and what is kept with the world.
     var tasks: [BodyID: Task] = [:], blows: [BodyID: Double] = [:], chosenSpell = ""
     var hung: [Load] = [], crane = SIMD2<Float>.zero, basket: [Cargo] = [], lift: Realm.Before.Lift?, falling: [Flight] = []
+    var pull = SIMD2<Float>.zero
     struct Kept: Codable { var name: String, value: Value }
     var kept: [Kept] = [], keptIndex = 0; var keptNow: Kept? { kept.indices.contains(keptIndex) ? kept[keptIndex] : kept.first }
     struct Cut { var tiles: [SIMD2<Int32>: Tile] }

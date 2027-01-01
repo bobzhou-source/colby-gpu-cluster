@@ -149,7 +149,7 @@ public final class GoreDomain: Domain {
     /// No more risen than the living can stand.
     private func room(_ r: Realm) -> Bool { ["zombie", "skeleton", "ghost", "mycel", "ghoul"].reduce(0) { $0 + (census[$1] ?? 0) } < 4 + persons / 5 }
     /// The dead gets up as something else, with its name and without its village.
-    @discardableResult func raise(_ id: BodyID, into species: String, by other: BodyID? = nil, _ r: Realm) -> Bool { guard let kind = Lore.species[species], r.hasRoom(for: kind), let s = r.souls[id], !r.isAlive(id), let at = r.place(id) else { return false }
+    @discardableResult func raise(_ id: BodyID, into species: String, by other: BodyID? = nil, _ r: Realm) -> Bool { guard !r.held.contains(id), let kind = Lore.species[species], r.hasRoom(for: kind), let s = r.souls[id], !r.isAlive(id), let at = r.place(id) else { return false }
         r.souls[id]!.statuses = [:]; r.lastBlow[id] = nil; r.renew(id); r.mend(id, max(1, r.stats(id)[.health])); guard r.isAlive(id) else { return false }
         if s.species != species { r.turn(id, into: species, by: other); r.souls[id]!.was = nil }; r.souls[id]!.turnsBack = nil; r.souls[id]!.urge = ""; for k in [GroupKind.village, .kingdom, .army, .clan, .alliance] where s[k] != 0 { r.join(id, k, 0) }
         r.souls[id]!.office = ""
@@ -283,7 +283,10 @@ public final class GoreDomain: Domain {
             case .ruled where t.word.hasPrefix("gore."): rule(t.word, r)
             case .struck: if let p = t.at, r.gore != .off, let x = nearest(p, within: 2), let b = x.body { r.people.launch(b, [0, 0, 3]) }
             default: break } }
-        if shown != r.gore { display(r) }; for s in stirs where s.at <= r.time && remains.contains(where: { $0.body == s.body }) { raise(s.body, into: s.into, r) }; stirs.removeAll { $0.at <= r.time }
+        if shown != r.gore { display(r) }
+        for i in stirs.indices where r.held.contains(stirs[i].body) { stirs[i].at += 1.0 / 30 }
+        for s in stirs where s.at <= r.time && remains.contains(where: { $0.body == s.body }) { raise(s.body, into: s.into, r) }
+        stirs.removeAll { $0.at <= r.time && !r.held.contains($0.body) }
         for id in r.rota[Int(r.steps % 30)] where r.isAlive(id) { tend(id, r) }; soak(r); rot(r); weather(r) }
     /// Bones are gathered by whoever owns the ground, or sink into it.
     private func weather(_ r: Realm) { for i in stride(from: Int(r.steps % 300), to: r.land.tiles.count, by: 300) where r.land[i].growth == .bones && r.dice.roll() < 0.05 { let v = r.land.owner[i]; if v != 0, r.groups[v] != nil { r.groups[v]!.goods[.bones, default: 0] += 1; r.land.edit(i) { $0.growth = .none } } else { r.land.edit(i) { $0.growth = $0.biome == .none ? .none : .flower; $0.stage = 0 } } } }

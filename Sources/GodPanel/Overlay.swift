@@ -149,13 +149,17 @@ struct AimFrame {
     var at: CGPoint, spot: Spot, world: AimWorld, style: AimStyle, footprint = Footprint()
     var label: String?, target: Silhouette.Sprite?, origin: SIMD3<Float>?, small = false
     var landing: Spot?
+    var throwing = false
+    func destination(for subject: Subject) -> SIMD3<Float>? {
+        world.landings.first { $0.subject == subject }?.position(throwing: throwing)
+    }
 }
 extension GodSession {
     func aimFrame() -> AimFrame? {
         guard let at = pointerAt, view.driven.isEmpty, trace.isEmpty, let spot = pointed(at) else { return nil }
         let world = desk.aim, style = power?.aim ?? .none
         var frame = AimFrame(at: at, spot: spot, world: world, style: style)
-        if let grip { frame.landing = grip; return frame }
+        if let grip { frame.landing = grip; frame.throwing = momentum != .zero; return frame }
         if case .tile? = spot.loose { frame.label = "Bones" }
         if power == nil || (power?.requiresPerson(second: first != nil) == true && pull == nil) {
             if let seat = spot.seat, let b = spot.body, let pose = Silhouette.pose(b) {
@@ -341,11 +345,15 @@ public struct GodOverlay: View { let session: GodSession, theme: GodTheme
             let p = project(parcel.at)
             let shade = CGRect(x: p.x-unit*0.32, y: p.y-unit*0.14, width: unit*0.64, height: unit*0.28)
             c.fill(Path(ellipseIn: shade), with: .color(.black.opacity(0.3)))
-            if f.landing != nil { drawSprite(image, at: parcel.at, scale: 1.4, target: false, blocked: false) }
+            if let target = f.destination(for: parcel.subject) { drawSprite(image, at: target, scale: 1.4, target: false, blocked: false) }
             drawSprite(image, at: parcel.at + [0,0,parcel.above], scale: 1.4, target: false, blocked: false, alpha: 1)
         }
         if let grip = f.landing {
-            let feet = SIMD3(f.spot.ground, f.spot.height), p = project(feet)
+            let target = f.world.landings.first { x in
+                if case let .being(id) = x.subject, let seat = grip.seat { return Int(id.index) == seat.row }
+                return x.subject == grip.loose
+            } ?? f.world.landings.first
+            let feet = target?.position(throwing: f.throwing) ?? SIMD3(f.spot.ground, f.spot.height), p = project(feet)
             let shadow = Path(ellipseIn: CGRect(x: p.x-unit*0.44, y: p.y-unit*0.19, width: unit*0.88, height: unit*0.38))
             c.fill(shadow, with: .color(.black.opacity(0.36)))
             c.stroke(shadow, with: .color(mint.opacity(0.85)), lineWidth: 1)
