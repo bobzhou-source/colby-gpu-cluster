@@ -15,7 +15,7 @@ struct PageRoom: View { let session: GodSession; @Environment(\.god) private var
         else { Empty(title: "Looking closer", line: "The desk is writing this page.") }
     }.frame(maxWidth: .infinity, maxHeight: .infinity).overlay(alignment: .topTrailing) { SignButton("xmark", "Close") { session.close() }.padding(6) } }
     private func head(_ p: Page) -> some View { VStack(spacing: 8) { HStack(spacing: 10) {
-            if let b = p.banner { BannerView(b, size: 34) } else if let k = p.portrait { Button { session.use("hand.poke") } label: { FigureView(kind: k, look: p.look, size: 44, isWalking: true).frame(width: 48, height: 48).background(god.raised, in: .rect(cornerRadius: 6)) }.buttonStyle(.plain).help("Poke").accessibilityLabel("Poke \(p.title)") }
+            if let b = p.banner { BannerView(b, size: 34) } else if let k = p.portrait { Button { session.use("hand.poke") } label: { FigureView(kind: k, look: p.look, size: 44, isWalking: true, coat: p.coat, metal: p.metal).frame(width: 48, height: 48).background(god.raised, in: .rect(cornerRadius: 6)) }.buttonStyle(.plain).help("Poke").accessibilityLabel("Poke \(p.title)") }
             VStack(alignment: .leading, spacing: 1) { HStack(spacing: 5) { Text(p.title).font(.head).foregroundStyle(p.isTouched ? god.brass : god.ink).lineLimit(1); if p.isTouched { Image(systemName: "seal").font(.small).foregroundStyle(god.brass).help("You changed this one.").accessibilityLabel("You changed this one") } }; if !p.subtitle.isEmpty { Text(p.subtitle).font(.plain).foregroundStyle(god.soft).lineLimit(2) } }
             Spacer(minLength: 28) }.padding(.top, 8)
         HStack(spacing: 2) { if session.trail.count > 1 { SignButton("arrow.uturn.backward", "Back to the page before") { session.goBack() } }
