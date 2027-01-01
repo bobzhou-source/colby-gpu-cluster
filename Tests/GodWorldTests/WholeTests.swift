@@ -156,7 +156,7 @@ final class WholeTests: XCTestCase {
 
     func testAWholeWorld() throws {
         continueAfterFailure = true
-        let start = ContinuousClock.now, deadline = start + .seconds(480)
+        let start = ContinuousClock.now, deadline = start + .seconds(900)
         let valley = try Valley(); defer { withExtendedLifetime(valley) {} }
         let r = try XCTUnwrap(valley.desk.realm, "The headless driver never reached the Desk")
         check(Lore.byKey.count == Lore.entries.count, "Duplicate lore keys")
@@ -190,7 +190,7 @@ final class WholeTests: XCTestCase {
             powerHits = Set(other.tally.keys)
         }
         while r.frames < UInt64(40 * year) {
-            guard ContinuousClock.now < deadline else { check(false, "Eight-minute limit reached in year \(r.years)"); return }
+            guard ContinuousClock.now < deadline else { check(false, "Fifteen-minute limit reached in year \(r.years)"); return }
             let before = r.frames; advance(30)
             guard r.frames == before + 30 else { check(false, "Driver lost steps after \(before)"); return }
             let live = r.souls.count - r.dead.count

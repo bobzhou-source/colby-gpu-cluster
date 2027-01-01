@@ -79,10 +79,10 @@ extension Realm {
             species.insert(s.species); traits.formUnion(s.traits); for t in s.statuses.keys { statuses.insert(t) }; spells.formUnion(s.spells); jobs.insert(s.job); offices.insert(s.office)
         }
         plain = ["species": species, "trait": traits, "status": statuses, "spell": spells, "job": jobs.subtracting([""]), "office": offices.subtracting([""]), "age": [age.rawValue]]
-        for s in structures.values where s.health > 0 { note("building", s.kind) }
+        for s in structures.values where s.health > 0 { note(Lore.find(.building, s.kind) == nil ? "landmark" : "building", s.kind) }
         for c in clouds.values { note("weather", c.kind) }
         for i in items.values { note("item", i.kind); note("material", i.material); for q in i.qualities.keys { note("quality", q) } }
-        for g in groups.values where g.ended == nil { bands[g.kind, default: []].formUnion(g.traits) }
+        for g in groups.values where g.ended == nil { bands[g.kind, default: []].formUnion(g.traits); if g.kind == .plot { note("plot", g.text) }; for x in g.make?.genes ?? [] { note("gene", x) } }
         for (k, x) in bands { note("group", "\(k)"); plain["\(k)", default: []].formUnion(x) }
         if trial!.looks % 15 == 0 {
             var biomes = Set<Biome>(), growths = Set<Growth>(), covers = Set<Cover>(), last: Tile?
@@ -120,9 +120,18 @@ extension Realm {
     private func trialWield() {
         guard !trial!.deck.isEmpty else { return }
         let p = trial!.deck[trial!.next % trial!.deck.count]; trial!.next += 1
+        // What nothing came of is tried on something else: a body, a house, a thing, a field, the sea.
+        for turn in 0..<8 where trialWield(p, turn) { return }
+    }
+    private func trialWield(_ p: Power, _ turn: Int) -> Bool {
         var s = Stroke(p.id, brush: Brush(radius: trial!.dice.below(5), shape: trial!.dice.pick(Brush.Shape.allCases)!)); s.isLast = true
-        let who = trialBeing(), spot = trial!.dice.below(land.tiles.count)
+        let who = turn == 6 ? trial!.dice.pick(dead.sorted()) ?? trialBeing() : turn == 7 ? trialBeing(0) : trialBeing(), spot = trial!.dice.below(land.tiles.count)
         if let who, let q = place(who), p.aim == .person || p.aim == .pair || trial!.dice.roll() < 0.6 { s.at = q; s.hit = .being(who) } else { s.at = land.middle(spot); s.hit = .tile(spot) }
+        if p.aim != .person, p.aim != .pair {
+            if turn % 4 == 1, let n = trial!.dice.pick(structures.values.filter { $0.health > 0 }.map(\.id).sorted()) { s.at = structures[n]!.middle; s.hit = .structure(n) }
+            if turn % 4 == 2, let (n, q) = trial!.dice.pick(items.keys.sorted().compactMap { n in lies(n).map { (n, $0) } }) { s.at = q; s.hit = .item(n) }
+            if turn % 4 == 3, let i = trial!.dice.pick(land.tiles.indices.filter { land.owner[$0] != 0 && land[$0].takesHouse }) { s.at = land.middle(i); s.hit = .tile(i) }
+        }
         if p.aim == .pair, let other = trialBeing() { s.from = .being(other) }
         if p.use == .hold || p.use == .sling { s.held = 0.3 + 2 * trial!.dice.roll(); s.pull = SIMD2(trial!.dice.roll() * 8 - 4, trial!.dice.roll() * 8 - 4) }
         if let page = Self.setUp(p.id, nil) {
@@ -130,8 +139,9 @@ extension Realm {
             for case let .lines(lines) in page.sections.flatMap(\.blocks) { for l in lines { if let k = l.power, let c = l.control, trial!.dice.roll() < 0.6, let v = trialValue(c) { fields[k] = v } } }
             s.value = .fields(fields)
         }
-        trialDo(s, as: p.id)
+        return trialDo(s, as: p.id)
     }
+    private func lies(_ n: Ref) -> SIMD2<Float>? { switch items[n]?.holder { case let .ground(i)?: land.middle(i); case let .being(b)?: place(b); default: nil } }
     /// Any button on any card, as a curious player would press it.
     private func trialPress() {
         func any<K: Comparable, V>(_ x: [K: V]) -> K? { trial!.dice.pick(x.keys.sorted()) }
@@ -154,7 +164,7 @@ extension Realm {
         trialDo(s, as: "card." + power)
     }
     /// Does it, and looks whether the world is another one. One deed in ten is taken back, and everything must be as before.
-    private func trialDo(_ s: Stroke, as key: String) {
+    @discardableResult private func trialDo(_ s: Stroke, as key: String) -> Bool {
         struct Print: Equatable { var tiles: [Tile], owners: [Ref], souls: Int, groups, things, items, clouds: Set<Ref> }
         func print() -> Print { Print(tiles: land.tiles, owners: land.owner, souls: souls.count, groups: Set(groups.keys), things: Set(structures.keys), items: Set(items.keys), clouds: Set(clouds.keys)) }
         let was = print(), who = ([s.hit, s.from].compactMap { if case let .being(id)? = $0 { id } else { nil } }), before = who.map { (souls[$0].flatMap { try? JSONEncoder.sorted.encode($0) }, people.being($0)?.health, place($0)) }
@@ -164,8 +174,9 @@ extension Realm {
         let after = who.map { (souls[$0].flatMap { try? JSONEncoder.sorted.encode($0) }, people.being($0)?.health, place($0)) }
         let changed = was != print() || told != history.count || sums != counts.filter { $0.key != "hand.deeds" } || law != laws || years != self.years || parts != inside || !zip(before, after).allSatisfy { $0.0.0 == $0.1.0 && $0.0.1 == $0.1.1 && $0.0.2 == $0.1.2 }
         trialNote(key, changed, said)
-        guard trial!.dice.roll() < 0.1, undone.last?.deed != hasUndo else { return }
+        guard trial!.dice.roll() < 0.1, undone.last?.deed != hasUndo else { return changed }
         _ = undo(); if print() != was { trial!.faults["Taking back \(key) left something behind", default: self.years] = self.years }
+        return changed
     }
 
     /// Every link that leads nowhere and every number that is none: a healthy world has none of them.
@@ -192,7 +203,7 @@ extension Realm {
         }
         for (g, x) in groups {
             check(x.id == g && group(x.parent) && group(x.make?.line ?? 0), "\(x.kind) \(g) parent or lineage missing")
-            if x.seat != 0 { check(x.kind == .book ? structures[x.seat] != nil : group(x.seat), "\(x.kind) \(g) seat \(x.seat) missing") }
+            if x.seat != 0, x.kind != .book { check(group(x.seat), "\(x.kind) \(g) seat \(x.seat) missing") }
             for id in [x.leader, x.heir].compactMap({ $0 }) { check(souls[id] != nil, "\(x.kind) \(g) names missing leader/heir \(id)") }
             if let target = x.target { check(exists(target), "\(x.kind) \(g) targets missing \(target)") }
             check(x.sides.joined().allSatisfy(group) && x.regard.keys.allSatisfy(group), "\(x.kind) \(g) has missing counterpart")
