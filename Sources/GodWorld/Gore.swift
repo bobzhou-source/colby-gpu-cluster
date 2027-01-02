@@ -61,7 +61,7 @@ public final class GoreDomain: Domain {
         let haunts: [BodyID: Haunt]?
     }
     private var haunts: [BodyID: Haunt] = [:]
-    private(set) var remains: [Remain] = [], graves: [Ref: Grave] = [:], stirs: [Stir] = []
+    var graves: [Ref: Grave] = [:]; private(set) var remains: [Remain] = [], stirs: [Stir] = []
     var stains: [Int: Stain] = [:], weather = [[Int]](repeating: [], count: 30)
     var soles: [BodyID: Sole] = [:]
     private var next = 1, digs: [BodyID: Digging] = [:], noses: [BodyID: SIMD2<Float>] = [:], bites: [BodyID: Int] = [:], shown = Gore.full
