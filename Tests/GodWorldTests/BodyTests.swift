@@ -232,6 +232,38 @@ final class BodyLivesTests: XCTestCase {
         var isAsleep = false; for _ in 0..<30 where !isAsleep { t.run(0.2); isAsleep = r.has(status: "asleep", id) }
         XCTAssertTrue(isAsleep); XCTAssertGreaterThan(r.tally["urge.body.nap"] ?? 0, was)
     }
+    private func cover(_ frost: UInt8, _ r: Realm) { for i in r.land.tiles.indices { r.land.edit(i) { $0.frost = frost } } }
+    func testChildrenPlayInTheSnowAndComeInWhenTheyAreCold() throws {
+        let (t, folk, child, _, _, _) = try hamletWithAHouse(), r = t.r, towns = r.part(TownsDomain.self), mother = folk[0], friend = folk[1]; r.driven = []
+        let house = try XCTUnwrap(r.structures.values.first { $0.kind == "house" }?.id); r.souls[child]!.mother = mother; r.souls[child]!.home = house
+        r.souls[friend]!.isGrown = false; r.souls[friend]!.born = r.years - 5; r.renew(friend)
+        r.souls[mother]!.hushed = Set(Lore.urges.map(\.id)); for id in [child, friend] { only("body.snow", id, r) }
+        func play(_ most: Int, until isOver: () -> Bool) { for _ in 0..<most where !isOver() { cover(120, r)
+            for id in [child, friend] { for n in Need.allCases { r.souls[id]![n] = 1 }; r.souls[id]!.rests = [:] }; r.souls[mother]!.mood = 0; t.run(0.2) } }
+        // A hit is a laugh and nothing worse.
+        var hasLaughed = false; play(300) { hasLaughed = hasLaughed || t.hamlet.shots.contains { $0.0 == .snowball } && (r.has(status: "laughing", child) || r.has(status: "laughing", friend)); return hasLaughed }
+        XCTAssertTrue(hasLaughed)
+        for id in [child, friend] { XCTAssertEqual(r.people.being(id)?.health, 1); XCTAssertFalse(r.has(status: "slowed", id)); XCTAssertFalse(r.souls[id]!.memories.contains { $0.event == .hurt }) }
+        // Alone, a child builds a snowman. It lasts as long as the snow.
+        r.souls[friend]!.isGrown = true; r.souls[friend]!.born = r.years - 30; r.souls[friend]!.mood = 0; r.souls[friend]!.hushed = Set(Lore.urges.map(\.id)); r.renew(friend)
+        func snowmen() -> Int { r.structures.values.filter { $0.kind == "snowman" }.count }
+        play(400) { snowmen() > 0 }; XCTAssertEqual(snowmen(), 1)
+        // Too cold: called in, and through the door.
+        r.souls[child]!.urge = ""; play(100) { r.souls[child]!.urge == "body.snow" }; XCTAssertEqual(r.souls[child]!.urge, "body.snow")
+        r.souls[child]![.warmth] = 0.38; for _ in 0..<100 where towns.inside[child] == nil { t.run(0.2) }
+        XCTAssertEqual(towns.inside[child]?.thing, house); XCTAssertTrue(r.souls[child]!.thoughts.contains { $0.text.hasSuffix("called me in. I was winning.") })
+        for _ in 0..<150 where snowmen() > 0 { cover(0, r); t.run(0.2) }; XCTAssertEqual(snowmen(), 0)
+    }
+    func testWhoeverIsColdGoesInOrToTheFire() throws {
+        let (t, folk, _, _, _, _) = try hamletWithAHouse(), r = t.r, towns = r.part(TownsDomain.self); r.driven = []
+        let house = try XCTUnwrap(r.structures.values.first { $0.kind == "house" }?.id), fire = try XCTUnwrap(r.structures.values.first { $0.kind == "fire" }?.middle)
+        r.souls[folk[0]]!.home = house; r.souls[folk[1]]!.home = 0
+        for id in folk { only("body.warm", id, r); r.souls[id]![.warmth] = 0.2 }
+        var isIn = false, isWarm = false
+        for _ in 0..<150 where !isIn || !isWarm { t.run(0.2); isIn = isIn || towns.inside[folk[0]]?.thing == house
+            if r.souls[folk[1]]![.warmth] > 0.6, !isWarm { isWarm = true; XCTAssertTrue(towns.inside[folk[1]] != nil || r.place(folk[1]).map { simd_distance($0, fire) < 2.5 } == true) } }
+        XCTAssertTrue(isIn); XCTAssertTrue(isWarm)
+    }
     func testWhoeverGoesOffAtTheEndTakesALastWalk() throws {
         for isSpared in [false, true] {
             let (t, folk, child, village, _, _) = try hamletWithAHouse(), r = t.r, body = r.part(BodyDomain.self), old = folk[0], other = folk[1]; r.driven = []

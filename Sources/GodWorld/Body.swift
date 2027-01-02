@@ -5,7 +5,7 @@ import WorldSim
 
 /// Bodies, characters and lines of descent: what sets beings apart, what they need, how they feel, love, multiply, grow and grow old.
 public final class BodyDomain: Domain {
-    public static let name = "body", powers: [Power] = [], urges = BodyMind.urges, entries = linked(BodyTraits.all + BodyMakes.all + BodyGenes.all + BodyFoods.all + BodyMind.entries)
+    public static let name = "body", powers: [Power] = [], urges = BodyMind.urges, entries = linked(BodyTraits.all + BodyMakes.all + BodyGenes.all + BodyFoods.all + BodyMind.entries + snowEntries)
     /// Ties that the code makes and no rule shows: chance hands out and swaps traits, diets decide what is eaten, a meal fills, brains carry the talking.
     private static func linked(_ all: [Entry]) -> [Entry] { let chance = ["gene.\(BodyGenes.jumper)", "make.mirror"], swaps = ["gene.\(BodyGenes.jumper)", "make.restless"]
         let to: [String: [String]] = ["make.speech": ["urge.body.farchat"], "make.farspeakers": ["urge.body.farchat"], "make.dreamwalkers": ["urge.body.dreamwalk", "food.dreams"], "make.sunnyside": ["make.feeling"], "trait.coldhearted": ["make.feeling"], "trait.bookish": ["make.memory"], "trait.bubbleborn": ["status.shielded", "urge.body.hitback"], "urge.body.flee": ["urge.body.look"], "urge.body.fight": ["trait.veteran", "trait.giantslayer"], "urge.body.hitback": ["trait.giantslayer"], "make.uplifted": ["make.reason", "make.memory", "make.feeling", "make.speech"], "make.reason": ["urge.body.potter", "urge.body.stand"]]
@@ -59,7 +59,7 @@ public final class BodyDomain: Domain {
     private var lastTime = 0.0
     public func step(_ r: Realm) { beat = max(0, min(20, (r.time - lastTime) * 30)); lastTime = r.time
         for t in r.tidings { hear(t, r) }
-        let n = Int(r.steps % 30); if n == 0 { muster(r) }
+        let n = Int(r.steps % 30); if n == 0 { muster(r); melt(r) }
         for id in r.rota[n] where !r.held.contains(id) { pulse(id, r) }
         if n == 7 { for id in more.keys.filter({ r.souls[$0] == nil }) { more[id] = nil }; for id in acts.keys.filter({ r.souls[$0] == nil }) { acts[id] = nil }; for id in paused.keys.filter({ r.souls[$0] == nil || r.time - paused[$0]!.left > BodyMind.patience }) { paused[id] = nil } } }
     /// How many of each kind there are, once a second; and makes nobody belongs to any more close their book.
@@ -105,7 +105,7 @@ public final class BodyDomain: Domain {
         var cameThrough = false
         if isPerson, !s.isGrown {
             var x = m.past ?? Past()
-            if s[.food] < 0.25 { x.hungry += b }; if s[.safety] < 0.35 { x.scared += b }; if s[.company] < 0.15 { x.lonely += b }; if s.urge == "body.play" { x.played += b }
+            if s[.food] < 0.25 { x.hungry += b }; if s[.safety] < 0.35 { x.scared += b }; if s[.company] < 0.15 { x.lonely += b }; if s.urge == "body.play" || s.urge == "body.snow" { x.played += b }
             m.past = x
         } else if isPerson, hasHunger {
             if s[.food] < 0.12 { var x = m.past ?? Past(); x.famine += b; m.past = x }
