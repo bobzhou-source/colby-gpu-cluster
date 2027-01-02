@@ -352,6 +352,7 @@ extension HandDomain {
             next = i
         }
         prayers[next].isCalled = true; rang = prayers[next].kind
+        r.note("prayer.called." + prayers[next].kind.rawValue)
     }
     private func call(_ x: Prayer) -> String { "\(x.village).call.\(x.kind.rawValue)" }
     /// Fire, foes, hunger and illness, where they are the trouble of many.

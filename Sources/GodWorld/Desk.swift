@@ -349,8 +349,7 @@ extension Tile {
         if fire > 40 { return 0xF08A2E }
         return surfaceColour ?? dryColour
     }
-    /// The save thumbnail has one sample per tile, so use the mean coverage of a
-    /// drift here. All camera zooms use the actual contour in Ground.metal.
+    /// Same blanket as Ground.metal, without the local shade and hearth light.
     func mapColour(_ calendar: SIMD3<Float>) -> UInt32 {
         guard catchesSnow else { return colour }
         var base = dryColour
@@ -359,9 +358,10 @@ extension Tile {
             if calendar.y > 0 { base = GroundLook.mix(base, tree ? 0xDF8224 : 0xD39235, calendar.y * (tree ? 0.87 : 0.4)) }
             if calendar.z > 0 { base = GroundLook.mix(base, tree ? 0xF7B6C4 : 0x9EDB55, calendar.z * (tree ? 0.18 : 0.24)) }
         }
-        let drift = max(0, calendar.x - 0.18) * (soil == .summit || soil == .mountain ? 1 : 0.79)
-        let snow = max(Float(snowDepth) / 15, drift)
-        return snow > 0 ? GroundLook.mix(base, 0xE4EDF0, snow) : base
+        let high = soil == .summit || soil == .mountain || biome == .frostrack || biome == .cloudbed
+        let depth = min(1, max(0, (calendar.x - 0.12) / (high ? 0.61 : 0.76)))
+        let snow = max(Float(snowDepth) / 15, 0.95 * depth * depth * (3 - 2 * depth))
+        return snow > 0 ? GroundLook.mix(base, 0xC6DEFA, snow) : base
     }
     private var dryColour: UInt32 {
         switch cover { case .solder: return 0xF0A040; case .slag: return 0x4A4346; case .etchant: return 0x9BE05A; case .etched: return 0x7F8A5C; case .bitrot: return 0xC04FB8; case .saltsand: return 0xE6DCC0; case .road: return 0x6E6A66; case .field: return 0xB99B4B

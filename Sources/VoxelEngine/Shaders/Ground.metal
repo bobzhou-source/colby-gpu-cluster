@@ -117,8 +117,8 @@ static GroundFace gPattern(uint kind, float2 u, float q, float3 base, float3 A, 
   default: break; } // bare earth
   return o; }
 
-// A snow line, not a different set of tiles for each month. The same contour retreats
-// in spring. The turf's broad patches, banks, shade and a broken north lip set its height.
+// Snow thickens across a meadow together. Cold stone and shelter hold it longer;
+// the summer turf pattern never punches holes through the blanket.
 static void gCalendar(thread GroundFace& o, float3 p, uint4 k, float broad, float hollow, bool sunny,
                       float3 year, uint2 run, device const Scene& S) {
   uint kind = k.x >> 24;
@@ -132,7 +132,7 @@ static void gCalendar(thread GroundFace& o, float3 p, uint4 k, float broad, floa
   bool leaf = kind == 1 || kind == 2 || kind == 3 || kind == 14 || kind == 27 || kind == 30;
   if (leaf || kind == 10 || kind == 11) {
     float3 gold = kind == 10 ? float3(252, 133, 105) : kind == 11 ? float3(157, 78, 122) : float3(211, 146, 53);
-    o.rgb = mix(o.rgb, gold, year.y * (broad < 0.48 ? 0.49 : 0.32));
+    o.rgb = mix(o.rgb, gold, year.y * 0.4);
     if (leaf) o.rgb = mix(o.rgb, float3(158, 219, 85), 0.24 * year.z);
     float shed = max(year.y, year.z);
     if (shed > 0) {
@@ -145,53 +145,46 @@ static void gCalendar(thread GroundFace& o, float3 p, uint4 k, float broad, floa
     }
   }
   if (year.x <= 0) return;
-  float scallop = gNoise(u / 13, 457) - 0.5;
-  float2 tile = fract((u - S.land.xy) * (0.5 * S.land.z) + scallop * float2(0.27, -0.22));
-  float2 edge = abs(tile - 0.5);
-  float bank = saturate((max(edge.x, edge.y) - 0.27) * 4.35);
-  float shelter = 0.13 * bank + 0.11 * saturate(1 - tile.x - tile.y) + 0.48 * hollow + (sunny ? 0 : 0.105);
-  float cold = kind == 6 || kind == 12 ? 0.17 : kind == 19 ? 0.10 : 0;
-  float line = 0.62 + 0.91 * (broad - 0.5) + 0.50 * scallop + 0.13 * (gUnit(int2(floor(u / 3)), 459) - 0.5);
-  float depth = year.x * 0.70 + shelter + cold - max(0.07, line);
-  if (depth <= 0 || year.x < 0.08) return;
-  // Already binned by the lamp pass. Warm light melts an irregular opening around a hearth.
+  float cold = kind == 6 || kind == 12 || kind == 19 ? 0.15 : 0;
+  float shelter = 0.24 * hollow + (sunny ? 0 : 0.04);
+  float depth = smoothstep(0.12, 0.88 - cold - shelter, year.x);
+  if (depth <= 0) return;
+  // Only warmth makes a clearing. Let the snow thin toward the fire.
   for (uint i = run.x; i < run.y; i++) {
     device const Lamp& lamp = S.lamps[i];
     if (lamp.colour.r <= 1.8 * lamp.colour.b || lamp.colour.w < 0.15) continue;
     float2 d = lamp.point.xy - u;
-    float reach = min(lamp.point.w * 0.33, TEXELS * 1.36) * (1 + 0.28 * scallop);
-    if (dot(d, d) < reach * reach) return;
+    float reach = min(lamp.point.w * 0.33, TEXELS * 1.36);
+    if (reach > 0) depth *= smoothstep(0.40, 1.25, dot(d, d) / (reach * reach));
   }
-  o.snow = depth < 0.045 ? 0.54 : depth < 0.16 ? 0.81 : 0.94;
+  o.snow = 0.95 * depth;
 }
 
 // What has been spilt, burnt or snowed upon it. Each grows from its middle outwards as it gets stronger, so an edge is never a square.
 constant uint gSpilt[8] = {0x8E1419, 0x3E8A2A, 0x1C1826, 0x2456B8, 0xD9A032, 0xE6E4DE, 0xE0609A, 0x7A36B0};
+static inline void gSnow(thread GroundFace& o, float cold) {
+  o.rgb = mix(o.rgb, float3(198, 222, 250), cold);
+  o.material = 0;
+  o.glow *= 1 - 0.6 * cold;
+}
 static void gLayers(thread GroundFace& o, uint z, uint w, float2 u, float q, float top) {
   if (z == 0) {
-    if (o.snow > 0) { o.rgb = mix(o.rgb, o.snow < 0.8 ? float3(187, 213, 239) : float3(236, 244, 255), o.snow); o.material = 0; }
+    if (o.snow > 0) gSnow(o, o.snow);
     return;
   }
   int2 a = int2(floor(u / q)); float d = (gUnit(a, 331) - 0.5) * 0.14, n = gNoise(u / 15, 333) * 0.62 + gNoise(u / 6, 335) * 0.38 + d;
   auto over = [&](uint shift, float reach) { float k = float((z >> shift) & 15) / 15; return k <= 0 ? -1.0 : k * reach + 0.12 - n; }; float grey = dot(o.rgb, float3(0.3, 0.59, 0.11));
   float taint = over(16, 0.9); if (taint > 0) { o.rgb = mix(o.rgb, float3(92, 70, 112) * (0.5 + grey / 260), taint > 0.12 ? 0.72 : 0.42); if (gUnit(a >> 1, 337) < 0.05) { o.rgb = float3(196, 96, 214); o.light = o.rgb; o.glow = max(o.glow, 0.7); } o.glow *= 0.8; }
   float wet = over(24, 0.9); if (wet > 0) { o.rgb *= 0.78; if (gNoise(u / float2(13, 5), 339) > 0.74) o.rgb = min(255.0, o.rgb * 1.2 + float3(22, 34, 44)); }
-  // Ash and frost can lie across a whole hillside. Depth sets the coverage;
-  // a broad contour gives its edge, not a coin toss at each art pixel.
-  float drift = (z & 0xFF0) ? gNoise(u / 61, 341) - 0.5 : 0;
   float ash = float((z >> 4) & 15) / 15;
   if (ash > 0) {
+    float drift = gNoise(u / 61, 341) - 0.5;
     float burnt = saturate(ash + 0.33 * drift * (4 * ash * (1 - ash)));
     o.rgb = mix(o.rgb, float3(59, 52, 54), burnt);
     o.glow *= 1 - 0.5 * burnt;
   }
   float frost = float((z >> 8) & 15) / 15 * top;
-  if (frost > 0 || o.snow > 0) {
-    float cold = max(o.snow, saturate(frost - 0.5 * drift * (4 * frost * (1 - frost))));
-    float3 snow = drift < -0.15 ? float3(240, 246, 255) : drift > 0.19 ? float3(222, 233, 247) : float3(232, 241, 250);
-    if (o.snow > 0 && cold == o.snow) snow = o.snow < 0.8 ? float3(187, 213, 239) : float3(236, 244, 255);
-    o.rgb = mix(o.rgb, snow, cold); o.material = 0; o.glow *= 1 - 0.6 * cold;
-  }
+  if (frost > 0 || o.snow > 0) gSnow(o, max(o.snow, frost));
   float odd = over(20, 0.8); if (odd > 0) { float3 x = 128 + 110 * cos(6.283 * (float3(0, 0.33, 0.67) + n * 1.4 + (u.x - u.y) / 160)); o.rgb = mix(o.rgb, x, 0.34); o.light = mix(o.light, x, 0.6); o.glow = max(o.glow, 0.16); }
   // Fire on the ground: bright crawling front, cooler embers and char where it has eaten, never an even carpet.
   float hot = float((z >> 12) & 15) / 15; if (hot > 0) {

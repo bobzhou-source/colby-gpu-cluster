@@ -270,7 +270,7 @@ private func pinned<T>(_ dayFraction: Double, dayOfYear: Double = CityPalette.mi
         let desk = session.desk, wild = ground.isWild
         let feed = box.feeder, size = o.size, scale = o.renderScale
         let whole = CityCamera.fitting(worldScreenBounds: ground.projected, in: size, margin: 16)
-        let tracking = g.views.contains("village") || g.views.contains("boat")
+        let tracking = g.views.contains { $0 == "village" || $0 == "boat" || $0.hasPrefix("building:") }
         if let canvas { feed.populate(canvas.world) } else { Figures.fitCity(CityWardrobe.shared.models, CityWardrobe.shared.costumes) }; feed.life.show(); defer { feed.life.hide() }
         session.show(g.layer)
         for (id, on) in g.laws { desk.setLaw(id, on) }
