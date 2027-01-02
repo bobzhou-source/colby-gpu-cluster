@@ -6,7 +6,7 @@ final class FireWeatherTests: XCTestCase {
     private func wood(_ seed: UInt64 = 1) -> Trial {
         let t = Trial(side: 24, seed: seed)
         for law in ["sky.weather", "land.seeds", "land.over", "land.grass", "land.erosion"] { t.r.setLaw(law, false) }
-        t.r.time = Realm.month * 6
+        t.r.time = Realm.month * 2
         for i in t.r.land.tiles.indices { t.r.land.edit(i) { $0.biome = .meadow; $0.growth = .tree; $0.stage = 200 } }
         return t
     }
