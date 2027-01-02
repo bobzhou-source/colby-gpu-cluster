@@ -12,7 +12,7 @@ extension BodyDomain {
     static let snowEntries = [Entry(.landmark, "snowman", "Snowman", "Built by children, out of winter. Gone when it is.") { $0.tags = [.cold]; $0.affects = ["urge.body.snow", "urge.body.laugh"]; $0.affectedBy = ["urge.body.snow", "field.frost"] }]
 
     /// Ice that carries: shallow water, frozen over.
-    private func isIce(_ t: Tile) -> Bool { t.frost > 128 && t.water > 0 && t.water <= 150 && t.fire == 0 && !t.isBuilt && !t.isBarred }
+    private func isIce(_ t: Tile) -> Bool { t.isIce && t.water <= 150 && t.fire == 0 && !t.isBuilt && !t.isBarred }
     /// Warm, fed, awake and safe enough to stay out and play.
     private func isFit(_ s: Soul, _ warmth: Float) -> Bool { s[.warmth] > warmth && s[.food] > 0.35 && s[.sleep] > 0.25 && s[.safety] > 0.5 }
 
