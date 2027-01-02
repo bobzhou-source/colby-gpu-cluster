@@ -22,7 +22,7 @@ struct Audit {
                 let state = !r.isAlive(o) ? "dead" : ["mad", "raging", "tantrum", "angry"].first { r.has(status: $0, o) } ?? (r.isAtWar(s[.kingdom], x[.kingdom]) ? "war" : r.has(o, tag: .cruel) ? "cruel" : "calm")
                 add("killer.\(who).\(s.isGrown ? "grown" : "child").\(by).\(state).\(x.urge)") }
         case .blast: add("blast.\(t.word.isEmpty ? "plain" : t.word).\(t.other.map { r.isAlive($0) ? "alive" : "dead" } ?? "nobody")")
-        case .founded, .ended, .spell, .disaster, .built, .made, .ruined, .plotted, .aged: if !t.word.isEmpty { add("\(t.event).\(t.word)") }
+        case .founded, .ended, .spell, .disaster, .built, .made, .ruined, .plotted, .aged, .harvested, .gave: if !t.word.isEmpty { add("\(t.event).\(t.word)") }
         case .turned: add("turned.\(t.word) to \(who)")
         default: break
         }

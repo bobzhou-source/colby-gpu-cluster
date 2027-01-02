@@ -7,6 +7,10 @@ import WorldSim
 
 extension TownsDomain {
     public func pursue(_ urge: UrgeID, _ id: BodyID, _ r: Realm) -> Pursuit { guard let s = r.souls[id], let p = r.place(id) else { return .failed }
+        if urge == "towns.fieldwork" {
+            guard let t = towns[s[.village]], r.hasSeasons, t.isReaping || s.job == "farmer" || loads[id]?.isHarvest == true || doing[id]?.urge == "towns.farmer" && (doing[id]?.tile ?? -1) >= 0 else { return .done }
+            return pursue("towns.farmer", id, r)
+        }
         // Called to work: the trade does the steps, but the call stands until the work is done, night falls or the eyes close. Courting can wait, food and fear cannot. Night owls sleep by day, so dusk does not send them home. The harvest does not wait for the morning either.
         if urge == "towns.needed" { let trade = "towns." + s.job; guard towns[s[.village]]?.needed.contains(s.job) == true, !r.isNight || s.traits.contains("nightowl") || s.job == "farmer" && towns[s[.village]]?.isReaping == true, s[.sleep] > 0.1, !s.hushed.contains(trade) else { return .failed }
             let out = pursue(trade, id, r); guard out == .going, r.souls[id]?.urge == urge else { return out }
@@ -38,7 +42,10 @@ extension TownsDomain {
     private func circle(_ fire: Ref, _ id: BodyID, _ v: Ref, _ r: Realm) -> SIMD2<Float> { let turn = Float(Dice.hash(UInt64(id.index), UInt64(v)) % 64) / 32 * .pi; return (r.structures[fire]?.middle ?? .zero) + SIMD2(cos(turn), sin(turn)) * (1.5 + Float(id.index % 3) * 0.8) }
     /// Brings what is carried to the nearest store.
     func bring(_ id: BodyID, _ t: Town, _ p: SIMD2<Float>, _ r: Realm) -> Pursuit { guard let l = loads[id] else { return .done }; guard let s = nearest(t.builds.filter { s in r.structures[s].map { ["store", "hall", "fire", "mill"].contains($0.kind) && $0.health > 0 && $0.done >= 1 } ?? false }, p, r) else { return .failed }
-        guard walk(id, door(s, r), r) else { return .going }; let got = t.got; stock(t.id, l.good, l.count, r); if r.hasSeasons, l.good == .grain { t.got = got }; loads[id] = nil; earn(id, 1, r); r.tell(Tiding(.gave, id, at: p, amount: Float(l.count), word: l.good.rawValue, subject: .group(t.id))); return .done }
+        guard walk(id, door(s, r), within: 1.3, r) else { return .going }
+        if l.isHarvest == true { deliver(l.count, t, r) }
+        else { let got = t.got; stock(t.id, l.good, l.count, r); if r.hasSeasons, l.good == .grain { t.got = got } }
+        loads[id] = nil; earn(id, 1, r); r.tell(Tiding(.gave, id, at: p, amount: Float(l.count), word: l.good.rawValue, subject: .group(t.id))); return .done }
 
     // MARK: Without a village
     /// Somebody without a village looks for one of his kind near by, or lights a fire of his own.
@@ -163,19 +170,73 @@ extension TownsDomain {
     // MARK: Trades with more steps
     /// Whether seed is worth throwing in this age. The shelves hold two years of bread: what ripens later than that feeds nobody in time, and the grain is better eaten.
     func sows(_ r: Realm) -> Bool { let crops = r.age.climate.crops; return crops > 0 && Self.ripens / Double(crops) < 2.5 * Realm.year }
-    private func farm(_ id: BodyID, _ s: Soul, _ p: SIMD2<Float>, _ t: Town, _ d: inout Doing, _ r: Realm) -> Pursuit { let v = t.id; if d.phase == 9 || loads[id].map({ $0.count >= 16 || $0.good != .grain }) == true { release(id, &d); d.phase = 9; return bring(id, t, p, r) }
-        // Nobody throws seed on ground where it will not ripen in time.
-        let crops = sowsNow(r); func isRipe(_ i: Int) -> Bool { let g = r.land[i]; return g.cover == .field && g.growth == .wheat && g.stage >= 200 }; func isBare(_ i: Int) -> Bool { let g = r.land[i]; return crops && g.cover == .field && g.growth != .wheat && g.isFirm && !g.isIced }
-        if d.tile < 0 { guard let i = nearest(t.fields, p, r, where: isRipe) ?? nearest(t.fields, p, r, where: isBare) ?? (crops && t.fields.count < t.wantFields ? t.tillable.first { taken[$0] == nil && (r.land[$0].isFertile || r.land[$0].isWooded) && r.land.owner[$0] == v } : nil) else { if loads[id] == nil { return .failed }; d.phase = 9; return .going }; take(i, id, &d) }
-        guard walk(id, r.land.middle(d.tile), within: 0.8, r) else { return .going }; let i = d.tile, isWood = r.land[i].isWooded; guard busy(isWood ? 3 : 1, &d, r) else { return .going }; if isRipe(i) { let whole = sheaves(i, r), sheaf = s.traits.contains("greenheels") ? whole * 3 / 2 : whole; carry(id, .grain, sheaf); cut(sheaf, t, r)
-            // To an empty store the sheaves go as soon as no more stand close by.
-            if food(v, r) == 0, !(nearest(t.fields, p, r, where: { $0 != i && isRipe($0) }).map { simd_distance(r.land.middle($0), p) < 5 } ?? false) { d.phase = 9 }; r.tell(Tiding(.harvested, id, at: r.land.middle(i), word: "grain")) } else { guard r.land[i].isFirm, !r.land[i].isBuilt else { release(id, &d); return .going }
+    /// A child follows a cutter and takes the sheaves home, not the scythe.
+    private func carrySheaves(_ id: BodyID, _ p: SIMD2<Float>, _ t: Town, _ r: Realm) -> Pursuit {
+        if loads[id] != nil { return bring(id, t, p, r) }
+        var best: BodyID?, nearest = Float.infinity
+        for o in r.members[t.id] ?? [] where r.souls[o]?.isGrown == true && loads[o]?.isHarvest == true {
+            guard let q = r.place(o) else { continue }
+            let distance = simd_distance_squared(p, q)
+            if distance < nearest { best = o; nearest = distance }
+        }
+        if let o = best, let q = r.place(o) {
+            if walk(id, q, within: 1.3, r) { let sheaves = loads.removeValue(forKey: o); loads[id] = sheaves }
+            return .going
+        }
+        guard let i = self.nearest(t.fields, p, r, where: { r.land[$0].growth == .wheat && r.land[$0].isRipe }) ?? t.fields.first(where: { r.land[$0].growth == .wheat && r.land[$0].isRipe }) else { return .done }
+        _ = walk(id, r.land.middle(i), within: 1.3, r)
+        return .going
+    }
+    private func farm(_ id: BodyID, _ s: Soul, _ p: SIMD2<Float>, _ t: Town, _ d: inout Doing, _ r: Realm) -> Pursuit {
+        let v = t.id
+        if r.hasSeasons {
+            guard canWorkFields(id, s, r) else { return .failed }
+            if !s.isGrown, t.isReaping { return carrySheaves(id, p, t, r) }
+        }
+        if d.phase == 9 || loads[id].map({ $0.count >= 16 || $0.isHarvest != true }) == true {
+            release(id, &d); d.phase = 9
+            let out = bring(id, t, p, r)
+            if out == .done, t.isReaping { d.phase = 0; return .going }
+            return out
+        }
+        let crops = sowsNow(r) && (!r.hasSeasons || !t.isReaping && (r.groups[v]!.numbers["seed"] ?? 0) > 0)
+        func isRipe(_ i: Int) -> Bool { let g = r.land[i]; return g.cover == .field && g.growth == .wheat && g.isRipe && r.land.owner[i] == v }
+        func isBare(_ i: Int) -> Bool { let g = r.land[i]; return crops && g.cover == .field && g.growth != .wheat && g.isFirm && !g.isIced && !g.isBuilt && r.land.owner[i] == v }
+        func mayClear(_ i: Int) -> Bool { crops && t.fields.count < t.wantFields && (r.land[i].isFertile || r.land[i].isWooded) && r.land.owner[i] == v }
+        // Someone else may have gleaned the tile, or snow fallen, during the walk.
+        if d.tile >= 0, taken[d.tile] != id || !(isRipe(d.tile) || isBare(d.tile) || mayClear(d.tile)) { release(id, &d); d.until = 0 }
+        if d.tile < 0 {
+            guard let i = nearest(t.fields, p, r, where: isRipe) ?? nearest(t.fields, p, r, where: isBare) ?? (crops ? t.tillable.first { taken[$0] == nil && mayClear($0) } : nil) else {
+                return loads[id] == nil ? .failed : bring(id, t, p, r)
+            }
+            take(i, id, &d)
+        }
+        // The crowd stops short of an occupied destination at 1.3. Work from the edge instead of waiting for the middle to clear.
+        guard walk(id, r.land.middle(d.tile), within: 1.3, r) else { return .going }
+        let i = d.tile, isWood = r.land[i].isWooded
+        guard busy(isWood ? 3 : 1, &d, r) else { return .going }
+        let reaped = isRipe(i)
+        if reaped {
+            let whole = sheaves(i, r), sheaf = s.traits.contains("greenheels") ? whole * 3 / 2 : whole
+            carry(id, .grain, sheaf); loads[id]!.isHarvest = true
+            if food(v, r) == 0, !(nearest(t.fields, p, r, where: { $0 != i && isRipe($0) }).map { simd_distance(r.land.middle($0), p) < 5 } ?? false) { d.phase = 9 }
+            r.tell(Tiding(.harvested, id, at: r.land.middle(i), word: "grain"))
+        } else {
             if isWood { if loads[id] == nil { carry(id, .wood, 3) } else { stock(v, .wood, 3, r) }; r.tell(Tiding(.harvested, id, at: r.land.middle(i), word: "tree")) }
-            if r.land[i].cover != .field { t.fields.append(i); t.tillable.removeAll { $0 == i } } }
-        t.rich.remove(i); if r.groups[v]!.goods[.manure, default: 0] > 0, crops { r.groups[v]!.goods[.manure]! -= 1; t.rich.insert(i) }; r.land.edit(i) { $0.cover = .field; $0.depth = 1; $0.char = 0; $0.growth = crops ? .wheat : .none; $0.stage = 0 }; grown[i] = crops && r.hasSeasons ? 0 : nil; release(id, &d); return .going }
+            if r.land[i].cover != .field { t.fields.append(i); t.tillable.removeAll { $0 == i } }
+        }
+        let sow = crops && (!reaped || !r.hasSeasons)
+        if sow && r.hasSeasons { r.groups[v]!.numbers["seed"]! -= 1; r.note("fields.sown") }
+        t.rich.remove(i)
+        if sow, r.groups[v]!.goods[.manure, default: 0] > 0 { r.groups[v]!.goods[.manure]! -= 1; t.rich.insert(i) }
+        r.land.edit(i) { $0.cover = .field; $0.depth = 1; $0.char = 0; $0.growth = sow ? .wheat : .none; $0.stage = 0 }
+        grown[i] = sow && r.hasSeasons ? 0 : nil
+        release(id, &d)
+        return .going
+    }
     /// Whoever is so hungry that they eat from the ripe field at home brings in the rest of it.
     func glean(_ i: Int, by id: BodyID, _ r: Realm) { guard r.land[i].cover == .field, let v = r.souls[id]?[.village], v != 0, r.land.owner[i] == v, let t = towns[v] else { return }
-        let rest = max(1, sheaves(i, r) - 1), got = t.got; stock(v, .grain, rest, r); if r.hasSeasons { t.got = got }; cut(rest, t, r); grown[i] = nil; r.tell(Tiding(.harvested, id, at: r.land.middle(i), word: "grain")) }
+        deliver(max(1, sheaves(i, r) - 1), t, r); grown[i] = nil; r.tell(Tiding(.harvested, id, at: r.land.middle(i), word: "grain")) }
     /// The hammer: what stands half built first, then what has cracks.
     private func hammer(_ id: BodyID, _ p: SIMD2<Float>, _ t: Town, _ d: inout Doing, _ r: Realm) -> Pursuit { if d.thing == 0 { let begun = t.builds.compactMap { r.structures[$0] }.filter { $0.health > 0 && $0.fire == 0 && $0.done < 1 }, new = begun.filter { $0.numbers["open"] != 1 }, due = new.isEmpty ? begun : new, furthest = due.map(\.done).max() ?? 0
             // Whatever nobody can use yet comes before what is only being enlarged, and of those the one that is furthest along.

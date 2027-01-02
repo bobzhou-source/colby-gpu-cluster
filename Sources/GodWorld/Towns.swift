@@ -29,7 +29,7 @@ struct Doing { var urge: UrgeID, began, seen: Double, tile = -1, thing: Ref = 0,
     /// The step it was last asked about.
     var step: UInt64 = 0
     init(urge: UrgeID, began: Double, seen: Double) { (self.urge, self.began, self.seen) = (urge, began, seen) } }
-struct Load: Codable { var good: Good, count: Int, from: Ref = 0 }
+struct Load: Codable { var good: Good, count: Int, from: Ref = 0, isHarvest: Bool? }
 
 extension Tile {
     var isIced: Bool { frost > 127 }
@@ -143,6 +143,7 @@ public final class TownsDomain: Domain {
         let species = founder.flatMap { r.souls[$0]?.species } ?? "human", crown = r.groups[mother]?.parent ?? 0
         let v = r.found(.village, r.christen(.village, by: founder), by: founder) { g in g.middle = r.land.middle(c); g.parent = crown; g.goods = [.wood: 14, .grain: 14, .stone: 4]; g.numbers = ["people": Double((Lore.species[species]?.kind ?? .civilian).rawValue), "founded by": Double(mother)] }
         towns[v] = Town(v); order.append(v); grant(v, around: c, 6, r)
+        if r.hasSeasons { reserveSeed(v, for: towns[v]!.wantFields, r) }
         // Whatever fell to ruin here before belongs to them now.
         var old = false; for s in all { if let x = r.structures[s], isMine(x), r.groups[x.group]?.ended != nil || x.group == 0, let i = r.land.index(x.middle), r.land.owner[i] == v { r.heed(.structure(s)); r.structures[s]!.group = v; r.structures[s]!.numbers["of"] = nil; towns[v]!.builds.append(s); old = true } }
         raise("fire", c, v, done: 1, r); if let founder { r.join(founder, .village, v) }; survey(towns[v]!, r)

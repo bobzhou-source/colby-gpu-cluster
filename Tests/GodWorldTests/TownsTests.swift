@@ -367,9 +367,60 @@ final class TownsTests: XCTestCase {
         let (t, _, _) = shores(), r = t.r, d = towns(t); r.time = 65; XCTAssertTrue(d.sowsNow(r)); for x in [76.0, 85, 100] { r.time = x; XCTAssertFalse(d.sowsNow(r), "\(x)") }
         r.laws["sky.seasons"] = false; XCTAssertTrue(d.sowsNow(r)); d.grown[7] = 2; XCTAssertEqual(d.sheaves(7, r), TownsDomain.sheaf)
     }
-    func testWhatIsNotCutByWinterIsLostInSpring() throws {
+    func testTheFirstSnowTakesTheUncutWheatOnce() throws {
         let (t, v, _) = shores(), r = t.r, d = towns(t), town = try XCTUnwrap(d.towns[v]), fields = sow(town, t); for i in fields { r.land.edit(i) { $0.stage = Tile.ripe } }
-        r.time = 105; d.turn(town, r); XCTAssertTrue(fields.allSatisfy { r.land[$0].growth == .wheat }); r.time = 111; d.turn(town, r); XCTAssertEqual(r.season, .spring); XCTAssertTrue(fields.allSatisfy { r.land[$0].growth == .none && d.grown[$0] == nil })
+        let first = try XCTUnwrap(fields.first)
+        r.time = 82; r.land.edit(first) { $0.frost = 80 }; d.turn(town, r)
+        XCTAssertEqual(r.land[first].growth, .none)
+        XCTAssertTrue(fields.dropFirst().allSatisfy { r.land[$0].growth == .wheat })
+        r.time = 95; d.turn(town, r); d.turn(town, r)
+        XCTAssertTrue(fields.allSatisfy { r.land[$0].growth == .none && d.grown[$0] == nil })
+        XCTAssertEqual(r.groups[v]!.numbers["lost wheat"], Double(fields.count))
+        XCTAssertEqual(r.history.filter { $0.text.contains("The snow came before") }.count, 1)
+        r.time = 111; d.turn(town, r); XCTAssertEqual(r.season, .spring); XCTAssertNil(r.groups[v]!.numbers["lost wheat"])
+    }
+    func testSixAdultsBringSevenFieldsHomeThenSowAllSevenInSpring() throws {
+        let t = country(), r = t.r, d = towns(t), folk = band(t, 7, 30, 30)
+        let v = try XCTUnwrap(d.settle(folk[0], at: [32.5, 32.5], r))
+        for id in folk.dropFirst() { r.join(id, .village, v) }
+        let child = folk[6], town = try XCTUnwrap(d.towns[v]), fields = sow(town, t, 7)
+        r.souls[child]!.isGrown = false; r.souls[child]!.born = -9; r.renew(child)
+        XCTAssertEqual(fields.count, 7)
+        for i in fields { r.land.edit(i) { $0.stage = Tile.ripe }; d.grown[i] = 1 }
+        r.groups[v]!.goods = [.grain: 22, .fruit: 8, .mushrooms: 9]
+        r.groups[v]!.numbers["seed"] = nil
+        r.time = 20; r.audit = Audit()
+        for id in folk { r.souls[id]!.urge = "towns.sit" }
+        d.turn(town, r)
+        XCTAssertEqual(folk.filter { r.souls[$0]!.isGrown && r.souls[$0]!.urge == "towns.fieldwork" }.count, 6)
+        t.run(14.9)
+        XCTAssertEqual(r.audit?.events["harvested.grain"], 7)
+        XCTAssertGreaterThanOrEqual(r.groups[v]!.numbers["harvest"] ?? 0, 35)
+        XCTAssertTrue(fields.allSatisfy { r.land[$0].growth == .none })
+        XCTAssertTrue(folk.allSatisfy { d.loads[$0]?.isHarvest != true })
+        XCTAssertGreaterThanOrEqual(r.groups[v]!.numbers["seed"] ?? 0, 7)
+        XCTAssertNotNil(r.groups[v]!.numbers["feast"])
+        // The last edible sack has gone. The seed was never on that shelf.
+        r.groups[v]!.goods[.grain] = 0
+        t.run(30)
+        XCTAssertEqual(r.season, .spring)
+        XCTAssertTrue(fields.allSatisfy { r.land[$0].growth == .wheat })
+        XCTAssertEqual(r.tally["fields.sown"], 7)
+    }
+    func testChildrenCarryAndTheWatchAndTheSickStayOutOfTheFields() throws {
+        let (t, v, _) = shores(), r = t.r, d = towns(t), town = try XCTUnwrap(d.towns[v]), folk = d.people(v, r)
+        for i in sow(town, t) { r.land.edit(i) { $0.stage = Tile.ripe } }
+        r.time = 22
+        let child = folk[0], cutter = folk[1], guardID = folk[2], sick = folk[3], nurse = folk[4]
+        r.souls[child]!.isGrown = false; r.souls[child]!.born = -9; r.renew(child)
+        r.afflict(guardID, "sentry", for: 12); r.afflict(sick, "sick", for: 12); r.souls[nurse]!.urge = "body.nurse"
+        d.turn(town, r)
+        for id in [guardID, sick, nurse] { XCTAssertNotEqual(r.souls[id]!.urge, "towns.fieldwork") }
+        XCTAssertEqual(r.souls[child]!.urge, "towns.fieldwork")
+        d.loads[cutter] = Load(good: .grain, count: 5, isHarvest: true)
+        XCTAssertEqual(d.pursue("towns.fieldwork", child, r), .going)
+        XCTAssertNil(d.loads[cutter]); XCTAssertEqual(d.loads[child]?.count, 5)
+        XCTAssertFalse(d.taken.values.contains(child))
     }
     func testEverybodyBringsInTheHarvest() throws {
         let (t, v, _) = shores(), r = t.r, d = towns(t), town = try XCTUnwrap(d.towns[v]), fields = sow(town, t); XCTAssertGreaterThan(fields.count, 5); for i in fields { r.land.edit(i) { $0.stage = Tile.ripe } }
