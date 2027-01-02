@@ -91,6 +91,10 @@ struct HumanHazards {
 
 /// What a life leaves behind, and what it is good for. Everybody in here is held by the hand, so that no other wish gets in between.
 final class BodyLivesTests: XCTestCase {
+    /// Strangers are given a make and traits of their own a second after they come. This waits for that and leaves plain people.
+    private func plain(_ all: [BodyID], _ t: Trial) { let r = t.r; t.run(2.2)
+        for id in all { let make = r.souls[id]![.make]; XCTAssertNotEqual(make, 0); r.groups[make]!.traits = ["reason", "memory", "feeling", "speech"]
+            for s in r.souls[id]!.statuses.keys.sorted() { r.cure(id, s) }; r.souls[id]!.traits = []; r.souls[id]!.items = [:]; r.souls[id]!.memories = []; r.renew(id) } }
     private func people(_ t: Trial, _ at: SIMD2<Float>...) throws -> [BodyID] {
         t.r.setLaw("towns.found", false)
         let all = try at.map { try XCTUnwrap(t.r.create("human", at: $0)) }
@@ -234,12 +238,14 @@ final class BodyLivesTests: XCTestCase {
     }
     private func cover(_ frost: UInt8, _ r: Realm) { for i in r.land.tiles.indices { r.land.edit(i) { $0.frost = frost } } }
     func testChildrenPlayInTheSnowAndComeInWhenTheyAreCold() throws {
-        let (t, folk, child, _, _, _) = try hamletWithAHouse(), r = t.r, towns = r.part(TownsDomain.self), mother = folk[0], friend = folk[1]; r.driven = []
+        let (t, folk, child, _, _, _) = try hamletWithAHouse(), r = t.r, towns = r.part(TownsDomain.self), mother = folk[0], friend = folk[1]; plain(folk + [child], t); r.driven = []
+        // Only the snow this test lays and takes away.
+        r.setLaw("sky.seasons", false); let yard = try XCTUnwrap(r.place(child))
         let house = try XCTUnwrap(r.structures.values.first { $0.kind == "house" }?.id); r.souls[child]!.mother = mother; r.souls[child]!.home = house
         r.souls[friend]!.isGrown = false; r.souls[friend]!.born = r.years - 5; r.renew(friend)
         r.souls[mother]!.hushed = Set(Lore.urges.map(\.id)); for id in [child, friend] { only("body.snow", id, r) }
         func play(_ most: Int, until isOver: () -> Bool) { for _ in 0..<most where !isOver() { cover(120, r)
-            for id in [child, friend] { for n in Need.allCases { r.souls[id]![n] = 1 }; r.souls[id]!.rests = [:] }; r.souls[mother]!.mood = 0; t.run(0.2) } }
+            for id in [child, friend, mother] { for n in Need.allCases { r.souls[id]![n] = 1 }; r.souls[id]!.rests = [:] }; r.souls[mother]!.mood = 0; t.run(0.2) } }
         // A hit is a laugh and nothing worse.
         var hasLaughed = false; play(300) { hasLaughed = hasLaughed || t.hamlet.shots.contains { $0.0 == .snowball } && (r.has(status: "laughing", child) || r.has(status: "laughing", friend)); return hasLaughed }
         XCTAssertTrue(hasLaughed)
@@ -248,11 +254,22 @@ final class BodyLivesTests: XCTestCase {
         r.souls[friend]!.isGrown = true; r.souls[friend]!.born = r.years - 30; r.souls[friend]!.mood = 0; r.souls[friend]!.hushed = Set(Lore.urges.map(\.id)); r.renew(friend)
         func snowmen() -> Int { r.structures.values.filter { $0.kind == "snowman" }.count }
         play(400) { snowmen() > 0 }; XCTAssertEqual(snowmen(), 1)
-        // Too cold: called in, and through the door.
+        // There is a snowman already, so it takes another child to play with. Too cold: called in, and through the door.
+        r.souls[friend]!.isGrown = false; r.souls[friend]!.born = r.years - 5; r.renew(friend); r.people.place(child, at: SIMD3(yard, 0)); r.people.place(friend, at: SIMD3(yard + [1.5, 0], 0))
         r.souls[child]!.urge = ""; play(100) { r.souls[child]!.urge == "body.snow" }; XCTAssertEqual(r.souls[child]!.urge, "body.snow")
         r.souls[child]![.warmth] = 0.38; for _ in 0..<100 where towns.inside[child] == nil { t.run(0.2) }
         XCTAssertEqual(towns.inside[child]?.thing, house); XCTAssertTrue(r.souls[child]!.thoughts.contains { $0.text.hasSuffix("called me in. I was winning.") })
         for _ in 0..<150 where snowmen() > 0 { cover(0, r); t.run(0.2) }; XCTAssertEqual(snowmen(), 0)
+    }
+    func testTheWhiteOfWinterIsSnowToPlayIn() throws {
+        let (t, folk, child, _, _, _) = try hamletWithAHouse(), r = t.r, friend = folk[1]; plain(folk + [child], t); r.driven = []
+        r.souls[friend]!.isGrown = false; r.souls[friend]!.born = r.years - 5; r.renew(friend); r.souls[folk[0]]!.hushed = Set(Lore.urges.map(\.id)); for id in [child, friend] { only("body.snow", id, r) }
+        for i in r.land.tiles.indices where !r.land[i].isBuilt { r.land.edit(i) { $0.soil = .soil; $0.biome = .meadow; $0.cover = .none; $0.frost = 0 } }
+        func plays() -> Bool { for _ in 0..<15 { for id in [child, friend] { for n in Need.allCases { r.souls[id]![n] = 1 }; r.souls[id]!.rests = [:] }; t.run(0.2); if r.souls[child]!.urge == "body.snow" { return true } }; return false }
+        let i = try XCTUnwrap(r.place(child).flatMap(r.land.index)); XCTAssertFalse(r.snowy(i)); XCTAssertFalse(plays())
+        r.time = 0.68 * Realm.year; XCTAssertTrue(r.snowy(i)); XCTAssertTrue(plays()); XCTAssertLessThan(r.land[i].frost, 64)
+        r.land.edit(i) { $0.biome = .fanDunes }; XCTAssertFalse(r.snowy(i)); r.land.edit(i) { $0.biome = .meadow }; XCTAssertTrue(r.snowy(i))
+        r.setLaw("sky.seasons", false); XCTAssertFalse(r.snowy(i))
     }
     func testWhoeverIsColdGoesInOrToTheFire() throws {
         let (t, folk, _, _, _, _) = try hamletWithAHouse(), r = t.r, towns = r.part(TownsDomain.self); r.driven = []
@@ -487,10 +504,7 @@ final class BodyLivesTests: XCTestCase {
     }
     func testACloseCallIsNotForgotten() throws {
         let t = Trial(), all = try people(t, [9, 9], [10, 9]), (a, b) = (all[0], all[1]), r = t.r
-        // Strangers are given a make and traits of their own a second after they come. Here two plain people are wanted.
-        t.run(2.2)
-        for id in all { let make = r.souls[id]![.make]; XCTAssertNotEqual(make, 0); r.groups[make]!.traits = ["reason", "memory", "feeling", "speech"]
-            for s in r.souls[id]!.statuses.keys.sorted() { r.cure(id, s) }; r.souls[id]!.traits = []; r.souls[id]!.items = [:]; r.souls[id]!.memories = []; r.renew(id) }
+        plain(all, t)
         for _ in 0..<40 where (r.people.being(a)?.health ?? 0) >= 0.25 { r.harm(a, r.stats(a)[.health] * 0.08, .claw, by: b); t.run(0.1) }
         XCTAssertTrue(r.isAlive(a)); let m = try XCTUnwrap(r.souls[a]!.memories.first { $0.what == "Nearly died here" }); XCTAssertEqual(m.other, b); XCTAssertNotNil(m.at)
     }

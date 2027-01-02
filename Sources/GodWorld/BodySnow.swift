@@ -5,8 +5,6 @@ import WorldSim
 extension BodyDomain {
     /// Snowballs somebody throws before it is over, and slides across the ice.
     private static let throwing = 5, sliding = 3
-    /// White ground, by the same measure the picture uses.
-    private static let white: UInt8 = 64
     private static let fought = "We threw snowballs until nobody could feel their hands."
 
     static let snowEntries = [Entry(.landmark, "snowman", "Snowman", "Built by children, out of winter. Gone when it is.") { $0.tags = [.cold]; $0.affects = ["urge.body.snow", "urge.body.laugh"]; $0.affectedBy = ["urge.body.snow", "field.frost"] }]
@@ -80,15 +78,15 @@ extension BodyDomain {
         return best }
 
     // MARK: Snowmen
-    private func isSite(_ i: Int, _ v: Ref, _ r: Realm) -> Bool { let t = r.land[i]; return t.frost >= Self.white && t.water == 0 && !t.soil.isSea && !t.isBuilt && !t.isBarred && t.cover == .none && (t.growth == .none || t.growth == .grass) && r.land.owner[i] == v }
+    private func isSite(_ i: Int, _ v: Ref, _ r: Realm) -> Bool { let t = r.land[i]; return r.snowy(i) && t.water == 0 && !t.soil.isSea && !t.isBuilt && !t.isBarred && t.cover == .none && (t.growth == .none || t.growth == .grass) && r.land.owner[i] == v }
     /// A free white tile of the village. One snowman is enough for a village.
     private func site(_ s: Soul, _ p: SIMD2<Float>, _ r: Realm) -> Int? { let v = s[.village]
         guard v != 0, !r.structures.values.contains(where: { $0.kind == "snowman" && $0.group == v }) else { return nil }; let here = r.land.index(p)
         return spot(p, 4, r) { _, i in i != here && isSite(i, v, r) } }
     /// Once a second: a snowman goes with the snow it stands on, and when somebody knocks it over.
     func melt(_ r: Realm) { let men = r.structures.values.filter { $0.kind == "snowman" }; guard !men.isEmpty else { return }
-        for x in men.sorted(by: { $0.id < $1.id }) { let t = r.land.index(x.middle).map { r.land[$0] }
-            if let t, !t.isBuilt, t.fire == 0, x.health > 0 { if t.frost >= 32 { continue }; if x.health > 0.05 { r.structures[x.id]!.health -= 0.05; continue } }
+        for x in men.sorted(by: { $0.id < $1.id }) {
+            if let i = r.land.index(x.middle), case let t = r.land[i], !t.isBuilt, t.fire == 0, x.health > 0 { if t.frost >= 32 || r.snowy(i) { continue }; if x.health > 0.05 { r.structures[x.id]!.health -= 0.05; continue } }
             r.heed(.structure(x.id)); r.structures[x.id] = nil; if x.picture != 0 { r.news.scene.append(.remove(x.picture)) } } }
 
     // MARK: Getting warm

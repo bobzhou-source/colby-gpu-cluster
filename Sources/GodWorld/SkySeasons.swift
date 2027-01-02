@@ -46,10 +46,14 @@ public extension Realm {
     func untilSeason(_ s: Season) -> Double { guard season != s else { return 0 }; let m = (Double(s.first) - years * 12).truncatingRemainder(dividingBy: 12); return (m < 0 ? m + 12 : m) * Self.month }
     /// How deep winter is now, 0...1, and 0 for good where there are no seasons.
     var winter: Float { hasSeasons ? Season.depth(year: years) : 0 }
+    /// Whether snow lies on a tile now: what has fallen there, or the white of deep winter, from when the picture covers about half of such ground with it. High up it comes sooner and stays longer.
+    func snowy(_ i: Int) -> Bool { let t = land[i]; return t.frost >= 64 || t.catchesSnow && t.heat <= 20 && winter > (t.soil == .summit || t.soil == .mountain ? 0.6 : 0.75) }
     /// How cold it is on a tile now, in degrees below a mild day: its country, its height, the age and the season. Whatever burns or glows there is not in it, see `warmth`.
     func chill(_ i: Int) -> Float { land[i].chill(age.climate.warmth, winter) } }
 
 extension Tile {
+    /// Open ground the picture paints white in winter: not water, nor sand, nor what is trodden or burning, nor a country too warm for it.
+    var catchesSnow: Bool { !hasPool && fire == 0 && cover == .none && soil != .sand && !soil.isSea && biome.warmth < 10 && biome != .coolantFen }
     /// What its country and its height take off a mild day.
     @inline(__always) var bleak: Float { (soil == .summit ? 30 : soil == .mountain ? 14 : 0) - biome.warmth }
     /// What the depth of winter takes off besides: a lot where it is cold anyway, hardly anything in the desert. Hills feel it a little sooner.

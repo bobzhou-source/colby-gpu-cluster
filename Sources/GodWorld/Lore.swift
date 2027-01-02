@@ -50,6 +50,8 @@ public struct Rule: Sendable {
         case single, paired, grudge
         /// It rains here, or is just about to.
         case rain
+        /// Snow lies here, fallen or of the season.
+        case snow
         /// An animal that belongs to somebody, or to a village's herd.
         case kept }
     public indirect enum Then: Sendable {
@@ -118,7 +120,7 @@ public enum Lore {
 
     /// What an entry listens to and what it changes, as words two entries can share.
     static func ties(_ e: Entry) -> (reads: Set<String>, writes: Set<String>) { var i = Set<String>(), o = Set<String>()
-        func see(_ c: Rule.If) { switch c { case let .me(t), let .other(t): i.insert("tag.\(t)"); case let .trait(t): i.insert("trait." + t); case let .status(s): i.insert("status." + s); case let .need(n, _): i.insert("need.\(n)"); case let .ground(f, _): i.insert("field.\(f)"); case let .biome(b): i.insert("biome.\(b)"); case let .age(a): i.insert("age." + a.rawValue); case .mood: i.insert("mood"); case .likesOther, .hatesOther: i.insert("feeling"); case let .stat(s, _): i.insert("stat.\(s)"); case .grudge: i.insert("feeling"); case .single: i.insert("status.mourning"); case .paired: i.formUnion(["status.afterglow", "status.pregnant"]); case .night: i.insert("event.dusk"); case .rain: i.formUnion(["weather.raincloud", "weather.thundercloud"]); case .kept: i.insert("feeling"); case let .not(x): see(x); default: break } }
+        func see(_ c: Rule.If) { switch c { case let .me(t), let .other(t): i.insert("tag.\(t)"); case let .trait(t): i.insert("trait." + t); case let .status(s): i.insert("status." + s); case let .need(n, _): i.insert("need.\(n)"); case let .ground(f, _): i.insert("field.\(f)"); case let .biome(b): i.insert("biome.\(b)"); case let .age(a): i.insert("age." + a.rawValue); case .mood: i.insert("mood"); case .likesOther, .hatesOther: i.insert("feeling"); case let .stat(s, _): i.insert("stat.\(s)"); case .grudge: i.insert("feeling"); case .single: i.insert("status.mourning"); case .paired: i.formUnion(["status.afterglow", "status.pregnant"]); case .night: i.insert("event.dusk"); case .rain: i.formUnion(["weather.raincloud", "weather.thundercloud"]); case .snow: i.insert("field.frost"); case .kept: i.insert("feeling"); case let .not(x): see(x); default: break } }
         func act(_ t: Rule.Then) { switch t { case let .need(n, _): o.insert("need.\(n)"); case .health: o.insert("event.hurt"); case let .afflict(s, _): o.insert("status." + s); case let .cure(s): o.insert("status." + s); case let .gain(x), let .lose(x): o.insert("trait." + x); case let .ground(f, _, _): o.insert("field.\(f)"); case let .biome(b, _): o.insert("biome.\(b)"); case .mood: o.insert("mood"); case .feel: o.insert("feeling"); case let .turn(s, _), let .spawn(s): o.insert("species." + s); case let .drop(g, _): o.insert("good.\(g)"); case let .tell(e): o.insert("event.\(e)"); case .renown, .money: break; case .pocket: o.insert("event.stole"); case let .other(x): act(x); case let .near(t, _, x): if let t { i.insert("tag.\(t)") }; act(x) } }
         for r in e.rules { if let v = r.when.event { i.insert("event.\(v)") }; r.ifs.forEach(see); r.thens.forEach(act) }
         e.ending.forEach(act); for t in e.tags.all { o.insert("tag.\(t)") }; for t in e.regard.keys { i.insert("tag.\(t)") }; for u in e.urges.keys { o.insert("urge." + u) }

@@ -352,8 +352,7 @@ extension Tile {
     /// The save thumbnail has one sample per tile, so use the mean coverage of a
     /// drift here. All camera zooms use the actual contour in Ground.metal.
     func mapColour(_ calendar: SIMD3<Float>) -> UInt32 {
-        guard !hasPool, fire == 0, cover == .none, soil != .sand, !soil.isSea,
-              biome.warmth < 10, biome != .coolantFen else { return colour }
+        guard catchesSnow else { return colour }
         var base = dryColour
         if biome.turns {
             let tree = growth == .tree
