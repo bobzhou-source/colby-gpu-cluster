@@ -16,6 +16,7 @@ public final class HandDomain: Domain {
         Power("hand.heal", .gifts, "By hand", "Mend", "Everything back where it belongs, limbs included.", .brush, icon: ["........", "...rr...", "...rr...", ".rrrrrr.", ".rrrrrr.", "...rr...", "...rr...", "........"]),
         Power("hand.revive", .gifts, "By hand", "On second thoughts", "Whoever just died did not.", .brush),
         Power("hand.kill", .ruin, "By hand", "Off switch", "It was only a switch.", .brush, icon: ["..gggg..", ".g....g.", "g..rr..g", "g..rr..g", "g......g", "g......g", ".g....g.", "..gggg.."]),
+        Power("hand.stork", .life, "By hand", "Stork", "Delivers at once. Takes nothing back.", .brush, icon: ["..ww....", ".owww...", "oo.www..", "...wwwkk", "..rrwwk.", ".wrrw...", ".ww.o...", "....o..."]),
         Power("hand.home", .life, "Orders", "Send home", "It is late, and somebody left the lamp on.", .brush),
         Power("hand.send", .life, "Orders", "Send there", "Whoever is in your loop feels that something nice is over there.", .click),
         Power("hand.gather", .life, "Orders", "Call the favourites", "Everybody with a porch light comes here.", .click),
@@ -48,7 +49,8 @@ public final class HandDomain: Domain {
         Law("hand.run.towns", hatch, "Towns work", "Villagers farm and build houses.", true),
         Law("hand.run.states", hatch, "Politics happen", "Rulers make peace and start wars.", true),
         Law("hand.run.ruin", hatch, "Disasters happen", "Disasters run their course.", true),
-        Law("hand.run.gifts", hatch, "Illness and magic run", "Diseases spread and spells take effect.", true)
+        Law("hand.run.gifts", hatch, "Illness and magic run", "Diseases spread and spells take effect.", true),
+        Law("hand.prayers", "Peoples", "Prayers", "People in trouble ask you for help.", true)
     ]
 
     // What the hand holds at the moment, and what is kept with the world.
@@ -57,6 +59,10 @@ public final class HandDomain: Domain {
     var pull = SIMD2<Float>.zero
     /// Your last deeds, and those whose end is still open.
     var acts: [Act] = [], stories: [Story] = []
+    /// What is asked of you, the gravest first.
+    var prayers: [Prayer] = []
+    /// In which year a place ("12.hunger") or somebody ("b3.child") last got up from a prayer.
+    var prayed: [String: Double] = [:]
     /// What somebody made to measure could not be given, for the answer.
     var lacking = ""
     struct Kept: Codable { var name: String, value: Value }
@@ -78,7 +84,7 @@ public final class HandDomain: Domain {
     }
 
     func physics(_ r: Realm) { steer(r); if !hung.isEmpty { dangle(r) }; if !falling.isEmpty { fall(r) } }
-    public func step(_ r: Realm) { physics(r); story(r)
+    public func step(_ r: Realm) { physics(r); story(r); attend(r)
         if r.steps % 300 == 0 { tasks = tasks.filter { r.souls[$0.key] != nil && r.time - $0.value.until < 10 }; blows = blows.filter { r.time - $0.value < 60 } } }
 
     public func wield(_ s: Stroke, _ r: Realm) -> String? { let p = s.power.split(separator: ".", omittingEmptySubsequences: false).map(String.init); guard p.count > 1 else { return nil }; let rest = p.dropFirst(2).joined(separator: ".")
@@ -92,6 +98,14 @@ public final class HandDomain: Domain {
         case "magnet", "lift": return magnet(s, r); case "flick": return flick(s, r); case "pack": return pack(s, r); case "unpack": return unpack(s, r); case "send": return send(s, r); case "possess": return possess(meant(s, r, isBrush: false), r)
         case "copy": return copy(s, r); case "stamp": return stamp(s, r)
         case "clone": var n = 0; for id in meant(s, r) where r.isAlive(id) && !r.held.contains(id) && r.souls[id]!.born < r.years { guard let at = r.place(id) else { continue }; n += double(id, at: at + SIMD2(0.7, 0.3), r) == nil ? 0 : 1 }; return n == 0 ? "Nobody here to copy." : n == 1 ? "One more of the same." : "\(n) more of the same."
+        case "stork": var done: Set<BodyID> = [], n = 0
+            for id in meant(s, r) where r.isAlive(id) && !r.held.contains(id) && !done.contains(id) {
+                guard let x = r.souls[id], x.isGrown, let k = Lore.species[x.species], k.birth != .none, k.birth != .made, k.birth != .pattern else { continue }
+                // One parcel for the two of them.
+                done.insert(id); if let l = x.lover { done.insert(l) }
+                if r.giveBirth(id) == nil { n += 1 }
+            }
+            return n == 0 ? "Nobody here to hand a child to." : n == 1 ? "A parcel for one house." : "\(n) parcels."
         case "erase": let ids = meant(s, r); rubOut(ids, r); return ids.isEmpty ? nil : ids.count == 1 ? "Rubbed out." : "\(ids.count) rubbed out."
         case "kill": return switchOff(meant(s, r).filter(r.isAlive), r)
         case "heal": let ids = meant(s, r).filter(r.isAlive); for id in ids { heal(id, r) }; return ids.isEmpty ? nil : ids.count == 1 ? "Good as new." : "\(ids.count) as good as new."
@@ -146,17 +160,23 @@ public final class HandDomain: Domain {
     func stamp(_ s: Stroke, _ r: Realm) -> String? { guard let cut else { return "Copy some land first." }; guard let c = r.land.index(s.at) else { return nil }; let w = r.land.width, d = r.land.depth, x = c % w, y = c / w; var n = 0
         for (o, t) in cut.tiles.sorted(by: { ($0.key.y, $0.key.x) < ($1.key.y, $1.key.x) }) { let q = SIMD2(x + Int(o.x), y + Int(o.y)); guard q.x >= 0, q.y >= 0, q.x < w, q.y < d, !r.land[q.y * w + q.x].isBuilt else { continue }; n += 1; r.land.edit(q.y * w + q.x) { $0 = t.stamped } }; return n == 0 ? "The city stands here." : "\(n) tiles laid." }
 
-    struct Saved: Codable { var tasks: [BodyID: Task], basket: [BodyID]?, kept: [Kept], keptIndex: Int, contents: [Cargo]?, drops: [Drop]?, acts: [Act]?, stories: [Story]? }
+    struct Saved: Codable { var tasks: [BodyID: Task], basket: [BodyID]?, kept: [Kept], keptIndex: Int, contents: [Cargo]?, drops: [Drop]?, acts: [Act]?, stories: [Story]?, prayers: [Prayer]?, prayed: [String: Double]? }
     public func save(_ r: Realm) throws -> Data {
         var drops = falling.map(\.drop)
         if !hung.isEmpty { drops.append(Drop(load: hung, from: crane, velocity: .zero, time: r.seconds)) }
-        return try PropertyListEncoder.binary.encode(Saved(tasks: tasks, basket: nil, kept: kept, keptIndex: keptIndex, contents: basket, drops: drops, acts: acts, stories: stories))
+        return try PropertyListEncoder.binary.encode(Saved(tasks: tasks, basket: nil, kept: kept, keptIndex: keptIndex, contents: basket, drops: drops, acts: acts, stories: stories, prayers: prayers, prayed: prayed))
     }
     public func load(_ d: Data, _ r: Realm) throws { guard !d.isEmpty else { return }; let s = try PropertyListDecoder().decode(Saved.self, from: d); (kept, keptIndex) = (s.kept, s.keptIndex); tasks = [:]
         basket = (s.contents ?? (s.basket ?? []).map(Cargo.body)).compactMap { $0.reopened(r) }
         acts = s.acts ?? []; stories = (s.stories ?? []).compactMap { x in
             var x = x; if x.kind != .harm && x.kind != .thing { guard let a = x.a.flatMap({ r.reborn[$0] }), let b = x.b.flatMap({ r.reborn[$0] }) else { return nil }; (x.a, x.b) = (a, b) }
             return x
+        }
+        // Bodies get new numbers on loading, places keep theirs.
+        prayed = (s.prayed ?? [:]).filter { !$0.key.hasPrefix("b") }
+        prayers = (s.prayers ?? []).compactMap { x in
+            guard let asker = r.reborn[x.asker] else { return nil }
+            var x = x; x.asker = asker; x.with = x.with.compactMap { r.reborn[$0] }; x.about = x.about.flatMap { r.reborn[$0] }; return x
         }
         lift = nil; hung = []; falling = []
         for var drop in s.drops ?? [] {

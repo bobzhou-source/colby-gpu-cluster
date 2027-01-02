@@ -53,7 +53,9 @@ public final class Desk: Companion, @unchecked Sendable { // `realm` belongs to 
             v.continuous = layer == .warmth || layer == .crowds
             return v
         }
-        public var counts: [String: Int] = [:], statistics: [String: [Int]] = [:], failure: String?; public init() {} }
+        public var counts: [String: Int] = [:], statistics: [String: [Int]] = [:], failure: String?
+        /// What is asked of you, the gravest first.
+        public var prayers: [PrayerSight] = []; public init() {} }
     /// A history command closes an input batch. An undo followed by painting in
     /// the same tick must take back the old stroke, not the paint just applied.
     struct History {
@@ -65,7 +67,7 @@ public final class Desk: Companion, @unchecked Sendable { // `realm` belongs to 
             (m.strokes, m.laws, m.age, m.ages) = ([], [], nil, nil)
         }
     }
-    struct Mail { var lightning: [LightningStrike]?; var restored: [(BodyID, BodyID)] = []; var redraw = false, queuedDeeds: [Drive.Deed] = []; var strokes: [Stroke] = [], laws: [(String, Bool)] = [], age: Age?, ages: AgeClock?, wantsSave = false, saveID: UInt64 = 0, saved: Data?, haste = 1.0, look: Subject?, hover: Stroke?, layer = Layer.none, list: Layer?, chosen: [BodyID] = [], drive: Drive?, history: [History] = []
+    struct Mail { var lightning: [LightningStrike]?; var restored: [(BodyID, BodyID)] = []; var redraw = false, queuedDeeds: [Drive.Deed] = []; var strokes: [Stroke] = [], laws: [(String, Bool)] = [], age: Age?, ages: AgeClock?, wantsSave = false, saveID: UInt64 = 0, saved: Data?, haste = 1.0, look: Subject?, hover: Stroke?, layer = Layer.none, list: Layer?, chosen: [BodyID] = [], drive: Drive?, history: [History] = [], ignored: [Ref] = []
         var revision: UInt64 = 0
         var view = View() { didSet { revision &+= 1 } }
     }
@@ -163,7 +165,7 @@ public final class Desk: Companion, @unchecked Sendable { // `realm` belongs to 
     public func takeSaved() -> Data? { mail.withLockUnchecked { m in defer { m.saved = nil }; return m.saved } }
 
     public func step(_ people: any Populace, truth: Truth, events: [SimEvent], dt: Double) -> CompanionNews {
-        let m = mail.withLockUnchecked { m in defer { m.redraw = false; m.queuedDeeds = []; (m.strokes, m.laws, m.age, m.ages, m.wantsSave, m.history, m.drive) = ([], [], nil, nil, false, [], nil) }; return m }
+        let m = mail.withLockUnchecked { m in defer { m.redraw = false; m.queuedDeeds = []; m.ignored = []; (m.strokes, m.laws, m.age, m.ages, m.wantsSave, m.history, m.drive) = ([], [], nil, nil, false, [], nil) }; return m }
         guard !m.view.failedToOpen else { return CompanionNews() }
         let isNew = realm == nil, r = realm ?? Realm(land: map, people: people, plan: plan); realm = r; r.people = people; r.truth = truth; r.events = events; r.news = CompanionNews(); r.watched = m.look; r.loop = m.chosen
         r.changes.enabled = m.haste < 5 && !truth.reduceMotion
@@ -216,6 +218,7 @@ public final class Desk: Companion, @unchecked Sendable { // `realm` belongs to 
             } }
         }
         apply(m.strokes, m.laws, m.age, m.ages)
+        if !m.ignored.isEmpty { r.part(HandDomain.self).ignore(m.ignored) }
         if var d = m.drive { if !m.queuedDeeds.isEmpty { d.deeds = m.queuedDeeds + d.deeds }; r.drive = d }
         if dt > 0 { r.advance(dt) }
         else if !r.drive.deeds.isEmpty {
@@ -281,6 +284,7 @@ public final class Desk: Companion, @unchecked Sendable { // `realm` belongs to 
                     marks[i].kingdom = kingdom.id; marks[i].realmName = kingdom.name
                 }
             }
+            let prayers = r.part(HandDomain.self).sights(r)
             let places = r.loop.compactMap { people.being($0)?.place }
             let setups = r.part(HandDomain.self).kept.map(\.name)
             let angle = r.part(SkyDomain.self).kept.wind
@@ -304,6 +308,9 @@ public final class Desk: Companion, @unchecked Sendable { // `realm` belongs to 
                     b.view.foretold = foretold; b.view.hoverFact = fact
                 }
                 b.chosen.removeAll { r.souls[$0] == nil }; b.view.chosen = b.chosen; b.view.list = list; b.view.zones = zones; b.view.marks = marks
+                b.view.prayers = prayers
+                // Put away while this step was running.
+                for i in prayers.indices where b.ignored.contains(prayers[i].id) { b.view.prayers[i].isIgnored = true }
                 b.view.layer = m.layer; b.view.hasKingdoms = !r.part(StatesDomain.self).all(.kingdom).isEmpty
                 b.view.switches = switches; b.view.chosenPlaces = places; b.view.setups = setups
                 b.view.wind = SIMD2(cos(angle), sin(angle) * 0.6)
