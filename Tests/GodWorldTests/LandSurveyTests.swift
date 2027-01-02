@@ -6,7 +6,7 @@ final class LandSurveyTests: XCTestCase {
     func testOldLightsAndHandSpellsAcrossSave() throws {
         for spell in ["old", "gliderUp", "gliderDown"] {
             let t = Trial(side: 32), r = t.r
-            r.time = Realm.month * 6
+            r.time = Realm.month * 2
             let old = spell == "old"
             t.wield(old ? "land.gliderUp" : "land." + spell, 16.5, 16.5)
             let id = try XCTUnwrap(r.create("gliderling", at: [4.5, 5.5]))
