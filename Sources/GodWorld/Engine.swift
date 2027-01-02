@@ -321,7 +321,8 @@ extension Realm {
         // Becoming one of them takes a place among them, like being born one.
         case let .turn(s, x): if let k = Lore.species[s], hasRoom(for: k) { turn(id, into: s, forSeconds: Double(x), by: m.other) }; case let .spawn(s): if let p = m.at { create(s, at: p) }
         case let .drop(g, n): if let v = souls[id]?[.village], groups[v] != nil { groups[v]!.goods[g, default: 0] += n }
-        case let .tell(e): tell(Tiding(e, id, by: m.other, at: m.at)); case let .renown(n): souls[id]?.renown += n; case let .money(n): if let x = souls[id]?.money { souls[id]!.money = max(0, x + n) }
+        // A trait says on its card what its end does to others; the bang itself is light, noise and a shove.
+        case let .tell(e): tell(Tiding(e, id, by: m.other, at: m.at, word: e == .blast && m.key.hasPrefix("trait.") ? "bang" : "")); case let .renown(n): souls[id]?.renown += n; case let .money(n): if let x = souls[id]?.money { souls[id]!.money = max(0, x + n) }
         case let .pocket(n): if let o = m.other, o != id, souls[id] != nil, let purse = souls[o]?.money, purse > 0 {
             let coins = min(n, purse); heed(.being(o)); heed(.being(id)); souls[o]!.money -= coins; souls[id]!.money += coins; tell(Tiding(.stole, o, by: id, at: m.at)) }
         case let .other(x): if let o = m.other, souls[o] != nil { act(x, Moment(me: o, other: id, at: place(o) ?? m.at, key: m.key, reactingToHurt: m.reactingToHurt)) }

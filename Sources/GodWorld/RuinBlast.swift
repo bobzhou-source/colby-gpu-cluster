@@ -41,7 +41,7 @@ extension RuinDomain {
 
     /// The way to set one off: everything others may want to know of it goes along.
     func detonate(_ what: String, at p: SIMD2<Float>, by id: BodyID? = nil, _ r: Realm) { guard let b = Bomb.all[what] else { return }; var t = Tiding(.blast, by: id, at: p, amount: b.harm, radius: b.radius, word: what, cause: b.isBare ? .hand : .blast); t.force = b.force; r.tell(t) }
-    func bomb(_ t: Tiding) -> Bomb { if var b = Bomb.all[t.word] { if t.radius > 0 { b.radius = t.radius }; if t.amount > 0 { b.harm = t.amount }; return b }
+    func bomb(_ t: Tiding) -> Bomb { if t.word == "bang" { return Bomb(id: "", radius: 2, harm: 0, dig: 0, push: 2, strength: 1, force: [.harm]) }; if var b = Bomb.all[t.word] { if t.radius > 0 { b.radius = t.radius }; if t.amount > 0 { b.harm = t.amount }; return b }
         let radius = t.radius > 0 ? min(24, t.radius) : 2, harm = t.amount > 0 ? t.amount : 60; return Bomb(id: "", radius: radius, harm: harm, dig: t.force.contains(.ground) ? max(1, Int(radius / 2)) : 0, push: 1.5 + radius * 0.4, strength: min(5, 1 + Int(harm / 150)), force: t.force) }
 
     func explode(_ told: Tiding, _ r: Realm) { guard let p = told.at else { return }; var t = told
