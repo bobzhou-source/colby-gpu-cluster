@@ -100,6 +100,7 @@ extension Realm {
                 c.meters.append(.init("Mood", mood, bar: (x.mood + 1) / 2))
             }
             if let u = Lore.urge[x.urge], u.layer == .wish { c.wants = sentence(u.line) }
+            if let asked = part(HandDomain.self).prayer(of: id) { c.wants = asked.words }
             c.traits = traitCells(id)
             for slot in Item.Slot.allCases {
                 if let n = x.items[slot], let item = items[n] { c.links.append(.init("Worn", item.name, link: .item(n))) }
@@ -115,6 +116,7 @@ extension Realm {
             if let end = x.ended { c.now = "Ended " + Words.date(end) + "." }
             else if x.numbers["famine"] != nil { c.now += " Food is running out." }
             else if let fire = line("Fire") { c.now += " " + sentence(fire.value) }
+            if x.kind == .village, x.ended == nil, let asked = part(HandDomain.self).prayers.first(where: { $0.village == id && $0.kind.isShared }) { c.now += " They pray for \(asked.wish ?? "help")." }
             if x.ended != nil { break }
             if x.kind == .village {
                 if let food = line("Food") { c.meters.append(food) }

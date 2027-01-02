@@ -138,7 +138,8 @@ extension HandDomain {
         begin(.illness, t.id, about: sick, at: p, isLast: health(sick) < 0.3, near + folk(t.id, r) { !near.contains($0) && $0 != sick && r.regard($0, sick) > 0.3 } + [sick], r)
     }
     private func plead(drought t: Town, _ g: Group, _ r: Realm) {
-        guard mayAsk(.drought, t.id, r), let damp = wetness(t, r), damp < 45 / 255, r.part(TownsDomain.self).food(t.id, r) < 4 * (r.members[t.id]?.count ?? 0) else { return }
+        // In winter nobody waits for anything to grow.
+        guard mayAsk(.drought, t.id, r), r.winter < 0.3, let damp = wetness(t, r), damp < 45 / 255, r.part(TownsDomain.self).food(t.id, r) < 4 * (r.members[t.id]?.count ?? 0) else { return }
         let p = r.land.middle(t.fields[t.fields.count / 2])
         begin(.drought, t.id, at: p, isLast: false, folk(t.id, r), r)
     }
