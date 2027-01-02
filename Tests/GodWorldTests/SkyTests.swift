@@ -46,6 +46,19 @@ final class SkyTests: XCTestCase {
         for _ in 0..<15 { t.run(1); felt = felt || all.contains { a in (r.souls[a]?.thoughts ?? []).contains { $0.text.hasPrefix("Rain. Actual rain.") } } }
         XCTAssertTrue(felt); XCTAssertGreaterThan(land.yield(i, r), dry * 1.2)
     }
+    func testTheYearBeginsInMay() {
+        let t = Trial(side: 16), r = t.r; defer { withExtendedLifetime(t) {} }
+        let year: [Season] = [.spring, .summer, .summer, .summer, .autumn, .autumn, .autumn, .winter, .winter, .winter, .spring, .spring]
+        XCTAssertEqual(r.season, .spring); XCTAssertEqual(Month.common[r.month], "May"); XCTAssertEqual(r.untilSeason(.autumn), Realm.month * 4, accuracy: 0.001); XCTAssertEqual(r.seasonSpent, 2.0 / 3, accuracy: 0.001)
+        for y in 0..<3 { for m in 0..<12 {
+            r.time = (Double(y * 12 + m) + 0.5) * Realm.month
+            XCTAssertEqual(r.season, year[m], "month \(m)"); XCTAssertEqual(r.untilSeason(r.season), 0)
+            XCTAssertEqual(r.seasonSpent, (Double((m + 2) % 3) + 0.5) / 3, accuracy: 0.001)
+            XCTAssertEqual(Season.at(year: Double(y * 12 + m) * Realm.month / Realm.year), year[m])
+        } }
+        XCTAssertEqual(Season.depth(year: 3), 0); XCTAssertEqual(Season.depth(year: 1.3), 0); XCTAssertEqual(Season.depth(year: 0.7), 1)
+        XCTAssertEqual(Season.allCases.reduce(0) { $0 + $1.growth }, 4, accuracy: 0.001)
+    }
     func testHeldAgesStay() { let t = Trial(side: 16); t.wield("sky.hold", 0, 0); t.run(60 * 30); XCTAssertEqual(t.r.age, .morning) }
     func testEveryCloudChangesWhatIsBelow() { for k in SkyDomain.clouds.keys.sorted() { let t = Trial(); t.r.setLaw("sky.weather", false); t.r.setLaw("land.seeds", false); for i in 0..<t.r.land.tiles.count { t.r.land.edit(i) { $0.biome = .drywire } }; let a = t.r.land.tiles; t.wield("sky." + k, 30, 30); XCTAssertEqual(t.r.clouds.count, 1); t.run(15); XCTAssertNotEqual(t.r.land.tiles, a, k); t.run(60); XCTAssertEqual(t.r.clouds.count, 0, k) } }
     func testLightningHurtsChargesAndRunsAlongWater() { let t = Trial(); for x in 20..<30 { t.r.land.edit(30 * 64 + x) { $0.soil = .shallows; $0.rise = -1; $0.water = 85 } }; let a = t.r.create("human", at: [28.5, 30.5])!; t.r.souls[a]!.hushed = Set(Lore.urges.map(\.id)); t.r.part(SkyDomain.self).strike([24.5, 30.5], 1, t.r); XCTAssertLessThan(t.r.people.being(a)!.health, 1); XCTAssertGreaterThan(t.r.land[30 * 64 + 24].heat, 0) }

@@ -50,6 +50,69 @@ final class LandTests: XCTestCase {
         var last = all; for _ in 0..<40 { t.run(1); XCTAssertLessThanOrEqual(wet(t), last); last = wet(t) }; XCTAssertEqual(last, all, "a pool in a pit loses nothing")
         let levels = (10..<30).flatMap { y in (10..<30).map { Int(at(t, $0, y).water) } }; XCTAssertLessThanOrEqual(levels.max()! - levels.min()!, 40) }
     func testPuddlesSoakAway() { let t = field(.meadow); t.wield("land.water", 30, 30, radius: 3); XCTAssertGreaterThan(wet(t), 0); t.run(90); XCTAssertEqual(wet(t), 0) }
+    /// Fen on the left, meadow on the right, a pond in the fen, and nothing but the year to change them.
+    private func country(_ seasons: Bool = true) -> Trial {
+        let t = field(.meadow), r = t.r; r.ages.isHeld = true; r.setLaw("sky.seasons", seasons)
+        for i in r.land.tiles.indices where i % 64 < 32 { r.land.edit(i) { $0.biome = .coolantFen } }
+        for y in 20..<40 { for x in 10..<15 { r.land.edit(y * 64 + x) { $0.biome = .none; $0.soil = x == 12 ? .ocean : .shallows; $0.rise = x == 12 ? -2 : -1; $0.water = x == 12 ? 170 : 85 } } }
+        return t
+    }
+    private func run(_ t: Trial, toYear y: Double) { while t.r.years < y { t.run(1) } }
+
+    func testWinterCreepsOverColdCountryAndGoesAgain() {
+        let t = country(), r = t.r, land = r.part(LandDomain.self), mine = 5 * 64 + 5
+        r.land.edit(mine) { $0.frost = 200 }
+        func white() -> Int { r.land.tiles.filter { !$0.soil.isSea && $0.frost >= 48 }.count }
+        var last = white(), most = 0, ice = false; let fen = 32 * 64 - 100
+        while r.years < 1.46 {
+            t.run(1); let now = white()
+            XCTAssertLessThan(abs(now - last), fen / 4, "all at once in year \(r.years)")
+            if r.years < 0.5 { XCTAssertEqual(now, 1) }
+            last = now; most = max(most, now); ice = ice || r.land.tiles.contains { $0.isIce }
+            XCTAssertFalse(r.land.tiles.indices.contains { $0 % 64 >= 32 && r.land[$0].frost > 0 }, "snow in a mild country")
+            XCTAssertFalse(r.land.tiles.contains { $0.soil == .ocean && $0.frost > 0 }, "only shallow water freezes")
+        }
+        print("Winter in the fen, tiles of \(fen):", most)
+        XCTAssertGreaterThan(most, fen * 2 / 5); XCTAssertTrue(ice)
+        XCTAssertEqual(last, 1); XCTAssertEqual(r.land[mine].frost, 200, "the calendar took snow that was not its own")
+        XCTAssertFalse(land.laid.contains { $0 > 0 }); XCTAssertFalse(r.land.tiles.contains { $0.isIce })
+    }
+    func testWithoutSeasonsTheYearChangesNothing() {
+        let t = country(false), r = t.r, fen = 50 * 64 + 5, a = r.chill(fen); run(t, toYear: 1.1)
+        XCTAssertFalse(r.land.tiles.contains { $0.frost > 0 }); XCTAssertFalse(r.part(LandDomain.self).leaves.contains { $0 > 0 })
+        XCTAssertEqual(r.chill(fen), a); XCTAssertEqual(a, 12)
+    }
+    func testWinterIsSavedWithItsSnow() throws {
+        let t = country(), r = t.r, folk = Hamlet(); defer { withExtendedLifetime((t, folk)) {} }; run(t, toYear: 0.75); let laid = r.part(LandDomain.self).laid; XCTAssertTrue(laid.contains { $0 > 0 })
+        let (s, l) = try Realm.read(r.saved()), u = Realm(land: l, people: folk, plan: s.plan); try u.open(s, l)
+        XCTAssertEqual(u.part(LandDomain.self).laid, laid); XCTAssertEqual(u.season, .winter); XCTAssertTrue(u.part(LandDomain.self).leaves.contains { $0 == 2 })
+    }
+    func testLeavesTurnTileByTile() {
+        let t = field(.meadow), r = t.r, land = r.part(LandDomain.self); r.ages.isHeld = true
+        for i in r.land.tiles.indices where i % 64 < 8 { r.land.edit(i) { $0.biome = .drywire } }
+        func share(_ leaf: UInt8) -> Float { Float(land.leaves.filter { $0 == leaf }.count) / Float(56 * 64) }
+        run(t, toYear: 0.35); XCTAssertEqual(land.leaves.filter { $0 > 0 }.count, 0)
+        var last = share(1)
+        while r.years < 0.54 { t.run(1); let now = share(1); XCTAssertLessThan(now - last, 0.3, "the whole wood in one night"); last = now }
+        XCTAssertEqual(share(1), 1, accuracy: 0.001)
+        run(t, toYear: 0.76); XCTAssertEqual(share(2), 1, accuracy: 0.001)
+        XCTAssertFalse(r.land.tiles.indices.contains { $0 % 64 < 8 && land.leaves[$0] > 0 }, "a cactus has no autumn")
+        run(t, toYear: 1.05); XCTAssertFalse(land.leaves.contains { $0 > 0 })
+        var tree = Tile(); tree.biome = .meadow; tree.growth = .tree; tree.stage = 200
+        XCTAssertNotEqual(Picture.plantKey(tree, 7), Picture.plantKey(tree, 7, leaf: 1)); XCTAssertEqual(Picture.Plant(Picture.plantKey(tree, 7, leaf: 2), 7).leaf, 2)
+        XCTAssertNotEqual(GroundCells(tree, fresh: false) { _, _ in nil }.paint, GroundCells(tree, fresh: false, leaf: 1) { _, _ in nil }.paint)
+    }
+    func testRainDoesNotRipenAVillageField() {
+        for seasons in [true, false] { let t = field(.meadow), r = t.r, i = 30 * 64 + 30; r.setLaw("sky.seasons", seasons)
+            r.land.edit(i) { $0.cover = .field; $0.growth = .wheat; $0.stage = 50 }; r.land.owner[i] = 1
+            r.part(LandDomain.self).rain(i, r); XCTAssertEqual(r.land[i].stage, seasons ? 50 : 58) }
+    }
+    func testAWinterDayWithoutSnowIsColdButNeverDeadly() {
+        func warmth(_ seasons: Bool) -> Float { let t = field(.meadow, side: 32), r = t.r; r.ages.isHeld = true; r.setLaw("sky.seasons", seasons); r.time = Realm.year * 0.68
+            let a = r.create("human", at: [16, 16])!; r.souls[a]!.hushed = Set(Lore.urges.map(\.id)); r.souls[a]![.warmth] = 0.6; t.run(4); return r.souls[a]![.warmth] }
+        let cold = warmth(true); XCTAssertLessThan(cold, warmth(false)); XCTAssertGreaterThan(cold, 0.2)
+    }
+
     func testColdFreezesAndWarmthThaws() { let t = field(.meadow); for y in 20..<30 { for x in 20..<30 { t.r.land.edit(y * 64 + x) { $0.soil = .shallows; $0.rise = -1; $0.water = 85; $0.biome = .none } } }; t.r.ages.isHeld = true; t.r.setAge(.deepFreeze); t.run(60); XCTAssertTrue(at(t, 25, 25).isIce); t.r.setAge(.longNoon); t.run(60); XCTAssertFalse(at(t, 25, 25).isIce) }
 
     private func grass(_ t: Trial, _ stage: UInt8 = 20) { for i in t.r.land.tiles.indices where t.r.land[i].soil.isFertile { t.r.land.plant(i, .grass, stage: stage) } }

@@ -6,6 +6,10 @@ public enum Season: Int, Codable, Sendable, CaseIterable { case spring, summer, 
     /// The month it begins with, 0 is May.
     var first: Int { [10, 1, 4, 7][rawValue] }
     public static func at(year: Double) -> Season { allCases[(Int((year * 12 + 1e-9).rounded(.down)) % 12 + 2) / 3 % 4] }
+    /// How fast plants grow, 1 on the average of a year.
+    var growth: Float { [1.5, 1.2, 0.9, 0.4][rawValue] }
+    /// How willingly a bush bears. More than 1 on the average, because what nobody has picked falls in winter.
+    var fruit: Float { [0.3, 3, 3, 0][rawValue] }
     /// How deep winter is, 0...1: it comes over three months and goes over two. The middle of spring to the middle of autumn knows nothing of it.
     static func depth(year: Double) -> Float { let f = Float(year - year.rounded(.down)); func rise(_ a: Float, _ b: Float) -> Float { let x = min(1, max(0, (f - a) / (b - a))); return x * x * (3 - 2 * x) }
         return rise(0.5, 0.66) * (1 - rise(0.76, 0.93)) }
@@ -32,11 +36,11 @@ extension Tile {
     /// What its country and its height take off a mild day.
     @inline(__always) var bleak: Float { (soil == .summit ? 30 : soil == .mountain ? 14 : 0) - biome.warmth }
     /// What the depth of winter takes off besides: a lot where it is cold anyway, hardly anything in the desert. Hills feel it a little sooner.
-    @inline(__always) var wintry: Float { min(14, max(3, 10 + 0.35 * bleak)) + (soil == .hills ? 2 : 0) }
+    @inline(__always) var wintry: Float { min(14, max(3, 10 + 0.5 * bleak)) + (soil == .hills ? 2 : 0) }
     @inline(__always) func chill(_ air: Float, _ winter: Float) -> Float { bleak - air + (winter > 0 ? winter * wintry : 0) } }
 
 extension Biome {
     /// How much the year matters to what grows here, 0.3...1.
     @inline(__always) var swing: Float { Self.swings[Int(rawValue)] }; private static let swings = allCases.map { min(1, max(0.3, 1 - 0.035 * $0.warmth)) }
     /// Countries whose leaves and grass turn in autumn.
-    @inline(__always) var turns: Bool { Self.turning[Int(rawValue)] }; private static let turning = allCases.map { [.meadow, .mosswood, .blossom, .reedmarsh, .clovehill, .luckyfield].contains($0) } }
+    @inline(__always) var turns: Bool { Self.turning[Int(rawValue)] }; private static let turning = allCases.map { [Biome.meadow, .mosswood, .blossom, .reedmarsh, .clovehill, .luckyfield].contains($0) } }
