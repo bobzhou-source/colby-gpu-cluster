@@ -68,16 +68,28 @@ import XCTest
     }
     func testEdgeNoticeFindsAFreeCornerAndDisappearsOnScreen() throws {
         let t = Sitting(), p = request(t), g = present([p], in: t)
-        let w = PanelTests.host(g, large: false); defer { w.close() }
-        let plate = try XCTUnwrap(w.controls["Prayer"]), directions = GodDirections(g, theme: .parchment)
-        g.host.project = { _ in CGPoint(x: 230, y: -80) }
-        let way = try XCTUnwrap(directions.ways(w.frame.size).first)
-        XCTAssertEqual(way.request?.id, p.id)
-        let edge = CGRect(x: way.at.x - 22, y: way.at.y - 22, width: 44, height: 44)
-        XCTAssertFalse(edge.intersects(plate)); XCTAssertGreaterThanOrEqual(edge.minY, 52)
-        XCTAssertTrue(CGRect(origin: .zero, size: w.frame.size).contains(edge))
-        g.host.project = { _ in CGPoint(x: 220, y: 180) }
-        XCTAssertTrue(directions.ways(w.frame.size).isEmpty)
+        for large in [false, true] {
+            let w = PanelTests.host(g, large: large); defer { w.close() }
+            let size = w.frame.size, window = CGRect(origin: .zero, size: size)
+            let plate = try XCTUnwrap(w.controls["Prayer"]), directions = GodDirections(g, theme: .parchment)
+            for x in [-80, size.width / 2, size.width + 80] {
+                for y in [-80, size.height / 2, size.height + 80] {
+                    let target = CGPoint(x: x, y: y)
+                    g.host.project = { _ in target }
+                    let ways = directions.ways(size)
+                    if window.contains(target) { XCTAssertTrue(ways.isEmpty); continue }
+                    let way = try XCTUnwrap(ways.first, "Missing arrow for \(target) in \(size)")
+                    XCTAssertEqual(way.request?.id, p.id)
+                    XCTAssertTrue(window.insetBy(dx: 8, dy: 8).contains(way.bounds))
+                    XCTAssertFalse(way.bounds.intersects(plate))
+                    XCTAssertFalse(g.panelRects.contains { way.bounds.intersects($0) }, "Overlaps a desk control at \(target)")
+                    XCTAssertGreaterThanOrEqual(way.bounds.minY, 52)
+                    XCTAssertLessThanOrEqual(way.bounds.maxY, size.height - 80)
+                    XCTAssertEqual(way.angle.radians, atan2(Double(y - way.at.y), Double(x - way.at.x)), accuracy: 0.001)
+                    XCTAssertGreaterThanOrEqual(max(abs(way.offset.width), abs(way.offset.height)), 29)
+                }
+            }
+        }
     }
     func testCalendarMatchesTheMonthAndRespectsTheLaw() {
         var view = Desk.View()

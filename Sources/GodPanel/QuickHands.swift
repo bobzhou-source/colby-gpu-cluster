@@ -171,6 +171,7 @@ public struct GodDirections: View {
     struct Way: Identifiable {
         var id: Subject, title: String, face: AimWorld.Face?, at: CGPoint, angle: Angle, place: SIMD2<Float>
         var request: PrayerSight?
+        var offset: CGSize, bounds: CGRect
     }
     public var body: some View {
         GeometryReader { g in
@@ -192,20 +193,49 @@ public struct GodDirections: View {
                                 if let request = way.request { PrayerFace(session: session, request: request, size: 32) }
                                 else if let f = way.face { FigureView(kind: f.kind, look: f.look, size: 32) }
                                 else { PixelTitle("!").foregroundStyle(god.ink) }
-                                Path { p in
-                                    for j in 0...2 { p.addRect(CGRect(x: 38 - 2 * j, y: 21 - 2 * j, width: 2, height: 2 + 4 * j)) }
-                                }.fill(way.face?.danger == true ? god.bad : god.brassHi).rotationEffect(way.angle)
                             }.frame(width: 44, height: 44).background(PixelPanel(corners: false))
+                                .overlay {
+                                    Pointer().id(way.request?.id).rotationEffect(way.angle).offset(way.offset)
+                                }
                         }.buttonStyle(.plain).accessibilityLabel("Go to \(way.title)").help(way.title).position(way.at)
                     }
                 }
             }
         }.environment(\.god, god)
     }
+    /// A two-point keyline stays legible over snow, grass and water alike.
+    private struct Pointer: View {
+        @Environment(\.god) private var god
+        @Environment(\.accessibilityReduceMotion) private var reducedMotion
+        @State private var lit = false
+        private func steps(_ border: CGFloat) -> Path {
+            Path { path in
+                for (i, height) in [16, 16, 12, 8, 8, 4].enumerated() {
+                    let h = CGFloat(height)
+                    path.addRect(CGRect(x: 2 + CGFloat(i * 2) - border, y: 10 - h / 2 - border,
+                                        width: 2 + 2 * border, height: h + 2 * border))
+                }
+            }
+        }
+        var body: some View {
+            ZStack {
+                steps(2).fill(god.edge)
+                steps(0).fill(god.brassHi).brightness(lit ? 0.22 : 0)
+                Rectangle().fill(god.brass).frame(width: 2, height: 16).offset(x: -5)
+            }.frame(width: 16, height: 20).onAppear {
+                guard !reducedMotion else { return }
+                withAnimation(.easeOut(duration: 0.10)) { lit = true } completion: {
+                    withAnimation(.easeOut(duration: 0.16)) { lit = false }
+                }
+            }
+        }
+    }
     func ways(_ size: CGSize) -> [Way] {
         let aim = session.desk.aim, screen = CGRect(origin: .zero, size: size)
-        let left: CGFloat = 30, right = size.width - 30, top: CGFloat = session.showsMap ? 166 : 76
-        let bottom = size.height - (session.power == nil ? 112 : 148) - (session.slots.isEmpty ? 0 : 32)
+        // Keep the full arrow inside the window even before the first panel measurements arrive.
+        let left: CGFloat = 54, right = size.width - left, top: CGFloat = session.showsMap ? 186 : 102
+        let tray = size.height - (session.power == nil ? 80 : 120) - (session.slots.isEmpty ? 0 : 40)
+        let bottom = tray - 54
         guard right > left, bottom > top else { return [] }
         let c = CGPoint(x: (right + left) / 2, y: (top + bottom) / 2)
         var result: [Way] = []
@@ -215,15 +245,40 @@ public struct GodDirections: View {
             let scale = max(abs(dx) / (right - c.x), abs(dy) / (bottom - c.y))
             let edge = CGPoint(x: c.x + dx / scale, y: c.y + dy / scale)
             let horizontal = abs(dx / scale) < right - c.x - 1
-            for i in 0...max(1, Int(max(size.width, size.height) / 22)) {
-                let delta = CGFloat((i + 1) / 2 * (i.isMultiple(of: 2) ? 44 : -44))
+            func place(_ x: CGFloat, _ y: CGFloat) -> Bool {
+                let at = CGPoint(x: x.rounded(), y: y.rounded())
+                // The plate may have moved us along the edge. Aim from the final portrait,
+                // not the centre of the window. Intersect its square, then step past it.
+                let vx = point.x - at.x, vy = point.y - at.y
+                let reach = 24 / max(abs(vx), abs(vy)) + 8 / hypot(vx, vy)
+                let offset = CGSize(width: vx * reach, height: vy * reach)
+                let box = CGRect(x: at.x - 22, y: at.y - 22, width: 44, height: 44)
+                // A 16 × 20 arrow fits a radius of 13 at every bearing.
+                let head = CGRect(x: at.x + offset.width - 13, y: at.y + offset.height - 13, width: 26, height: 26)
+                let bounds = box.union(head)
+                let gap = bounds.insetBy(dx: -4, dy: -4)
+                guard gap.maxY <= tray,
+                      !(size.width >= 700 && gap.maxX > size.width - 48 && gap.minY < 160),
+                      !session.panelRects.contains(where: { $0.intersects(gap) }),
+                      !result.contains(where: { $0.bounds.intersects(gap) }) else { return false }
+                result.append(Way(id: subject, title: name, face: face, at: at, angle: .radians(atan2(vy, vx)),
+                                  place: [p.x, p.y], request: request, offset: offset, bounds: bounds))
+                return true
+            }
+            let span = horizontal ? right - left : bottom - top
+            for i in 0...Int(ceil(span / 48)) * 2 {
+                let delta = CGFloat((i + 1) / 2 * (i.isMultiple(of: 2) ? 48 : -48))
                 let x = min(right, max(left, edge.x + (horizontal ? delta : 0)))
                 let y = min(bottom, max(top, edge.y + (horizontal ? 0 : delta)))
-                let bounds = CGRect(x: x - 22, y: y - 22, width: 44, height: 44)
-                guard !(size.width >= 700 && x > right - 50 && y < 186),
-                      !session.panelRects.contains(where: { $0.intersects(bounds) }),
-                      !result.contains(where: { abs(x - $0.at.x) < 43 && abs(y - $0.at.y) < 43 }) else { continue }
-                result.append(Way(id: subject, title: name, face: face, at: CGPoint(x: x.rounded(), y: y.rounded()), angle: .radians(atan2(dy, dx)), place: [p.x, p.y], request: request)); return
+                if place(x, y) { return }
+            }
+            // In the smallest popover the prayer can span the entire usable top edge.
+            // Slide below it instead of clipping the arrow or dropping it altogether.
+            if horizontal && dy < 0 {
+                for y in stride(from: top + 24, to: tray - 28, by: 24) {
+                    if place(edge.x, y) { return }
+                }
+                _ = place(edge.x, tray - 28)
             }
         }
         let watch = session.following ? session.chosenBeing ?? session.view.chosen.first : nil
