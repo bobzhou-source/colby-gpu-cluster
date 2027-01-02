@@ -204,6 +204,7 @@ public enum BookTab: String, CaseIterable, Sendable {
         "hand.spawn.kaiju": "godzilla", "hand.spawn.saucer": "flying saucer ufo", "hand.spawn.deepOne": "cthulhu",
         "hand.heal": "heal ambulance rescue", "hand.revive": "revive ambulance rescue", "towns.repair": "rebuild repair",
         "states.peace": "peace", "states.war": "war", "sky.clear": "sun sunshine", "sky.thundercloud": "storm thunderstorm",
+        "hand.stork": "child baby birth couple",
         "land.fire": "fire", "ruin.meteor": "meteor", "sky.rain": "rain", "sky.snow": "snow"
     ]
     private static let keywords = aliases.mapValues { $0.split(separator: " ") }
@@ -319,7 +320,42 @@ public enum BookTab: String, CaseIterable, Sendable {
     @ObservationIgnored private var returnUntil = 0.0
     private(set) var news: [Happening] = []
     @ObservationIgnored private var readTime = 0.0
-    var headline: Happening? { !acting && !isHidden && !hasWheel && room == nil && view.driven.isEmpty && !browsing ? news.first : nil }
+    var showNews = true {
+        didSet {
+            store?.set(showNews, forKey: "godBox.showNews")
+            if !showNews { news.removeAll(); readTime = 0; quick.stop = nil }
+        }
+    }
+    var showPrayers = true { didSet { store?.set(showPrayers, forKey: "godBox.showPrayers") } }
+    var mapSigns = false
+    private var canRead: Bool {
+        !acting && !isHidden && !hasWheel && room == nil && view.driven.isEmpty && !browsing && choosing == nil
+            && retrySave == nil && confirmation == nil && !mapSigns && !(showsMap && layer == .kingdoms && !view.hasKingdoms)
+            && !(showsMap && playSize.height < 430 && !slots.isEmpty)
+    }
+    var prayer: PrayerSight? { showPrayers && canRead ? view.prayers.first { !$0.isIgnored } : nil }
+    var headline: Happening? { showNews && !news.isEmpty && canRead && prayer == nil ? news.first : nil }
+    @ObservationIgnored var readingPrayer: Ref?
+    @ObservationIgnored private var lastPrayer: Ref?
+    @ObservationIgnored private var prayerTime = 0.0
+    func dismiss(_ request: PrayerSight) {
+        desk.ignorePrayer(request.id)
+        quick.stop = nil
+        refresh()
+    }
+    func visitPrayer(_ request: PrayerSight) {
+        if book != nil { close() }
+        go(to: request.place)
+    }
+    func suggestion(_ request: PrayerSight) -> Power? {
+        guard let id = request.power, let p = power(named: id), p.use != .instant, p.use != .toggle else { return nil }
+        return p
+    }
+    func prepare(_ request: PrayerSight) {
+        guard let p = suggestion(request) else { return }
+        if book != nil { visitPrayer(request) }
+        if power?.id != p.id { take(p) }
+    }
     private func offer(_ h: Happening) {
         if let i = news.firstIndex(where: { $0.section == h.section && ($0.text == h.text || ($0.place != nil && $0.place == h.place && $0.section == .disasters)) }) {
             news[i] = h
@@ -330,9 +366,9 @@ public enum BookTab: String, CaseIterable, Sendable {
     }
     func readHeadline() {
         guard let h = news.first else { return }
-        news.removeFirst(); readTime = 0; quick.newsTarget = nil; h.visit(in: self)
+        news.removeFirst(); readTime = 0; quick.stop = nil; h.visit(in: self)
     }
-    public var showsMap = false { didSet { if !showsMap && layer != .none { show(.none) } } }
+    public var showsMap = false { didSet { if !showsMap { mapSigns = false; if layer != .none { show(.none) } } } }
     var mapGroup: Int? { MapPlate.groups.firstIndex { $0.layers.contains(layer) } }
     private(set) var lastLayers: [Int: Layer] = [:]
     @ObservationIgnored var panelRects: [CGRect] = []
@@ -352,6 +388,11 @@ public enum BookTab: String, CaseIterable, Sendable {
 
     // From the desk.
     public private(set) var view = Desk.View()
+    /// Only the offscreen renderer may stage a notice, never the desk or the saved game.
+    @_spi(Capture) public func capturePrayer(_ request: PrayerSight) {
+        precondition(store == nil)
+        view.prayers = [request]
+    }
     public private(set) var said: String?
     public private(set) var saidAt = Date.distantPast
     private(set) var worlds: [KeptWorld] = []
@@ -448,6 +489,8 @@ public enum BookTab: String, CaseIterable, Sendable {
         (self.desk, self.host, self.shelf, self.store, self.kept) = (desk, host, shelf, store, kept); usher = Usher(desk: desk); self.powers = Families.single(powers) + host.cityPowers
         recent = store?.stringArray(forKey: "godBox.recent") ?? []
         readings = store?.integer(forKey: "godBox.readings") ?? 0
+        showNews = store?.object(forKey: "godBox.showNews") as? Bool ?? true
+        showPrayers = store?.object(forKey: "godBox.showPrayers") as? Bool ?? true
         autosaveMinutes = store?.object(forKey: "godBox.autosaveMinutes") as? Int ?? 5
         for (k, v) in store?.dictionary(forKey: "godBox.slots") as? [String: String] ?? [:] { if let n = Int(k) { slots[n] = v } }
         settings = store?.dictionary(forKey: "godBox.settings") as? [String: [Int]] ?? [:]
@@ -877,6 +920,9 @@ public enum BookTab: String, CaseIterable, Sendable {
             if let p = recent.lazy.compactMap({ self.power(named: $0) }).first(where: { $0 != self.power && $0.use != .instant && $0.use != .toggle }) { choose(p) }
             else { say("Use another tool first.") }
         case "n": jump(back: k.shift)
+        case "k":
+            guard let prayer, suggestion(prayer) != nil else { return false }
+            prepare(prayer)
         case "p": picture()
         case "u": if k.shift { desk.redo() } else { desk.undo() }
         case "f": follow()
@@ -923,6 +969,7 @@ public enum BookTab: String, CaseIterable, Sendable {
         else if following { following = false }
         else if tab != nil { tab = nil }
         else if isAnybodyChosen { letGo() }
+        else if let prayer { dismiss(prayer) }
         else { return false }
         return true
     }
@@ -1198,11 +1245,14 @@ public enum BookTab: String, CaseIterable, Sendable {
     /// Twenty times a second while the box is on screen.
     public func tick(_ dt: Double = 0.05) { clock += dt; beat += 1
         if showReturn && (!isHidden || clock > returnUntil) { showReturn = false }
-        if let h = headline {
+        if let prayer {
+            if lastPrayer != prayer.id { lastPrayer = prayer.id; prayerTime = 0; quick.stop = nil }
+            if readingPrayer != prayer.id { prayerTime += dt }
+            if prayerTime >= 6 { dismiss(prayer) }
+        } else if headline != nil {
             readTime += dt
-            if readTime >= 6 { news.removeFirst(); readTime = 0; quick.newsTarget = nil }
-            else if quick.newsTarget != h.place { quick.newsTarget = h.place; quick.openNews = { [weak self] in self?.readHeadline() } }
-        } else if quick.newsTarget != nil { quick.newsTarget = nil }
+            if readTime >= 6 { news.removeFirst(); readTime = 0; quick.stop = nil }
+        }
         if trace.count > 2, trace.count != counted, beat % 3 == 0, let crowd = host.crowd {
             loopCount = Silhouette.inside(trace, host, crowd).count; counted = trace.count
         }
@@ -1255,7 +1305,8 @@ public enum BookTab: String, CaseIterable, Sendable {
                 if v.switches.contains(key) { marksShown.insert(kind) } else { marksShown.remove(kind) }
             }
         }
-        if v.headlineCount > view.headlineCount {
+        if showNews, v.headlineCount > view.headlineCount {
+            if news.isEmpty { quick.stop = nil }
             for h in v.headlines.suffix(v.headlineCount - view.headlineCount) { offer(h) }
         }
         let picked = view.chosen != v.chosen
