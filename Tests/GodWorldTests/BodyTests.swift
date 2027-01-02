@@ -487,6 +487,10 @@ final class BodyLivesTests: XCTestCase {
     }
     func testACloseCallIsNotForgotten() throws {
         let t = Trial(), all = try people(t, [9, 9], [10, 9]), (a, b) = (all[0], all[1]), r = t.r
+        // Strangers are given a make and traits of their own a second after they come. Here two plain people are wanted.
+        t.run(2.2)
+        for id in all { let make = r.souls[id]![.make]; XCTAssertNotEqual(make, 0); r.groups[make]!.traits = ["reason", "memory", "feeling", "speech"]
+            for s in r.souls[id]!.statuses.keys.sorted() { r.cure(id, s) }; r.souls[id]!.traits = []; r.souls[id]!.items = [:]; r.souls[id]!.memories = []; r.renew(id) }
         for _ in 0..<40 where (r.people.being(a)?.health ?? 0) >= 0.25 { r.harm(a, r.stats(a)[.health] * 0.08, .claw, by: b); t.run(0.1) }
         XCTAssertTrue(r.isAlive(a)); let m = try XCTUnwrap(r.souls[a]!.memories.first { $0.what == "Nearly died here" }); XCTAssertEqual(m.other, b); XCTAssertNotNil(m.at)
     }
