@@ -68,7 +68,7 @@ struct GroundLook {
         case .bitrot: GroundLook(.rot, 0x3C305E, 0x6E4196, 0xFF3FA4, 0.6, side: 0x2A2244)
         case .saltsand: GroundLook(.snow, 0xF4E9EE, 0xDDBFD0, 0xE7A9C4, 0.8)
         case .road: GroundLook(.cobble, 0xC2B59A, 0xA99B82, 0x857460, 0.5, side: 0x8E7C64, crisp: true)
-        case .field: GroundLook(.furrow, 0x8E6040, 0x9ACB52, 0, t.growth == .wheat ? 0.05 : 0.5, side: 0x7E5A40, crisp: true)
+        case .field: GroundLook(.furrow, 0x8E6040, 0x9ACB52, 0, t.growth == .wheat ? 0.05 : 0.5, side: 0x7E5A40)
         case .tangle: GroundLook(.cables, 0x3E2630, 0xB44A4C, 0xF0A24A, 0.7)
         case .slumber: GroundLook(.eyes, 0x5A8E52, 0x86BA68, 0xF0B936, 0.35)
         case .vines: GroundLook(.moss, 0x2F6C40, 0x54A44E, 0xC46AE0, 0.8)

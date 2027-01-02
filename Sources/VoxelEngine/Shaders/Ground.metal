@@ -122,9 +122,9 @@ static GroundFace gPattern(uint kind, float2 u, float q, float3 base, float3 A, 
 static void gCalendar(thread GroundFace& o, float3 p, uint4 k, float broad, float hollow, bool sunny,
                       float3 year, uint2 run, device const Scene& S) {
   uint kind = k.x >> 24;
-  // Cobbles, fields, door clearings, planks and tracks are trodden. Leave hot sand,
+  // Cobbles, door clearings, planks and tracks are trodden. Leave hot sand,
   // embers, cables, coolant, etchant, solder and actual ice to their own skins too.
-  if ((k.z & 0xF000) || kind == 4 || kind == 5 || kind == 13 || kind == 15 || kind == 17 || kind == 18 ||
+  if ((k.z & 0xF000) || kind == 4 || kind == 5 || kind == 13 || kind == 15 || kind == 17 ||
       kind == 20 || kind == 21 || kind == 23 || kind == 24 || kind == 25 || kind == 31 ||
       (kind == 3 && (k.y & 0xFFFFFF) == 0x2FD3DE) ||
       (kind == 19 && ((k.y & 0xFFFFFF) == 0x2E2530 || (k.y & 0xFFFFFF) == 0x8E5E40))) return;
@@ -149,13 +149,26 @@ static void gCalendar(thread GroundFace& o, float3 p, uint4 k, float broad, floa
   float shelter = 0.24 * hollow + (sunny ? 0 : 0.04);
   float depth = smoothstep(0.12, 0.88 - cold - shelter, year.x);
   if (depth <= 0) return;
-  // Only warmth makes a clearing. Let the snow thin toward the fire.
+  // Snow catches between the rows, especially in the stubble after harvest.
+  if (kind == 18) {
+    float2 plot = (u - S.land.xy) * (0.5 * S.land.z);
+    float2 across = abs(fract(plot) - 0.5);
+    float margin = smoothstep(0.32, 0.61, length(across));
+    float drift = 0.70 * gNoise(u / 16, 457) + 0.30 * gNoise(u / 5, 459);
+    float stubble = (k.y >> 24) > 64 ? 0.16 : 0;
+    depth *= 0.06 + 0.94 * smoothstep(0.57, 0.76, drift + stubble + margin * 0.34);
+  }
+  // The edge of the thaw follows the hollows around a hearth, not a perfect circle.
   for (uint i = run.x; i < run.y; i++) {
     device const Lamp& lamp = S.lamps[i];
     if (lamp.colour.r <= 1.8 * lamp.colour.b || lamp.colour.w < 0.15) continue;
     float2 d = lamp.point.xy - u;
     float reach = min(lamp.point.w * 0.33, TEXELS * 1.36);
-    if (reach > 0) depth *= smoothstep(0.40, 1.25, dot(d, d) / (reach * reach));
+    float r2 = dot(d, d);
+    if (reach <= 0 || r2 >= 2.25 * reach * reach) continue;
+    float melt = 1.25 * (gNoise(u / 22, 461) - 0.5) + 0.52 * (gNoise(u / 6, 463) - 0.5);
+    float edge = r2 / (reach * reach);
+    depth *= smoothstep(0.68, 1.04, edge + min(1.0, edge * 2) * melt);
   }
   o.snow = 0.95 * depth;
 }
