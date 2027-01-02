@@ -81,7 +81,7 @@ extension GiftsDomain {
     func brawl(_ r: Realm) { guard r.frames % 10 == 0 else { return }; if !fists.isEmpty { for (id, until) in fists where until < r.time { unclench(id, r) } }; for id in fights.keys.sorted() { guard let (foe, until) = fights[id], until > r.time, r.isAlive(id), r.isAlive(foe), let p = r.place(id), let q = r.place(foe), !isBeaten(foe, by: id, r) else { fights[id] = nil; continue }
         if (r.souls[id]?.statuses["fighting"] ?? 0) < r.time + 1 { r.afflict(id, "fighting", for: 2) }; let d = simd_distance(p, q); guard d < 10, let arts = r.build(id)?.arts, !arts.isEmpty else { continue }
         if r.dice.roll() < 0.12, castInAnger(id, foe, d, arts, r) { continue }
-        guard canMove(id, r), r.dice.roll() < skill(id, r) * 1.5 else { continue }; let w = apart(id, foe, r); let onSnow = r.land.index(p).map { r.land[$0].frost > 60 } ?? false
+        guard canMove(id, r), r.dice.roll() < skill(id, r) * 1.5 else { continue }; let w = apart(id, foe, r); let onSnow = r.land.index(p).map { r.snowy($0) } ?? false
         let open = arts.filter { switch $0 { case "dash": d > 1.6 && d < 6; case "leap": d > 1.2 && d < 4; case "backstep": d < 1.2 && (r.people.being(id)?.health ?? 1) < 0.6; case "throwbomb": d > 3.5 && d < 8 && !isQuarrel(id, foe, r); case "throwtorch": d > 2 && d < 6 && !isQuarrel(id, foe, r); case "throwstone": d > 1.5 && d < 7; case "throwsnow": onSnow && d > 1.5 && d < 7; default: false } }
         guard let m = r.dice.pick(open) else { continue }
         switch m { case "dash": r.people.launch(id, SIMD3(-w * min(5, d * 1.6), 0.8)); case "leap": r.people.launch(id, SIMD3(-w * d * 1.1, 3)); land("leap", id, foe, q, 0.6, r); case "backstep": r.people.launch(id, SIMD3(w * 3, 0.8))
