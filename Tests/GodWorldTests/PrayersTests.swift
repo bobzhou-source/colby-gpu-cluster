@@ -46,7 +46,7 @@ final class PrayersTests: XCTestCase {
     }
 
     func testRainThatCameByItselfIsNotYourDeed() throws {
-        let (t, _, _) = try village(); soak(t, 0); _ = try wait(t, for: .drought); soak(t, 255); t.run(1.5)
+        let (t, _, _) = try village(); soak(t, 0); let x = try wait(t, for: .drought); hand(t).saw([x.id]); soak(t, 255); t.run(1.5)
         XCTAssertEqual(hand(t).prayers.count, 0); XCTAssertTrue(god(t).contains { $0.contains("It came by itself.") }, "\(god(t))"); XCTAssertFalse(god(t).contains { $0.contains("You sent it") })
     }
 
@@ -66,7 +66,7 @@ final class PrayersTests: XCTestCase {
 
     func testAnUnheardPrayerCostsFaith() throws {
         let (t, _, _) = try village(), r = t.r; soak(t, 0); let x = try wait(t, for: .drought), before = r.souls[x.asker]![.belief]
-        t.run(Realm.year + 4)
+        hand(t).saw([x.id]); t.run(Realm.year + 4)
         XCTAssertEqual(hand(t).prayers.count, 0); XCTAssertLessThan(r.souls[x.asker]![.belief], before)
         XCTAssertTrue(r.souls[x.asker]!.memories.contains { ($0.what ?? "").contains("Nobody answered") }); XCTAssertTrue(god(t).contains { $0.contains("Nothing came.") }, "\(god(t))")
         XCTAssertNil(hand(t).tasks[x.asker])
@@ -112,7 +112,92 @@ final class PrayersTests: XCTestCase {
 
     func testIgnoringOnlyPutsThePlateAway() throws {
         let (t, _, _) = try village(); soak(t, 0); let x = try wait(t, for: .drought)
-        hand(t).ignore([x.id]); t.run(1); XCTAssertEqual(hand(t).prayers.first?.isIgnored, true); XCTAssertEqual(hand(t).sights(t.r).count, 1)
+        hand(t).ignore([x.id], t.r); t.run(1); XCTAssertEqual(hand(t).prayers.first?.isIgnored, true); XCTAssertEqual(hand(t).sights(t.r).count, 1)
+    }
+
+    /// Somebody of the village asks for that, without the trouble having to come about first.
+    @discardableResult private func ask(_ t: Trial, _ k: Prayer.Kind, _ id: BodyID, _ v: Ref, about: BodyID? = nil) -> Ref {
+        var x = Prayer(id: t.r.ref(), kind: k, asker: id, village: v, words: "Please.", power: nil, place: [30, 30], since: t.r.time); x.about = about
+        hand(t).prayers.append(x); return x.id
+    }
+    private func calling(_ t: Trial) -> [Ref] { hand(t).sights(t.r).filter { $0.isCalling && !$0.isIgnored }.map(\.id) }
+
+    func testAWishWaitsForItsPlateAndTheNextForAYearOfQuiet() throws {
+        let (t, v, folk) = try village(), r = t.r
+        let first = ask(t, .child, folk[0], v, about: folk[1]); t.run(3); XCTAssertEqual(calling(t), [], "it has not waited at all")
+        t.run(12); XCTAssertEqual(calling(t), [first]); let second = ask(t, .child, folk[2], v, about: folk[3]); t.run(15)
+        XCTAssertEqual(calling(t), [first], "two at once"); XCTAssertEqual(hand(t).sights(r).count, 2, "and yet both are asked")
+        hand(t).ignore([first], r); t.run(Realm.year * 0.5); XCTAssertEqual(calling(t), [], "no quiet at all")
+        let third = ask(t, .child, folk[4], v, about: folk[5]); t.run(Realm.year * 0.5 + 3)
+        XCTAssertEqual(calling(t).count, 1); XCTAssertTrue([second, third].contains(calling(t)[0]))
+    }
+
+    func testAnEmptyStoreDoesNotWaitButNeverInterruptsYou() throws {
+        let (t, v, folk) = try village(), r = t.r; r.groups[v]!.numbers["famine"] = r.years
+        hand(t).isHandFull = true; let x = ask(t, .hunger, folk[0], v); t.run(4); XCTAssertEqual(calling(t), [], "you had your hands full")
+        hand(t).isHandFull = false; t.run(2); XCTAssertEqual(calling(t), [x])
+        // Somewhere else, just after you said later.
+        hand(t).ignore([x], r); hand(t).prayers.removeAll(); let y = ask(t, .hunger, folk[1], v); hand(t).prayed = [:]; t.run(4); XCTAssertEqual(calling(t), [], "you had just put one away")
+        t.run(Realm.year / 4); XCTAssertEqual(calling(t), [y], "a year is too long for the hungry")
+    }
+
+    func testWhatYouNeverSawIsNoNewsAndCostsLittle() throws {
+        func faith(seen: Bool) throws -> (lost: Float, lines: [String], remembers: Bool) {
+            let (t, _, _) = try village(), r = t.r; soak(t, 0); let x = try wait(t, for: .drought), before = r.souls[x.asker]![.belief]
+            if seen { hand(t).saw([x.id]) }
+            for _ in 0..<50 where hand(t).prayers.contains(where: { $0.id == x.id }) { t.run(1) }
+            XCTAssertFalse(hand(t).prayers.contains { $0.id == x.id })
+            return (before - r.souls[x.asker]![.belief], god(t), r.souls[x.asker]!.memories.contains { ($0.what ?? "").hasPrefix("Prayed for rain.") })
+        }
+        let hidden = try faith(seen: false), shown = try faith(seen: true)
+        XCTAssertEqual(hidden.lines, []); XCTAssertTrue(hidden.remembers, "the one who asked knows"); XCTAssertEqual(shown.lines.count, 1)
+        XCTAssertGreaterThan(hidden.lost, 0); XCTAssertLessThan(hidden.lost, shown.lost)
+    }
+
+    func testAPlaceDoesNotRepeatWhatItAskedForInVain() throws {
+        let (t, v, folk) = try village(), r = t.r; soak(t, 0); let x = try wait(t, for: .drought)
+        for _ in 0..<50 where hand(t).prayers.contains(where: { $0.id == x.id }) { t.run(1) }
+        t.run(Realm.year * 2); XCTAssertFalse(hand(t).prayers.contains { $0.kind == .drought }, "asked again")
+        // Those who knelt are gone, and their children know nothing of it.
+        for id in folk { r.souls[id]!.born = r.years - 15 }; hand(t).unheard["\(v).drought"] = r.years - 10; hand(t).prayed = [:]
+        _ = try wait(t, for: .drought, atMost: 80)
+    }
+
+    /// Ann's child, or her grown friend, dies of this and is buried.
+    private func bury(_ t: Trial, _ id: BodyID, _ cause: Wound, mourner: BodyID) throws -> Ref {
+        let r = t.r, p = try XCTUnwrap(r.place(id)); r.souls[mourner]!.feelings[id] = 0.9; r.souls[id]!.friend = mourner; r.souls[mourner]!.friend = id
+        r.harm(id, 1e6, cause); t.run(0.5); t.wield("gore.bury", p.x, p.y, radius: 1); t.run(0.5)
+        return try XCTUnwrap(r.part(GoreDomain.self).grave(of: id), "no grave")
+    }
+    /// Not comforted yet, whatever else the day brings.
+    private func grieve(_ t: Trial, _ id: BodyID, for dead: BodyID) {
+        let body = t.r.part(BodyDomain.self); t.r.afflict(id, "mourning", for: 20); var m = body.more[id] ?? BodyDomain.More(); m.graveOf = dead; body.more[id] = m; t.run(1)
+    }
+    private func asksForTheDead(_ cause: Wound, born: Double, isGrown: Bool = true) throws -> Bool {
+        let (t, _, folk) = try village(running: ["gore", "body"]), r = t.r
+        r.souls[folk[1]]!.born = r.years - born; r.souls[folk[1]]!.isGrown = isGrown; _ = try bury(t, folk[1], cause, mourner: folk[0])
+        for _ in 0..<20 { if hand(t).prayers.contains(where: { $0.kind == .death }) { return true }; grieve(t, folk[0], for: folk[1]) }
+        return false
+    }
+
+    func testOnlyAChildOrAViolentEarlyDeathIsPrayedOver() throws {
+        XCTAssertTrue(try asksForTheDead(.claw, born: 20)); XCTAssertTrue(try asksForTheDead(.sickness, born: 6, isGrown: false))
+        XCTAssertFalse(try asksForTheDead(.sickness, born: 20)); XCTAssertFalse(try asksForTheDead(.claw, born: 70)); XCTAssertFalse(try asksForTheDead(.age, born: 70))
+    }
+
+    func testTheBuriedComeBackAsWhoTheyWereAndGoDownAgain() throws {
+        let (t, v, folk) = try village(running: ["gore", "body"]), r = t.r, ann = folk[0], gore = r.part(GoreDomain.self)
+        r.souls[folk[1]]!.born = r.years - 20; let g = try bury(t, folk[1], .claw, mourner: ann)
+        for _ in 0..<20 where !hand(t).prayers.contains(where: { $0.kind == .death }) { grieve(t, ann, for: folk[1]) }
+        let x = try XCTUnwrap(hand(t).prayers.first { $0.kind == .death }), sight = try XCTUnwrap(hand(t).sights(r).first { $0.id == x.id }), spot = try XCTUnwrap(r.structures[g]?.middle)
+        XCTAssertEqual(sight.place, spot, "the plate leads to the grave"); XCTAssertEqual(sight.power, "hand.revive"); XCTAssertEqual(sight.hint?.contains("Bo"), true)
+        t.wield("hand.revive", spot.x, spot.y, radius: 0)
+        let bo = try XCTUnwrap(r.souls.first { $0.value.name == "Bo" }?.key); XCTAssertTrue(r.isAlive(bo)); XCTAssertEqual(r.souls[bo]![.village], v); XCTAssertTrue(r.souls[ann]!.memories.contains { $0.other == bo }, "a stranger to her own friend"); XCTAssertNil(gore.graves[g])
+        XCTAssertEqual(hand(t).prayers.first { $0.id == x.id }?.about, bo)
+        _ = r.undo(); XCTAssertNotNil(gore.graves[g]); XCTAssertFalse(r.souls.values.contains { $0.name == "Bo" }); XCTAssertNil(hand(t).prayers.first { $0.id == x.id }?.helped)
+        t.wield("hand.revive", spot.x, spot.y, radius: 0); t.run(1.5)
+        XCTAssertFalse(hand(t).prayers.contains { $0.id == x.id }); XCTAssertTrue(god(t).contains { $0.contains("prayed for Bo. You gave") }, "\(god(t))")
+        XCTAssertEqual(r.souls.values.filter { $0.name == "Bo" }.count, 1)
     }
 
     func testTheLawSilencesThem() throws {

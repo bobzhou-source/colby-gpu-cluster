@@ -610,7 +610,7 @@ public final class Realm {
         if let w = b.world { (plan, laws, age, ages) = w; builds.removeAll(keepingCapacity: true) }
         for g in b.groups.keys { for id in members[g] ?? [] { renew(id) } }; if !b.groups.isEmpty || !b.structures.isEmpty || !b.made.isEmpty { part(TownsDomain.self).rezone(self, restoring: true); part(StatesDomain.self).list(self) }; return "Taken back." }
     /// Somebody who came back has a new number: everything that spoke of the old one speaks of it.
-    private func rename(_ a: BodyID, _ b: BodyID) { renamed[a] = b
+    func rename(_ a: BodyID, _ b: BodyID) { renamed[a] = b
         for n in undone.indices { undone[n].replay.replace(.being(a), with: .being(b)) }
         for n in future.indices { future[n].replace(.being(a), with: .being(b)) }
         if watched == .being(a) { watched = .being(b) }

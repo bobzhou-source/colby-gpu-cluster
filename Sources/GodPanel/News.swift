@@ -52,8 +52,9 @@ struct PrayerLine: View {
                 VStack(alignment: .leading, spacing: 0) {
                     Text(request.words).font(.plain.weight(.semibold)).foregroundStyle(god.ink)
                     Text(byline).font(.small).foregroundStyle(god.soft)
+                    if let hint = request.hint { Text(hint).font(.small).foregroundStyle(god.soft) }
                 }.lineLimit(onDesk ? 2 : nil).fixedSize(horizontal: false, vertical: true)
-                    .accessibilityElement(children: .ignore).accessibilityLabel("Prayer from \(byline): \(request.words)")
+                    .accessibilityElement(children: .ignore).accessibilityLabel("Prayer from \(byline): \(request.words)\(request.hint.map { " " + $0 } ?? "")")
                     .deskTip(request.words, byline, action: "Prayers are kept in Story, under You.")
                 if compact { actions }
             }.frame(maxWidth: .infinity, alignment: .leading)
@@ -63,6 +64,7 @@ struct PrayerLine: View {
                 if onDesk { session.readingPrayer = reading ? request.id : nil }
             }
             .onDisappear { if onDesk && session.readingPrayer == request.id { session.readingPrayer = nil } }
+            .onChange(of: request.id, initial: true) { if !onDesk { session.desk.sawPrayer(request.id) } }
             .deskID("prayer.\(request.id)")
     }
     private var actions: some View {

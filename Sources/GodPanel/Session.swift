@@ -336,7 +336,11 @@ public enum BookTab: String, CaseIterable, Sendable {
             && retrySave == nil && confirmation == nil && !mapSigns && !(showsMap && layer == .kingdoms && !view.hasKingdoms)
             && !(showsMap && playSize.height < 430 && !slots.isEmpty)
     }
-    var prayer: PrayerSight? { showPrayers && canRead ? view.prayers.first { !$0.isIgnored } : nil }
+    /// With a power in hand only the plate that was there before stays, or the one that asks for it.
+    var prayer: PrayerSight? {
+        guard showPrayers && canRead else { return nil }
+        return view.prayers.first { $0.isCalling && !$0.isIgnored && (power == nil || power?.id == $0.power || lastPrayer == $0.id) }
+    }
     var headline: Happening? { showNews && !news.isEmpty && canRead && prayer == nil ? news.first : nil }
     @ObservationIgnored var readingPrayer: Ref?
     @ObservationIgnored private var lastPrayer: Ref?
@@ -1253,10 +1257,10 @@ public enum BookTab: String, CaseIterable, Sendable {
     // MARK: Beats
 
     /// Twenty times a second while the box is on screen.
-    public func tick(_ dt: Double = 0.05) { clock += dt; beat += 1
+    public func tick(_ dt: Double = 0.05) { clock += dt; beat += 1; desk.holds(power != nil)
         if showReturn && (!isHidden || clock > returnUntil) { showReturn = false }
         if let prayer {
-            if lastPrayer != prayer.id { lastPrayer = prayer.id; prayerTime = 0; quick.stop = nil }
+            if lastPrayer != prayer.id { lastPrayer = prayer.id; prayerTime = 0; quick.stop = nil; desk.sawPrayer(prayer.id) }
             if readingPrayer != prayer.id { prayerTime += dt }
             if prayerTime >= 6 { dismiss(prayer) }
         } else if headline != nil {

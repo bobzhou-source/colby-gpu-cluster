@@ -37,7 +37,9 @@ public final class GoreDomain: Domain {
 
     /// Something that lies dead. Once a body, then bones.
     struct Remain: Codable { var id: Int, body: BodyID?, at: SIMD2<Float>, species, name: String, died: Double, rot: Float = 0, meat: Float = 1, isPerson: Bool, cause: UInt8, killer: BodyID?, village: Ref, family: Ref, isTainted, isMonster: Bool, isJudged = false, isDust: Bool? = nil, born: Double? = nil }
-    struct Grave: Codable { var name, species: String, born, died: Double, cause: UInt8, family: Ref, village: Ref, sealed: String? }
+    struct Grave: Codable { var name, species: String, born, died: Double, cause: UInt8, family: Ref, village: Ref, sealed: String?
+        /// Who it was, as long as the grave is fresh, and whether somebody has already prayed for it back.
+        var of: BodyID?, soul: Soul?, look: UInt16?, asked: Bool? }
     struct Stir: Codable { var body: BodyID, into: String, at: Double }
     /// What keeps a ghost here: a body without a grave, and whoever did it.
     struct Haunt: Codable { var body: BodyID?, killer: BodyID?, isBuried = false }
@@ -176,6 +178,7 @@ public final class GoreDomain: Domain {
         for (g, h) in haunts { if h.body == old { haunts[g]!.body = new }; if h.killer == old { haunts[g]!.killer = new } }
         for j in remains.indices { if remains[j].body == old { remains[j].body = new }; if remains[j].killer == old { remains[j].killer = new } }
         for j in stirs.indices where stirs[j].body == old { stirs[j].body = new }
+        if let g = grave(of: old) { graves[g]!.of = new }
     }
     /// Gone but for the bones.
     private func crumble(_ k: Int, _ r: Realm) { let x = remains[k]; if let b = x.body, !r.isAlive(b), r.souls[b] != nil { r.erase(b) }; if let i = r.land.index(x.at), !r.land[i].isBuilt, !r.land[i].soil.isSea, r.land[i].cover == .none, [.none, .grass, .flower].contains(r.land[i].growth) { r.land.edit(i) { $0.growth = .bones; $0.stage = 0; $0.strain = $0.biome } } }
@@ -278,11 +281,41 @@ public final class GoreDomain: Domain {
     /// Into the ground here, or into the nearest that can be dug. Without any, the body stays where it is.
     @discardableResult private func lay(_ x: Remain, at spot: SIMD2<Float>, by id: BodyID?, _ r: Realm) -> Bool { if held(x) { return false }; if let b = x.body, r.isAlive(b) { return false }; guard let here = r.land.index(spot) else { return false }; func canDig(_ i: Int) -> Bool { !r.land[i].isBuilt && !r.land[i].soil.isSea && r.land[i].growth != .wheat }
         var i = here, p = spot; if !canDig(here) { guard let other = r.land.under(spot, Brush(radius: 3)).filter(canDig).min(by: { (simd_distance(r.land.middle($0), spot), $0) < (simd_distance(r.land.middle($1), spot), $1) }) else { return false }; i = other; p = r.land.middle(other) }
-        let s = x.body.flatMap { r.souls[$0] }; quiet(x.body); clear(x.id, r)
-        let n = r.ref(); r.onUndo { [unowned self] _ in graves[n] = nil }; var g = Structure(id: n, kind: "grave", low: p - SIMD2(0.35, 0.25), high: p + SIMD2(0.35, 0.25)); g.group = x.village; g.name = x.name.isEmpty ? "A small grave" : "Here lies \(x.name)"; r.structures[n] = g; graves[n] = Grave(name: x.name, species: x.species, born: s?.born ?? x.born ?? x.died, died: x.died, cause: x.cause, family: x.family, village: x.village, sealed: s.flatMap { r.part(HorrorDomain.self).sealed($0, at: i, r) })
+        let s = x.body.flatMap { r.souls[$0] }, look = x.body.flatMap { r.people.being($0)?.look }; quiet(x.body); clear(x.id, r)
+        let n = r.ref(); r.onUndo { [unowned self] _ in graves[n] = nil }; var g = Structure(id: n, kind: "grave", low: p - SIMD2(0.35, 0.25), high: p + SIMD2(0.35, 0.25)); g.group = x.village; g.name = x.name.isEmpty ? "A small grave" : "Here lies \(x.name)"; r.structures[n] = g; graves[n] = Grave(name: x.name, species: x.species, born: s?.born ?? x.born ?? x.died, died: x.died, cause: x.cause, family: x.family, village: x.village, sealed: s.flatMap { r.part(HorrorDomain.self).sealed($0, at: i, r) }, of: x.body, soul: s.flatMap(Self.kept), look: look)
         r.land.edit(i) { $0.taint = 0; $0.growth = .flower; $0.stage = 0; $0.strain = $0.biome }; r.tell(Tiding(.buried, x.body, by: id, at: p, word: x.name, subject: .structure(n)))
         if let id { r.cheer(id, 0.05, "It is a good spot, with a view.") }; if x.family != 0 { for k in r.members[x.family] ?? [] { r.cheer(k, 0.1, "At least there is a grave.") } }
         if graves.count > 300, let old = graves.keys.min() { fill(old, r) }; return true }
+    /// What the ground keeps of a person for a year: the person, without its pockets, its office and its bed.
+    private static func kept(_ s: Soul) -> Soul? {
+        guard Lore.find(.species, s.species)?.tags.contains(.person) == true else { return nil }; var s = s
+        (s.items, s.statuses, s.rests, s.nearly, s.urge, s.task, s.office) = ([:], [:], [:], [], "", "", ""); (s.home, s.lastTile, s.turnsBack, s.lost) = (0, nil, nil, 0)
+        s.groups[GroupKind.army.rawValue] = 0; return s
+    }
+    func grave(of id: BodyID) -> Ref? { graves.first { $0.value.of == id }?.key }
+    /// The graves under a stroke that still hold somebody who could get up.
+    func fresh(_ s: Stroke, _ r: Realm) -> [Ref] {
+        graves.keys.sorted().filter { g in graves[g]?.soul != nil && (s.hit == .structure(g) || s.chosen.isEmpty && r.structures[g].map { under($0.middle, s) } == true) }
+    }
+    /// They get up as who they were, to the people and the place they had.
+    func exhume(_ s: Stroke, _ r: Realm) -> [BodyID] {
+        var back: [BodyID] = []
+        for g in fresh(s, r) {
+            guard let x = graves[g], var soul = x.soul, let p = r.structures[g]?.middle else { continue }
+            for k in GroupKind.allCases where soul[k] != 0 && (r.groups[soul[k]].map { $0.ended != nil } ?? true) { soul.groups[k.rawValue] = 0 }
+            // Nobody waits for ever: whoever found somebody else stays with them.
+            if let l = soul.lover, !r.isAlive(l) || r.souls[l]?.lover != nil { soul.lover = nil }
+            if let f = soul.friend, !r.isAlive(f) || r.souls[f]?.friend != nil { soul.friend = nil }
+            // Its parents come after it: nobody is born here.
+            guard let id = r.create(soul.species, at: p, shape: { $0 = soul; $0.mother = nil; $0.father = nil }) else { continue }
+            r.souls[id]!.mother = soul.mother; r.souls[id]!.father = soul.father
+            if let look = x.look, let kind = r.people.being(id)?.kind { r.people.turn(id, into: kind, look: look) }
+            if let old = x.of { r.rename(old, id) }
+            if let l = soul.lover { r.heed(.being(l)); r.souls[l]!.lover = id }; if let f = soul.friend { r.heed(.being(f)); r.souls[f]!.friend = id }
+            fill(g, r); r.renew(id); let hand = r.part(HandDomain.self); hand.returned(g, as: id, r); hand.welcome(id, r); back.append(id)
+        }
+        return back
+    }
     private func fill(_ g: Ref, _ r: Realm) { r.heed(.structure(g)); if let original = graves.removeValue(forKey: g) { r.onUndo { [unowned self] _ in graves[g] = original } }; if let x = r.structures.removeValue(forKey: g), x.picture != 0 { r.news.scene.append(.remove(x.picture)) } }
     func grave(near p: SIMD2<Float>, within far: Float, _ r: Realm) -> Ref? { graves.keys.compactMap { g in r.structures[g].map { (g, simd_distance($0.middle, p)) } }.filter { $0.1 <= far }.min { ($0.1, $0.0) < ($1.1, $1.0) }?.0 }
     /// Somebody digs where nobody should. What it finds, it keeps.
@@ -313,7 +346,7 @@ public final class GoreDomain: Domain {
             case .ate where t.amount > 0 && (t.word == "meat" || t.word == "fish" || t.word == "raw"): if let prey = t.other { _ = eatBody(prey, t.amount, r) }
             case .healed: if let id = t.who, r.isAlive(id), !remains.isEmpty, remains.contains(where: { $0.body == id }) { remains.removeAll { $0.body == id }; stirs.removeAll { $0.body == id } }
             case .maimed: if let id = t.who, let s = r.souls[id], s.lost != 0, let p = t.at { r.souls[id]!.brass &= ~s.lost; limp(id, r); spill(r, at: p, 0.6, juice(id, r)); if r.isAlive(id), juice(id, r) != .none { r.afflict(id, "bleeding", for: 35); r.cheer(id, -0.4, "I am sure I had two of those.") } }
-            case .month: count(r); settle(r); for (id, _) in digs where r.souls[id] == nil || !r.has(status: "gravebound", id) { digs[id] = nil }; for id in noses.keys where r.souls[id] == nil { noses[id] = nil; bites[id] = nil }; for g in graves.keys.sorted() where (r.structures[g]?.health ?? 0) <= 0 { fill(g, r) }
+            case .month: count(r); settle(r); for g in graves.keys where graves[g]!.soul != nil && r.years - graves[g]!.died > 1 { graves[g]!.soul = nil; graves[g]!.of = nil }; for (id, _) in digs where r.souls[id] == nil || !r.has(status: "gravebound", id) { digs[id] = nil }; for id in noses.keys where r.souls[id] == nil { noses[id] = nil; bites[id] = nil }; for g in graves.keys.sorted() where (r.structures[g]?.health ?? 0) <= 0 { fill(g, r) }
                 for id in soles.keys where !r.isAlive(id) || !r.has(status: "bloodied", id) { soles[id] = nil }
             case .ruled where t.word.hasPrefix("gore."): rule(t.word, r)
             case .struck: if let p = t.at, r.gore != .off, let x = nearest(p, within: 2), let b = x.body { r.people.launch(b, [0, 0, 3]) }
@@ -375,7 +408,12 @@ public final class GoreDomain: Domain {
     public func save(_ r: Realm) throws -> Data { try PropertyListEncoder.binary.encode(Kept(stains: stains, soles: soles, scent: nil, juice: nil, remains: remains, graves: graves, stirs: stirs, next: next, digs: digs, noses: noses, bites: bites, shown: shown.rawValue, haunts: haunts)) }
     public func load(_ d: Data, _ r: Realm) throws { let k = try PropertyListDecoder().decode(Kept.self, from: d); func now(_ x: BodyID?) -> BodyID? { x.flatMap { r.reborn[$0] } }
         world = r
-        (graves, next) = (k.graves, k.next); remains = k.remains.map { var x = $0; (x.body, x.killer) = (now(x.body), now(x.killer)); return x }; stirs = k.stirs.compactMap { x in now(x.body).map { Stir(body: $0, into: x.into, at: x.at) } }; digs = [:]; noses = [:]; bites = [:]; haunts = [:]; for (old, h) in k.haunts ?? [:] { if let g = now(old) { haunts[g] = Haunt(body: now(h.body), killer: now(h.killer), isBuried: h.isBuried) } }
+        (graves, next) = (k.graves, k.next)
+        for g in graves.keys { graves[g]!.of = nil; guard var s = graves[g]!.soul else { continue }
+            (s.mother, s.father, s.lover, s.friend, s.owner) = (now(s.mother), now(s.father), now(s.lover), now(s.friend), nil)
+            s.feelings = Dictionary(uniqueKeysWithValues: s.feelings.compactMap { k, v in now(k).map { ($0, v) } }); s.bruises = nil
+            for i in s.memories.indices { s.memories[i].other = now(s.memories[i].other) }; graves[g]!.soul = s }
+        remains = k.remains.map { var x = $0; (x.body, x.killer) = (now(x.body), now(x.killer)); return x }; stirs = k.stirs.compactMap { x in now(x.body).map { Stir(body: $0, into: x.into, at: x.at) } }; digs = [:]; noses = [:]; bites = [:]; haunts = [:]; for (old, h) in k.haunts ?? [:] { if let g = now(old) { haunts[g] = Haunt(body: now(h.body), killer: now(h.killer), isBuried: h.isBuried) } }
         for (old, value) in k.digs ?? [:] { if let id = now(old) { digs[id] = value } }; for (old, value) in k.noses ?? [:] { if let id = now(old) { noses[id] = value; bites[id] = k.bites?[old] } }
         countedAt = nil; count(r)
         shown = k.shown.flatMap(Gore.init(rawValue:)) ?? r.gore

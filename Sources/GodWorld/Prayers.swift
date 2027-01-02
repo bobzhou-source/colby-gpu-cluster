@@ -22,6 +22,11 @@ public struct Prayer: Codable, Sendable, Identifiable {
     var name: String?, wish: String?
     /// The plate was put away. They go on praying.
     public var isIgnored = false
+    /// It was put before you, out of all that is asked; and you have set eyes on it, there or on somebody's page.
+    var isCalled: Bool?, isSeen: Bool?
+    var isCalling: Bool { isCalled == true && !isIgnored }
+    /// Where the one it is about lies buried.
+    var grave: Ref?
 }
 
 /// A prayer as the screen shows it.
@@ -30,9 +35,14 @@ public struct PrayerSight: Sendable, Equatable, Identifiable {
     /// The same as in `Happening`.
     public var portrait: UInt8?, look: UInt16?, coat: UInt32?, metal: UInt32?
     public var isGrave: Bool, isIgnored: Bool
-    public init(id: Ref, words: String, name: String, line: String, power: String? = nil, powerName: String? = nil, subject: Subject, place: SIMD2<Float>, portrait: UInt8? = nil, look: UInt16? = nil, coat: UInt32? = nil, metal: UInt32? = nil, isGrave: Bool = false, isIgnored: Bool = false) {
+    /// Worth a plate. The others are heard in the village and written in the book.
+    public var isCalling = true
+    /// What would count, where the words alone do not say it.
+    public var hint: String?
+    public init(id: Ref, words: String, name: String, line: String, power: String? = nil, powerName: String? = nil, subject: Subject, place: SIMD2<Float>, portrait: UInt8? = nil, look: UInt16? = nil, coat: UInt32? = nil, metal: UInt32? = nil, isGrave: Bool = false, isIgnored: Bool = false, isCalling: Bool = true, hint: String? = nil) {
         (self.id, self.words, self.name, self.line, self.power, self.powerName, self.subject, self.place) = (id, words, name, line, power, powerName, subject, place)
         (self.portrait, self.look, self.coat, self.metal, self.isGrave, self.isIgnored) = (portrait, look, coat, metal, isGrave, isIgnored)
+        (self.isCalling, self.hint) = (isCalling, hint)
     }
 }
 
@@ -56,6 +66,14 @@ extension Prayer.Kind {
     var patience: Double { self == .child ? Realm.year : Realm.year / 2 }
     /// How long before a place asks for the same again, in years.
     var rest: Double { switch self { case .fire, .foes: 0.25; case .hunger, .illness, .death, .war: 1; case .drought: 1.5; default: 3 } }
+    /// Where helping takes more than one click in the right place.
+    func hint(_ whom: String) -> String? { switch self {
+    case .hunger: "Anything to eat helps, and so does rain. Their store has to fill again."
+    case .drought: "All their fields have to get wet, not just a corner."
+    case .death: "Bring \(whom) back at the grave, while it is fresh."
+    case .war: "The blessing is for the one who asks. Peace will do as well."
+    default: nil
+    } }
     /// A life hangs on it.
     var isGrave: Bool { switch self { case .fire, .foes, .hunger, .illness, .death: true; default: false } }
 }
@@ -73,21 +91,38 @@ extension Desk {
         m.ignored.append(id)
         for i in m.view.prayers.indices where m.view.prayers[i].id == id { m.view.prayers[i].isIgnored = true }
     } }
+    /// The player has it before its eyes.
+    public func sawPrayer(_ id: Ref) { mail.withLockUnchecked { if !$0.seen.contains(id) { $0.seen.append(id) } } }
+    /// Nobody starts a conversation with somebody who has both hands full.
+    public func holds(_ isHolding: Bool) { mail.withLockUnchecked { $0.isHandFull = isHolding } }
 }
 
 extension HandDomain {
-    func ignore(_ ids: [Ref]) { for i in prayers.indices where ids.contains(prayers[i].id) { prayers[i].isIgnored = true } }
+    func ignore(_ ids: [Ref], _ r: Realm) {
+        for i in prayers.indices where ids.contains(prayers[i].id) {
+            if prayers[i].isCalling { quietSince = r.time }
+            prayers[i].isIgnored = true; prayers[i].isSeen = true
+        }
+    }
+    func saw(_ ids: [Ref]) { for i in prayers.indices where ids.contains(prayers[i].id) { prayers[i].isSeen = true } }
 
     func sights(_ r: Realm) -> [PrayerSight] {
         prayers.compactMap { x in
             guard let s = r.souls[x.asker], let b = r.people.being(x.asker) else { return nil }
             let town = r.groups[x.village]?.name, crowd = x.others == 0 ? nil : "with \(Self.few(x.others)) \(x.others == 1 ? "other" : "others")"
             let wear = r.builds[x.asker]
+            // Where help has to go, which is not always where they kneel.
+            let place: SIMD2<Float> = switch x.kind {
+            case .fire, .foes, .drought, .death: x.place
+            case .illness, .grudge: x.about.flatMap { r.place($0) } ?? x.place
+            default: SIMD2(b.place.x, b.place.y)
+            }
             return PrayerSight(id: x.id, words: x.words, name: s.displayName, line: [town, crowd].compactMap { $0 }.joined(separator: ", ").capitalizedFirst,
                 power: x.power, powerName: x.power.flatMap { p in Realm.powers.first { $0.id == p }?.name },
-                subject: .being(x.asker), place: SIMD2(b.place.x, b.place.y), portrait: b.kind.rawValue, look: b.look,
+                subject: .being(x.asker), place: place, portrait: b.kind.rawValue, look: b.look,
                 coat: wear.flatMap { $0.coat == 0 ? nil : $0.coat }, metal: wear.flatMap { $0.metal == 0 ? nil : $0.metal },
-                isGrave: x.kind.isGrave, isIgnored: x.isIgnored)
+                isGrave: x.kind.isGrave, isIgnored: x.isIgnored, isCalling: x.isCalling,
+                hint: x.village == 0 && x.kind == .hunger ? nil : x.kind.hint(whom(x, r)?.displayName ?? "the dead"))
         }
     }
 }
@@ -100,7 +135,7 @@ extension HandDomain {
         guard r.isLaw("hand.prayers") else { for x in prayers { release(x, r) }; prayers = []; return }
         if (60..<90).contains(r.steps % 150) { yearn(r) }
         guard r.steps % 30 == 11 else { return }
-        tend(r)
+        tend(r); ring(r)
         let towns = r.part(TownsDomain.self), beat = Int(r.steps / 30)
         for (n, v) in towns.order.enumerated() {
             guard let t = towns.towns[v], let g = r.groups[v], g.ended == nil else { continue }
@@ -157,11 +192,12 @@ extension HandDomain {
 
     /// What one of them carries about alone.
     private func yearn(_ r: Realm) {
-        let body = r.part(BodyDomain.self)
+        let body = r.part(BodyDomain.self), gore = r.part(GoreDomain.self)
         for id in r.rota[Int(r.steps % 30)] {
             guard let s = r.souls[id], !s.isEgg, r.isAlive(id), r.has(id, tag: .person), let p = r.place(id) else { continue }; let v = s[.village]
-            if s.statuses["mourning"] != nil, let d = body.more[id]?.graveOf, let x = r.souls[d], !r.isAlive(d), r.has(d, tag: .person), r.years - x.born < r.lifespan(x.species) * 0.75, let q = r.place(d) {
-                begin(.death, v, about: d, at: q, isLast: false, [id], r); continue
+            // Once, when the ground has closed. Most of the dead are only mourned.
+            if s.statuses["mourning"] != nil, let d = body.more[id]?.graveOf, let n = gore.grave(of: d), let g = gore.graves[n], isTooEarly(g, r), let q = r.structures[n]?.middle {
+                begin(.death, v, about: d, at: q, isLast: false, [id], grave: n, r); continue
             }
             if !s.isGrown {
                 guard r.part(LifeDomain.self).misses(id, r), r.dice.roll() < 0.02, let pet = r.dice.pick(["dog", "cat", "rabbit"]) else { continue }
@@ -181,6 +217,12 @@ extension HandDomain {
             }
         }
     }
+    /// A child, or somebody in its best years who was killed: that nobody can make sense of. Age, illness and hunger people know.
+    private func isTooEarly(_ g: GoreDomain.Grave, _ r: Realm) -> Bool {
+        guard g.asked != true, let s = g.soul else { return false }; if !s.isGrown { return true }
+        let violent: Set<Wound> = [.bullet, .bite, .claw, .blast, .crush, .burn, .etch, .shock, .drained, .curse, .hand]
+        return g.died - g.born < r.lifespan(s.species) * 0.5 && Wound(rawValue: g.cause).map(violent.contains) == true
+    }
     private func awaits(_ id: BodyID, _ r: Realm) -> Bool { r.part(BodyDomain.self).more[id]?.due != nil || ["pregnant", "budding", "rooting"].contains { r.has(status: $0, id) } }
     private func isStruck(_ id: BodyID, _ r: Realm) -> Bool { !r.isAlive(id) || r.has(status: "cursed", id) || r.people.being(id)?.health ?? 0 < 0.4 }
 
@@ -195,22 +237,33 @@ extension HandDomain {
     // MARK: On their knees
 
     /// Somebody asks, if one of these is free to kneel and there is anybody it believes in.
-    private func begin(_ k: Prayer.Kind, _ v: Ref, about: BodyID? = nil, at p: SIMD2<Float>, isLast: Bool, _ folk: [BodyID], species: String? = nil, _ r: Realm) {
+    private func begin(_ k: Prayer.Kind, _ v: Ref, about: BodyID? = nil, at p: SIMD2<Float>, isLast: Bool, _ folk: [BodyID], species: String? = nil, grave: Ref? = nil, _ r: Realm) {
         guard mayAsk(k, v, r), !prayers.contains(where: { $0.kind == k && $0.about == about && about != nil }) else { return }
         var tried = 0
         for id in folk where prayer(of: id) == nil && turns(id, isLast: isLast, r) {
             if let last = prayed["b\(id.key).\(k.rawValue)"], r.years - last < k.rest * 2 { continue }
+            if unheard["b\(id.key).\(k.rawValue)"] != nil { continue }
             tried += 1; guard tried <= 6 else { return }
             var x = Prayer(id: 0, kind: k, asker: id, village: v, words: "", power: k == .small ? "hand.spawn.\(species ?? "dog")" : k.remedies[0], place: p, since: r.time)
-            x.about = about; x.name = r.souls[id]?.displayName; x.wish = wish(k, id, about, species, r)
+            x.about = about; x.grave = grave; x.name = r.souls[id]?.displayName; x.wish = wish(x, species, r)
             guard kneel(id, x, 0, r) else { continue }
+            if let grave { r.part(GoreDomain.self).graves[grave]?.asked = true }
             x.id = r.ref(); x.words = words(x, species, r); prayers.append(x); sort(); return
         }
     }
-    /// A sky full of voices is a noise: beyond a few, only the gravest still get through. And nobody asks for the same twice in a row.
+    /// Nobody asks for the same twice in a row. And what a place once asked for in vain it does not ask for again while most of it still remembers.
     private func mayAsk(_ k: Prayer.Kind, _ v: Ref, _ r: Realm) -> Bool {
-        guard prayers.count < (k.isGrave ? 6 : 3) else { return false }; guard v != 0 else { return true }
-        return !prayers.contains { $0.kind == k && $0.village == v && k.isShared } && prayed["\(v).\(k.rawValue)"].map { r.years - $0 >= k.rest } ?? true
+        guard v != 0 else { return true }; let key = "\(v).\(k.rawValue)"
+        if prayers.contains(where: { $0.kind == k && $0.village == v && k.isShared }) { return false }
+        if let y = prayed[key], r.years - y < k.rest { return false }
+        return unheard[key].map { !remembers(v, $0, r) } ?? true
+    }
+    /// Half the grown people of a place were grown already in that year.
+    private func remembers(_ v: Ref, _ year: Double, _ r: Realm) -> Bool {
+        var grown = 0, old = 0
+        for id in r.members[v] ?? [] { guard let s = r.souls[id], s.isGrown, r.isAlive(id) else { continue }
+            grown += 1; if year - s.born >= BodyDomain.grownAt(r.lifespan(s.species)) { old += 1 } }
+        return old > 0 && old * 2 >= grown
     }
     private func sort() { let all = Prayer.Kind.allCases; prayers.sort { (all.firstIndex(of: $0.kind)!, $0.since, $0.id) < (all.firstIndex(of: $1.kind)!, $1.since, $1.id) } }
 
@@ -238,7 +291,7 @@ extension HandDomain {
         case .hunger, .drought, .war, .illness:
             if let t = r.part(StatesDomain.self).temples[x.village], simd_distance(t, p) < 60 { goal = t + SIMD2(0, 2.6) + row }
             else if n > 0, let q = r.place(x.asker), simd_distance(p, q) < 60 { goal = q + SIMD2(0, 0.9) + row }
-        case .death: if let o = x.about, let q = r.place(o), simd_distance(p, q) < 60 { goal = q + SIMD2(0, 0.9) + row }
+        case .death: let q = x.about.flatMap { r.place($0) } ?? x.place; if simd_distance(p, q) < 60 { goal = q + SIMD2(0, 0.9) + row }
         case .fire, .foes, .child, .grudge, .small: break
         }
         return order(.pray, id, from: p, to: goal, r)
@@ -260,6 +313,12 @@ extension HandDomain {
             if x.kind == .small, x.helped != nil { hand(over: x, r) }
             if let end = outcome(x, r) { prayers.remove(at: k); close(x, end, r); continue }
             if x.kind == .foes, let foe = threat(to: x.village, r), let p = r.place(foe) { x.place = p }
+            // You are reading about them.
+            switch r.watched {
+            case let .being(id)?: if id == x.asker || x.with.contains(id) { x.isSeen = true }
+            case let .group(g)?: if g == x.village { x.isSeen = true }
+            default: break
+            }
             for id in [x.asker] + x.with where isPraying(id) && mustGo(id, r) { getUp(id, r) }
             if !isPraying(x.asker) { if r.dice.roll() < 0.2 { _ = kneel(x.asker, x, 0, r) } }
             else if x.kind.isShared || x.kind == .death, let id = r.dice.pick(r.members[x.village] ?? []), id != x.asker, id != x.about, !isPraying(id), prayer(of: id).map({ $0.id == x.id }) ?? true, cares(id, x, r), turns(id, isLast: false, r), kneel(id, x, x.with.firstIndex(of: id).map { $0 + 1 } ?? x.others + 1, r), !x.with.contains(id) { x.with.append(id) }
@@ -269,10 +328,45 @@ extension HandDomain {
     private func cares(_ id: BodyID, _ x: Prayer, _ r: Realm) -> Bool {
         switch x.kind {
         case .illness: x.about.map { r.regard(id, $0) > 0.2 } ?? false || r.part(GiftsDomain.self).needsCare(id, r)
-        case .death: x.about.map { r.regard(id, $0) > 0.2 } ?? false
+        case .death: x.about.map { r.souls[id]?.feelings[$0] ?? 0 > 0.2 || r.part(BodyDomain.self).more[id]?.graveOf == $0 } ?? false
         case .war: r.souls[id]?.isGrown == true
         default: true
         }
+    }
+
+    // MARK: Who gets through to you
+
+    /// Anybody may ask, but one at a time is put before you: at once if many need help that can still come,
+    /// and otherwise the one most worth hearing, when it has waited and there has been a year of quiet.
+    private func ring(_ r: Realm) {
+        let now = prayers.firstIndex { $0.isCalling }
+        // A plate you have before you is not taken away, nor is a cry for help that waits for you to look up.
+        guard !isHandFull, now.map({ prayers[$0].isSeen != true && !isUrgent(prayers[$0], r) }) ?? true else { return }
+        let quiet = quietSince.map { r.time - $0 } ?? .infinity; guard quiet >= Realm.year / 4 else { return }
+        let open = prayers.indices.filter { let x = prayers[$0]; return x.isCalled != true && !x.isIgnored && x.helped == nil && x.hurt == nil && x.since + x.kind.patience - r.time >= 8 }
+        let next: Int
+        if let i = open.first(where: { isUrgent(prayers[$0], r) && prayed[call(prayers[$0])].map { r.years - $0 >= 1 } ?? true }) {
+            next = i; prayed[call(prayers[i])] = r.years; if let now { prayers[now].isCalled = nil }
+        } else {
+            guard now == nil, quiet >= Realm.year, let i = open.filter({ r.time - prayers[$0].since >= 10 }).max(by: { (interest(prayers[$0], r), prayers[$1].id) < (interest(prayers[$1], r), prayers[$0].id) }) else { return }
+            next = i
+        }
+        prayers[next].isCalled = true; rang = prayers[next].kind
+    }
+    private func call(_ x: Prayer) -> String { "\(x.village).call.\(x.kind.rawValue)" }
+    /// Fire, foes, hunger and illness, where they are the trouble of many.
+    private func isUrgent(_ x: Prayer, _ r: Realm) -> Bool {
+        guard x.kind.isGrave, x.kind.isShared, x.village != 0 else { return false }
+        let folk = (r.members[x.village] ?? []).reduce(0) { $0 + (r.isAlive($1) ? 1 : 0) }; guard folk >= 3 else { return false }
+        return x.kind != .illness || r.part(GiftsDomain.self).patients(x.village, r).count >= max(3, folk / 4)
+    }
+    /// Those you care for, those who speak for others, and anything but the same again.
+    private func interest(_ x: Prayer, _ r: Realm) -> Float {
+        guard let s = r.souls[x.asker] else { return 0 }
+        var n = Float(min(x.others, 6)) * 0.3 + Float(abs(s.awe ?? 0))
+        if s.isFavourite || x.about.map({ r.souls[$0]?.isFavourite == true }) ?? false { n += 3 }
+        if s.isTouched { n += 1 }; if !s.office.isEmpty { n += 1 }; if x.kind == .death || !s.isGrown { n += 1 }; if x.kind != rang { n += 1.5 }
+        return n
     }
 
     // MARK: What comes of it
@@ -302,6 +396,10 @@ extension HandDomain {
         guard let o = r.around(p, 16).first(where: { r.souls[$0.id]?.species == pet(x) && !r.isKept($0.id) && life.mayOwn(x.asker, $0.id, r) })?.id else { return }
         r.inYourName(x.helped) { life.bestow(o, on: x.asker, r) }
     }
+    /// You opened a grave, and whoever lay in it got up.
+    func returned(_ grave: Ref, as id: BodyID, _ r: Realm) {
+        for i in prayers.indices where prayers[i].grave == grave { prayers[i].about = id; prayers[i].helped = r.deed; prayers[i].helpedAt = r.time }
+    }
     /// You put an animal into somebody's arms, whichever way it got there.
     func gave(to id: BodyID, _ r: Realm) {
         guard let deed = r.deed else { return }
@@ -317,7 +415,7 @@ extension HandDomain {
                 else if id == x.asker || id == x.about && x.kind != .foes || x.with.contains(id) { isHurt = true }
                 else if x.kind == .foes, let p = t.at ?? r.place(id), simd_distance(p, x.place) < 20, r.souls[id]?[.village] != x.village { isHelp = true }
                 else if x.village != 0, x.kind.isShared, r.has(id, tag: .person), r.souls[id]?[.village] == x.village { isHurt = true }
-            case .ruined: if case let .structure(b)? = t.subject, x.village != 0, r.structures[b]?.group == x.village { isHurt = true }
+            case .ruined: if case let .structure(b)? = t.subject, b == x.grave || x.village != 0 && r.structures[b]?.group == x.village { isHurt = true }
             default: if x.kind != .foes, let p = t.at, simd_distance(p, r.place(x.asker) ?? x.place) < 10 { isHurt = true }
             }
             if isHelp { prayers[i].helped = deed; prayers[i].helpedAt = r.time }
@@ -348,7 +446,9 @@ extension HandDomain {
         case .foes: return threat(to: x.village, r) == nil ? .over : .on
         case .hunger: guard x.village != 0 else { return r.souls[x.asker]![.food] > 0.4 ? .over : .on }; return g!.numbers["famine"] == nil && g!.numbers["short"] == nil ? .over : .on
         case .illness: guard let id = x.about, r.isAlive(id) else { return .lost }; return r.part(GiftsDomain.self).needsCare(id, r) ? .on : .over
-        case .death: guard let id = x.about, r.souls[id] != nil, r.people.being(id) != nil, r.isAlive(x.asker) else { return .lost }; return r.isAlive(id) ? .over : .on
+        case .death: guard r.isAlive(x.asker) else { return .lost }
+            if let id = x.about, r.souls[id] != nil, r.people.being(id) != nil { return r.isAlive(id) ? .over : .on }
+            return x.grave.map { r.part(GoreDomain.self).graves[$0]?.soul != nil } ?? false ? .on : .lost
         case .drought: return t.flatMap { wetness($0, r) }.map { $0 < 60 / 255 } ?? true ? .on : .over
         case .war: return r.has(status: "blessed", x.asker) || r.part(StatesDomain.self).allEnemies(r.souls[x.asker]![.kingdom], r).isEmpty ? .over : .on
         case .child: if awaits(x.asker, r) || r.souls[x.asker]!.children > 0 { return .over }; guard let o = x.about, r.isAlive(o) else { return .lost }; return awaits(o, r) || r.souls[o]!.children > 0 ? .over : .on
@@ -360,9 +460,22 @@ extension HandDomain {
 
     /// Each end leaves something behind in everybody who knelt, and a line for you.
     private func close(_ x: Prayer, _ end: End, _ r: Realm) {
-        release(x, r)
-        if x.village != 0 { prayed["\(x.village).\(x.kind.rawValue)"] = r.years }; prayed["b\(x.asker.key).\(x.kind.rawValue)"] = r.years
+        release(x, r); if x.isCalling { quietSince = r.time }
+        // A dead one and an enemy are somebody's own affair: the next to ask means another.
+        let place = "\(x.village).\(x.kind.rawValue)", own = "b\(x.asker.key).\(x.kind.rawValue)", isOurs = x.village != 0 && x.kind != .death && x.kind != .grudge
+        if x.village != 0 { prayed[place] = r.years }; prayed[own] = r.years
+        switch end {
+        case .answered: unheard[place] = nil
+        case .unheard: if isOurs { unheard[place] = r.years }; if !isOurs || !x.kind.isShared { unheard[own] = r.years }
+        case .passed, .harmed: break
+        }
         if prayed.count > 400 { prayed = prayed.filter { r.years - $0.value < 6 } }
+        if unheard.count > 400 { unheard = unheard.filter { k, _ in
+            if k.hasPrefix("b") { return BodyID(key: k.dropFirst().split(separator: ".").prefix(2).joined(separator: ".")).map { r.isAlive($0) } ?? false }
+            return k.split(separator: ".").first.flatMap { Ref($0) }.flatMap { r.groups[$0] }.map { $0.ended == nil } ?? false
+        } }
+        // What you never knew of is no news to you, and they hold it against you far less.
+        let isKnown = x.isSeen == true
         let all = ([x.asker] + x.with).filter { r.isAlive($0) }, wish = x.wish ?? "help"
         func told(_ id: BodyID, _ amount: Double, _ word: String) { r.witness(id, amount, "I prayed for \(wish), \(word)", about: nil, at: r.place(id)) }
         switch end {
@@ -377,17 +490,25 @@ extension HandDomain {
         case .passed: var thanks = 0
             for id in all { guard let s = r.souls[id] else { continue }
                 // To those who believe it was you all the same.
-                if s[.religion] != 0 && s[.belief] > 0.5 || s.awe ?? 0 > 0.3 { thanks += 1; told(id, 0.12, "and it all came right") }
+                if isKnown, s[.religion] != 0 && s[.belief] > 0.5 || s.awe ?? 0 > 0.3 { thanks += 1; told(id, 0.12, "and it all came right") }
                 else { r.remember(id, "Prayed for \(wish), and then it came right by itself", about: nil, at: r.place(id), weight: 0.5) }
             }
-            r.record(line(x, passed(x)) + (thanks == 0 ? "" : thanks == 1 && all.count > 1 ? " One of them thanks you for it anyway." : " You get the thanks anyway."), 0xF4E8D0, at: r.place(x.asker) ?? x.place, in: .god, of: subject(x, r))
+            if isKnown { r.record(line(x, passed(x)) + (thanks == 0 ? "" : thanks == 1 && all.count > 1 ? " One of them thanks you for it anyway." : " You get the thanks anyway."), 0xF4E8D0, at: r.place(x.asker) ?? x.place, in: .god, of: subject(x, r)) }
         case .harmed: r.inYourName(x.hurt) {
             for id in all { told(id, -0.6, "and the sky hurt us"); if let p = r.place(id) { order(.hide, id, from: p, r) } }
             report(line(x, "You hurt them instead."), 0xD1493F, at: r.place(x.asker) ?? x.place, of: subject(x, r), r)
         }
         case .unheard:
+            guard isKnown else {
+                for id in all {
+                    if let b = r.souls[id]?[.belief] { r.souls[id]![.belief] = max(0, b - 0.03) }
+                    r.remember(id, "Prayed for \(wish). Nothing came", about: nil, at: r.place(id), weight: 0.4); r.cheer(id, -0.05, "Perhaps I was not loud enough.")
+                    if x.kind == .grudge, id == x.asker, x.about.map({ r.isAlive($0) }) ?? false { r.afflict(id, "angry", for: 20) }
+                }
+                return
+            }
             for id in all { doubt(id, x, r) }
-            let text = line(x, unheard(x, r))
+            let text = line(x, nothing(x, r))
             if x.kind.isGrave { report(text, 0xD1493F, at: r.place(x.asker) ?? x.place, of: subject(x, r), r) } else { r.record(text, 0xF4E8D0, at: r.place(x.asker) ?? x.place, in: .god, of: subject(x, r)) }
         }
     }
@@ -411,14 +532,16 @@ extension HandDomain {
         let name = x.name ?? "Somebody", who = x.others == 0 ? name : "\(name) and \(Self.few(x.others)) \(x.others == 1 ? "other" : "others")"
         return "\(who.capitalizedFirst) prayed for \(x.wish ?? "help"). \(end)"
     }
-    private func them(_ id: BodyID?, _ r: Realm) -> String { switch id.flatMap({ r.souls[$0]?.sex }) { case .female?: "her"; case .male?: "him"; default: "it" } }
+    /// The one it is about, above the ground or under it.
+    private func whom(_ x: Prayer, _ r: Realm) -> Soul? { x.about.flatMap { r.souls[$0] } ?? x.grave.flatMap { r.part(GoreDomain.self).graves[$0]?.soul } }
+    private func them(_ x: Prayer, _ r: Realm) -> String { switch whom(x, r)?.sex { case .female?: "her"; case .male?: "him"; default: "it" } }
     private func answer(_ x: Prayer, _ r: Realm) -> String {
         switch x.kind {
         case .fire: "You put the fire out."
         case .foes: "You saw to that."
         case .hunger: "There is food again, thanks to you."
-        case .illness: x.about == x.asker ? "You gave it back." : "You healed \(them(x.about, r))."
-        case .death: "You gave \(them(x.about, r)) back."
+        case .illness: x.about == x.asker ? "You gave it back." : "You healed \(them(x, r))."
+        case .death: "You gave \(them(x, r)) back."
         case .drought: "You sent it."
         case .war: "You gave it."
         case .child, .small: "You sent one."
@@ -438,18 +561,18 @@ extension HandDomain {
         case .grudge: "It was settled without you."
         }
     }
-    private func unheard(_ x: Prayer, _ r: Realm) -> String {
+    private func nothing(_ x: Prayer, _ r: Realm) -> String {
         if x.kind == .illness, x.about.map({ !r.isAlive($0) }) ?? true { return x.about == x.asker ? "It was too late." : "\(x.wish ?? "Somebody") died." }
         return x.kind == .death ? "Nobody was given back." : "Nothing came."
     }
     /// What goes after "prayed for".
-    private func wish(_ k: Prayer.Kind, _ id: BodyID, _ about: BodyID?, _ species: String?, _ r: Realm) -> String {
-        let other = about.flatMap { r.souls[$0]?.displayName } ?? "somebody"
-        return switch k {
+    private func wish(_ x: Prayer, _ species: String?, _ r: Realm) -> String {
+        let other = whom(x, r)?.displayName ?? "somebody"
+        return switch x.kind {
         case .fire, .drought: "rain"
         case .foes: "help"
         case .hunger: "food"
-        case .illness: about == id ? "health" : other
+        case .illness: x.about == x.asker ? "health" : other
         case .death: other
         case .war: "a blessing"
         case .child: "a child"
@@ -458,13 +581,13 @@ extension HandDomain {
         }
     }
     private func words(_ x: Prayer, _ species: String?, _ r: Realm) -> String {
-        let other = x.about.flatMap { r.souls[$0]?.displayName } ?? "somebody", isMany = x.village != 0
+        let other = whom(x, r)?.displayName ?? "somebody", isMany = x.village != 0
         let all: [String] = switch x.kind {
         case .fire: ["Our houses are burning. Please send rain.", "Fire! Rain, please. A lot of it."]
         case .foes: x.about.map { r.has($0, tag: .monster) } ?? false ? ["Something is hunting us. Please make it go away.", "\(Self.a(r.souls[x.about!]!.species).capitalizedFirst) is here. Please help us."] : ["They have come with spears. Please help us.", "There are soldiers at our door. Please do something."]
         case .hunger: isMany ? ["The store is empty. Please send us something to eat.", "We have nothing left to eat. Please help us."] : ["I have nothing left to eat. Please help me."]
-        case .illness: x.about == x.asker ? ["I am so ill. Please make me well again."] : ["Please make \(other) well again.", "\(other) is so ill. Please do not take \(them(x.about, r))."]
-        case .death: ["Please give me \(other) back.", "It was too early for \(other). Please give \(them(x.about, r)) back."]
+        case .illness: x.about == x.asker ? ["I am so ill. Please make me well again."] : ["Please make \(other) well again.", "\(other) is so ill. Please do not take \(them(x, r))."]
+        case .death: ["Please give me \(other) back.", "It was too early for \(other). Please give \(them(x, r)) back."]
         case .drought: ["Nothing grows any more. Please let it rain.", "The fields are cracking. Please send us rain."]
         case .war: ["There is a war on. Please bless me before it reaches us.", "Bless me. Tomorrow we fight."]
         case .child: ["We would so love to have a child.", "The cradle has been ready for ages. Please send us a child."]

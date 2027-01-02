@@ -143,6 +143,16 @@ extension HandDomain {
         guard !r.history.suffix(40).contains(where: { $0.deed == r.deed && $0.section == .god }) else { return }
         r.record(text, colour, at: p, in: .god, of: s)
     }
+    /// Somebody who was already under the ground comes home.
+    func welcome(_ id: BodyID, _ r: Realm) {
+        guard let s = r.souls[id], let p = r.place(id) else { return }
+        r.witness(id, 0.9, "I was dead, and a hand from the sky brought me back", about: nil, at: p)
+        for k in kin(id, s, r) {
+            r.witness(k.id, 0.6, "A hand from the sky brought \(k.calls) back from the dead", about: id, at: p)
+            let body = r.part(BodyDomain.self); if body.more[k.id]?.graveOf == id { body.more[k.id]?.graveOf = nil; body.more[k.id]?.grave = nil; r.cure(k.id, "mourning") }
+        }
+        once("You brought \(s.displayName) back from the dead.", 0x6FBF73, at: p, of: .being(id), r)
+    }
     /// Written down, and said aloud: you have long been busy with something else.
     func report(_ text: String, _ colour: UInt32, at p: SIMD2<Float>?, of s: Subject?, _ r: Realm) {
         r.record(text, colour, at: p, in: .god, of: s); if let h = r.history.last { r.part(TalesDomain.self).announce(h) }
