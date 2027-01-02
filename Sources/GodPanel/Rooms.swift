@@ -67,7 +67,7 @@ struct FirstHints: View {
     static let key = "godBox.hintStep"
     var body: some View {
         GeometryReader { g in
-            if Self.prompts.indices.contains(step), session.room == nil, !session.isHidden, !session.isSearching,
+            if Self.prompts.indices.contains(step), session.room == nil, !session.isHidden, !session.isSearching, session.prayer == nil,
                !session.showsMap, !session.hasWheel, session.view.driven.isEmpty, session.choosing == nil, session.tab == nil, !session.acting {
                 let above = step == 2
                 let anchor = step == 0 ? firstPerson(in: g.size) : nil
@@ -547,21 +547,31 @@ struct ChronicleRoom: View {
     @State private var lastRead: String?
     @State private var searching = false
     @Environment(\.god) private var god
-    private static let sections: [Happening.Section] = [.favourites, .rulers, .wars, .horrors, .disasters, .god, .places, .houses, .beliefs]
+    private static let sections: [Happening.Section] = [.god, .favourites, .wars, .rulers, .horrors, .disasters, .places, .houses, .beliefs]
+    @Environment(\.wideDesk) private var wide
     private var key: String {
         let world = session.kept?.uuidString ?? "\(session.view.plan.seed).\(session.view.plan.name)"
         return "godBox.story.\(world)"
     }
     var body: some View {
         let filter = session.chronicleFilter, query = session.bookQuery
-        let history = session.view.history, hasStory = history.contains(where: \.isNews)
+        let history = session.view.history, you = filter == Happening.Section.god.rawValue
+        let requests = session.view.prayers
+        let prayers = query.isEmpty ? requests : requests.filter { p in
+            p.words.localizedStandardContains(query) || p.name.localizedStandardContains(query) || p.line.localizedStandardContains(query)
+                || p.powerName?.localizedStandardContains(query) == true
+        }
         let all = history.indices.reversed().filter { i in
             history[i].isNews && (filter == nil || history[i].section.rawValue == filter) && (query.isEmpty || history[i].text.localizedStandardContains(query))
         }
         let boundary = lastRead.flatMap { mark in history.lastIndex { $0.signature == mark } }
         VStack(alignment: .leading, spacing: 0) {
-            if hasStory { storyFilters(query) }
-            if !hasStory {
+            storyFilters(query)
+            if you || (filter == nil && !query.isEmpty && !prayers.isEmpty) {
+                stories(all, history, boundary, prayers: prayers, settings: you).id([filter ?? "", query])
+            } else if filter == nil && query.isEmpty && all.isEmpty && !prayers.isEmpty {
+                stories(all, history, boundary, prayers: prayers)
+            } else if filter == nil && query.isEmpty && all.isEmpty {
                 Empty(title: "The story starts here", line: "Bring someone into the world to see what happens.", button: "Choose a creature") {
                     session.close(); session.browse(.life)
                 }
@@ -585,9 +595,25 @@ struct ChronicleRoom: View {
                 }
         }.padding(.horizontal, 14).padding(.vertical, 8)
     }
-    private func stories(_ all: [Int], _ history: [Happening], _ boundary: Int?) -> some View {
+    private func stories(_ all: [Int], _ history: [Happening], _ boundary: Int?, prayers: [PrayerSight] = [], settings: Bool = false) -> some View {
         RoomScroll {
                     LazyVStack(alignment: .leading, spacing: 0) {
+                        if settings {
+                            HStack(spacing: 20) {
+                                noticeSwitch("Show news", $session.showNews)
+                                noticeSwitch("Show prayers", $session.showPrayers)
+                            }.padding(.bottom, 4)
+                        }
+                        if !prayers.isEmpty {
+                            separator("Prayers")
+                            ForEach(prayers) { request in
+                                PrayerLine(session: session, request: request, onDesk: false, compact: !wide)
+                                    .padding(.vertical, 6).overlay(alignment: .bottom) { god.line.frame(height: 1) }
+                            }
+                        } else if settings && all.isEmpty {
+                            Text(session.bookQuery.isEmpty ? "Nobody is asking for help right now." : "No matching prayers or stories.")
+                                .foregroundStyle(god.soft).padding(.vertical, 8)
+                        }
                         ForEach(0..<((all.count + 11) / 12), id: \.self) { batch in
                             VStack(alignment: .leading, spacing: 0) {
                                 ForEach((batch * 12)..<min(all.count, batch * 12 + 12), id: \.self) { i in
@@ -605,22 +631,21 @@ struct ChronicleRoom: View {
                     }.padding(.horizontal, 14).padding(.bottom, 8)
         }
     }
+    private func noticeSwitch(_ title: String, _ setting: Binding<Bool>) -> some View {
+        HStack(spacing: 6) {
+            Switch(isOn: setting.wrappedValue) { setting.wrappedValue.toggle() }
+                .accessibilityLabel(title).deskID(title)
+            Text(title).onTapGesture { setting.wrappedValue.toggle() }.accessibilityHidden(true)
+        }.deskTip(title, "Show these notices over the world. You can always read them here.")
+    }
     private func separator(_ title: String) -> some View {
         HStack {
             PixelTitle(title)
             Rectangle().fill(god.line).frame(height: 2)
         }.padding(.vertical, 4).accessibilityAddTraits(.isHeader)
     }
-    static func season(_ year: Double) -> String {
-        switch Int(year * 12) % 12 {
-        case 2...4: "Spring"
-        case 5...7: "Summer"
-        case 8...10: "Autumn"
-        default: "Winter"
-        }
-    }
     private func dateline(_ h: Happening) -> String {
-        let when = Self.season(h.year)
+        let when = Season.at(year: h.year).title
         guard let place = h.place else { return when }
         var nearest: Mark?, distance: Float = 24 * 24
         for mark in session.view.marks where mark.kind == .name && !mark.text.isEmpty {
@@ -1308,7 +1333,8 @@ struct KeysRoom: View { @Environment(\.god) private var god
         ("Time and view", [
             ("Space", "Play or pause"), (", and .", "Slower, faster"), ("W A S D, arrows", "Move the view"),
             ("+ and −", "Zoom in and out"), ("Q and E", "Zoom out and in"), ("H", "Hide the desk"),
-            ("M", "Map"), ("Z and X", "Turn through the map's colours"), ("N / Shift-N", "News and favourites, forward or back"),
+            ("M", "Map"), ("Z and X", "Turn through the map's colours"), ("N / Shift-N", "Prayers, news and favourites, forward or back"),
+            ("K", "Take the power suggested by a prayer"),
             ("P", "Save picture"), ("Esc", "One step back")]),
         ("Powers", [
             ("R", "Actions here. Arrows or 1–8, Return to choose."), ("T", "Previous tool"), ("Hold V", "Erase temporarily"),

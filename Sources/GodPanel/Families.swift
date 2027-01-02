@@ -90,6 +90,7 @@ enum Families {
         }
         one(.life, "hand.made")
         one(.life, "hand.kept")
+        one(.life, "hand.stork")
         one(.life, "life.stock")
         put(.life, ["beehive", "anthill", "cabinet", "freezer", "kiln", "sundial", "hummingLamp", "mutteringLamp"].map { "life.place." + $0 }, "Landmarks", "Put up a hive, a guarded tower or a lamp with opinions.")
 

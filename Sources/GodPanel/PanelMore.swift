@@ -84,8 +84,7 @@ struct FilterRow: View {
     private func chips(_ first: ArraySlice<String>) -> some View {
         ForEach([all] + Array(first), id: \.self) { name in
             let active = name == (selection ?? all)
-            let label = name == "You" ? "Yours" : name
-            Chip(label, isOn: active) { selection = active || name == all ? nil : name }
+            Chip(name, isOn: active) { selection = active || name == all ? nil : name }
             .fixedSize()
             .deskID("filter.\(name)").accessibilityAddTraits(active ? .isSelected : [])
         }

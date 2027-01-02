@@ -78,12 +78,19 @@ public struct GodPanel: View { @Bindable var session: GodSession; let theme: God
                     }
                 }.slidesIn(when: room != nil)
                 Group {
-                    if let h = session.headline, session.retrySave == nil {
+                    if let request = session.prayer {
+                        PrayerLine(session: session, request: request, onDesk: true, compact: !wide)
+                            .id(request.id).padding(8).frame(width: wide ? 520 : min(414, size.width - 112))
+                            .plate(theme, corners: false).reservesMapSpace().deskID("Prayer")
+                            .frame(maxWidth: .infinity).padding(.top, session.showsMap ? 140 : 56)
+                            .transition(reducedMotion ? .identity : .opacity.combined(with: .offset(y: -4)))
+                    } else if let h = session.headline {
                         NewsPlate(session: session, event: h).plate(theme, corners: false).reservesMapSpace()
                             .frame(maxWidth: .infinity).padding(.top, session.showsMap ? 140 : 56)
                             .transition(reducedMotion ? .identity : .opacity.combined(with: .offset(y: -4)))
                     }
                 }.animation(reducedMotion ? nil : .easeOut(duration: 0.16), value: session.headline?.text)
+                    .animation(reducedMotion ? nil : .easeOut(duration: 0.16), value: session.prayer?.id)
                 if !session.isSaving, let retry = session.retrySave, session.room != .shelf {
                     HStack { Text(session.note ?? "Not saved.").foregroundStyle(theme.bad); Button("Try again", action: retry).buttonStyle(.desk) }
                         .padding(8).frame(maxWidth: min(420, size.width - 16)).plate(theme, corners: false).reservesMapSpace()
@@ -183,6 +190,12 @@ struct ClockPlate: View {
     let session: GodSession, wide: Bool
     @Environment(\.god) private var god
     static func time(_ h: Double) -> String { let m = Int(h * 60) % 1440; return String(format: "%02d:%02d", m / 60, m / 10 % 6 * 10) }
+    static func date(_ v: Desk.View, compact: Bool) -> String {
+        let index = Int((v.year * 12 + 1e-9).rounded(.down)) % 12
+        let name = compact ? String(Month.common[index].prefix(3)) : Month.names[index]
+        guard v.laws["sky.seasons"] != false else { return name }
+        return name + (compact ? " " : " · ") + Season.at(year: v.year).title
+    }
     var body: some View {
         let _ = session.deskPass?("clock")
         let v = session.view, paused = session.speed == 0
@@ -199,23 +212,25 @@ struct ClockPlate: View {
             } label: {
                 Text(speeds[i] == 0.5 ? "½×" : "\(Int(speeds[i]))×").frame(width: 40)
             }.menuStyle(.button).menuIndicator(.hidden).buttonStyle(PixelButton(inset: 0)).deskTip("Speed", "Choose a speed. Comma slows time, period speeds it up.")
+            let year = "Year \(Int(v.year))", date = Self.date(v, compact: false)
+            let status = session.isSaving ? "Saving" : paused ? "Paused" : Self.time(v.hour)
             Button { session.toggle(.ages) } label: {
-                HStack(spacing: 6) {
-                    let year = "Year \(Int(v.year))"
-                    ZStack(alignment: .leading) {
-                        if !wide { Text("Paused").hidden() }
-                        Text(year).hidden()
-                        Text(wide ? year : session.isSaving ? "Saving" : paused ? "Paused" : year)
-                    }.fontWeight(.semibold)
-                    if wide {
-                        ZStack {
-                            Text("00:00").hidden(); Text("Paused").hidden(); Text("Saving").hidden()
-                            Text(session.isSaving ? "Saving" : paused ? "Paused" : Self.time(v.hour))
+                VStack(alignment: .leading, spacing: 0) {
+                    HStack(spacing: 6) {
+                        Text(wide || (!session.isSaving && !paused) ? year : status).fontWeight(.semibold)
+                        if wide {
+                            ZStack { Text("Paused").hidden(); Text("Saving").hidden(); Text(status) }
+                            Text(v.age.title).foregroundStyle(god.soft)
                         }
-                        Text(v.age.title).foregroundStyle(god.soft)
-                    }
-                }.lineLimit(1).font(.small).minimumScaleFactor(0.85)
-            }.buttonStyle(.plain).deskTip(v.age.title, v.age.line, action: "Click to choose or pause an age.")
+                    }.font(.small)
+                    ZStack(alignment: .leading) {
+                        if wide { Text("Filter Change · Summer").hidden() }
+                        Text(wide ? date : Self.date(v, compact: true)).deskID("Calendar")
+                    }.font(wide ? .small : .buttonName).foregroundStyle(god.soft)
+                }.frame(width: wide ? nil : 64, alignment: .leading).lineLimit(1).minimumScaleFactor(0.85)
+            }.buttonStyle(.plain).accessibilityLabel("\(year), \(date), \(status), \(v.age.title)")
+                .accessibilityHint("Choose or pause an age")
+                .deskTip(v.age.title, year + " · " + date, action: v.age.line + " Click to choose or pause an age.")
         }.padding(6).frame(height: 40)
     }
 }
@@ -270,7 +285,7 @@ struct MapPlate: View { let session: GodSession, width: CGFloat, compact: Bool; 
         ("Conflict", [.armies, .wars, .plots]),
         ("Mine", [.favourites, .beings, .makes])
     ]
-    @State private var signs = false
+    private var signs: Bool { session.mapSigns }
     var body: some View {
         let _ = session.deskPass?("map")
         VStack(alignment: .trailing, spacing: 4) {
@@ -280,10 +295,10 @@ struct MapPlate: View { let session: GodSession, width: CGFloat, compact: Bool; 
                     group(g.title, !signs && g.layers.contains(session.layer)) {
                         if !signs && g.layers.contains(session.layer) { session.show(.none) }
                         else { session.show(session.lastLayers[i] ?? g.layers[0]) }
-                        signs = false
+                        session.mapSigns = false
                     }.deskTip(g.title, g.layers.map(\.rawValue).joined(separator: " · "), action: "Click again to turn off.")
                 }
-                group("Signs", signs) { signs.toggle() }.deskTip("Signs", "Choose the names and signs that float above the world.")
+                group("Signs", signs) { session.mapSigns.toggle() }.deskTip("Signs", "Choose the names and signs that float above the world.")
                 if compact { Button("Fit") { session.fit() }.buttonStyle(PixelButton(height: 24, inset: 6)).deskID("Fit") }
             }.padding(.horizontal, 8).frame(height: 36).plate(god)
             if signs {

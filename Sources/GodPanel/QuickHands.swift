@@ -7,8 +7,6 @@ import UniformTypeIdentifiers
 import WorldSim
 
 @MainActor @Observable final class QuickHands {
-    var newsTarget: SIMD2<Float>? { didSet { if oldValue != newsTarget { stop = nil } } }
-    var openNews: (() -> Void)?
     var stop: Int?
     var adds = false
     var toggle: BodyID?
@@ -130,11 +128,11 @@ extension GodSession {
         }
     }
     func jump(back: Bool) {
-        let stars = desk.aim.favourites, news = quick.newsTarget == nil ? 0 : 1, n = stars.count + news
+        let stars = desk.aim.favourites, news = prayer != nil || headline?.place != nil ? 1 : 0, n = stars.count + news
         guard n > 0 else { say("No recent news or favourites yet."); return }
         let i = ((quick.stop ?? (back ? 0 : -1)) + (back ? -1 : 1) + n) % n
         quick.stop = i
-        if i < news { go(to: quick.newsTarget); quick.openNews?() }
+        if i < news { if let prayer { visitPrayer(prayer) } else { readHeadline() } }
         else { let thing = stars[i - news]; go(to: place(of: thing)); link(thing) }
     }
     func picture(copy: Bool = false) {
@@ -170,18 +168,20 @@ extension GodSession {
 public struct GodDirections: View {
     let session: GodSession, god: GodTheme
     public init(_ session: GodSession, theme: GodTheme) { self.session = session; god = theme }
-    private struct Way: Identifiable {
+    struct Way: Identifiable {
         var id: Subject, title: String, face: AimWorld.Face?, at: CGPoint, angle: Angle, place: SIMD2<Float>
+        var request: PrayerSight?
     }
     public var body: some View {
         GeometryReader { g in
             let _ = session.deskPass?("directions")
             if !session.hasWheel, !session.acting, !session.isHidden, session.room == nil, session.view.driven.isEmpty,
-               session.following || session.quick.newsTarget != nil || !session.desk.aim.favourites.isEmpty {
+               session.following || session.prayer != nil || session.headline?.place != nil || !session.desk.aim.favourites.isEmpty {
                 TimelineView(.periodic(from: .now, by: 0.1)) { _ in
                     ForEach(ways(g.size)) { way in
                         Button {
-                            if way.id == .world { session.go(to: way.place); session.quick.openNews?() }
+                            if let request = way.request { session.visitPrayer(request) }
+                            else if way.id == .world { session.readHeadline() }
                             else {
                                 let keep = session.following && session.subject == way.id
                                 session.go(to: way.place); session.open(way.id)
@@ -189,7 +189,8 @@ public struct GodDirections: View {
                             }
                         } label: {
                             ZStack {
-                                if let f = way.face { FigureView(kind: f.kind, look: f.look, size: 32) }
+                                if let request = way.request { PrayerFace(session: session, request: request, size: 32) }
+                                else if let f = way.face { FigureView(kind: f.kind, look: f.look, size: 32) }
                                 else { PixelTitle("!").foregroundStyle(god.ink) }
                                 Path { p in
                                     for j in 0...2 { p.addRect(CGRect(x: 38 - 2 * j, y: 21 - 2 * j, width: 2, height: 2 + 4 * j)) }
@@ -201,14 +202,14 @@ public struct GodDirections: View {
             }
         }.environment(\.god, god)
     }
-    private func ways(_ size: CGSize) -> [Way] {
+    func ways(_ size: CGSize) -> [Way] {
         let aim = session.desk.aim, screen = CGRect(origin: .zero, size: size)
         let left: CGFloat = 30, right = size.width - 30, top: CGFloat = session.showsMap ? 166 : 76
-        let bottom = size.height - (session.power == nil ? 112 : 148)
+        let bottom = size.height - (session.power == nil ? 112 : 148) - (session.slots.isEmpty ? 0 : 32)
         guard right > left, bottom > top else { return [] }
         let c = CGPoint(x: (right + left) / 2, y: (top + bottom) / 2)
         var result: [Way] = []
-        func add(_ subject: Subject, _ p: SIMD3<Float>, _ name: String, _ face: AimWorld.Face?) {
+        func add(_ subject: Subject, _ p: SIMD3<Float>, _ name: String, _ face: AimWorld.Face?, request: PrayerSight? = nil) {
             guard let point = session.host.project(p), !screen.contains(point) else { return }
             let dx = point.x - c.x, dy = point.y - c.y
             let scale = max(abs(dx) / (right - c.x), abs(dy) / (bottom - c.y))
@@ -216,17 +217,21 @@ public struct GodDirections: View {
             let horizontal = abs(dx / scale) < right - c.x - 1
             for i in 0...max(1, Int(max(size.width, size.height) / 22)) {
                 let delta = CGFloat((i + 1) / 2 * (i.isMultiple(of: 2) ? 44 : -44))
-                let x = edge.x + (horizontal ? delta : 0), y = edge.y + (horizontal ? 0 : delta)
-                guard x >= left - 0.1 && x <= right + 0.1 && y >= top - 0.1 && y <= bottom + 0.1,
-                      !(size.width >= 600 && x > right - 50 && y < 186),
+                let x = min(right, max(left, edge.x + (horizontal ? delta : 0)))
+                let y = min(bottom, max(top, edge.y + (horizontal ? 0 : delta)))
+                let bounds = CGRect(x: x - 22, y: y - 22, width: 44, height: 44)
+                guard !(size.width >= 700 && x > right - 50 && y < 186),
+                      !session.panelRects.contains(where: { $0.intersects(bounds) }),
                       !result.contains(where: { abs(x - $0.at.x) < 43 && abs(y - $0.at.y) < 43 }) else { continue }
-                result.append(Way(id: subject, title: name, face: face, at: CGPoint(x: x.rounded(), y: y.rounded()), angle: .radians(atan2(dy, dx)), place: [p.x, p.y])); return
+                result.append(Way(id: subject, title: name, face: face, at: CGPoint(x: x.rounded(), y: y.rounded()), angle: .radians(atan2(dy, dx)), place: [p.x, p.y], request: request)); return
             }
         }
         let watch = session.following ? session.chosenBeing ?? session.view.chosen.first : nil
         if let watch, let f = aim.face(watch) { add(.being(watch), session.followed ?? f.place, f.name, f) }
-        if let at = session.quick.newsTarget { add(.world, aim.point(at), "Latest news", nil) }
-        for case let .being(id) in aim.favourites where id != watch {
+        let prayer = session.prayer
+        if let prayer { add(.world, aim.point(prayer.place), prayer.name + "’s prayer", nil, request: prayer) }
+        else if let at = session.headline?.place { add(.world, aim.point(at), "Latest news", nil) }
+        for case let .being(id) in aim.favourites where id != watch && prayer?.subject != .being(id) {
             if let f = aim.face(id), f.danger { add(.being(id), f.place, f.name + " is in danger", f) }
         }
         return result

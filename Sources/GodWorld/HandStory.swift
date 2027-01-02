@@ -339,7 +339,8 @@ extension HandDomain {
         for id in tasks.keys.sorted() where tasks[id]?.deed == deed { tasks[id] = nil; r.cure(id, "ordered"); r.people.order(id, nil); r.renew(id) }
     }
 
-    func remap(_ old: BodyID, _ new: BodyID) { for i in stories.indices { if stories[i].a == old { stories[i].a = new }; if stories[i].b == old { stories[i].b = new } } }
+    func remap(_ old: BodyID, _ new: BodyID) { for i in stories.indices { if stories[i].a == old { stories[i].a = new }; if stories[i].b == old { stories[i].b = new } }
+        for i in prayers.indices { if prayers[i].asker == old { prayers[i].asker = new }; if prayers[i].about == old { prayers[i].about = new }; for k in prayers[i].with.indices where prayers[i].with[k] == old { prayers[i].with[k] = new } } }
 
     // MARK: Off and out
 
