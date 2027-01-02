@@ -108,7 +108,7 @@ enum Families {
         put(.peoples, ["hand.village", "hand.kingdom", "hand.family", "hand.army"], "Spawn group", "Choose who comes. They already know each other.")
         one(.peoples, "towns.found")
         one(.peoples, "hand.join")
-        put(.peoples, ["house", "hall", "fire", "well", "store", "mill", "bakery", "apiary", "market", "mine", "smithy", "dock", "infirmary", "barracks", "tower", "dummy", "temple", "library", "statue", "graveyard"].map { "towns.raise." + $0 }, "Build", "Pick a building and a spot in the village.")
+        put(.peoples, ["house", "hall", "fire", "well", "store", "mill", "bakery", "apiary", "fold", "market", "mine", "smithy", "dock", "infirmary", "barracks", "tower", "dummy", "temple", "library", "statue", "graveyard"].map { "towns.raise." + $0 }, "Build", "Pick a building and a spot in the village.")
         put(.peoples, ["towns.improve", "towns.burn", "towns.wake", "ruin.wake", "towns.repair", "towns.raze"], "Buildings", "Click to change one building. Brush to repair or remove a whole street.")
         put(.peoples, ["states.paint", "states.scissors"], "Borders", "Change which land belongs to a village.")
         one(.peoples, "states.crown")
