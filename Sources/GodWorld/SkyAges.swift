@@ -25,8 +25,10 @@ public extension Age {
         case .smog: Climate(warmth: 6, growth: 0.6, crops: 0.6, clouds: [("sootcloud", 6), ("etchcloud", 1), ("raincloud", 4.8)], every: 8.1, years: 14, tint: 0x8A8F98)
         case .yellowSign: Climate(warmth: -38, growth: 0.2, crops: 0.2, clouds: [("snowcloud", 3), ("straycloud", 2), ("sootcloud", 1)], every: 20, years: 10, tint: 0xD9B437) } }()) }) }
 
-/// The twelve months, ten seconds each at normal speed, named after chores.
-public enum Month { public static let names = ["Dusting", "Defrost", "First Bloom", "Humming", "Filter Change", "Long Cable", "Patchwork", "Harvest", "Backup", "Fan Song", "Last Lamp", "Standby"] }
+/// The twelve months, ten seconds each at normal speed, named after chores. The year begins on a spring morning, so the first is May.
+public enum Month { public static let names = ["Filter Change", "Long Cable", "Patchwork", "Backup", "Harvest", "Fan Song", "Last Lamp", "Standby", "Dusting", "Defrost", "First Bloom", "Humming"]
+    /// The same months as everybody else calls them.
+    public static let common = ["May", "June", "July", "August", "September", "October", "November", "December", "January", "February", "March", "April"] }
 public extension Realm {
     /// 0...11.
     var month: Int { Int((years * 12).rounded(.down)) % 12 }

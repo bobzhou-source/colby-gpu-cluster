@@ -21,7 +21,7 @@ public final class LandDomain: Domain {
     struct State: Codable { var ground = 0, damp = 0, white = 0, fields = 0, wild: Float = 0, bread: Float = 0 }
     struct Kept: Codable { var pass: Pass?, stamp: Stamp?, told: [String: Double] = [:], counts: [Int] = .init(repeating: 0, count: Biome.allCases.count)
         /// How damp each tile is, see `damp`; the last whole pass; and whether the land lies white or dry, for the day that changes.
-        var moist: Data?, state: State?, isWhite: Bool?, isDry: Bool? }
+        var moist: Data?, state: State?, isWhite: Bool?, isDry: Bool?, laid: Data? }
     struct Stamp: Codable { var width, depth: Int, tiles: Data }
     var kept = Kept()
     /// Of the pass over the map now under way.
@@ -29,6 +29,10 @@ public final class LandDomain: Domain {
     /// 0 dust ... 255 a bank. What rain and the water near by leave in the ground, long after the puddles are gone.
     var moist: [UInt8] = []
     static let usual: UInt8 = 128
+    /// How much of the snow on each tile winter laid there. Only that much goes again with winter; the rest is somebody else's.
+    var laid: [UInt8] = []
+    /// What its leaves and grass show now, see `Season.leaf`.
+    var leaves: [UInt8] = []
     var area = 1
     /// Puffs of steam: where, since when.
     var puffs: [(at: SIMD2<Float>, since: Double)] = []
@@ -41,7 +45,7 @@ public final class LandDomain: Domain {
     public func begin(_ r: Realm) { ready(r); Self.make(r.plan, &r.land)
         if r.plan.shape == .crater { let c = r.land.origin + SIMD2(Float(r.land.width), Float(r.land.depth)) / 2; found("ventsolder", at: c, r, isAwake: false) }
         for i in 0..<r.land.tiles.count { count(r.land[i]) }; settleCounts(r); seep(r) }
-    private func ready(_ r: Realm) { let none = [Bool](repeating: false, count: r.land.tiles.count); for k in [\LandDomain.water, \.fires, \.molten, \.cells] { self[keyPath: k] = Moving(list: [], isIn: none) }; stood = none; moist = .init(repeating: Self.usual, count: none.count) }
+    private func ready(_ r: Realm) { let none = [Bool](repeating: false, count: r.land.tiles.count); for k in [\LandDomain.water, \.fires, \.molten, \.cells] { self[keyPath: k] = Moving(list: [], isIn: none) }; stood = none; moist = .init(repeating: Self.usual, count: none.count); laid = .init(repeating: 0, count: none.count); leaves = laid }
     /// The first look at a world: banks and shores are damp already.
     private func seep(_ r: Realm) { let w = r.land.width, n = moist.count; for i in 0..<n where r.land[i].soil.isSea { moist[i] = 255 }
         for _ in 0..<3 { for i in 0..<n { moist[i] = max(moist[i], UInt8(clamping: wettest(beside: i, w, n) - Self.seepage)) } } }
@@ -66,7 +70,7 @@ public final class LandDomain: Domain {
     public static func climbs(_ s: Soul) -> Bool { isHome(s, .rustland) || isHome(s, .frostrack) }
 
     /// Once a unit for each: the element it stands in, the bare soil under it, the plant beside it. Biomes and covers are the engine's.
-    private func tread(_ r: Realm) { for id in r.rota[Int(r.steps % 30)] { guard r.isAlive(id), let b = r.people.being(id), !b.isIndoors, let i = r.land.index(SIMD2(b.place.x, b.place.y)), !r.has(id, tag: .flying) else { continue }
+    private func tread(_ r: Realm) { let winter = r.winter; for id in r.rota[Int(r.steps % 30)] { guard r.isAlive(id), let b = r.people.being(id), !b.isIndoors, let i = r.land.index(SIMD2(b.place.x, b.place.y)), !r.has(id, tag: .flying) else { continue }
             let t = r.land[i]; if t == Tile(), r.age.climate.warmth == 0 { continue }; let w = r.warmth(t)
             func on(_ k: Entry.Kind, _ n: String) { guard r.isAlive(id), let e = Lore.find(k, n) else { return }; for x in e.rules where x.when == .always { r.follow(x, Moment(me: id, other: nil, at: SIMD2(b.place.x, b.place.y), key: e.key)) } }
             if t.fire > 40 { on(.ground, "fire") }
@@ -75,7 +79,9 @@ public final class LandDomain: Domain {
                 // Heat is no trouble at home, and a damp bank takes the edge off it.
                 if isCold || !Self.isHome(s, t.biome) { if w > 38, moist[i] < 166 || t.heat > 20 { on(.ground, "scorching") } else if isCold { r.harm(id, 1.5, .burn) } }
                 if w > 20, moist[i] < 64, !isCold, s[.sleep] > 0, !r.has(id, tag: .hot), !r.has(id, tag: .dry), !Self.isHome(s, t.biome), r.dice.roll() < 0.03 { r.souls[id]![.sleep] = max(0, s[.sleep] - 0.04); r.cheer(id, -0.02, "Far too hot to work.") }
-            } else if w < -28 { on(.ground, "bitter") }
+            } else if w < -28 { on(.ground, "bitter") } else if w < -7, t.frost <= 60, winter * t.wintry > 6, let s = r.souls[id], r.has(id, tag: .person), !r.has(id, tag: .cold), !r.has(id, tag: .hot), !r.has(id, "frostproof"), t.biome.warmth > -5 || !Self.isHome(s, t.biome) {
+                // A winter day without snow: unpleasant enough to look for a fire, never more than that.
+                if s[.warmth] > 0.3 { r.souls[id]![.warmth] = max(0.3, s[.warmth] - 0.1) }; if r.dice.roll() < 0.01 { r.cheer(id, -0.01, "I can see what I am saying.") } }
             if t.char > 120 { on(.ground, "ash") }; if t.taint > 60 { on(.ground, "tainted") }; if t.magic > 50 { on(.ground, "magic") }
             switch t.soil { case .sand where !t.isBuilt && t.cover == .none: on(.ground, "sand"); case .mountain: if let s = r.souls[id], !Self.climbs(s) { on(.ground, "mountain") }; case .summit: on(.ground, "summit"); default: break }
             if t.growth != .none { on(.growth, "\(t.growth)"); nibble(id, i, t, r) }
@@ -136,11 +142,13 @@ public final class LandDomain: Domain {
         var saved = kept
         saved.pass = Pass(water: water.list, fires: fires.list, molten: molten.list, cells: cells.list,
                           tally: tally, trees: trees, burning: burning, wetland: wetland, state: state)
-        saved.moist = Data(moist)
+        saved.moist = Data(moist); saved.laid = laid.contains { $0 > 0 } ? Data(laid) : nil
         return try JSONEncoder().encode(saved)
     }
     public func load(_ d: Data, _ r: Realm) throws { ready(r); kept = try JSONDecoder().decode(Kept.self, from: d); area = max(1, kept.counts.reduce(0, +)); state = kept.pass?.state ?? State()
         if let m = kept.moist, m.count == moist.count { moist = [UInt8](m) } else { seep(r) }; kept.moist = nil
+        if let m = kept.laid, m.count == laid.count { laid = [UInt8](m) }; kept.laid = nil
+        if r.hasSeasons { for i in leaves.indices { leaves[i] = Self.leaf(i, r.land, r.years) } }
         if let pass = kept.pass {
             kept.pass = nil
             (tally, trees, burning, wetland) = (pass.tally, pass.trees, pass.burning, pass.wetland)

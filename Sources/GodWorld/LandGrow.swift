@@ -8,20 +8,29 @@ extension LandDomain {
     /// One complete sweep per calendar unit. Slow changes follow the year, not the display clock.
     private static let year = Float(Realm.year)
     /// The laws and the age, read once per step rather than once per tile.
-    struct Rules { var climate: Climate, grass, over, dense, seeds, roots, ores, erosion, trees, treesFast, plants, plantsFast, fungi, fungiFast, noThaw, bites, weather: Bool, age: Age
+    struct Rules { var climate: Climate, grass, over, dense, seeds, roots, ores, erosion, trees, treesFast, plants, plantsFast, fungi, fungiFast, noThaw, bites, weather, seasons: Bool, age: Age, season: Season, cold: Float
         init(_ r: Realm) { climate = r.age.climate; age = r.age
+            seasons = r.hasSeasons; season = r.season; cold = r.winter
             grass = r.isLaw("land.grass"); over = r.isLaw("land.over"); dense = r.isLaw("land.dense"); seeds = r.isLaw("land.seeds")
             roots = r.isLaw("land.roots"); ores = r.isLaw("land.ores"); erosion = r.isLaw("land.erosion")
             trees = r.isLaw("land.trees"); treesFast = r.isLaw("land.treesfast"); plants = r.isLaw("land.plants"); plantsFast = r.isLaw("land.plantsfast")
             fungi = r.isLaw("land.fungi"); fungiFast = r.isLaw("land.fungifast"); noThaw = r.isLaw("land.frozenforever"); bites = r.isLaw("land.barkbite"); weather = r.isLaw("sky.weather") }
         /// How fast this kind may grow now; 0 not at all.
-        func pace(_ g: Growth) -> Float { switch g { case .tree: trees ? treesFast ? 3 : 1 : 0; case .mushroom: fungi ? fungiFast ? 3 : 1 : 0; case .wheat: 0; default: g.isPlant && plants ? plantsFast ? 3 : 1 : 0 } } }
+        func pace(_ g: Growth) -> Float { switch g { case .tree: trees ? treesFast ? 3 : 1 : 0; case .mushroom: fungi ? fungiFast ? 3 : 1 : 0; case .wheat: 0; default: g.isPlant && plants ? plantsFast ? 3 : 1 : 0 } }
+        /// What the season makes of that, the less the warmer the country.
+        func tempo(_ b: Biome) -> Float { seasons ? 1 + (season.growth - 1) * b.swing : 1 }
+        func bears(_ b: Biome) -> Float { seasons ? 1 + (season.fruit - 1) * b.swing : 1 }
+        func warmth(_ t: Tile) -> Float { Float(t.heat) - t.chill(climate.warmth, cold) } }
 
     func sweep(_ r: Realm) { let n = r.land.tiles.count, k = Int(r.steps % 30); let x = Rules(r)
         var i = k
-        while i < n { let t = r.land[i]; count(t); tend(i, t, x, r); i += 30 }
+        while i < n { let t = r.land[i]; count(t); tend(i, t, x, r)
+            let leaf = x.seasons ? Self.leaf(i, r.land, r.years) : 0; if leaves[i] != leaf { leaves[i] = leaf; r.land.redraw(i) }
+            i += 30 }
         if k == 0 { settleCounts(r); seasons(r) }
     }
+
+    static func leaf(_ i: Int, _ land: Land, _ years: Double) -> UInt8 { land[i].biome.turns || land[i].strain.turns ? Season.leaf(i, width: land.width, year: years) : 0 }
 
     /// Water in the ground reaches about six steps inland and loses this much on each.
     static let seepage = 40
@@ -57,10 +66,11 @@ extension LandDomain {
             if neighbours >= 3 { ignite(i, r) }
         }
         if t.heat != 0 { warm(i, t, r); t = r.land[i] }
-        let w = Float(t.heat) + t.biome.warmth + x.climate.warmth - (t.soil == .summit ? 30 : t.soil == .mountain ? 14 : 0)
+        // Winter adds its own snow. All else goes by the year as a whole.
+        let w = Float(t.heat) - t.chill(x.climate.warmth, 0)
         if t.water > 0 { wet(i, t, w, r) }
-        frost(i, t, w, x, r); drink(i, t, w, x, r)
-        if !t.soil.isSea { state.ground += 1; state.damp += Int(moist[i]); if t.frost > 60 { state.white += 1 } else { state.wild += x.climate.growth * lush(i, t.biome) }
+        if laid[i] == 0 && x.cold == 0 || !winter(i, t, w, x, r) { frost(i, t, w, x, r) }; drink(i, t, w, x, r)
+        if !t.soil.isSea { state.ground += 1; state.damp += Int(moist[i]); if Int(t.frost) - Int(laid[i]) > 60 { state.white += 1 } else { state.wild += x.climate.growth * lush(i, t.biome) }
             if t.cover == .field { state.fields += 1; state.bread += yield(i, r) } }
         if t.char > 0, t.fire == 0, r.dice.roll() < (t.water > 0 ? 24 : 12) / Self.year { r.land.edit(i) { $0.char -= min($0.char, 6) } }
         if t.magic > 0, r.dice.roll() < 0.2, t.biome != .lanternHollow { r.land.edit(i) { $0.magic -= min($0.magic, 5) } }
@@ -102,14 +112,37 @@ extension LandDomain {
             if r.dice.roll() < beside * min(1, max(0.2, (-20 - w) / 25)) { r.land.edit(i) { $0.frost = UInt8(min(255, Int($0.frost) + 64)) } } }
         else if t.frost > 0, w > -8, !x.noThaw || t.heat > 20, r.dice.roll() < (w > 15 ? 0.4 : 0.15) { melt(i, min(64, Int(t.frost)), r) } }
 
+    /// The snow of the calendar. It begins on the coldest ground, creeps from white tile to white tile, and goes again from its edges. False: none of its business.
+    private func winter(_ i: Int, _ t: Tile, _ usual: Float, _ x: Rules, _ r: Realm) -> Bool {
+        if t.frost < laid[i] { laid[i] = t.frost }
+        // Where it freezes all year long, the age sees to it.
+        guard usual >= -20 else { return false }
+        var w = x.warmth(t), white = 0, open = 0
+        let isSea = t.soil.isSea, isWater = t.water >= 60
+        // Only shallow water freezes, and it is as cold as its shore.
+        if isSea { guard laid[i] > 0 || t.rise == -1 && x.cold > 0.5 else { return false }
+            w = 0; if x.cold > 0.5 { r.land.around(i) { let u = r.land[$0]; if !u.soil.isSea { w = min(w, x.warmth(u)) } else if laid[$0] > 128, x.cold > 0.9 { w = min(w, -21) } } } }
+        else if w > -17, laid[i] == 0 { return false }
+        r.land.around(i) { if r.land[$0].frost >= 48 { white += 1 } else { open += 1 } }
+        if x.cold > 0, w < -20 { let full = isWater ? 192 : Self.cloak, room = full - Int(t.frost)
+            guard room > 0, t.fire == 0, t.cover != .solder, r.dice.roll() < min(1, (-20 - w) / 6) * (0.02 + 0.09 * Float(white)) else { return true }
+            let n = UInt8(min(room, isWater ? 64 : 48)); r.land.edit(i) { $0.frost += n }; laid[i] += n; return true }
+        guard laid[i] > 0 else { return false }
+        if w > -17, !x.noThaw || t.heat > 20, r.dice.roll() < (x.cold == 0 ? 0.3 : 0.04) + 0.06 * Float(open) {
+            let n = min(laid[i], isWater ? 64 : 48); melt(i, Int(n), r, cools: false); laid[i] -= n }
+        return true }
+    /// As deep as winter lies on land: less than what makes plants rest and beasts go hungry.
+    static let cloak = 96
+
     /// Snow on land runs off and soaks in; sea ice is already counted in the water below.
-    func melt(_ i: Int, _ snow: Int, _ r: Realm) {
+    func melt(_ i: Int, _ snow: Int, _ r: Realm, cools: Bool = true) {
         let ice = r.land[i].isIce
         r.land.edit(i) { t in
             t.frost -= UInt8(snow)
             if !t.soil.isSea, !t.isBuilt {
-                t.water = UInt8(clamping: Int(t.water) + (snow + 7) / 8)
-                if t.heat > -24 { t.heat = max(-24, t.heat - Int8((snow + 3) / 4)) }
+                // The thaw of every spring soaks in where it lies and leaves no puddles.
+                let water = Int(t.water) + (snow + 7) / 8; t.water = cools ? UInt8(clamping: water) : max(t.water, UInt8(min(water, Int(Tile.poolDepth) - 1)))
+                if cools, t.heat > -24 { t.heat = max(-24, t.heat - Int8((snow + 3) / 4)) }
             }
         }
         moist[i] = UInt8(clamping: Int(moist[i]) + snow / 4)
@@ -178,16 +211,17 @@ extension LandDomain {
     private func grow(_ i: Int, _ t: Tile, _ w: Float, _ x: Rules, _ r: Realm) { let g = t.growth, c = x.climate, wild = c.growth * lush(i, t.biome)
         // Cold ash feeds whatever comes up in it, until it is used up. Soot is no such thing.
         let fed = wild * (t.char > 0 && t.char < 90 && t.heat < 10 && t.taint < 30 ? 1 + Float(t.char) / 60 : 1)
+        let tempo = x.tempo(t.biome)
         if g == .none { guard t.biome != .none, t.cover == .none, t.char < 90, t.fire == 0, t.frost < 100 || t.biome.isHardy else { return }; let roll = r.dice.roll() * Self.year
             // Thick growth supports more seedlings even before the canopy closes.
-            let chance = 0.05 * fed * (x.dense ? 1.5 : 1)
-            if x.seeds, roll < chance { sprout(i, r, x) } else if x.seeds, roll < chance + 0.5 * fed * t.biome.woods * x.pace(.tree) {
+            let chance = 0.05 * fed * tempo * (x.dense ? 1.5 : 1)
+            if x.seeds, roll < chance { sprout(i, r, x) } else if x.seeds, roll < chance + 0.5 * fed * tempo * t.biome.woods * x.pace(.tree) {
                 // A gap in a wood is seeded by the trees around it, the sooner the more of them still stand.
                 var parents = 0; r.land.around(i) { let u = r.land[$0]; if u.growth == .tree, u.stage >= 150 { parents += 1 } }
                 if parents > r.dice.below(4), hasRoom(i, x, r), rootsFit(.tree, i, r) { r.land.plant(i, .tree) }
             } else if x.ores, roll > Self.year - 0.0036, ores(near: i, r) < 2 { if let o = pick(t.biome.info.ores, r), rootsFit(o, i, r) { r.land.plant(i, o) } }; return }
         if g == .bones { if r.dice.roll() < 0.12 / Self.year { r.land.edit(i) { $0.growth = .none; $0.stage = 0 } }; return }
-        guard g.isPlant, t.fire == 0 else { return }; let home = t.strain == .none ? t.biome : t.strain, pace = (g == .wheat && (t.cover != .field || r.land.owner[i] == 0) ? x.pace(.grass) : x.pace(g)) * fed
+        guard g.isPlant, t.fire == 0 else { return }; let home = t.strain == .none ? t.biome : t.strain, yearly = (g == .wheat && (t.cover != .field || r.land.owner[i] == 0) ? x.pace(.grass) : x.pace(g)) * fed, pace = g == .mushroom ? yearly : yearly * tempo
         // Under snow everything rests. What is soft dies back to the root, and that comes up with the thaw.
         if t.frost >= 100, !home.isHardy { if g != .tree, g != .wheat, t.stage > 10, home.warmth > -10, r.dice.roll() < 2 / Self.year { r.land.edit(i) { $0.stage = 10 } }; return }
         // A stranger in the wrong country, and drought.
@@ -205,7 +239,9 @@ extension LandDomain {
             return
         }
         // Full grown: fruit, seeds, and in the end room for others.
-        if g == .bush, t.biome.fruits, pace > 0, r.dice.roll() < 0.01 * pace { r.land.edit(i) { $0.growth = .fruit; $0.stage = 200 }; return }
+        if g == .bush, t.biome.fruits, yearly > 0, r.dice.roll() < 0.01 * yearly * x.bears(t.biome) { r.land.edit(i) { $0.growth = .fruit; $0.stage = 200 }; return }
+        // What nobody has picked by winter falls.
+        if g == .fruit, x.seasons, x.season == .winter, r.dice.roll() < 0.03 * t.biome.swing { r.land.edit(i) { $0.growth = .bush }; return }
         if g != .wheat, pace > 0, r.dice.roll() < (g == .tree ? 0.1 : 0.5) * pace / Self.year { let far = g == .tree ? 1 : 3, a = i % r.land.width + r.dice.below(far * 2 + 1) - far, b = i / r.land.width + r.dice.below(far * 2 + 1) - far; if a >= 0, b >= 0, a < r.land.width, b < r.land.depth { let j = b * r.land.width + a, u = r.land[j]
             if u.isOpen, u.soil.isFertile, u.growth == .none, u.cover == .none, u.char < 90, u.biome != .none, u.biome == home || x.roots || u.biome.info.guests.contains(home), hasRoom(j, x, r), rootsFit(g, j, r, strain: home) { r.land.plant(j, g == .fruit ? .bush : g, strain: home) } } }
         // What grows slowly in a hard age also ages slowly.
