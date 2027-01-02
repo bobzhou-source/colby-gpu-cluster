@@ -72,7 +72,7 @@ extension TownsDomain {
         if d.phase == 6 { return walk(id, home, within: 2, r) ? .done : .going }
         guard let x = d.body, penRoom(v, r) > 0, life.canKeep(x, for: v, r), let q = r.place(x) else { return .failed }
         guard walk(id, q, within: 1.6, r) else { return r.time - d.began > 40 ? .failed : .going }; guard busy(2, &d, r) else { return .going }
-        let name = Lore.species[r.souls[x]!.species]?.name.lowercased() ?? "animal", isFirst = r.herd(of: v).isEmpty; life.keep(x, by: v, id, r); guard r.souls[x]?.keeper == v else { return .failed }
+        let name = Lore.find(.species, r.souls[x]!.species)?.name.lowercased() ?? "animal", isFirst = r.herd(of: v).isEmpty; life.keep(x, by: v, id, r); guard r.souls[x]?.keeper == v else { return .failed }
         r.cheer(id, 0.08, "It came along. I had bread."); earn(id, 1, r); if isFirst { r.record("\(r.say(id)) brought a \(name) home to \(r.groups[v]!.name). Nobody had kept one before.", 0x6FBF73, at: q, in: .places, of: .group(v), as: .first("herd")) }
         d.phase = 6; return .going }
 }
