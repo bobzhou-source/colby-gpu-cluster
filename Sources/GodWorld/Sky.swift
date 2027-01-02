@@ -55,7 +55,9 @@ public final class SkyDomain: Domain {
     /// The age brews its own weather: more of it over a larger world, never more than the sky can hold.
     private func brew(_ r: Realm) { kept.wait -= 1 / 30; guard kept.wait <= 0 else { return }; let c = r.age.climate, area = Float(r.land.tiles.count) / 10_000; kept.wait = c.every * (0.6 + r.dice.roll() * 0.8) / max(0.3, area)
         kept.wind += (r.dice.roll() - 0.5) * 0.5; kept.wind = max(-1.2, min(1.2, kept.wind)); guard Float(r.clouds.count) < 3 + area * 4 else { return }
-        let can = c.clouds.filter { $0.0 != "seedcloud" || r.isLaw("sky.seeds") }; var x = r.dice.roll() * can.reduce(0) { $0 + $1.1 }; guard let kind = can.first(where: { x -= $0.1; return x < 0 })?.0 ?? can.last?.0 else { return }
+        // Where the age itself is not frozen, snow clouds keep to winter, and bring all the snow of the year then.
+        let snow: Float = r.hasSeasons && c.warmth > -20 ? r.season == .winter ? 4 : 0 : 1
+        let can = c.clouds.filter { $0.0 != "seedcloud" || r.isLaw("sky.seeds") }.map { ($0.0, $0.0 == "snowcloud" ? $0.1 * snow : $0.1) }; var x = r.dice.roll() * can.reduce(0) { $0 + $1.1 }; guard let kind = can.first(where: { x -= $0.1; return x < 0 })?.0 ?? can.last?.0 else { return }
         let w = Float(r.land.width), d = Float(r.land.depth), n = send(kind, at: r.land.origin + SIMD2(r.dice.roll() * w * 0.8, r.dice.roll() * d), r, seconds: 50 + r.dice.roll() * 60)
         // Rain that comes by itself is a broad front passing through: a little for many, not a flood for a few.
         if kind == "raincloud" { r.clouds[n]!.size *= 1.4; r.clouds[n]!.drift *= 2 } }
@@ -92,7 +94,7 @@ public final class SkyDomain: Domain {
             default: break } }
         if c.kind == "thundercloud", r.dice.roll() < 0.05 { let a = r.dice.roll() * .pi * 2; strike(p + SIMD2(cos(a), sin(a)) * c.size * r.dice.roll(), 1, r) } }
     /// Green things, and now and then somebody who eats them.
-    private func seed(_ i: Int, _ r: Realm, _ land: LandDomain) { if r.land[i].isOpen { if r.land[i].growth == .none { land.sprout(i, r) } else if r.land[i].growth.isPlant { r.land.edit(i) { $0.stage = max($0.stage, UInt8(min(200, Int($0.stage) + 60))) } } }
+    private func seed(_ i: Int, _ r: Realm, _ land: LandDomain) { if r.land[i].isOpen { if r.land[i].growth == .none { land.sprout(i, r) } else if r.land[i].growth.isPlant, !(r.land[i].growth == .wheat && r.land.owner[i] != 0 && r.hasSeasons) { r.land.edit(i) { $0.stage = max($0.stage, UInt8(min(200, Int($0.stage) + 60))) } } }
         guard r.dice.roll() < 0.012, r.souls.count < r.land.tiles.count / 20 else { return }; let b = r.land[i].biome, life = r.part(LifeDomain.self), isWet = life.isWet(r.land[i])
         let can = Lore.species.values.filter { s in (s.biomes.contains(b) || isWet && s.habitat == .water) && life.fits(s.habitat, r.land[i]) && s.rank < 7 && (!s.isSapient || r.isLaw("sky.thoughts")) && !(Lore.find(.species, s.id)?.tags.contains(.monster) ?? true) }.sorted { $0.id < $1.id }
         if let s = r.dice.pick(can) { r.create(s.id, at: r.land.middle(i)) } }

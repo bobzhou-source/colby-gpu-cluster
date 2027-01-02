@@ -20,8 +20,8 @@ public struct Tags: Sendable, Hashable, Codable, ExpressibleByArrayLiteral { pub
 public enum Need: Int, CaseIterable, Sendable, Codable { case food, blood, warmth, sleep, safety, company, belief, current }
 /// What a tile holds.
 public enum Field: UInt8, CaseIterable, Sendable, Codable { case water, fire, frost, heat, char, blood, taint, magic }
-public enum Good: String, CaseIterable, Sendable, Codable { case grain, fruit, berries, mushrooms, honey, fish, meat, bread, stew, sweets, tea, coffee, garlic, herbs, blood, bones, hide, scales, wood, stone, copper, brass, silicon, cobalt, gold, moonstone, starmetal, glass, cloth, manure, current, dreams
-    public var isFood: Bool { switch self { case .grain, .fruit, .berries, .mushrooms, .honey, .fish, .meat, .bread, .stew, .sweets, .tea, .coffee, .garlic, .herbs: true; default: false } } }
+public enum Good: String, CaseIterable, Sendable, Codable { case grain, fruit, berries, mushrooms, honey, fish, meat, bread, stew, sweets, tea, coffee, garlic, herbs, blood, bones, hide, scales, wood, stone, copper, brass, silicon, cobalt, gold, moonstone, starmetal, glass, cloth, manure, current, dreams, milk, eggs, wool
+    public var isFood: Bool { switch self { case .milk, .eggs, .grain, .fruit, .berries, .mushrooms, .honey, .fish, .meat, .bread, .stew, .sweets, .tea, .coffee, .garlic, .herbs: true; default: false } } }
 public enum Stat: Int, CaseIterable, Sendable, Codable { case health, damage, armour, pace, haste, reach, accuracy, critical, criticalHit, targets, puff, spark, lifespan, fertility, litter, mutation, hunger, size, mass, sight, loyalty, charm, diplomacy, warfare, stewardship, wits, armySize, villageLimit, push, healing, stealth, will }
 /// Numbers of a being from everything it is, wears and belongs to.
 public struct Stats: Sendable, Equatable { public var all: SIMD32<Float> = .zero

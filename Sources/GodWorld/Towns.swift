@@ -15,6 +15,12 @@ final class Town { let id: Ref; var beat: Int
     var sheaves = 0, isFull = false
     /// Trees in the way of the next house; when the cry of fire last went up.
     var grove: [Int] = [], cried = -99.0
+    /// The season it last noticed; ripe wheat waits to be cut; this year's harvest has been counted; what stands outside, in people fed for a year.
+    var season: Season?, isReaping = false, isCounted = true, standing: Float = 0
+    /// Grown people wait longer for supper; children who could eat now.
+    var isSaving = false, kids = 0
+    /// Tiles on which something for animals grows; how many animals there is room for; who was last out with them and when; when one was last slaughtered.
+    var pasture = 0, pens = 0, drover: BodyID?, drove = -99.0, culled = -99.0
     init(_ id: Ref) { self.id = id; beat = Int(id % 5) } }
 /// What somebody is at right now, for one urge.
 struct Doing { var urge: UrgeID, began, seen: Double, tile = -1, thing: Ref = 0, body: BodyID?, phase = 0, until = 0.0
@@ -50,6 +56,8 @@ public final class TownsDomain: Domain {
     /// How full of fish the sea is, by squares of eight tiles; missing: full.
     var shoals: [Int: Float] = [:]
     var shores: Shores?
+    /// How much of its year the wheat on a tile has had, 1 being an ordinary one; when an animal was last milked, robbed of its eggs or shorn.
+    var grown: [Int: Float] = [:], tended: [BodyID: Double] = [:]
     public init() {}
 
     public func begin(_ r: Realm) { rezone(r) }
@@ -82,9 +90,10 @@ public final class TownsDomain: Domain {
     func grant(_ v: Ref, around c: Int, _ reach: Int, _ r: Realm) { for i in r.land.under(r.land.middle(c), Brush(radius: reach, shape: .square)) where r.land.owner[i] == 0 && !r.land[i].soil.isSea { r.land.owner[i] = v; towns[v]?.zone.append(i) } }
     /// What there is to do and to find in and around the village.
     func survey(_ t: Town, _ r: Realm) { t.surveyed = true; guard let first = t.zone.first else { t.fields = []; t.tillable = []; t.edge = []; t.paths = []; t.roads = []; return }; let w = r.land.width, h = r.land.depth; var x0 = first % w, x1 = x0, y0 = first / w, y1 = y0; for i in t.zone { x0 = min(x0, i % w); x1 = max(x1, i % w); y0 = min(y0, i / w); y1 = max(y1, i / w) }
-        (t.fields, t.tillable, t.trees, t.fruit, t.herbs, t.ores, t.shore, t.edge, t.roads, t.flowers) = ([], [], [], [], [], [], [], [], [], 0)
+        (t.fields, t.tillable, t.trees, t.fruit, t.herbs, t.ores, t.shore, t.edge, t.roads, t.flowers) = ([], [], [], [], [], [], [], [], [], 0); t.pasture = 0
         let mill = r.structures[t.builds.first { r.structures[$0]?.kind == "mill" && works($0, r) } ?? 0]?.middle ?? r.groups[t.id]!.middle; var woods: [Int] = []
         for y in max(0, y0 - 12)...min(h - 1, y1 + 12) { for x in max(0, x0 - 12)...min(w - 1, x1 + 12) { let i = y * w + x, o = r.land.owner[i]; guard o == t.id || o == 0 else { continue }; let g = r.land[i]; guard g.isFirm else { continue }
+            if g.soil == .soil, g.cover == .none, !g.isBuilt, [.none, .grass, .flower, .bush].contains(g.growth) { t.pasture += 1 }
             if !g.isBuilt { switch g.growth { case .tree: if g.stage >= 100 { t.trees.append(i) }; case .fruit, .mushroom: t.fruit.append(i); case .flower: t.flowers += 1; t.herbs.append(i); case .bush: t.herbs.append(i); case .stone, .copper, .silicon, .gold, .cobalt, .moonstone: t.ores.append(i); default: break } }
             var sea = false, open = false, built = false; r.land.around(i) { n in let m = r.land[n]; if m.soil.isSea && !m.isIced { sea = true }; if r.land.owner[n] == 0, !m.soil.isSea { open = true }; if m.isBuilt { built = true } }
             if sea, !g.isBuilt { t.shore.append(i) }; guard o == t.id else { continue }; if open { t.edge.append(i) }; if g.cover == .road { t.roads.insert(i) }; if g.cover == .field { t.fields.append(i) } else if !built { if g.isFertile { t.tillable.append(i) } else if g.isWooded { woods.append(i) } } } }
@@ -196,10 +205,11 @@ public final class TownsDomain: Domain {
         return best?.1 ?? [] }
 
     // MARK: Keeping
-    struct Kept: Codable { var boats: [Ref: Boat], journeys: [Journey], loads: [BodyID: Load], shoals: [Int: Float], origin: [BodyID: Ref]? }
-    public func save(_ r: Realm) throws -> Data { try PropertyListEncoder.binary.encode(Kept(boats: boats, journeys: journeys, loads: loads, shoals: shoals, origin: origin)) }
+    struct Kept: Codable { var boats: [Ref: Boat], journeys: [Journey], loads: [BodyID: Load], shoals: [Int: Float], origin: [BodyID: Ref]?, grown: [Int: Float]?, tended: [BodyID: Double]? }
+    public func save(_ r: Realm) throws -> Data { try PropertyListEncoder.binary.encode(Kept(boats: boats, journeys: journeys, loads: loads, shoals: shoals, origin: origin, grown: grown, tended: tended)) }
     public func load(_ d: Data, _ r: Realm) throws { let k = try PropertyListDecoder().decode(Kept.self, from: d); func now(_ x: [BodyID]) -> [BodyID] { x.compactMap { r.reborn[$0] } }
         boats = k.boats.mapValues { var b = $0; b.riders = now(b.riders); return b }; journeys = k.journeys.map { var j = $0; j.people = now(j.people); return j }; loads = Dictionary(uniqueKeysWithValues: k.loads.compactMap { a, b in r.reborn[a].map { ($0, b) } }); shoals = k.shoals
+        grown = k.grown ?? [:]; tended = Dictionary(uniqueKeysWithValues: (k.tended ?? [:]).compactMap { a, b in r.reborn[a].map { ($0, b) } })
         origin = Dictionary(uniqueKeysWithValues: (k.origin ?? [:]).compactMap { a, b in r.reborn[a].map { ($0, b) } }); (paused, asked) = ([:], [:]); road = (-99, [])
         occupants = [:]; (towns, doing, inside, taken, shores) = ([:], [:], [:], [:], nil); for b in boats.values { for id in b.riders { r.people.hide(id, true) } }; rezone(r, restoring: true) }
 }

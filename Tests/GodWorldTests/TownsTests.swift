@@ -328,6 +328,62 @@ final class TownsTests: XCTestCase {
         for _ in 0..<440 where (r.groups[v]!.goods[.bread] ?? 0) == 0 { _ = d.pursue("towns.carter", a[0], r); t.run(0.5) }
         XCTAssertGreaterThan(r.groups[v]!.goods[.bread] ?? 0, 0); XCTAssertGreaterThanOrEqual(r.groups[w]!.goods[.bread] ?? 0, 7)
     }
+    // MARK: The year
+    /// Ten fields of a village, sown today.
+    private func sow(_ town: Town, _ t: Trial, _ n: Int = 10) -> [Int] { let d = towns(t), r = t.r; d.survey(town, r); let tiles = Array(town.tillable.prefix(n)); for i in tiles { r.land.edit(i) { $0.cover = .field; $0.growth = .wheat; $0.stage = 0 }; d.grown[i] = 0 }; d.survey(town, r); return tiles }
+    private func wait(_ t: Trial, _ town: Town, from a: Double, to b: Double) { var x = a; while x < b { t.r.time = x; towns(t).grow(town, t.r); x += 6 }; t.r.time = b }
+    func testWheatIsRipeInAutumnAndLateSeedGivesLess() throws {
+        let (t, v, _) = shores(), r = t.r, d = towns(t), town = try XCTUnwrap(d.towns[v]); r.time = 52; XCTAssertEqual(r.season, .spring); XCTAssertTrue(d.sowsNow(r)); let early = try XCTUnwrap(sow(town, t).first)
+        wait(t, town, from: 52, to: 75); XCTAssertLessThan(r.land[early].stage, Tile.ripe, "summer is no time for the scythe"); wait(t, town, from: 76, to: 88); XCTAssertEqual(r.season, .autumn); XCTAssertEqual(r.land[early].stage, Tile.ripe); let good = d.sheaves(early, r)
+        r.land.edit(early) { $0.stage = 0 }; d.grown[early] = 0; wait(t, town, from: 69, to: 88); XCTAssertEqual(r.land[early].stage, Tile.ripe); XCTAssertLessThan(d.sheaves(early, r), good)
+    }
+    func testNobodySowsIntoTheSnowUnlessThereAreNoSeasons() throws {
+        let (t, _, _) = shores(), r = t.r, d = towns(t); r.time = 65; XCTAssertTrue(d.sowsNow(r)); for x in [76.0, 85, 100] { r.time = x; XCTAssertFalse(d.sowsNow(r), "\(x)") }
+        r.laws["sky.seasons"] = false; XCTAssertTrue(d.sowsNow(r)); d.grown[7] = 2; XCTAssertEqual(d.sheaves(7, r), TownsDomain.sheaf)
+    }
+    func testWhatIsNotCutByWinterIsLostInSpring() throws {
+        let (t, v, _) = shores(), r = t.r, d = towns(t), town = try XCTUnwrap(d.towns[v]), fields = sow(town, t); for i in fields { r.land.edit(i) { $0.stage = Tile.ripe } }
+        r.time = 105; d.turn(town, r); XCTAssertTrue(fields.allSatisfy { r.land[$0].growth == .wheat }); r.time = 111; d.turn(town, r); XCTAssertEqual(r.season, .spring); XCTAssertTrue(fields.allSatisfy { r.land[$0].growth == .none && d.grown[$0] == nil })
+    }
+    func testEverybodyBringsInTheHarvest() throws {
+        let (t, v, _) = shores(), r = t.r, d = towns(t), town = try XCTUnwrap(d.towns[v]), fields = sow(town, t); XCTAssertGreaterThan(fields.count, 5); for i in fields { r.land.edit(i) { $0.stage = Tile.ripe } }
+        r.groups[v]!.goods = [.wood: 40]; r.time = 85; d.turn(town, r); XCTAssertTrue(town.isReaping); XCTAssertTrue(town.needed.contains("farmer"))
+        XCTAssertGreaterThanOrEqual(d.people(v, r).filter { r.souls[$0]!.job == "farmer" }.count, 3); for i in fields { r.land.edit(i) { $0.growth = .none } }; d.turn(town, r); XCTAssertFalse(town.isReaping); XCTAssertFalse(town.isCounted)
+    }
+    func testChildrenEatFirstWhenTheStoreWillNotReach() throws {
+        let (t, v, _) = shores(), r = t.r, d = towns(t), town = try XCTUnwrap(d.towns[v]), folk = d.people(v, r), child = folk[0], adult = folk[1]; for id in folk { r.souls[id]![.food] = 0.3 }; r.souls[child]!.isGrown = false
+        r.groups[v]!.goods = [.bread: 1]; d.save(town, folk, d.eaters(folk, r), r); XCTAssertTrue(town.isSaving); XCTAssertEqual(town.kids, 1)
+        XCTAssertTrue(d.maySup(child, r.souls[child]!, town, r)); XCTAssertFalse(d.maySup(adult, r.souls[adult]!, town, r)); r.souls[adult]![.food] = 0.1; XCTAssertTrue(d.maySup(adult, r.souls[adult]!, town, r), "nobody has to drop dead for manners")
+        r.groups[v]!.goods = [.bread: 400]; d.save(town, folk, d.eaters(folk, r), r); XCTAssertFalse(town.isSaving)
+    }
+    func testTheStoreIsCountedInMonths() { let (t, v, _) = shores(); fill(v, for: 1, t); let s = t.r.stores(v); XCTAssertEqual(s.months, 12, accuracy: 2); XCTAssertGreaterThan(s.food, 0) }
+    func testACrowdedVillageSendsSomebodyForWood() throws {
+        let (t, v, _) = shores(), r = t.r, d = towns(t), town = try XCTUnwrap(d.towns[v]); d.survey(town, r); town.beds = 2; r.groups[v]!.numbers["homeless"] = 0; r.groups[v]!.numbers["adults"] = 8; r.groups[v]!.goods = [:]; d.hire(town, r)
+        XCTAssertTrue(d.people(v, r).contains { r.souls[$0]!.job == "woodcutter" }); XCTAssertTrue(town.needed.contains("woodcutter"))
+    }
+
+    // MARK: The herd
+    private func folded(_ sheep: Int) throws -> (Trial, Ref, Town, [BodyID]) { let (t, v, _) = shores(), r = t.r, d = towns(t), town = try XCTUnwrap(d.towns[v]); d.survey(town, r); XCTAssertNotNil(d.raise("fold", try XCTUnwrap(d.spot("fold", town, r)), v, done: 1, r)); let home = try XCTUnwrap(d.fold(of: v, r))
+        let flock = (0..<sheep).compactMap { k in r.create("sheep", at: home + SIMD2(Float(k) * 0.5, 0)) }; XCTAssertEqual(flock.count, sheep); for (k, x) in flock.enumerated() { r.part(LifeDomain.self).keep(x, by: v, nil, r); r.souls[x]!.isGrown = true; r.souls[x]!.sex = .female; r.souls[x]!.born = r.years - 9 + Double(k) }; d.countPens(town, r); return (t, v, town, flock) }
+    func testSheepAreShornOnceAYearAndNotInWinter() throws {
+        let (t, v, town, flock) = try folded(2), r = t.r, d = towns(t), id = try XCTUnwrap(d.people(v, r).first); XCTAssertEqual(d.penRoom(v, r), town.pens - 2); XCTAssertEqual(d.due(flock[0], r)?.good, .wool)
+        r.souls[id]!.hushed = Set(Lore.urges.map(\.id)); r.souls[id]!.job = "shepherd"; r.groups[v]!.goods[.wool] = nil
+        for _ in 0..<200 where r.groups[v]!.goods[.wool] == nil { _ = d.pursue("towns.shepherd", id, r); t.run(0.5) }
+        XCTAssertGreaterThan(r.groups[v]!.goods[.wool] ?? 0, 0); let shorn = try XCTUnwrap(flock.first { d.tended[$0] != nil }); XCTAssertNil(d.due(shorn, r)); d.tended = [:]; r.time = 100; XCTAssertEqual(r.season, .winter); XCTAssertNil(d.due(shorn, r))
+    }
+    func testWhatAnAnimalGives() { XCTAssertEqual(TownsDomain.gift(of: "cow")?.good, .milk); XCTAssertEqual(TownsDomain.gift(of: "hen")?.good, .eggs); XCTAssertEqual(TownsDomain.gift(of: "alpaca")?.good, .wool); XCTAssertNil(TownsDomain.gift(of: "wolf")); XCTAssertNil(TownsDomain.gift(of: "human")) }
+    func testOnlyTheSurplusGoesToTheKnifeOldestFirst() throws {
+        let (t, _, town, flock) = try folded(4), r = t.r, d = towns(t); town.pens = 4; XCTAssertNil(d.culled(town, flock, r)); town.pens = 3; XCTAssertEqual(d.culled(town, flock, r), flock[0])
+        r.souls[flock[0]]!.owner = d.people(town.id, r)[0]; XCTAssertEqual(d.culled(town, flock, r), flock[1], "that one is somebody's own"); r.souls[flock[1]]!.isFavourite = true; XCTAssertEqual(d.culled(town, flock, r), flock[2])
+        XCTAssertNil(d.culled(town, Array(flock.suffix(2)), r), "a pair stays"); town.culled = r.time; XCTAssertNil(d.culled(town, flock, r), "one a month")
+    }
+    func testAHunterLeavesTheHerdAlone() throws {
+        let (t, v, town, _) = try folded(2), r = t.r, d = towns(t), id = try XCTUnwrap(d.people(v, r).first); town.pens = 0; r.souls[id]!.job = "hunter"; town.needed = ["hunter"]; XCTAssertEqual(d.pursue("towns.hunter", id, r), .failed)
+    }
+    func testAnOldSaveWithoutFieldsAndHerdsLoads() throws {
+        let (t, _, _) = shores(), d = towns(t); d.grown = [5: 1]; let old = try PropertyListEncoder().encode(TownsDomain.Kept(boats: [:], journeys: [], loads: [:], shoals: [:], origin: nil, grown: nil, tended: nil))
+        try d.load(old, t.r); XCTAssertTrue(d.grown.isEmpty); XCTAssertTrue(d.tended.isEmpty); XCTAssertFalse(d.towns.isEmpty)
+    }
     func testCostOfAHundredVillages() { let t = country(200, integrated: true), d = towns(t); for k in 0..<100 { let p = SIMD2(Float(k % 10) * 20 + 10, Float(k / 10) * 20 + 10), a = band(t, 50, p.x - 2, p.y - 5); if let v = d.settle(a[0], at: p, t.r) { for id in a.dropFirst() { t.r.join(id, .village, v) }; t.r.groups[v]!.goods = [.wood: 60, .stone: 60, .grain: 120] } }; t.run(20); var totals: [String: UInt64] = [:], worst = 0.0
         t.r.measure = { part, ns in totals[part, default: 0] += ns; if part == "towns" { worst = max(worst, Double(ns) / 1e6) } }
         let a = Date(); t.run(3); let all = Date().timeIntervalSince(a) / 90 * 1000; t.r.measure = nil

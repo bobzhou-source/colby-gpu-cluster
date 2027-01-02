@@ -238,7 +238,7 @@ public final class BodyDomain: Domain {
     static let mastery = 6.0
     private static let lessons: [String: Stat] = ["carter": .diplomacy, "hunter": .warfare, "soldier": .warfare, "healer": .wits, "herbalist": .wits, "cook": .wits, "smith": .wits]
     /// What a trade makes of people who stay with it.
-    static let stamps: [String: TraitID] = ["soldier": "brave", "healer": "kindhearted", "herbalist": "kindhearted", "carter": "wanderer", "hunter": "sharpeyed", "farmer": "content", "fisher": "content", "beekeeper": "content", "smith": "strong", "builder": "strong", "woodcutter": "strong", "roadmaker": "strong", "cook": "secondhelpings", "miner": "tough", "digger": "tough", "gatherer": "quickhands"]
+    static let stamps: [String: TraitID] = ["soldier": "brave", "healer": "kindhearted", "herbalist": "kindhearted", "carter": "wanderer", "hunter": "sharpeyed", "farmer": "content", "fisher": "content", "beekeeper": "content", "shepherd": "kindhearted", "smith": "strong", "builder": "strong", "woodcutter": "strong", "roadmaker": "strong", "cook": "secondhelpings", "miner": "tough", "digger": "tough", "gatherer": "quickhands"]
     static func title(_ trade: String) -> String { (Lore.find(.job, trade)?.name ?? trade).lowercased() }
     /// More time at a trade. Every full year teaches something, and at some point there is nothing left to be taught.
     func practise(_ id: BodyID, _ trade: String, _ years: Double, _ r: Realm) {

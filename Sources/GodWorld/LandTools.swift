@@ -146,7 +146,7 @@ extension LandDomain {
         default: return [] } }
     public func list(_ l: Layer, _ r: Realm) -> [Page.Line] { guard l == .biomes else { return [] }; let all = max(1, kept.counts.reduce(0, +)); return Biome.real.map { ($0, kept.counts[Int($0.rawValue)]) }.filter { $0.1 > 0 }.sorted { ($1.1, $0.0.rawValue) < ($0.1, $1.0.rawValue) }.map { .init($0.info.title, "\($1)", bar: Float($1) / Float(all), colour: $0.info.colour) } }
     public func zones(_ l: Layer, _ r: Realm) -> [UInt32]? { switch l { case .biomes: return r.land.tiles.map { $0.biome == .none ? 0 : $0.biome.info.colour }
-        case .warmth: return r.land.tiles.map { let w = max(-1, min(1, r.warmth($0) / 80)), k = UInt32(abs(w) * 200); return w > 0 ? 0xFF0000 | (230 - k) << 8 | (200 - k) : (230 - k) << 16 | (235 - k / 2) << 8 | 0xFF }
+        case .warmth: let air = r.age.climate.warmth, winter = r.winter; return r.land.tiles.map { let w = max(-1, min(1, (Float($0.heat) - $0.chill(air, winter)) / 80)), k = UInt32(abs(w) * 200); return w > 0 ? 0xFF0000 | (230 - k) << 8 | (200 - k) : (230 - k) << 16 | (235 - k / 2) << 8 | 0xFF }
         default: return nil } }
 
     /// In daylight the flame lights itself, not the ground. Warm pools of light return at twilight.

@@ -93,7 +93,7 @@ extension TownsDomain {
     func cart(_ id: BodyID, _ p: SIMD2<Float>, _ t: Town, _ d: inout Doing, _ r: Realm) -> Pursuit { let v = t.id
         if d.phase == 0 { guard walk(id, r.groups[v]!.middle, within: 4, r) else { return r.time - d.began > 60 ? .failed : .going }; if let l = loads[id] { stock(v, l.good, l.count, r); loads[id] = nil }
             // When the shelves are nearly bare nobody waits for a trader to come by: the cart goes to where bread is, with whatever they would take for it.
-            let mouths = eaters(people(v, r), r); if lasts(v, mouths, r) < 1, let o = pantry(for: v, mouths, r) {
+            let mouths = eaters(people(v, r), r); if isShort(v, mouths, r), let o = pantry(for: v, mouths, r) {
                 if let (g, n) = payment(v, o, r) { r.groups[v]!.goods[g]! -= n; loads[id] = Load(good: g, count: n, from: v) }
                 d.thing = o; d.phase = 3; return .going }
             let map = charted(r); func label(_ q: SIMD2<Float>) -> Int32 { r.land.index(q).map { map.land[$0] } ?? -1 }; let home = r.groups[v]!.middle; var best: (Int, Ref, Good, Int)?; for o in order where o != v { let m = r.groups[o]!.middle, far = simd_distance(m, home); guard far < 110, label(m) == label(home), let (g, n) = bargain(v, o, 14, r) else { continue }; let s = n * g.price * 3 - Int(far / 3); if s > best?.0 ?? 0 { best = (s, o, g, n) } }
@@ -106,7 +106,7 @@ extension TownsDomain {
 
     // MARK: Moving out
     /// A full village sends some of its people to begin another, over water if it has a ferry.
-    func send(_ t: Town, _ folk: [BodyID], _ r: Realm) { let v = t.id, k = r.groups[v]!.parent; guard r.isLaw("towns.settlers"), !t.isAlarmed, !t.hasFoes, folk.count >= 26, canSpare(v, r) >= 5, !journeys.contains(where: { $0.from == v && $0.isSettling }) else { return }; let sisters = order.filter { $0 == v || k != 0 && r.groups[$0]?.parent == k }; let most = k == 0 ? 3 : r.part(StatesDomain.self).villageLimit(k, r); guard sisters.count < most, !sisters.contains(where: { $0 != v && people($0, r).count < 8 }) else { return }
+    func send(_ t: Town, _ folk: [BodyID], _ r: Realm) { let v = t.id, k = r.groups[v]!.parent; guard r.isLaw("towns.settlers"), !t.isAlarmed, !t.hasFoes, !t.isReaping, folk.count >= 26, canSpare(v, r) >= 5, !journeys.contains(where: { $0.from == v && $0.isSettling }) else { return }; let sisters = order.filter { $0 == v || k != 0 && r.groups[$0]?.parent == k }; let most = k == 0 ? 3 : r.part(StatesDomain.self).villageLimit(k, r); guard sisters.count < most, !sisters.contains(where: { $0 != v && people($0, r).count < 8 }) else { return }
         _ = sendSettlers(t, folk, forced: false, r)
     }
     func sendSettlers(_ t: Town, _ folk: [BodyID], forced: Bool, _ r: Realm) -> String? {

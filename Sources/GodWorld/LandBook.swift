@@ -142,9 +142,9 @@ public extension Biome {
 private extension Growth { /// Star metal has no vein of its own; hot ground hides cobalt instead.
     static let starmetalSource = Growth.cobalt }
 
-/// How a tile feels: its country, the age and the height together, in degrees.
+/// How a tile feels: the cold of its country, its height, the age and the season, and whatever warms it, in degrees.
 extension Realm {
     public func warmth(_ i: Int) -> Float { warmth(land[i]) }
-    @inline(__always) func warmth(_ t: Tile) -> Float { Float(t.heat) + t.biome.warmth + age.climate.warmth - (t.soil == .summit ? 30 : t.soil == .mountain ? 14 : 0) } }
+    @inline(__always) func warmth(_ t: Tile) -> Float { Float(t.heat) - t.chill(age.climate.warmth, winter) } }
 extension Biome { @inline(__always) var warmth: Float { Self.warmths[Int(rawValue)] }
     private static let warmths = allCases.map(\.info.warmth) }

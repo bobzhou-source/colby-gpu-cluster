@@ -232,7 +232,7 @@ enum Words {
     static func years(_ y: Double) -> String { y < 1 ? "\(max(0, Int(y * 12))) months" : Int(y) == 1 ? "1 year" : "\(Int(y)) years" }
     static func span(_ s: Double) -> String { s > 1e9 ? "until cured" : s >= Realm.year ? years(s / Realm.year) : s >= Realm.month ? "\(Int((s / Realm.month).rounded())) months" : "\(max(1, Int(Realm.seconds(s).rounded(.up)))) seconds" }
     static func hour(_ h: Double) -> String { String(format: "%d:%02d", Int(h), Int(h.truncatingRemainder(dividingBy: 1) * 60)) }
-    static func date(_ y: Double) -> String { "\(["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"][Int(floor((y - floor(y)) * 12)) % 12]), year \(Int(floor(y)))" }
+    static func date(_ y: Double) -> String { "\(Month.common[Int(floor((y - floor(y)) * 12)) % 12]), year \(Int(floor(y)))" }
 
     static let needs: [Need: (name: String, low: String)] = [.food: ("Food", "is hungry"), .blood: ("Thirst for blood", "thirsts for blood"), .warmth: ("Warmth", "is cold"), .sleep: ("Sleep", "is tired"), .safety: ("Safety", "is frightened"), .company: ("Company", "is lonely"), .belief: ("Belief", "has lost faith"), .current: ("Current", "is running low")]
     static let fields: [Field: String] = [.water: "water", .fire: "fire", .frost: "frost", .heat: "heat", .char: "scorched ground", .blood: "blood", .taint: "sickness", .magic: "stray magic"]

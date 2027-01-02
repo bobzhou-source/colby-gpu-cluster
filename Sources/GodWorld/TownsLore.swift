@@ -27,6 +27,7 @@ struct Blueprint: Sendable { enum Place: Sendable { case middle, home, near, edg
         "bakery": .init(2, 2, .near, from: 13, per: 45, .init([.wood: 6, .stone: 4], 14)),
         "apiary": .init(1, 1, .edge, from: 12, per: 40, .init([.wood: 3], 6)),
         "graveyard": .init(3, 2, .quiet, from: 14, stoneFrom: 0, .init([.stone: 4], 10)),
+        "fold": .init(3, 2, .edge, from: 8, per: 30, .init([.wood: 4], 8)),
         "barracks": .init(3, 2, .edge, from: 16, after: ["hall"], .init([.wood: 10, .stone: 6], 22)),
         "dummy": .init(1, 1, .edge, from: 16, per: 30, after: ["barracks"], .init([.wood: 2], 4)),
         "tower": .init(1, 1, .edge, from: 18, per: 40, after: ["hall"], stoneFrom: 0, .init([.stone: 8, .wood: 3], 18)),
@@ -38,7 +39,7 @@ struct Blueprint: Sendable { enum Place: Sendable { case middle, home, near, edg
     static let boats: [String: [Good: Int]] = ["fishingBoat": [.wood: 6], "tradeBoat": [.wood: 10, .cloth: 1], "ferryBoat": [.wood: 12]] }
 
 extension Good { /// What one is worth at the market.
-    var price: Int { switch self { case .grain, .berries, .wood, .stone, .bones, .manure: 1; case .fruit, .mushrooms, .herbs, .fish, .garlic, .hide, .blood: 2; case .meat, .bread, .honey, .copper, .cloth, .current: 3; case .stew, .sweets, .tea, .coffee, .silicon, .brass, .glass: 4; case .dreams, .scales, .cobalt: 7; case .gold: 10; case .moonstone, .starmetal: 16 } }
+    var price: Int { switch self { case .grain, .berries, .wood, .stone, .bones, .manure: 1; case .fruit, .mushrooms, .herbs, .fish, .garlic, .hide, .blood, .milk, .eggs, .wool: 2; case .meat, .bread, .honey, .copper, .cloth, .current: 3; case .stew, .sweets, .tea, .coffee, .silicon, .brass, .glass: 4; case .dreams, .scales, .cobalt: 7; case .gold: 10; case .moonstone, .starmetal: 16 } }
     /// Who can live on it.
 }
 
@@ -82,7 +83,8 @@ extension TownsDomain {
         Job(id: "gatherer", name: "Gatherer", task: "Picking fruit", line: "One for the basket, one for now.", takes: [:], gives: [.fruit: 2, .berries: 2, .mushrooms: 2], tie: ["building.store", "building.bakery"], rules: [], add: [:]),
         Job(id: "herbalist", name: "Herbalist", task: "Picking herbs", line: "Knows eleven kinds of green.", takes: [:], gives: [.herbs: 2, .garlic: 1], tie: ["building.infirmary", "building.bakery"], rules: [Rule(.always, if: [.ground(.taint, above: 0.2)], .ground(.taint, -0.05, radius: 1))], add: [.wits: 1]),
         Job(id: "beekeeper", name: "Beekeeper", task: "Asking the bees", line: "Moves slowly and hums the right note.", takes: [:], gives: [.honey: 3], tie: ["building.apiary", "building.bakery"], rules: [Rule(.always, if: [.chance(0.01)], .mood(0.05, "They remembered me."))], add: [:]),
-        Job(id: "cook", name: "Cook", task: "Cooking", line: "Tastes everything, admits nothing.", takes: [.grain: 2, .meat: 1, .mushrooms: 1, .honey: 1, .herbs: 1], gives: [.bread: 3, .stew: 3, .sweets: 2, .tea: 2], tie: ["building.bakery"], rules: [Rule(.always, if: [.chance(0.01)], .mood(0.05, "They licked the pot."))], add: [:]),
+        Job(id: "shepherd", name: "Shepherd", task: "Minding the herd", line: "Knows each one by name. They know about the bread.", takes: [.wool: 2], gives: [.milk: 2, .eggs: 1, .wool: 2, .cloth: 1], tie: ["building.fold", "species.sheep", "species.cow"], rules: [Rule(.always, if: [.chance(0.01)], .mood(0.05, "All there. I counted them, and stayed awake."))], add: [.sight: 1]),
+        Job(id: "cook", name: "Cook", task: "Cooking", line: "Tastes everything, admits nothing.", takes: [.grain: 2, .meat: 1, .mushrooms: 1, .honey: 1, .herbs: 1, .milk: 1, .eggs: 1], gives: [.bread: 3, .stew: 3, .sweets: 2, .tea: 2], tie: ["building.bakery"], rules: [Rule(.always, if: [.chance(0.01)], .mood(0.05, "They licked the pot."))], add: [:]),
         Job(id: "smith", name: "Smith", task: "At the anvil", line: "Sings in time with the hammer.", takes: [.copper: 2, .silicon: 2, .hide: 1, .stone: 1], gives: [.brass: 1, .glass: 1, .cloth: 1], tie: ["building.smithy"], rules: [Rule(.always, if: [.chance(0.1)], .ground(.heat, 0.02, radius: 0))], add: [.damage: 2]),
         Job(id: "roadmaker", name: "Road maker", task: "Laying road", line: "Believes every quarrel is a missing path.", takes: [:], gives: [:], tie: ["building.house", "building.fire", "building.market"], rules: [Rule(.seen(.built), .mood(0.05, "It will need a path."))], add: [:]),
         Job(id: "cleaner", name: "Cleaner", task: "Clearing up", line: "Finds a spoon in every ruin.", takes: [:], gives: [.wood: 1, .stone: 2], tie: ["building.house", "building.store"], rules: [Rule(.seen(.ruined), .mood(-0.05, "And who sweeps that?"))], add: [:]),
@@ -108,6 +110,7 @@ extension TownsDomain {
         house("smithy", "Smithy", "The loudest house in the street, and the warmest.", [.hot, .loud, .metal], tie: ["job.smith"], [Rule(.always, .need(.warmth, 0.06), .ground(.heat, 0.03, radius: 1))]),
         house("bakery", "Kitchen", "The queue starts before the bread does.", [.hot], tie: ["job.cook"], [Rule(.always, if: [.need(.food, below: 0.4)], .mood(-0.02, "It smells of bread and I have none."))]),
         house("apiary", "Bee boxes", "Forty thousand tenants, one landlady.", [.insect, .sweet], tie: ["job.beekeeper"], [Rule(.always, if: [.me(.beast), .chance(0.05)], .health(-3, .bite), .mood(-0.1, "Bees."))]),
+        house("fold", "Fold", "A fence with opinions on both sides of it.", [.wood], tie: ["job.shepherd", "species.sheep"]),
         house("graveyard", "Graveyard", "Quiet neighbours, on the whole.", [.dark, .stone], tie: ["job.cleaner"], [Rule(.always, if: [.night, .not(.me(.undead)), .chance(0.1)], .mood(-0.04, "Somebody moved, over there.")), Rule(.always, if: [.me(.undead)], .need(.safety, 0.1))]),
         house("barracks", "Barracks", "Beds made so tight that a coin bounces.", [.loud], tie: ["building.dummy", "building.tower"]),
         house("dummy", "Practice dummy", "Stuffed with old maps. Never complains.", [.wood, .dry], tie: ["building.barracks"]),

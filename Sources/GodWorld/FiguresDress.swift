@@ -4,7 +4,7 @@ import WorldSim
 /// What somebody is shows in what they wear: the banner's colour, the crown, the gear of their trade, the metal in their hand.
 extension Figures {
     static let weapons: [String: FiguresPeoples.Weapon] = ["sword": .sword, "axe": .axe, "hammer": .hammer, "spear": .spear, "bow": .bow, "stick": .staff, "solderingiron": .sword, "soldermaul": .hammer, "frostmallet": .hammer, "umbrella": .staff, "lanternstaff": .staff, "mosscrook": .staff, "boilerstaff": .staff, "bonerattle": .staff, "loudhorn": .horn, "saucertorch": .horn]
-    private static let trades: [String: FiguresPeoples.Tool] = ["builder": .hammer, "smith": .hammer, "cook": .hammer, "farmer": .hoe, "gatherer": .hoe, "herbalist": .hoe, "beekeeper": .hoe, "miner": .pick, "digger": .pick, "mason": .pick, "roadmaker": .pick, "woodcutter": .axe, "fisher": .rod, "cleaner": .broom, "mucker": .broom, "firefighter": .broom]
+    private static let trades: [String: FiguresPeoples.Tool] = ["builder": .hammer, "smith": .hammer, "cook": .hammer, "farmer": .hoe, "gatherer": .hoe, "herbalist": .hoe, "beekeeper": .hoe, "shepherd": .hoe, "miner": .pick, "digger": .pick, "mason": .pick, "roadmaker": .pick, "woodcutter": .axe, "fisher": .rod, "cleaner": .broom, "mucker": .broom, "firefighter": .broom]
     static let forged = Things.rank.mapValues { CrowdCostume.smith[$0] }
     static let steel = CrowdCostume.smith[0]
 
