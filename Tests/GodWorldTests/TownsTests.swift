@@ -291,10 +291,20 @@ final class TownsTests: XCTestCase {
     }
 
     func testNightOwlsAnswerTheCallToWorkAfterDark() throws {
-        let (t, v, _) = shores(), r = t.r, d = towns(t), town = try XCTUnwrap(d.towns[v]), ids = d.people(v, r); d.survey(town, r); town.needed = ["farmer"]
-        for id in ids.prefix(2) { r.souls[id]!.job = "farmer"; r.souls[id]!.traits.remove("nightowl"); r.souls[id]![.sleep] = 1 }; r.souls[ids[1]]!.traits.insert("nightowl")
+        // Deep in winter there is nothing to do in the fields, but there is in the woods.
+        let (t, v, _) = shores(), r = t.r, d = towns(t), town = try XCTUnwrap(d.towns[v]), ids = d.people(v, r); d.survey(town, r); XCTAssertFalse(town.trees.isEmpty); town.needed = ["woodcutter"]
+        for id in ids.prefix(2) { r.souls[id]!.job = "woodcutter"; r.souls[id]!.traits.remove("nightowl"); r.souls[id]![.sleep] = 1 }; r.souls[ids[1]]!.traits.insert("nightowl")
         r.time = Realm.day * 2 / 3; XCTAssertTrue(r.isNight)
         XCTAssertEqual(d.pursue("towns.needed", ids[0], r), .failed); XCTAssertEqual(d.pursue("towns.needed", ids[1], r), .going)
+    }
+    func testTheHarvestGoesOnAfterDark() throws {
+        let (t, v, _) = shores(), r = t.r, d = towns(t), town = try XCTUnwrap(d.towns[v]), id = try XCTUnwrap(d.people(v, r).first), fields = sow(town, t); for i in fields { r.land.edit(i) { $0.stage = Tile.ripe } }
+        r.souls[id]!.job = "farmer"; r.souls[id]!.traits.remove("nightowl"); r.souls[id]![.sleep] = 1; town.needed = ["farmer"]
+        r.time = 33; XCTAssertTrue(r.isNight); XCTAssertEqual(r.season, .autumn); XCTAssertEqual(d.pursue("towns.needed", id, r), .failed); town.isReaping = true; XCTAssertEqual(d.pursue("towns.needed", id, r), .going)
+    }
+    func testABuildingIsOnTheListAsSoonAsItStands() throws {
+        let (t, v, _) = shores(), r = t.r, d = towns(t), town = try XCTUnwrap(d.towns[v]); d.survey(town, r); let fold = try XCTUnwrap(d.raise("fold", try XCTUnwrap(d.spot("fold", town, r)), v, done: 1, r))
+        XCTAssertEqual(town.builds.filter { $0 == fold }.count, 1); XCTAssertEqual(d.find("fold", town, near: r.groups[v]!.middle, r), fold); d.rezone(r); XCTAssertEqual(town.builds.filter { $0 == fold }.count, 1)
     }
     func testNobodyHasAChildWhileTheVillageStarves() throws {
         let (t, v, _) = shores(), r = t.r, body = r.part(BodyDomain.self), id = try XCTUnwrap(towns(t).people(v, r).first { body.mayBear($0, r) }, "nobody could have a child to begin with")

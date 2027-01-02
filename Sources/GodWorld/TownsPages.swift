@@ -17,7 +17,7 @@ extension TownsDomain {
             let v = village(12) ?? 0
             let site = s.site(in: r.land, here: here, size: b.size, shore: b.place == .shore) { c, _ in
                 guard let made = raise(kind, c, v, done: 1, r) else { return false }
-                if v != 0 { towns[v]!.builds.append(made); for i in covers(r.structures[made]!, r) where r.land.owner[i] == 0 { r.land.owner[i] = v } }
+                if v != 0 { for i in covers(r.structures[made]!, r) where r.land.owner[i] == 0 { r.land.owner[i] = v } }
                 return true
             }
             if site != nil { return nil }

@@ -145,7 +145,7 @@ public final class TownsDomain: Domain {
         towns[v] = Town(v); order.append(v); grant(v, around: c, 6, r)
         // Whatever fell to ruin here before belongs to them now.
         var old = false; for s in all { if let x = r.structures[s], isMine(x), r.groups[x.group]?.ended != nil || x.group == 0, let i = r.land.index(x.middle), r.land.owner[i] == v { r.heed(.structure(s)); r.structures[s]!.group = v; r.structures[s]!.numbers["of"] = nil; towns[v]!.builds.append(s); old = true } }
-        if let f = raise("fire", c, v, done: 1, r) { towns[v]!.builds.append(f) }; if let founder { r.join(founder, .village, v) }; survey(towns[v]!, r)
+        raise("fire", c, v, done: 1, r); if let founder { r.join(founder, .village, v) }; survey(towns[v]!, r)
         let who = founder.flatMap { r.souls[$0]?.name }.flatMap { $0.isEmpty ? nil : $0 } ?? "Somebody"; r.record(old ? "\(who) founded the village of \(r.groups[v]!.name) among old ruins." : "\(who) lit the first fire in a new village, \(r.groups[v]!.name).", 0xF3CF55, at: p, in: .places, of: .group(v)); return v }
 
     // MARK: Building
@@ -153,7 +153,7 @@ public final class TownsDomain: Domain {
     @discardableResult func raise(_ kind: String, _ c: Int, _ v: Ref, tier: Int = 0, done: Float = 0, _ r: Realm) -> Ref? { guard let b = Blueprint.all[kind], let tiles = plot(c, b.size, r), tiles.allSatisfy({ r.land[$0].takesHouse }) else { return nil }; let low = r.land.middle(c) - 0.5, high = low + SIMD2(Float(b.size.x), Float(b.size.y)); guard r.people.isFree(low, high) else { return nil }
         var x = Structure(id: r.ref(), kind: kind, low: low, high: high); x.group = v; x.tier = min(tier, b.tiers.count - 1); x.done = done; x.numbers["people"] = r.groups[v]?.numbers["people"] ?? Double(BodyKind.civilian.rawValue); if b.place == .shore { x.numbers["sea"] = Double(water(beside: c, b.size, r)?.side ?? 0) }
         let level = Int8(clamping: tiles.reduce(0) { $0 + Int(r.land[$1].rise) } / tiles.count); for i in tiles { r.land.edit(i) { $0.isBuilt = true; $0.growth = .none; $0.stage = 0; $0.cover = .none; $0.depth = 0; $0.water = 0; $0.rise = level } }
-        r.structures[x.id] = x; all.append(x.id); if done >= 1 { finish(x.id, nil, r) }; return x.id }
+        r.structures[x.id] = x; all.append(x.id); if let t = towns[v] { t.builds.append(x.id) } else { wild.append(x.id) }; if done >= 1 { finish(x.id, nil, r) }; return x.id }
     func finish(_ s: Ref, _ by: BodyID?, _ r: Realm) { guard var x = r.structures[s] else { return }; r.heed(.structure(s)); x.done = 1; x.numbers["open"] = nil; let town = r.groups[x.group]?.name ?? "nowhere"
         if x.kind == "statue" { x.numbers["design"] = Double(r.dice.below(12)); let hero = people(x.group, r).max { (r.souls[$0]!.renown, $1) < (r.souls[$1]!.renown, $0) }.flatMap { r.souls[$0]?.name } ?? ""; x.name = hero.isEmpty ? "Statue of the First One Here" : "Statue of \(hero)" }
         if x.kind == "house", !isBurnable(x), let g = r.groups[x.group], g.numbers["lesson.fire"] != nil, g.numbers["stone.house"] == nil { r.groups[x.group]!.numbers["stone.house"] = r.years; r.record("\(town) has its first house of stone. Nobody mentions the fire. Everybody knocks on the wall.", at: x.middle, in: .places, of: .group(x.group)) }
