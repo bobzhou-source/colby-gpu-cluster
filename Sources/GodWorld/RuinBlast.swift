@@ -60,7 +60,10 @@ extension RuinDomain {
                 if !x.isDead, r.has(status: "shielded", x.id) { continue }
                 var f = max(0, 1 - far / (b.radius + 0.5)); guard f > 0 else { continue }; if !walls.isEmpty, isBehind(walls, from: p, to: q, r) { f *= 0.25 }
                 let way = far > 0.05 ? SIMD3(d / max(0.05, simd_length(d)), 0.7) : SIMD3(0, 0, 1), push = way * b.push * (0.4 + 0.6 * f) / max(0.5, x.isDead ? 1 : r.stats(x.id)[.mass])
-                if !x.isDead, b.harm > 0, b.force.contains(.harm) {
+                // The blood of a clan does its own people no harm, or the first death would take the whole family along. They are thrown over and have a fright.
+                var isOwn = false; if !x.isDead, case .group(let clan)? = t.subject { isOwn = r.souls[x.id]?[.clan] == clan }
+                if isOwn { r.afflict(x.id, "afraid", for: 5) }
+                if !x.isDead, !isOwn, b.harm > 0, b.force.contains(.harm) {
                     r.harm(x.id, b.harm * f, b.isBare ? .hand : .blast, by: t.other ?? t.who.flatMap { $0 == x.id ? nil : $0 }, push: push)
                     if b.id == "parcel", let by = t.other, case .being(let target)? = t.subject, target != x.id,
                        let now = r.people.being(x.id), now.health < x.health {

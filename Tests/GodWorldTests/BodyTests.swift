@@ -232,6 +232,51 @@ final class BodyLivesTests: XCTestCase {
         var isAsleep = false; for _ in 0..<30 where !isAsleep { t.run(0.2); isAsleep = r.has(status: "asleep", id) }
         XCTAssertTrue(isAsleep); XCTAssertGreaterThan(r.tally["urge.body.nap"] ?? 0, was)
     }
+    func testWhoeverGoesOffAtTheEndTakesALastWalk() throws {
+        for isSpared in [false, true] {
+            let (t, folk, child, _, _, _) = try hamletWithAHouse(), r = t.r, body = r.part(BodyDomain.self), old = folk[0], other = folk[1]; r.driven = []
+            r.souls[old]!.traits = ["shortcircuit"]; r.souls[old]!.lover = other; r.souls[other]!.lover = old; r.souls[child]!.father = old; r.souls[child]!.mother = other; r.renew(old)
+            let was = r.souls[old]!.born; r.souls[old]!.born = r.years - 500
+            only("body.lastwalk", old, r); for id in [other, child] { only("body.standback", id, r); r.people.heal(id, 1) }
+            body.more[old]!.last = r.time + 25; t.run(18)
+            let reach = body.fuse(r.souls[old]!, r), there = try XCTUnwrap(r.place(old)); XCTAssertEqual(reach, 3)
+            XCTAssertEqual(r.souls[old]!.urge, "body.lastwalk")
+            for id in [other, child] { XCTAssertGreaterThan(simd_distance(there, try XCTUnwrap(r.place(id))), reach) }
+            for x in r.structures.values { XCTAssertGreaterThan(simd_distance(there, simd_clamp(there, x.low, x.high)), reach, x.kind) }
+            XCTAssertEqual(r.souls[other]!.memories.filter { $0.what?.hasPrefix("Said goodbye to") == true }.count, 1)
+            if isSpared {
+                body.more[old]!.last = nil; r.souls[old]!.born = was; t.run(25)
+                XCTAssertTrue(r.isAlive(old)); XCTAssertNotEqual(r.souls[old]!.urge, "body.lastwalk")
+                let home = r.souls[old]!.home, back = home != 0 ? r.part(TownsDomain.self).door(home, r) : r.groups[village]!.middle
+                XCTAssertLessThan(simd_distance(try XCTUnwrap(r.place(old)), back), 4, "home again")
+            } else {
+                let health = [other, child].map { r.people.being($0)?.health ?? 0 }; t.run(12); XCTAssertFalse(r.isAlive(old))
+                for (id, h) in zip([other, child], health) { XCTAssertTrue(r.isAlive(id)); XCTAssertGreaterThan(r.people.being(id)?.health ?? 0, h - 0.05) }
+            }
+        }
+    }
+    func testBystandersStepBackWithTheirChildrenAndTheHealerStays() throws {
+        let t = Trial(), r = t.r, body = r.part(BodyDomain.self), all = try people(t, [20, 20], [21, 20], [21.3, 20.6], [19, 20]), (old, parent, child, healer) = (all[0], all[1], all[2], all[3]); r.driven = []
+        r.souls[child]!.isGrown = false; r.souls[child]!.born = r.years - 4; r.souls[child]!.father = old; r.souls[child]!.mother = parent
+        r.souls[old]!.traits = ["shortcircuit"]; r.souls[old]!.lover = parent; r.souls[parent]!.lover = old; r.souls[old]!.friend = healer; for id in all { r.renew(id); only("body.standback", id, r) }
+        r.souls[healer]!.urge = "body.nurse"; r.afflict(old, "brimming", for: 20); r.afflict(child, "asleep", for: 60)
+        body.stepBack(from: old, r.souls[old]!, at: try XCTUnwrap(r.place(old)), body.fuse(r.souls[old]!, r), r)
+        XCTAssertEqual(r.souls[healer]!.urge, "body.nurse"); XCTAssertFalse(r.has(status: "asleep", child), "nobody leaves a sleeping child there")
+        XCTAssertEqual(r.souls[parent]!.urge, "body.standback"); XCTAssertEqual(r.souls[child]!.urge, "body.standback"); XCTAssertEqual(body.acts[parent]?.goal, body.acts[child]?.goal)
+        t.run(6); for id in [parent, child] { XCTAssertGreaterThan(r.far(old, id), 3.5) }
+    }
+    func testOneDeathDoesNotSetOffTheWholeClan() throws {
+        for custom in ["fizzblood", "starblood"] {
+            let t = Trial(), r = t.r, all = try people(t, [20, 20], [21, 20], [22, 20], [20, 21], [20, 19]), kin = Array(all.prefix(4)), stranger = all[4]
+            for id in all { r.join(id, .clan, 0) }
+            let clan = r.found(.clan, "Fizz", by: kin[0]); for id in kin { r.join(id, .clan, clan) }; r.groups[clan]!.traits = [custom]; for id in all { r.renew(id); r.people.heal(id, 1) }
+            r.harm(kin[0], 99_999, .hand); var blasts = 0
+            for _ in 0..<90 { t.hamlet.walk(1 / 30); r.step(1.0 / 30); blasts += r.tidings.filter { $0.event == .blast }.count }
+            XCTAssertEqual(blasts, 1, custom); XCTAssertFalse(r.isAlive(kin[0]))
+            for id in kin.dropFirst() { XCTAssertTrue(r.isAlive(id), custom) }
+            XCTAssertLessThan(r.isAlive(stranger) ? r.people.being(stranger)?.health ?? 0 : 0, 0.95, "others are hurt as before")
+        }
+    }
     func testAMakeSleepsThroughItsAgeAndNoOther() throws {
         for (age, sleeps) in [(Age.blackout, true), (Age.greatRain, false)] {
             let t = Trial(), r = t.r, id = try XCTUnwrap(people(t, [20, 20]).first), own = r.part(BodyDomain.self).newMake("human", by: id, at: [20, 20], r)

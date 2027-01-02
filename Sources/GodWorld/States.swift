@@ -205,8 +205,10 @@ public final class StatesDomain: Domain {
         sync(id, r); christen(id, r) }
     private func seniority(_ id: BodyID, _ r: Realm) -> Int { switch r.souls[id]?.office { case "king": 3; case "leader", "heir": 2; case "chief": 1; default: 0 } }
     func hasRoom(_ clan: Ref, _ r: Realm) -> Bool { let x = Int(Customs.way(.limit, .clan, r.groups[clan]?.traits ?? [])); return (r.members[clan]?.count ?? 0) < (x == 0 ? 40 : x) }
+    /// What the blood of this clan does when one of them dies. Nil: nothing out of the ordinary.
+    func spill(_ clan: Ref, _ r: Realm) -> (harm: Float, reach: Float)? { guard clan != 0, let g = r.groups[clan] else { return nil }; let b = Customs.way(.blast, .clan, g.traits); return b > 1 ? (160, 5) : b > 0 ? (60, 2.5) : nil }
     private func fallen(_ id: BodyID, _ by: BodyID?, _ r: Realm) { guard let s = r.souls[id] else { return }; let p = r.place(id)
-        if let b = Optional(Customs.way(.blast, .clan, r.groups[s[.clan]]?.traits ?? [])), b > 0, let p { r.tell(Tiding(.blast, id, by: id, at: p, amount: b > 1 ? 160 : 60, radius: b > 1 ? 5 : 2.5)) }
+        if let b = spill(s[.clan], r), let p { r.tell(Tiding(.blast, id, by: id, at: p, amount: b.harm, radius: b.reach, subject: .group(s[.clan]))) }
         if let by, let o = r.souls[by] { if s[.kingdom] != o[.kingdom] { for w in all(.war) { let x = r.groups[w]!.sides; if let i = x.firstIndex(where: { $0.contains(s[.kingdom]) }), let j = x.firstIndex(where: { $0.contains(o[.kingdom]) }), i != j { r.groups[w]!.numbers["dead\(i)", default: 0] += 1; set(s[.kingdom], "blow.\(o[.kingdom])", r.years, r) } } }
             for k in [GroupKind.kingdom, .clan, .village, .religion, .culture] where o[k] != 0 { r.groups[o[k]]?.numbers["kills", default: 0] += 1 }
             // A family does not forget.

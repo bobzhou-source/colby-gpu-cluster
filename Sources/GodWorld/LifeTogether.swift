@@ -19,6 +19,65 @@ extension BodyDomain {
     func takesOn(_ id: BodyID, _ foe: BodyID, _ r: Realm) -> Bool { guard r.has(id, tag: .person), !r.has(foe, tag: .person), !["mad", "raging", "tantrum"].contains(where: { r.has(status: $0, id) }) else { return true }
         return dares(id, foe, r) || together(id, foe, r) }
 
+    // MARK: Whoever goes off at the end
+
+    /// How far a hollow heart reaches; how much further off is far enough; how long before the end old age is felt.
+    static let hollow: Float = 6, margin: Float = 1.5, notice = Realm.year / 2
+    /// How far the traits that end with a bang reach.
+    private static let charges: [TraitID: Float] = { var all: [TraitID: Float] = [:]
+        for e in Lore.all(.trait) { for x in e.ending { switch x {
+            case let .near(_, radius: far, .health(much, .blast)) where much < 0: all[e.id] = max(all[e.id] ?? 0, far)
+            case .tell(.blast): all[e.id] = max(all[e.id] ?? 0, 2)
+            default: break } } }
+        return all }()
+    /// How far the death of this one reaches; 0: it harms nobody. In a village that is no secret. A few fireworks do not count.
+    func fuse(_ s: Soul, _ r: Realm) -> Float {
+        var far = r.part(StatesDomain.self).spill(s[.clan], r)?.reach ?? 0
+        for t in s.traits { if let x = Self.charges[t] { far = max(far, x) } }
+        return r.groups[s[.make]]?.traits.contains("hollowheart") == true ? max(far, Self.hollow) : far }
+    private static let wasting: Set<StatusID> = ["bleeding", "poisoned", "starving"], carers: Set<UrgeID> = ["body.nurse", "gifts.nurse", "towns.healer"]
+    /// Once a second for each grown person: does it feel its end coming, and would that be the end of others too? A fight leaves no time for it.
+    func brink(_ id: BodyID, _ s: Soul, at p: SIMD2<Float>, _ r: Realm) { let was = r.has(status: "brimming", id), m = more[id]
+        if m?.last == nil {
+            guard m?.foe == nil || (m?.foeUntil ?? 0) <= r.time, let health = r.people.being(id)?.health, health < (was ? 0.5 : 0.3),
+                  s[.warmth] <= 0 || s.statuses.contains(where: { $0.value > r.time && Self.wasting.contains($0.key) }) || r.part(GiftsDomain.self).needsCare(id, r) else { return } }
+        let reach = fuse(s, r); guard reach > 0 else { return }
+        r.afflict(id, "brimming", for: 3)
+        if !was { more[id]?.hasParted = nil; r.cure(id, "asleep")
+            if let x = r.souls[id], let u = Lore.urge["body.lastwalk"], !r.held.contains(id), !r.driven.contains(id), !x.hushed.contains(u.id), x.statuses["stunned"] == nil, x.urge.isEmpty || (Lore.urge[x.urge]?.layer.rawValue ?? 0) <= u.layer.rawValue {
+                r.part(TownsDomain.self).leave(id, r); r.souls[id]!.urge = u.id; r.souls[id]!.task = u.name; r.note("urge.body.lastwalk") } }
+        stepBack(from: id, s, at: p, reach, r) }
+    /// Everybody who knows makes room, and takes the children along. Whoever nurses it stays.
+    func stepBack(from id: BodyID, _ s: Soul, at p: SIMD2<Float>, _ reach: Float, _ r: Realm) { let keep = reach + Self.margin, near = r.around(p, keep).map(\.id).filter { $0 != id }; guard !near.isEmpty else { return }
+        for isGrown in [true, false] { for o in near { guard let x = r.souls[o], x.isGrown == isGrown, !x.isEgg, r.isAlive(o), r.has(o, tag: .person), x.urge != "body.standback", x.urge != "body.lastwalk", !Self.carers.contains(x.urge), !x.hushed.contains("body.standback"),
+                  !r.held.contains(o), !r.driven.contains(o), x.statuses["stunned"] == nil, x.statuses["frozen"] == nil,
+                  s[.village] != 0 && x[.village] == s[.village] || s.lover == o || s.friend == o || Self.isKin(id, o, r), let q = r.place(o) else { continue }
+            let parent = isGrown ? nil : [x.mother, x.father].compactMap { $0 }.first { acts[$0]?.urge == "body.standback" && acts[$0]?.who == id }
+            if r.has(status: "asleep", o) { guard parent != nil else { continue }; r.cure(o, "asleep") }
+            else if Lore.urge[x.urge]?.layer == .now { continue }
+            guard let goal = parent.flatMap({ acts[$0]?.goal }) ?? aside(q, from: p, keep, r), let at = r.people.footing(near: goal) else { continue }
+            setAside(acts[o], for: "body.standback", o, r)
+            acts[o] = BodyMind.Act(urge: "body.standback", began: r.time, step: r.steps, goal: goal, who: id, left: r.time)
+            let name = r.say(id); r.souls[o]!.urge = "body.standback"; r.souls[o]!.task = "Giving \(name) some room"; r.note("urge.body.standback"); r.people.order(o, .go(at, run: true)) } } }
+    /// Straight away from there, or as straight as the ground allows.
+    private func aside(_ q: SIMD2<Float>, from p: SIMD2<Float>, _ keep: Float, _ r: Realm) -> SIMD2<Float>? { let d = q - p, way = simd_length(d) > 0.05 ? simd_normalize(d) : SIMD2<Float>(1, 0)
+        for turn: Float in [0, 0.6, -0.6, 1.2, -1.2, 1.9, -1.9, 2.6, -2.6] { let c = cos(turn), n = sin(turn), g = p + SIMD2<Float>(way.x * c - way.y * n, way.x * n + way.y * c) * (keep + 1)
+            if isOpen(g, r) { return g } }
+        return nil }
+    private func isOpen(_ p: SIMD2<Float>, _ r: Realm) -> Bool { guard let i = r.land.index(p) else { return false }; let t = r.land[i]; return !t.isBarred && !t.soil.isSea && t.water < 100 && t.fire == 0 }
+    /// The nearest open ground where its end would reach neither people nor houses.
+    func clearing(_ id: BodyID, _ s: Soul, _ p: SIMD2<Float>, _ r: Realm) -> SIMD2<Float>? { let reach = fuse(s, r); guard reach > 0 else { return nil }
+        let keep = reach + Self.margin, far: Float = 36, houses = r.structures.values.filter { simd_distance(p, simd_clamp(p, $0.low, $0.high)) < far + keep }.map { (low: $0.low, high: $0.high) }
+        for d in stride(from: Float(0), through: far, by: 3) { for k in 0..<(d == 0 ? 1 : 12) { let turn = (Float(k) + Float(id.index % 7) / 7) * .pi / 6, g = p + SIMD2<Float>(cos(turn), sin(turn)) * d
+            guard isOpen(g, r), houses.allSatisfy({ simd_distance(g, simd_clamp(g, $0.low, $0.high)) > keep }) else { continue }
+            if !r.around(g, keep).contains(where: { $0.id != id && r.isAlive($0.id) && r.has($0.id, tag: .person) }) { return g } } }
+        return nil }
+    /// The goodbyes: whoever belongs to it and is at home or within earshot.
+    func farewell(_ id: BodyID, _ s: Soul, at p: SIMD2<Float>, _ r: Realm) { var all = Set(r.around(p, 12).map(\.id)); if s.home != 0 { all.formUnion(r.part(TownsDomain.self).occupants[s.home] ?? []) }
+        let name = r.say(id)
+        for o in all.sorted() where o != id && r.isAlive(o) && r.has(o, tag: .person) && !r.has(status: "asleep", o) && (s.lover == o || s.friend == o || Self.isKin(id, o, r)) {
+            if r.can(o, .memory) { r.remember(o, "Said goodbye to \(name), who went for a last walk", about: id, at: p, weight: 0.85) }; muse(o, "goodbye", r) } }
+
     /// How far a child's scream carries, and from how far they come running for it.
     static let cry: Float = 14
     /// The small ones who see it do not wait until they are bitten too.

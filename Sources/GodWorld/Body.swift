@@ -28,7 +28,9 @@ public final class BodyDomain: Domain {
         /// Children it outlived. They do not count towards a full house.
         var buried: Int?
         /// Lost a tooth in a fight, and has not had it seen to.
-        var isGapped: Bool? }
+        var isGapped: Bool?
+        /// Whoever goes off at the end feels old age coming: when it is over. And whether the goodbyes are said.
+        var last: Double?, hasParted: Bool? }
     /// How long, or how often, until it is grown. Of a grown-up only hunger and battles are counted.
     struct Past: Codable { var hungry: Float = 0, scared: Float = 0, lonely: Float = 0, played: Float = 0, lost: Float = 0, battles: Float = 0, famine: Float = 0, lastBattle = -1e9 }
     // Shared by would-be helpers. A newly unhappy person becomes visible at
@@ -147,8 +149,11 @@ public final class BodyDomain: Domain {
         }
         if let due = m.due, due <= r.time, s.turnsBack == nil { m.due = nil; let kind = m.kind, sire = m.sire; m.sire = nil; more[id] = m; arrive(id, kind, sire, r); return }
         more[id] = m
+        if isPerson, s.isGrown, let p { brink(id, s, at: p, r) }
         if isPerson, s.isGrown, !isIn, !asleep, m.feeding == nil { socialCall(id, s, m, r) }
-        if r.isLaw("body.age"), isBorn, !s.traits.contains("immortal"), age > span, r.dice.roll() < Float((0.02 + 2 * (age / max(1, span) - 1)) / 60 * beat) { expire(id, r) } }
+        let isOver = r.isLaw("body.age") && isBorn && !s.traits.contains("immortal") && age > span
+        if let last = more[id]?.last { if !isOver || last <= r.time { more[id]?.last = nil; if isOver { expire(id, r) } } }
+        else if isOver, r.dice.roll() < Float((0.02 + 2 * (age / max(1, span) - 1)) / 60 * beat) { if isPerson, s.isGrown, fuse(s, r) > 0 { more[id]?.last = r.time + Self.notice } else { expire(id, r) } } }
     static func grownAt(_ span: Double) -> Double { max(0.5, min(14, span * 0.15)) }
     /// Nothing heals over while one of these goes on. Pale people have their own way back.
     private static let festers: Set<StatusID> = ["bleeding", "burning", "poisoned", "starving", "pale"]
@@ -200,7 +205,7 @@ public final class BodyDomain: Domain {
     private func fell(_ id: BodyID, by killer: BodyID?, _ r: Realm) { guard let s = r.souls[id] else { return }; let p = r.place(id), make = r.groups[s[.make]]?.traits ?? [], cause = r.lastBlow[id]?.cause
         if more[id]?.isHidden == true { more[id]!.isHidden = false; r.people.hide(id, false) }
         if let p { if make.contains("partyblood") { r.tell(Tiding(.blast, id, at: p, amount: 6, radius: 1.5)); r.tell(Tiding(.feasted, id, at: p)); r.people.near(p, 9) { muse($0.id, "fireworks", r); return true } }
-            if make.contains("hollowheart") { var b = Tiding(.blast, nil, at: p, amount: 200, radius: 6); b.force = [.harm, .erase]; r.tell(b) }
+            if make.contains("hollowheart") { var b = Tiding(.blast, nil, at: p, amount: 200, radius: Self.hollow); b.force = [.harm, .erase]; r.tell(b) }
             if make.contains("greenends") { plant(p, 3, [.flower, .grass, .bush, .tree], r); r.tell(Tiding(.sprouted, at: p)) }
             if cause == .age { if make.contains("oreform") { plant(p, 0, [r.dice.pick([.stone, .copper, .silicon])!], r) }; if make.contains("plantform") { plant(p, 1, [.flower], r) }; if make.contains("treeform") { plant(p, 0, [.tree], r) } }
             if make.contains("fireform"), let q = r.part(LifeDomain.self).hearth(p, r) { r.create("fireElemental", at: q) } }

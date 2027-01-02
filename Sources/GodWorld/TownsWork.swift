@@ -129,9 +129,10 @@ extension TownsDomain {
             if !isLying { return beside(find("store", t, near: p, r) != nil ? "store" : "fire", 2) { let n = min(4, heap); r.groups[v]!.goods[.manure]! -= n; carry(id, .manure, n) } == .done ? { d.phase = 9; return .going }() : .going }
             return beside(s.home != 0 ? "house" : "fire", 4) { let n = min(4, Int(r.groups[v]!.numbers["muck"]!)); r.groups[v]!.numbers["muck"]! -= Double(n); carry(id, .manure, n); if let i = r.land.index(p) { for k in r.land.under(p, Brush(radius: 2)) + [i] { if r.land[k].taint > 0 { r.land.edit(k) { $0.taint = $0.taint > 60 ? $0.taint - 60 : 0 } } } } } == .done ? { d.phase = 9; return .going }() : .going
         case "towns.healer": guard let h = find("infirmary", t, near: p, r) else { return .failed }; func bedside(_ o: BodyID) -> SIMD2<Float>? { inside[o].map { door($0.thing, r) } ?? r.place(o) }; func far(_ o: BodyID) -> Float { bedside(o).map { simd_distance_squared($0, p) } ?? .infinity }
-            // Those in the infirmary first, then the sick in their own beds and the wounded on their feet, whoever is nearest.
+            // Whoever is about to go off before all others, and out there. Then those in the infirmary, then the sick in their own beds and the wounded on their feet, whoever is nearest.
             if d.body == nil { let hurt = near(p, 14, r).filter { r.souls[$0]?[.village] == v && (r.people.being($0)?.health ?? 1) < 0.7 }, calls = (r.part(GiftsDomain.self).patients(v, r) + hurt).filter { $0 != id && r.isAlive($0) }
-                d.body = occupants[h]?.filter { $0 != id }.min() ?? calls.min { (far($0), $0) < (far($1), $1) } }
+                let urgent = calls.filter { r.has(status: "brimming", $0) }
+                d.body = urgent.min { (far($0), $0) < (far($1), $1) } ?? occupants[h]?.filter { $0 != id }.min() ?? calls.min { (far($0), $0) < (far($1), $1) } }
             guard let o = d.body, r.isAlive(o), let q = bedside(o) else { return .failed }; guard walk(id, q, within: 1.2, r) else { return .going }; guard busy(3, &d, r) else { return .going }
             guard r.part(GiftsDomain.self).treat(o, by: id, from: v, r) else { return .failed }; earn(id, 1, r); return .done
         case "towns.carter": return cart(id, p, t, &d, r)

@@ -18,6 +18,8 @@ enum BodyMind {
         u("landfall", "Getting out of the water", "This is deeper than it looked.", .now, 2, 3, common: true, [.ground(.water, above: 0.6), .not(.me(.swimming)), .not(.me(.flying))], to: ["urge.body.warm", "urge.body.wash"], from: ["make.finned"])
         u("flee", "Running away", "Remembers an appointment elsewhere.", .now, 1, 4, common: true, [person, .need(.safety, below: 0.35)], to: quarrel, from: ["trait.brave"])
         u("hitback", "Hitting back", "They started it.", .now, 1.4, 3, common: true, [person, grown, .need(.safety, below: 0.85)], to: ["trait.veteran", "trait.limping"] + quarrel)
+        u("standback", "Giving them room", "Everybody knows what runs in that family.", .pressing, 1, 3, [person], to: ["status.brimming"])
+        u("lastwalk", "A last walk", "Has hugged everybody once. Asks them not to come along.", .wish, 30, 8, [person, grown, awake, .status("brimming")], to: ["status.brimming", "urge.body.standback", "urge.body.mourn"])
         u("provisions", "Fetching a meal", "Carries a share from the village stores to a hungry neighbour, or eats there.", .pressing, 1, 0, [person], to: ["event.ate", "event.gave"], from: ["need.food", "status.starving"])
         u("forage", "Looking for food", "Berries do not run away.", .pressing, 1, 4, common: true, [.need(.food, below: 0.35)], to: ["food.berries"])
         u("nibble", "Grazing", "The hedge had it coming.", .pressing, 2, 4, [person, .need(.food, below: 0.4)], to: ["food.herbs", "food.honey"]); u("gnaw", "Gnawing", "Chewing it over, literally.", .pressing, 2, 4, [person, .need(.food, below: 0.4)], to: ["food.wood", "food.stone", "food.copper"])
@@ -52,6 +54,7 @@ enum BodyMind {
         w("love", 0.6, "They laughed at the same wrong moment as I did.", "I have forgotten what I came here for."); w("rejected", -0.25, "They said maybe. They said it to the door.", "I had written a poem. It rhymed."); w("parted", -0.3, "We are better as people who nod.", "They kept the cat."); w("lovers", 0.2, "We talked until the lamp went out.", "They warmed my side of the bed."); w("chat", 0.05, "Good talk. No idea what about.", "They agree about the soup."); w("badchat", -0.07, "They talked about their knee for an hour.", "They were wrong at length."); w("gossip", 0.03, "You will never guess what I heard."); w("friend", 0.35, "We found out we hate the same bell.", "Somebody saves me a seat now."); w("lonely", -0.1, "I said good morning to the kettle.")
         w("toldtale", 0.12, "They listened to the end. To the end!", "I left out the part where I fell in."); w("heardtale", 0.08, "It was all cables back then. All of it.", "Tell the one with the goose again."); w("sawfire", -0.08, "I saw who lit that.", "That was no accident. I was standing right here.")
         w("soup", 0.3, "Somebody brought soup, and said nothing. Perfect.", "It was too salty and I cried a bit."); w("consoled", 0.12, "I could help. That helps."); w("sulked", 0.12, "Nobody asked what was wrong. That was wrong as well."); w("cried", 0.3, "Better out than in."); w("swore", 0.15, "I made up a new word. I am keeping it."); w("kicked", 0.12, "The vent won. My foot disagrees."); w("tantrum", 0.3, "I regret everything except the shouting."); w("hat", 0.2, "It was a good throw."); w("fire", 0.2, "It got bigger than I meant. They always do."); w("sang", 0.08, "They asked for a second verse. Or to stop."); w("heardsong", 0.05, "That tune will be in my head until Thursday."); w("laughed", 0.06, "My ribs hurt, in the good way."); w("paraded", 0.2, "We went twice round the well, with a drum."); w("sawtantrum", -0.05, "It threw a chair at the idea of chairs.")
+        w("goodbye", -0.15, tender: true, "They said it like any other evening.", "They told me where the spare key is. Then they went."); w("spared", 0.25, "Not today, then. I shall want my key back.", "I had said such nice things. Now I have to live up to them.")
         w("washed", 0.06, "I am a different colour than I thought.", "Clean behind both ears."); w("drank", 0.02, "Cold and free."); w("swam", 0.06, "I floated. Nobody wanted anything."); w("warmed", 0.1, "I have toes again."); w("mourned", 0.2, tender: true, "I told them the news. They would have laughed."); w("played", 0.12, "I was the king and the dragon.", "We dug a hole. It is the best hole."); w("strolled", 0.03, "Same street. New puddle."); w("looked", 0.06, "So that was the noise.", "It is a hole. It was worth the walk."); w("dreamgood", 0.12, "In the dream everybody could fly, and nobody boasted."); w("dreambad", -0.15, "In the dream all my teeth were keys."); w("dreamvisit", 0.05, "Somebody I do not know was in my dream, and wiped their feet."); w("wongrudge", 0.25, "They will not mention the ladder again."); w("lostgrudge", -0.15, "I slipped. Everybody saw me slip."); w("called", 0.05, "It knows my name."); w("sipped", -0.2, "I feel light, and my neck itches.")
         return d }()
 }
@@ -86,7 +89,7 @@ extension BodyDomain {
         guard let s = r.souls[id] else { return true }; return isBusy(id, s, r)
     }
     private func isBusy(_ id: BodyID, _ s: Soul, _ r: Realm) -> Bool {
-        r.held.contains(id) || r.driven.contains(id) || (s.statuses["asleep"] ?? 0) > r.time || (s.statuses["stunned"] ?? 0) > r.time ||
+        r.held.contains(id) || r.driven.contains(id) || (s.statuses["asleep"] ?? 0) > r.time || (s.statuses["stunned"] ?? 0) > r.time || (s.statuses["brimming"] ?? 0) > r.time ||
         (!s.urge.isEmpty && (Lore.urge[s.urge]?.layer.rawValue ?? 0) >= Urge.Layer.pressing.rawValue) ||
         acts[id].map { $0.isGuest && $0.urge == s.urge } == true
     }
@@ -120,8 +123,8 @@ extension BodyDomain {
         a.step = r.steps; a.left = r.time; a.isOut = false
         let x = r.time - a.began > 40 ? Pursuit.failed : go(urge, id, s, p, &a, r); acts[id] = x == .going ? a : nil; return x }
     /// Of no use a moment later, or done anew each time.
-    private static let fleeting: Set<UrgeID> = ["body.landfall", "body.flee", "body.hitback", "body.tantrum", "body.fight", "body.scavenge", "body.desperate", "body.sip", "body.trail", "body.bask", "body.provisions"]
-    private func setAside(_ a: BodyMind.Act?, for urge: UrgeID, _ id: BodyID, _ r: Realm) { if let a, a.urge != urge, !a.isGuest, !Self.fleeting.contains(a.urge), r.time - a.left < BodyMind.patience { paused[id] = a } }
+    private static let fleeting: Set<UrgeID> = ["body.landfall", "body.flee", "body.standback", "body.hitback", "body.tantrum", "body.fight", "body.scavenge", "body.desperate", "body.sip", "body.trail", "body.bask", "body.provisions"]
+    func setAside(_ a: BodyMind.Act?, for urge: UrgeID, _ id: BodyID, _ r: Realm) { if let a, a.urge != urge, !a.isGuest, !Self.fleeting.contains(a.urge), r.time - a.left < BodyMind.patience { paused[id] = a } }
     /// The same again from where it stopped, with the way there ordered anew. Nil: too long ago, or the other one is gone.
     private func resumed(_ old: BodyMind.Act, _ id: BodyID, _ r: Realm) -> BodyMind.Act? { let gap = r.time - old.left
         guard gap < BodyMind.patience, !old.isGuest, !Self.fleeting.contains(old.urge) else { return nil }
@@ -196,7 +199,11 @@ extension BodyDomain {
         case "body.farchat": guard let group = r.members[s[.make]], group.count > 1 else { return false }; let start = r.dice.below(group.count)
             for j in group.indices { let o = group[(start + j) % group.count]; if o != id, r.isAlive(o), !isBusy(o, r) { a.who = o; r.people.order(id, .stay); return true } }; return false
         case "body.comfort": guard needsComfort, s.mood > -0.2 else { return false }; return to(who(id, 14, r) { o, x in guard x.mood < -0.25 || (x.statuses["mourning"] ?? 0) > r.time, !isBusy(o, x, r), r.has(o, tag: .person) else { return nil }; let v = r.regard(id, o) + (s.lover == o || s.friend == o || Self.isKin(id, o, r) ? 1 : 0); return v > 0.15 ? v - x.mood : nil })
-        case "body.nurse": return to(who(id, 10, r) { o, x in guard let h = r.people.being(o)?.health, h < 0.7, r.regard(id, o) > 0 || x[.make] == s[.make] else { return nil }; return 1 - h })
+        // Somebody who goes off at the end cannot wait.
+        case "body.nurse": return to(who(id, 10, r) { o, x in guard let h = r.people.being(o)?.health, h < 0.7, r.regard(id, o) > 0 || x[.make] == s[.make] else { return nil }; return (x.statuses["brimming"] ?? 0) > r.time ? 2 - h : 1 - h })
+        case "body.lastwalk": guard let to = clearing(id, s, p, r) else { return false }; a.goal = to; r.people.order(id, .stay); return true
+        // Only ever begun by `stepBack`.
+        case "body.standback": return false
         case "body.dreamwalk": guard r.dice.roll() < 0.5, let o = who(id, 24, r, { o, x in r.has(status: "asleep", o) && !x.isEgg && r.has(o, tag: .person) ? r.dice.roll() : nil }) else { return false }; a.who = o; r.people.order(id, .stay); return true
         case "body.called": guard let h = r.structures.values.filter({ x in Lore.find(.landmark, x.kind)?.affects.contains { $0.hasPrefix("trait.") && s.traits.contains(String($0.dropFirst(6))) } ?? false }).min(by: { (simd_distance($0.middle, p), $0.id) < (simd_distance($1.middle, p), $1.id) }) else { return false }; a.goal = h.middle; head(id, a.goal, r); return true
         case "body.sow": return tile(sight) { t, i in t.growth == .flower && i != r.land.index(p) }
@@ -280,6 +287,21 @@ extension BodyDomain {
         case "body.farchat": guard let o = a.who, r.isAlive(o), let x = r.souls[o] else { return .failed }; guard stay(2.5) else { return .going }; talk(id, s, o, x, r); return .done
         case "body.comfort": guard let (o, _) = partner(1.7) else { return .failed }; guard isNear(o, 1.7) else { return .going }; invite(o, to: u, by: id, r); guard stay(3) else { return .going }; if let v = r.groups[s[.village]], let n = v.goods[.stew], n > 0 { r.groups[v.id]!.goods[.stew] = n - 1; r.eat(o, .stew, self) }
             muse(o, "soup", r); muse(id, "consoled", r); r.feel(o, for: id, 0.2); r.feel(id, for: o, 0.08); r.souls[o]![.company] += 0.4; for x in ["crying", "grumbling"] { r.cure(o, x) }; befriendIfClose(id, o, r); return .done
+        case "body.standback": guard let o = a.who, r.has(status: "brimming", o), isNear(o, (r.souls[o].map { fuse($0, r) } ?? 0) + Self.margin) else { r.people.order(id, .stay); return .done }; return isAt(id, a.goal, 0.8, r) || now - a.began > 8 ? .done : .going
+        case "body.lastwalk":
+            guard r.has(status: "brimming", id) else {
+                if a.stage != 3 { guard let home = s.home != 0 && r.structures[s.home] != nil ? r.part(TownsDomain.self).door(s.home, r) : r.groups[s[.village]]?.middle else { muse(id, "spared", r); return .done }
+                    a.stage = 3; a.began = now; a.since = 0; a.goal = home; muse(id, "spared", r); head(id, home, r) }
+                return isAt(id, a.goal, 3, r) ? .done : .going }
+            // It came back on the way home.
+            if a.stage == 3 { guard let to = clearing(id, s, p, r) else { return .failed }; a.stage = 0; a.since = 0; a.began = now; a.goal = to }
+            if a.stage == 0 {
+                if more[id]?.hasParted != true { guard stay(1.5) else { return .going }; more[id]?.hasParted = true; farewell(id, s, at: p, r) }
+                a.stage = 1; a.since = 0; a.began = now; head(id, a.goal, r); return .going }
+            // Out there it waits for as long as it takes.
+            if isAt(id, a.goal, 1.5, r) { if a.stage == 1 { a.stage = 2; a.since = now; r.people.order(id, .stay) }; a.began = now }
+            else if a.stage == 2 { a.stage = 1; a.since = 0; a.began = now; head(id, a.goal, r) }
+            return .going
         case "body.nurse": guard let (o, _) = partner(1.7) else { return .failed }; guard isNear(o, 1.7) else { return .going }; invite(o, to: u, by: id, r); guard stay(3) else { return .going }; r.mend(o, 14 * max(0.5, r.stats(id)[.healing]), by: id); return .done
         case "body.dreamwalk": guard let o = a.who, r.has(status: "asleep", o), let x = r.souls[o] else { return .failed }; if a.stage == 0 { a.stage = 1; r.afflict(id, "dreaming", for: 5); r.afflict(o, "dreaming", for: 5) }; guard stay(4) else { return .going }; muse(o, "dreamvisit", r); r.feel(o, for: id, s.mood >= 0 ? 0.15 : -0.1); r.feel(id, for: o, 0.05); r.cheer(o, s.mood * 0.1, s.mood >= 0 ? "Woke up smiling, no idea why." : "Woke up tired of somebody.")
             if s[.religion] != 0, x[.religion] != s[.religion], r.stats(o)[.will] < 12, r.dice.roll() < 0.2 { r.join(o, .religion, s[.religion]); r.tell(Tiding(.converted, o, by: id, at: r.place(o))) }; if r.diet(id).contains(.dreams) { r.souls[o]![.sleep] -= 0.15; feast(id, "dreams", .dreams, r) }; return .done
