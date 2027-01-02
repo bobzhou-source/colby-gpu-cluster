@@ -36,7 +36,7 @@ struct Slot {                               // one instance. A slot number never
   float4 pivot;                             // world texels; w = texels per voxel of level 0
   float4 rot;                               // cos, sin of yaw; deck slope dz/dx, dz/dy
   float4 low, high;                         // bounds in world texels; high.w = index into models
-  uint4 wear;                               // snow 0...15 | flags << 8 (1 solid, 2 casts, 4 outline, 8 flat receiver); first word in lit; group count; glow colour
+  uint4 wear;                               // snow 0...15 | flags << 8 (1 solid, 2 casts, 4 outline, 8 flat, 16 catches snow, 32 deciduous); first word in lit; group count; glow colour
 };
 struct Model { float4 origin; uint4 dims; uint4 base; }; // origin in voxels, w = 2^level; dims in bricks, w = first grid cell; base: brick, palette, index, 1 = palette
 struct Brick { uint occupied[16]; uint open[16]; uint base, flags; }; // z*2 + y/4 words, bit (y&3)*8 + x. flags 1: one attribute for all; 2: base is absolute (made by an edit)
@@ -110,5 +110,5 @@ Ray describe(Found f, device const Scene& S);                                 //
 
 // ---- Water.metal (Effects). Called by lighting for ground samples with WATER set; colours 0...255 ----
 // mirrored: the reflected surface already lit, or haze. light: what a flat white matte surface shows here now, 0...1, shadows and lamps included. air: night, snow, wet, overcast.
-float3 waterColour(Ray r, float3 bed, float3 mirrored, float3 light, uint2 P, constant Frame& F, device const Scene& S, float4 air);
+float3 waterColour(Ray r, float3 bed, float3 mirrored, float3 light, uint2 P, constant Frame& F, device const Scene& S, float4 air, float winter);
 #endif

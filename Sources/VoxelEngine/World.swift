@@ -152,7 +152,9 @@ final class World {
     private func write(_ n: Int) { let b = bodies[n], i = b.instance, a = Float(i.yaw & 15) * .pi / 8
         let words = i.lit.flatMap { [UInt32(truncatingIfNeeded: $0), UInt32($0 >> 32)] }; var at = litAt[b.slot] ?? 0..<0
         if words.count > at.count { at = lit.count..<lit.count + words.count; lit += words; litAt[b.slot] = at } else { for (k, w) in words.enumerated() { lit[at.lowerBound + k] = w } }
-        let flags: UInt32 = (i.solid ? 1 : 0) | (i.castsShadow ? 2 : 0) | (i.outline ? 4 : 0) | (i.flat ? 8 : 0)
+        var flags: UInt32 = (i.solid ? 1 : 0) | (i.castsShadow ? 2 : 0) | (i.outline ? 4 : 0) | (i.flat ? 8 : 0)
+        if i.catchesSnow { flags |= 16 }
+        if i.deciduous { flags |= 32 }
         slots[b.slot] = Slot(pivot: SIMD4(i.position * texels, i.scale), rot: SIMD4(snap(cos(a)), snap(sin(a)), i.tilt.x, i.tilt.y), low: SIMD4(b.box.low, 0), high: SIMD4(b.box.high, i.opacity > 0 ? Float(b.record) : 0),
                              wear: SIMD4(UInt32(min(15, i.snow)) | flags << 8, UInt32(at.lowerBound), UInt32(words.count), i.glow.map { $0 & 0xFFFFFF | 1 << 24 } ?? 0)) }
     private func snap(_ x: Float) -> Float { abs(x) < 1e-6 ? 0 : x }

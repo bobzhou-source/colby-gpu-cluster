@@ -40,6 +40,8 @@ public struct Instance: Sendable, Equatable {
     public var outline = true
     /// A podium or deck: its top takes lamp pools and cast shadows as the ground does, even with `shadowsOnBuildings` off.
     public var flat = false
+    /// Static masks for calendar lighting. Dormant when the sky has no calendar.
+    public var catchesSnow = false, deciduous = false
     /// What a click on this instance selects. Opaque to the engine.
     public var tag: UInt32 = 0
     public init(model: ModelID, position: SIMD3<Float>, yaw: UInt8 = 0, scale: Float = 1) {
@@ -73,6 +75,8 @@ public struct Sky: Sendable, Equatable {
     public var bolts: [SIMD4<Float>] = []
     /// Autumn, dormant and blossom shares of the vegetation.
     public var season = SIMD3<Float>.zero
+    /// Land with its own seasons: depth of winter, turning leaves, blossom (0...1 each).
+    public var calendarTint = SIMD3<Float>.zero
     /// Strength of the lamps' pools on flat ground.
     public var pools: Float = 0
     /// Haze buries everything below roof height.

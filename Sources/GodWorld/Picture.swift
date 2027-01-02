@@ -102,7 +102,7 @@ public final class Picture {
     private var list: [Int] = [], edges: [Int] = [], seen: [Bool] = []
     private func ground(_ r: Realm, _ first: [Int], _ blood: ((Int) -> UInt32)?) { let w = r.land.width, d = r.land.depth
         list.removeAll(keepingCapacity: true); edges.removeAll(keepingCapacity: true)
-        let all = first.count == shown.count, gore = r.part(GoreDomain.self), leaves = r.part(LandDomain.self).leaves
+        let all = first.count == shown.count, gore = r.part(GoreDomain.self)
         r.land.tiles.withUnsafeBufferPointer { tiles in
             func rise(_ x: Int, _ y: Int) -> Int? { guard x >= 0, y >= 0, x < w, y < d else { return nil }; let t = tiles[y * w + x]; return t.hasPool || t.soil == .summit || t.cover.isWall ? nil : Int(t.rise) }
             func links(_ i: Int, _ c: Cover) -> Int { let x = i % w, y = i / w; func same(_ x: Int, _ y: Int) -> Bool { guard x >= 0, y >= 0, x < w, y < d else { return false }; let o = tiles[y * w + x].cover; return c.isWall ? o.isWall : o == c }; return (same(x + 1, y) ? 1 : 0) | (same(x - 1, y) ? 2 : 0) | (same(x, y + 1) ? 4 : 0) | (same(x, y - 1) ? 8 : 0) }
@@ -110,11 +110,11 @@ public final class Picture {
                 let x = i % w, y = i / w; var s = Shown()
                 // A city survey starts at zero. A first frame (especially after load) already includes generated hills and player edits.
                 let original = !isNew && t.rise == 0 && !t.hasPool
-                let bare = original && !t.isTouched && t.cover == .none, leaf = i < leaves.count ? Int(leaves[i]) : 0
+                let bare = original && !t.isTouched && t.cover == .none
                 if bare { s.cells = GroundCells(loose: t) }
                 else {
                     // Heat, wetness and stains are overlays, not newly dug soil.
-                    s.cells = GroundCells(t, fresh: isNew && !t.isTouched && t.rise == 0, verge: isNew ? nil : verge[i], leaf: leaf) { rise(x + $0, y + $1) }
+                    s.cells = GroundCells(t, fresh: isNew && !t.isTouched && t.rise == 0, verge: isNew ? nil : verge[i]) { rise(x + $0, y + $1) }
                     if original, t.cover != .solder, t.cover != .etchant { s.cells.heights = SIMD4(repeating: .nan) }
                 }
                 if t.blood > 0, t.snowDepth == 0, shownGore != .off {
@@ -125,7 +125,7 @@ public final class Picture {
                         s.cells.skin.drying = gore.stains[i]?.drying ?? 0
                     }
                 }
-                s.plant = Self.plantKey(t, i, leaf: leaf)
+                s.plant = Self.plantKey(t, i)
                 if t.cover.isWall || Self.hasThing(t.cover, i) { s.loose = 1 << 31 | UInt32(t.cover.rawValue) << 8 | UInt32(t.cover.isWall || t.cover == .tracks ? links(i, t.cover) : 0) }
                 if t.fire >= 40 || t.cover == .solder { hot.insert(i) } else { hot.remove(i) }
                 guard whole || s != shown[i] else { return }
@@ -178,7 +178,7 @@ public final class Picture {
 
     // MARK: Plants and small things
     /// Zero means the ground texture alone shows the growth. A ghost uses the same thinning as the scene.
-    static func plantKey(_ t: Tile, _ i: Int, leaf: Int = 0) -> UInt32 {
+    static func plantKey(_ t: Tile, _ i: Int) -> UInt32 {
         let g = t.growth
         guard g != .none, !t.isBuilt else { return 0 }
         let h = Dice.hash(UInt64(i), 77)
@@ -189,19 +189,18 @@ public final class Picture {
         var key = 1 << 31 | UInt32(g.rawValue) << 24 | UInt32(of.rawValue) << 16 | UInt32(h % 3) << 8 | stage
         if g.isPlant { key |= UInt32(Plants.Condition(t).rawValue) << 2 }
         if g == .tree { key |= UInt32(t.frost >> 4) << 4 }
-        if leaf > 0, strain.turns, g == .tree || g == .bush || g == .fruit || g == .grass, Plants.Condition(t) == .healthy { key |= UInt32(leaf) << 10 }
         return key
     }
     struct Plant: Sendable {
-        let growth: Growth, biome: Biome, variant: Int, stage: Int, condition: Plants.Condition, leaf: Int, yaw: UInt8
+        let growth: Growth, biome: Biome, variant: Int, stage: Int, condition: Plants.Condition, yaw: UInt8
         init(_ key: UInt32, _ i: Int) {
             growth = Growth(rawValue: UInt8(key >> 24 & 127)) ?? .none
             biome = Biome(rawValue: UInt8(key >> 16 & 255)) ?? .none
-            variant = Int(key >> 8 & 3); stage = Int(key & 3); leaf = Int(key >> 10 & 3)
+            variant = Int(key >> 8 & 3); stage = Int(key & 3)
             condition = Plants.Condition(rawValue: UInt8(key >> 2 & 3)) ?? .healthy
             yaw = Picture.plantYaw(growth, i)
         }
-        func model(art: (any PlaceArt)?) -> Kit { Plants.model(growth, biome, variant, stage, condition, leaf: leaf, art: art) }
+        func model(art: (any PlaceArt)?) -> Kit { Plants.model(growth, biome, variant, stage, condition, art: art) }
         /// A tree's own canopy scale, the same in the preview and in the ground. Worked out once for each shape.
         func scale(art: (any PlaceArt)?) -> Float {
             guard growth == .tree, art != nil else { return 1 }
@@ -306,18 +305,20 @@ public final class Picture {
         (r.people as? CrowdWorld)?.shotCover(id); r.hulls[id] = nil
         (r.people as? CrowdWorld)?.obstacle(id); r.news.scene.append(.remove(id))
     }
-    private static let turned = ["", ".autumn", ".winter"]
     private func plant(_ r: Realm, _ i: Int, _ key: UInt32, _ z: Float) {
         let plant = Plant(key, i), g = plant.growth
         if shown[i].plant >> 24 & 127 == UInt32(Growth.bones.rawValue) { r.part(GiftsDomain.self).loose.bones[i] = nil }
         let room = g == .tree || g.isRocky ? Self.full : Self.crowded
         guard key != 0, g != .none, plants[i] != 0 || plantCount < room else { if plants[i] != 0 { remove(r, plants[i]); plants[i] = 0; plantCount -= 1 }; return }
         let condition = plant.condition, b = plant.biome, v = plant.variant, stage = plant.stage
-        let id = "god.plant.\(g).\(b).\(v)\(g == .wheat || (g == .tree && stage == 0 && Plants.native(b)) ? ".\(stage)" : "")" + (condition == .healthy ? "" : ".\(condition)") + Self.turned[plant.leaf]
+        let id = "god.plant.\(g).\(b).\(v)\(g == .wheat || (g == .tree && stage == 0 && Plants.native(b)) ? ".\(stage)" : "")" + (condition == .healthy ? "" : ".\(condition)")
         need(r, id) { let kit = plant.model(art: r.placeArt); if g == .tree { shotShape(id, kit, tree: true) }; return kit }
         let off = Self.plantOffset(g, i), ratio = plant.scale(art: r.placeArt), scale = Self.plantScale(g, stage) * ratio
         var x = Instance(model: id, position: SIMD3(r.land.middle(i) + off, z), yaw: plant.yaw, scale: scale); x.solid = false
         x.snow = UInt8(key >> 4 & 15)
+        let crown = g == .tree || g == .bush || g == .fruit
+        x.deciduous = (crown || g == .grass) && b.turns && condition == .healthy
+        x.catchesSnow = (crown || g.isRocky || g == .mushroom) && b.warmth < 10 && b != .coolantFen
         if g == .bones {
             let boxes = LooseShape.bones[(v % 2) * 4 + Int(x.yaw / 4)]
             let lo = boxes.reduce(SIMD3<Float>(repeating: .infinity)) { simd_min($0, $1.low) }
@@ -331,6 +332,7 @@ public final class Picture {
     private func loose(_ r: Realm, _ i: Int, _ key: UInt32, _ z: Float) { guard key != 0, let c = Cover(rawValue: UInt8(key >> 8 & 255)) else { if looses[i] != 0 { remove(r, looses[i]); looses[i] = 0 }; return }
         let l = Int(key & 255), id = "god.loose.\(c).\(l)"; need(r, id) { Plants.loose(c, l) ?? Kit() }
         var x = Instance(model: id, position: SIMD3(r.land.middle(i), z)); x.solid = c.isWall; if c == .vines || c == .tangle || c == .slumber { x.yaw = UInt8(Dice.hash(UInt64(i), 92) & 3) * 4 }
+        x.catchesSnow = c.isWall
         if looses[i] == 0 { looses[i] = r.instance() }; put(r, looses[i], &x, Self.furniture(c, l)) }
 
     // MARK: Structures
@@ -399,7 +401,9 @@ public final class Picture {
                 }
             }
             if old?.model != id { users[id, default: 0] += 1 }
-            var i = Instance(model: id, position: at, yaw: yaw); i.solid = !Self.boats.contains(x.kind); i.lit = lit ? [2] : [0]; i.snow = snow; let b = Built(look: l, model: id, id: old?.id ?? r.instance(), at: at, yaw: yaw, lit: lit, snow: snow); built[ref] = b; put(r, b.id, &i, feet[id]); if Self.boats.contains(x.kind) { r.hulls[b.id] = ref; shotCover(r, b.id, id, at, yaw) }; if let o = old, o.model != id { release(r, o.model, keep: x.kind == "fishingBoat") } } }
+            var i = Instance(model: id, position: at, yaw: yaw); i.solid = !Self.boats.contains(x.kind); i.lit = lit ? [2] : [0]; i.snow = snow
+            i.catchesSnow = i.solid && x.kind != "fire" && x.kind != "lamp"
+            let b = Built(look: l, model: id, id: old?.id ?? r.instance(), at: at, yaw: yaw, lit: lit, snow: snow); built[ref] = b; put(r, b.id, &i, feet[id]); if Self.boats.contains(x.kind) { r.hulls[b.id] = ref; shotCover(r, b.id, id, at, yaw) }; if let o = old, o.model != id { release(r, o.model, keep: x.kind == "fishingBoat") } } }
     private func sail(_ r: Realm) { for ref in boatsAfloat { guard let x = r.structures[ref] else { continue }; let at = SIMD3(x.middle, Self.foot(r.land, x)), yaw = Self.yaw(x); if at != built[ref]!.at || yaw != built[ref]!.yaw { move(r, ref, at, yaw) } } }
     private func move(_ r: Realm, _ ref: Ref, _ at: SIMD3<Float>, _ yaw: UInt8) {
         built[ref]!.at = at; built[ref]!.yaw = yaw; let b = built[ref]!

@@ -19,6 +19,23 @@ public enum Season: Int, Codable, Sendable, CaseIterable { case spring, summer, 
         let own = 0.6 * share(i, 171) + 0.4 * share(i / width / 6 * width + i % width / 6, 172)
         return f < 0.36 + 0.17 * own ? 0 : f < 0.56 + 0.15 * own ? 1 : f < 0.84 + 0.15 * own ? 2 : 0 } }
 
+extension Season {
+    /// Snow line, turning leaves and blossom. Quantise the light, not the calendar:
+    /// even at high haste a change never asks for new terrain or models.
+    static func colours(year: Double, enabled: Bool) -> SIMD3<Float> {
+        guard enabled else { return .zero }
+        let f = Float(year - year.rounded(.down))
+        func rise(_ x: Float, _ a: Float, _ b: Float) -> Float { min(1, max(0, (x - a) / (b - a))) }
+        let autumn = rise(f, 0.34, 0.51) * (1 - rise(f, 0.55, 0.66))
+        let spring = f < 0.1 ? 1 - rise(f, 0, 1 / 12) : rise(f, 0.84, 0.93)
+        return (SIMD3(depth(year: year), autumn, spring) * 32).rounded(.toNearestOrAwayFromZero) / 32
+    }
+}
+
+public extension Desk.View {
+    var calendarTint: SIMD3<Float> { Season.colours(year: year, enabled: laws["sky.seasons"] == true) }
+}
+
 public extension Realm {
     /// Whether the seasons do anything. Off, the calendar is only a calendar.
     var hasSeasons: Bool { isLaw("sky.seasons") }

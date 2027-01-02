@@ -33,6 +33,36 @@ vertex FxMark fxFallVertex(uint v [[vertex_id]], uint i [[instance_id]], constan
   m.kind = 2; m.from = floor(a); m.to = m.from + side; float alpha = (kind == 1 ? 0.92 : ember ? 0.95 : 0.75) * fade; float3 tone = kind == 1 ? fxRGB(0xF4F7FB) * day : ember ? fxRGB(0xFF8A3D) : fxRGB(0x2A2630) * day; m.ink = float4(tone * alpha, alpha);
   return fxBounds(v, m, m.from, m.to, F, A); }
 
+// Pick from visible crowns, not from a CPU list of trees. A leaf starts at its
+// own canopy colour, sways down to the foot of the tree and disappears behind
+// any nearer roof. The lattice is anchored to the world, not to the viewport.
+vertex FxMark fxLeafVertex(uint v [[vertex_id]], uint i [[instance_id]], constant Frame& F [[buffer(0)]],
+                           device const Scene& S [[buffer(1)]], device const Ray* kept [[buffer(2)]],
+                           device const Ray* layer [[buffer(3)]], device const ushort* tiles [[buffer(4)]],
+                           constant FxAir& A [[buffer(5)]], constant FxRain& R [[buffer(6)]]) {
+  int2 grid = int2(i % R.count.x, i / R.count.x) + int2(R.grid.xy);
+  float4 h = fxUnit(fxHash(grid, R.count.w));
+  float beat = A.clock.x * (0.29 + 0.16 * h.y) + h.x;
+  float4 leaf = fxUnit(fxHash(grid, R.count.w + uint(floor(beat))));
+  float2 p = fxPoint(floor(fxCellAt((float2(grid) + leaf.xy) * R.grid.z, F)) + 0.5, F);
+  if (!fxInside(fxPixel(p, F), A)) return fxNothing();
+  Ray hit = seenAt(uint2(max(0.0, floor((p - F.cam.xy) / F.cam.z))), F, kept, layer, tiles);
+  if (!isVoxel(hit)) return fxNothing();
+  device const Slot& tree = S.slots[slotOf(hit)];
+  if (!((tree.wear.x >> 8) & 32) || ((hit.a >> 24) & 15) != FOLIAGE) return fxNothing();
+  float height = (hit.s * RISE - tree.pivot.z) / TEXELS;
+  float4 seed = crownSeed(tree);
+  if (height < 0.44 || leaf.z >= turned(seed, R.grid.w) * 0.72) return fxNothing();
+  float t = fract(beat), sway = sin(11 * t + 6.28 * leaf.w);
+  float2 drift = float2(3.4 * sway + 1.8 * A.weather.x, 5.5 * height + 0.7 * abs(sway)) * t;
+  FxMark m; m.kind = 2; m.size = 1; m.from = floor(fxCellAt(p + drift, F));
+  m.to = m.from + float2(abs(sway) < 0.45 ? 1 : 2, 1);
+  m.s = hit.s + (0.18 - t * height) * TEXELS / RISE;
+  float alpha = min(0.95, min(t, 1 - t) * 8);
+  m.ink = float4(leafGold(seed) / 255 * (1 - 0.28 * A.sun.w), 1) * alpha;
+  return fxBounds(v, m, m.from, m.to, F, A);
+}
+
 // Unlike global weather, a shower belongs to a moving plume, even under a clear sky.
 // World-space height lets the usual mark fragment hide drops behind roofs and hills.
 struct FxShower { float4 place; uint seed, style; float strength; }; // centre, radius in world units

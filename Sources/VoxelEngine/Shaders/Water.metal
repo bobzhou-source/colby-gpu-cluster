@@ -32,7 +32,7 @@ kernel void fxMirror(constant Frame& F [[buffer(0)]], device const Scene& S [[bu
 
 // Tones from the app's canyon palette: abyss, deep, mid, jade, shelf, shallows; and what cold and snow make of them.
 constant uint fxTones[6] = {0x20697F, 0x257589, 0x297F90, 0x2D8A97, 0x45A9A8, 0x8AD0C4}, fxCold[6] = {0x2D4860, 0x32506A, 0x36566F, 0x3B5F78, 0x5F86A0, 0xB9CBD8};
-float3 waterColour(Ray r, float3 bed, float3 mirrored, float3 light, uint2 P, constant Frame& F, device const Scene& S, float4 air) {
+float3 waterColour(Ray r, float3 bed, float3 mirrored, float3 light, uint2 P, constant Frame& F, device const Scene& S, float4 air, float winter) {
   float2 pp = projectedOf(P, F), at = groundOf(pp) + r.s, w = at / TEXELS;
   float bar = 0.77 * sin(w.x * 0.153 + 1.6 * sin(w.y * 0.084)) + 0.6 * sin(w.y * 0.2 - w.x * 0.059), shore = fxShore(at, S), depth = shore + bar; uint tone;
   if (depth < 1.7) tone = 5; else if (depth < 3.7) tone = 4; else if (depth < 7.6) tone = 3;
@@ -55,7 +55,18 @@ float3 waterColour(Ray r, float3 bed, float3 mirrored, float3 light, uint2 P, co
   float gloss = found ? 0.2 * still * (1 - 0.35 * air.z) * (dash.x < 0.8 * (1 - still) + 0.1 ? 0.2 : 1) : 0.03;
   float shade = max(c.r, max(c.g, c.b)) - max(m.r, max(m.g, m.b)); if (found && shade > 0) gloss *= 1 - 0.5 * min(1.0, shade * 2.5); // a dark cliff only dims the water, it does not stripe it
   float over = max(0.0, max(m.r, max(m.g, m.b)) - max(c.r, max(c.g, c.b))); gloss = min(0.4, gloss * (1 + (found ? air.x * over * 2.5 : 0))); // after dark a lit window is brighter than the water around it
-  float3 tint = mix(c / max(0.02, max(c.r, max(c.g, c.b))), 1, 0.35 + 0.4 * saturate(over * 2)); return mix(c, m * tint, gloss) * 255; }
+  float3 tint = mix(c / max(0.02, max(c.r, max(c.g, c.b))), 1, 0.35 + 0.4 * saturate(over * 2));
+  c = mix(c, m * tint, gloss);
+  // Rime on the first broken band of shore, not a sheet across traversable water.
+  if (own.own && winter > 0 && shore <= 1.2) {
+    uint4 k = S.skin[land.y * int(S.landSize.x) + land.x];
+    uint pale = k.x & 0xFFFFFF;
+    if (!(k.z & 0xF00F) && pale != 0x9CFBF0 && pale != 0xC99B80 && (k.x >> 24) != 21) {
+      float edge = winter - (shore < 1 ? 0.2 : 0.78) - 0.49 * gNoise(at / 15, 473) - 0.14 * gUnit(int2(floor(at / 3)), 479);
+      if (edge > 0) c = mix(c, max(light, float3(0.57, 0.67, 0.81)) * float3(0.83, 0.94, 1), edge < 0.08 ? 0.49 : 0.88);
+    }
+  }
+  return c * 255; }
 
 struct FxWaterV { float4 at [[position]]; uint calm [[flat]], moving [[flat]]; }; // calm: nothing solid near enough to foam. moving: something that moves stands above on screen
 static inline int fxFoam(float pitch, float breath) { return max(1, int(round((0.26 + 0.09 * breath) * 11 / pitch))); }

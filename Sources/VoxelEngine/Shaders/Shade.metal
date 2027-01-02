@@ -7,6 +7,7 @@ struct SkyTable {                           // Lighting.swift fills this, in thi
   float4 energy;                            // ambient, direct, lamps, wet
   float4 weather;                           // flash, snow, shroud, pool strength
   float4 mist, air;                         // haze; night, overcast
+  float4 calendar;                          // winter, turning leaves, blossom, unused
 };
 struct GroundPaint { float4 map; };          // projected origin of the ink texture, texels per unit, 1 = present
 struct Surface { float3 albedo; uint material; float3 n; float ao, rim, glow; bool lens; bool bare; }; // bare: lying snow is already in the colour
@@ -72,6 +73,42 @@ static inline Surface surfaceOf(Ray h, device const Scene& S, constant SkyTable&
   if (g) { bool on = (g >> 5) < I.wear.z && ((S.lit[I.wear.y + (g >> 5)] >> (g & 31)) & 1); float dark = round(4 * sky.air.x) / 4; m.lens = true; m.glow = on ? e * max(0.25, dark) : 0; // rooms brighten in four steps toward night
     if (on && m.material == GLASS && (I.wear.w >> 24)) m.albedo = mix(m.albedo, rgbOf(I.wear.w), max(0.5, dark)); }
   return m; }
+// One clock and palette per crown, independent of slot reuse and voxel LOD.
+static inline float4 crownSeed(device const Slot& I) { return gFour(int2(floor(I.pivot.xy / TEXELS)), 463); }
+static inline float turned(float4 seed, float autumn) { return smoothstep(0.0, 0.16, autumn - seed.x * 0.84); }
+static inline float3 leafGold(float4 seed) {
+  return seed.y < 0.33 ? float3(247, 179, 42) : seed.y < 0.69 ? float3(229, 111, 35) : float3(191, 63, 36);
+}
+// Change pigment before illumination so folds, ink, lamps and the different faces of
+// a roof survive. Return the amount of blue moonlight the fresh snow reflects.
+static float dress(thread Surface& m, float3 p, device const Slot& I, uint flags, float3 year) {
+  if (m.glow > 0 || m.lens) return 0;
+  float height = saturate((p.z - I.low.z) / max(1.0, I.high.z - I.low.z));
+  if ((flags & 32) && (m.material == FOLIAGE || (m.material == 0 && height > 0.36))) {
+    float4 h = crownSeed(I);
+    float value = dot(m.albedo, float3(0.25, 0.58, 0.17));
+    float3 gold = min(255.0, leafGold(h) * clamp(0.32 + value / 196, 0.48, 1.28));
+    m.albedo = mix(m.albedo, gold, 0.91 * turned(h, year.y));
+    m.albedo = mix(m.albedo, value * float3(0.87, 0.84, 0.65), 0.62 * year.x);
+    if (year.z > 0) {
+      float4 petal = gFour(int2(floor((p.xy + p.z * float2(0.41, -0.37)) / 3)), 467);
+      if (petal.x < 0.15 * year.z) m.albedo = petal.y < 0.6 ? float3(253, 160, 184) : float3(255, 241, 215);
+    }
+  }
+  if (!(flags & 16) || year.x <= 0 || m.n.z < 0.38 || height < 0.23) return 0;
+  float2 u = p.xy + p.z * float2(0.32, 0.53);
+  float line = 0.24 + gNoise(u / 9, 469) * 0.61 + gUnit(int2(floor(u / 3)), 471) * 0.19;
+  float depth = 0.67 * year.x + 0.42 * (height - 0.5) + 0.32 * (m.n.z - 0.87) - line;
+  if (depth <= 0) return 0;
+  float snow = depth < 0.06 ? 0.65 : 0.94;
+  m.albedo = mix(m.albedo, depth < 0.12 ? float3(196, 219, 244) : float3(241, 247, 255), snow);
+  return snow * (1 - m.ao / 400) * (1 - m.rim / 320);
+}
+static inline float3 moonSnow(float3 c, float snow, float night, bool sunny) {
+  float3 pale = sunny ? float3(177, 205, 243) : float3(132, 161, 206);
+  return c + max(0.0, pale - c) * (snow * night * 0.86);
+}
+
 // A sample near one tile, given from that tile's own corner in the torus. Dividing by the size of the torus for every look costs more than the look.
 static inline Ray seenNear(uint2 corner, int2 d, constant Frame& F, device const Ray* kept, device const Ray* layer, device const ushort* tiles) { int2 n = int2(F.size.xy), r = int2(corner) + d; r = select(r, r + n, r < 0); r = select(r, r - n, r >= n); uint2 q = uint2(r), t = q >> 4;
   uint k = tiles[t.y * uint(F.origin.w) + t.x]; return k ? layer[(k - 1) * 256 + (q.y & 15) * 16 + (q.x & 15)] : kept[q.y * F.size.x + q.x]; }
@@ -131,25 +168,27 @@ kernel void lightTiles(constant Frame& F [[buffer(0)]], device const Scene& S [[
       // A cliff is lit as if it faced up, and it takes no snow and no ground ink. The colour is already the rock band.
       Surface m = {rgbOf(paint), min(paint >> 24, 8u), float3(0, 0, 1), 0, 0, 0, false, face != 0 || G.map.w > 0};
       float3 own = 0; float kept = 0;
-      GroundFace skin = {0, 0, 0, 0, false}; if (S.landSize.z) { skin = groundFace(p, face, paint, F, S);
+      GroundFace skin = {0, 0, 0, 0, false, 0}; if (S.landSize.z) {
+        if (sunny && F.sunRay.w > 0) sunny = face == 1 ? F.sunRay.x > 0 : face == 2 ? F.sunRay.y > 0 : ((h.info & WATER) && F.sunRay.w == 1) || !groundShades(p, F, S);
+        skin = groundFace(p, face, paint, F, S, sky.calendar.xyz, sunny, run);
         // A valley paints its own seasons and frost. A close-up blade must not inherit the city's meadow snow.
-        if (skin.own) { m.albedo = skin.rgb; m.material = skin.material == MEADOW ? 0 : skin.material; }
-        if (sunny && F.sunRay.w > 0) sunny = face == 1 ? F.sunRay.x > 0 : face == 2 ? F.sunRay.y > 0 : ((h.info & WATER) && F.sunRay.w == 1) || !groundShades(p, F, S); }
+        if (skin.own) { m.albedo = skin.rgb; m.material = skin.material == MEADOW ? 0 : skin.material; } }
       if (G.map.w > 0 && face == 0 && !(h.info & WATER) && !skin.own) { float4 over = fits ? ink.sample(crisp, (middle - G.map.xy) * G.map.z) : ink.sample(soft, (pp - G.map.xy) * G.map.z); own = over.rgb * 255 / max(over.a, 0.01);
         m.albedo = m.albedo * (1 - over.a) + over.rgb * 255; if (over.a > 0.5) m.material = STONE;
         // Pale paint, the lip along the cliffs and the road marks, keeps some of its own colour after dark, so the coast stays legible. Snow is paint too, but much bluer; the cream flowers of the meadow are yellower and paler than any of it.
         float pale = dot(own, float3(0.3, 0.59, 0.11)); kept = 0.32 * sky.air.x * over.a * ramp(194, 206, pale) * (1 - ramp(14, 28, own.z - own.x)) * (1 - ramp(214, 222, pale) * ramp(26, 36, own.x - own.z));
         if (all(abs(own - float3(149, 157, 160)) < 11)) kept = 0.6 * sky.air.x * over.a; } // the airfield's concrete stands in its own floodlight
-      if (S.landSize.z && !skin.own && face == 0) { GroundFace over = {m.albedo, m.material, 0, 0, false}; uint2 n = S.landSize.xy; uint2 z = S.skin[uint(t.y) * n.x + uint(t.x)].zw; if (z.x) { gLayers(over, z.x, z.y, p.xy, gGrain(F), 1); m.albedo = over.rgb; m.material = over.material; skin.light = over.light; skin.glow = over.glow; kept = 0; } }
+      if (S.landSize.z && !skin.own && face == 0) { GroundFace over = {m.albedo, m.material, 0, 0, false, 0}; uint2 n = S.landSize.xy; uint2 z = S.skin[uint(t.y) * n.x + uint(t.x)].zw; if (z.x) { gLayers(over, z.x, z.y, p.xy, gGrain(F), 1); m.albedo = over.rgb; m.material = over.material; skin.light = over.light; skin.glow = over.glow; kept = 0; } }
       bool deep = p.z < -16 * TEXELS; c = mix(shade(m, sky, 0, 1, cell, p, S.lamps, 0, 1, false), own, kept); c = lampPool(c, p, S.lamps, run, sky.weather.w); if (!sunny) c = inShade(c, shadowed * (deep && (h.info & WATER) ? 0.5 : 1), F, sky);
       if (skin.glow > 0) c = max(c, mix(c, skin.light, skin.glow));
+      if (skin.snow > 0) c = moonSnow(c, skin.snow, sky.air.x, sunny);
       ssum += (sunny || (h.info & WATER)) ? 0 : shadowed;
       if (face == 0 && !(h.info & WATER) && p.z < -8 * TEXELS) c += max(0.0, float3(126, 158, 208) - c) * (0.26 * sky.air.x);
       if (h.info & WATER) { float3 back = sky.mist.xyz; if (h.b) { Ray r = h; r.info &= ~WATER; Surface seen = {rgbOf(r.a), min((r.a >> 24) & 15, 8u), float3(0, 0, 1), 0, 0, 0, false, true}; if (slotOf(r)) { seen = surfaceOf(r, S, sky); seen.ao = 0; } // slot 0 is the canyon wall
         if (slotOf(r) && (r.info & 7) == 3) seen.n = 0; // a mirrored ray climbs, so it meets undersides, never tops: no sun, half the sky
         back = shade(seen, sky, 0, 1, cell, p, S.lamps, 0, 1, true); }
         Surface white = {float3(255), 0, float3(0, 0, 1), 0, 0, 0, false}; float3 light = lampPool(shade(white, sky, 0, 1, cell, p, S.lamps, 0, 1, false), p, S.lamps, run, sky.weather.w); if (!sunny) light = inShade(light, shadowed * (deep ? 0.5 : 1), F, sky);
-        c = waterColour(h, c, back, light / 255, q, F, S, float4(sky.air.x, sky.weather.y, sky.energy.w, sky.air.y)); }
+        c = waterColour(h, c, back, light / 255, q, F, S, float4(sky.air.x, sky.weather.y, sky.energy.w, sky.air.y), sky.calendar.x); }
       // Past two texels per pixel the seam is smaller than a pixel; the cast carries the footing.
       if (F.sunRay.w > 1 && face == 0 && F.cam.z * float(side) <= 11 / TEXELS) {
         float contact = footing(p, pp, b, T, corner, F, S, rays, layer, table);
@@ -162,7 +201,9 @@ kernel void lightTiles(constant Frame& F [[buffer(0)]], device const Scene& S [[
       if (outside && (flags & 4)) m.rim = (188 + outside * 16) * F.look.y;
       float fold = 0; if (same[0] && same[1]) fold = max(fold, e[0].s + e[1].s - 2 * h.s); if (same[2] && same[3]) fold = max(fold, e[2].s + e[3].s - 2 * h.s); fold *= RISE / F.look.z;
       if (fold > 0.6) m.ao = max(m.ao, (fold > 5 ? 88 : fold > 2.5 ? 65 : fold > 1.2 ? 42 : 24) / scale);
+      float snow = (flags & 48) && any(sky.calendar.xyz > 0) ? dress(m, p, I, flags, sky.calendar.xyz) : 0;
       c = shade(m, sky, float(I.wear.x & 15), scale, cell, p, S.lamps, run, onBuildings && !sunny ? 0 : 1, S.models[uint(I.high.w)].origin.w > 1);
+      if (snow > 0) c = moonSnow(c, snow, sky.air.x, sunny);
       if ((flags & 8) && m.n.z > 0.9) { c = lampPool(c, p, S.lamps, run, sky.weather.w); if (!sunny && !onBuildings) { c = inShade(c, shadowed, F, sky); ssum += shadowed; }
         if (F.sunRay.w > 1) { for (int k = 0; k < 4; k++) if (!same[k] && isVoxel(e[k]) && abs(e[k].s - h.s) < 7) { c = inShade(c, sunny ? 0.28 : 0.16, F, sky); break; } } }
       // After dark the bay keeps its shapes. Foam at the water's level stays pale, as white water does; and moonlight runs along the upper edge of what stands there, so dark wrecks part from dark water. It is cold, and lit rooms and plants are left alone.

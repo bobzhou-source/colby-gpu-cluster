@@ -6,7 +6,7 @@ struct SkyTable {
     /// Scale and lift for nine materials at seven brightness bands, then the fields named in Shade.metal, in order.
     let values: [SIMD4<Float>]
     static let bands = 7
-    static let count = Material.allCases.count * bands * 2 + 12
+    static let count = Material.allCases.count * bands * 2 + 13
 
     // Warmth of each material, in Material order.
     private static let warmth: [Float] = [0, 0.18, 0.48, -0.56, -0.30, -0.37, 0.15, 0.15, 0.24]
@@ -64,7 +64,7 @@ struct SkyTable {
                 SIMD4(Self.blossom * spring, 1 - retained),
                 SIMD4(sky.ambient, sky.direct, sky.local, sky.wet),
                 SIMD4(sky.flash, sky.snow, sky.shroud ? 1 : 0, sky.pools),
-                SIMD4(sky.mist, 0), SIMD4(sky.night, sky.overcast, 0, 0)]
+                SIMD4(sky.mist, 0), SIMD4(sky.night, sky.overcast, 0, 0), SIMD4(sky.calendarTint, 0)]
         values = out
     }
 }

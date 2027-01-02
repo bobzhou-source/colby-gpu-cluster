@@ -4153,7 +4153,7 @@ final class CityEngineFeed {
     /// Measured memory, idle holders and the queue. Nil: this hub tells nothing, or the scene is a preview.
     var pulse: CityPulse? = nil
     /// The ground of a God Box, wider than the city or without one.
-    var god: GodGround? = nil, fullMoon = false }
+    var god: GodGround? = nil, fullMoon = false, calendarTint = SIMD3<Float>.zero }
   enum Kind: UInt8, CaseIterable, Sendable { case terrain, forest, plotTree, podium, building, fittings, ruin, vacantLot, scaffold, roofGear, storefront, verge
     case island, islandHall, islandGear, relic, lamp, signal, furniture, plaza, cafe, festival, parking, camp, hospital, cluster, bridge, waterfront, shore
     case telemetry, skybridge, leisure, landingPad, compound, cordon, person, vehicle, wreck, boat, aircraft, giant, creature, meteor, spark }
@@ -5056,7 +5056,7 @@ extension CityEngineFeed {
     (out.overcast, out.wet, out.snow, out.chill, out.dread) = (Float(g.overcast), Float(g.wet), Float(g.snow), Float(g.chill), Float(g.dread))
     (out.season, out.mist) = (.init(Float(c.x), Float(c.y), Float(c.z)) / 15, .init(Float(sky.mist.r), Float(sky.mist.g), Float(sky.mist.b)))
     // Snowfall is weather. Snow on the ground is a local fact in the God Box.
-    if s.input.god != nil { out.snow = 0; out.season = .zero }
+    if s.input.god != nil { out.snow = 0; out.season = .zero; out.calendarTint = s.input.calendarTint }
     (out.flash, out.pools, out.shroud) = (Float(f.flash) / 2, q(f.poolGain), s.frame.directives.shroud)
     if out.flash > 0, let strikes = s.frame.strikes {
       for hit in strikes {

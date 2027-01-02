@@ -1,6 +1,6 @@
 #include "Layout.h"
 // The ground of a land somebody plays god in: what GroundSkin says, drawn in art pixels. A city without skins never comes here.
-struct GroundFace { float3 rgb; uint material; float3 light; float glow; bool own; }; // light, glow: its own light and how much of it; own: covers the ink
+struct GroundFace { float3 rgb; uint material; float3 light; float glow; bool own; float snow; }; // light, glow: its own light and how much of it; own: covers the ink
 
 static inline uint gMix(uint h) { h ^= h >> 16; h *= 0x7FEB352Du; h ^= h >> 15; h *= 0x846CA68Bu; return h ^ (h >> 16); }
 static inline uint gHash(int2 c, uint salt) { return gMix(uint(c.x) * 0x9E3779B1u ^ gMix(uint(c.y) * 0x85EBCA77u + salt)); }
@@ -19,12 +19,12 @@ static GroundCell gCells(float2 p, float loose, uint salt) { int2 c = int2(floor
 static inline float gLit(float2 d) { return -(d.x * 0.25 + d.y * 0.97); }
 // The large shapes stay put as the art pixel grows. Small marks come in little groups,
 // never a new scattering at each zoom. Plants and ore have their own models above this.
-static GroundFace gPattern(uint kind, float2 u, float q, float3 base, float3 A, float3 B, float lush) {
+static GroundFace gPattern(uint kind, float2 u, float q, float3 base, float3 A, float3 B, float lush, thread float& broad) {
   // u already comes from projectedOf, the same art pixel that hits a roof or a face.
   // A second square grid in world space would turn those pixels into diamonds.
-  float broad = gNoise(u / 155, 3) * 0.68 + gNoise(u / 52, 5) * 0.23 + gNoise(u / 7, 9) * 0.09;
+  broad = gNoise(u / 155, 3) * 0.68 + gNoise(u / 52, 5) * 0.23 + gNoise(u / 7, 9) * 0.09;
   float3 lo = base * 0.96, hi = min(255.0, base * 1.035 + 1);
-  GroundFace o = {broad < 0.36 ? lo : broad > 0.64 ? hi : base, 0, 0, 0, true};
+  GroundFace o = {broad < 0.36 ? lo : broad > 0.64 ? hi : base, 0, 0, 0, true, 0};
   bool near = q <= 4;
   switch (kind) {
   case 1: case 2: case 3: case 11: case 14: case 27: case 30: { // turf, moss, marsh, night, rings, fallen petals, clover
@@ -117,9 +117,62 @@ static GroundFace gPattern(uint kind, float2 u, float q, float3 base, float3 A, 
   default: break; } // bare earth
   return o; }
 
+// A snow line, not a different set of tiles for each month. The same contour retreats
+// in spring. The turf's broad patches, banks, shade and a broken north lip set its height.
+static void gCalendar(thread GroundFace& o, float3 p, uint4 k, float broad, float hollow, bool sunny,
+                      float3 year, uint2 run, device const Scene& S) {
+  uint kind = k.x >> 24;
+  // Cobbles, fields, door clearings, planks and tracks are trodden. Leave hot sand,
+  // embers, cables, coolant, etchant, solder and actual ice to their own skins too.
+  if ((k.z & 0xF000) || kind == 4 || kind == 5 || kind == 13 || kind == 15 || kind == 17 || kind == 18 ||
+      kind == 20 || kind == 21 || kind == 23 || kind == 24 || kind == 25 || kind == 31 ||
+      (kind == 3 && (k.y & 0xFFFFFF) == 0x2FD3DE) ||
+      (kind == 19 && ((k.y & 0xFFFFFF) == 0x2E2530 || (k.y & 0xFFFFFF) == 0x8E5E40))) return;
+  float2 u = p.xy;
+  bool leaf = kind == 1 || kind == 2 || kind == 3 || kind == 14 || kind == 27 || kind == 30;
+  if (leaf || kind == 10 || kind == 11) {
+    float3 gold = kind == 10 ? float3(252, 133, 105) : kind == 11 ? float3(157, 78, 122) : float3(211, 146, 53);
+    o.rgb = mix(o.rgb, gold, year.y * (broad < 0.48 ? 0.49 : 0.32));
+    if (leaf) o.rgb = mix(o.rgb, float3(158, 219, 85), 0.24 * year.z);
+    float shed = max(year.y, year.z);
+    if (shed > 0) {
+      float2 scatter = u / 13;
+      float4 h = gFour(int2(floor(scatter)), 451);
+      float2 d = abs(fract(scatter) - (0.19 + 0.62 * h.xy));
+      if (h.z < shed * (broad < 0.49 ? 0.76 : 0.34) && d.x + d.y * 1.45 < 0.2)
+        o.rgb = year.y > 0 ? (h.w < 0.5 ? float3(250, 178, 44) : float3(187, 65, 28))
+                           : (h.w < 0.45 ? float3(255, 169, 200) : float3(255, 248, 218));
+    }
+  }
+  if (year.x <= 0) return;
+  float scallop = gNoise(u / 13, 457) - 0.5;
+  float2 tile = fract((u - S.land.xy) * (0.5 * S.land.z) + scallop * float2(0.27, -0.22));
+  float2 edge = abs(tile - 0.5);
+  float bank = saturate((max(edge.x, edge.y) - 0.27) * 4.35);
+  float shelter = 0.13 * bank + 0.11 * saturate(1 - tile.x - tile.y) + 0.48 * hollow + (sunny ? 0 : 0.105);
+  float cold = kind == 6 || kind == 12 ? 0.17 : kind == 19 ? 0.10 : 0;
+  float line = 0.62 + 0.91 * (broad - 0.5) + 0.50 * scallop + 0.13 * (gUnit(int2(floor(u / 3)), 459) - 0.5);
+  float depth = year.x * 0.70 + shelter + cold - max(0.07, line);
+  if (depth <= 0 || year.x < 0.08) return;
+  // Already binned by the lamp pass. Warm light melts an irregular opening around a hearth.
+  for (uint i = run.x; i < run.y; i++) {
+    device const Lamp& lamp = S.lamps[i];
+    if (lamp.colour.r <= 1.8 * lamp.colour.b || lamp.colour.w < 0.15) continue;
+    float2 d = lamp.point.xy - u;
+    float reach = min(lamp.point.w * 0.33, TEXELS * 1.36) * (1 + 0.28 * scallop);
+    if (dot(d, d) < reach * reach) return;
+  }
+  o.snow = depth < 0.045 ? 0.54 : depth < 0.16 ? 0.81 : 0.94;
+}
+
 // What has been spilt, burnt or snowed upon it. Each grows from its middle outwards as it gets stronger, so an edge is never a square.
 constant uint gSpilt[8] = {0x8E1419, 0x3E8A2A, 0x1C1826, 0x2456B8, 0xD9A032, 0xE6E4DE, 0xE0609A, 0x7A36B0};
-static void gLayers(thread GroundFace& o, uint z, uint w, float2 u, float q, float top) { if (z == 0) return; int2 a = int2(floor(u / q)); float d = (gUnit(a, 331) - 0.5) * 0.14, n = gNoise(u / 15, 333) * 0.62 + gNoise(u / 6, 335) * 0.38 + d;
+static void gLayers(thread GroundFace& o, uint z, uint w, float2 u, float q, float top) {
+  if (z == 0) {
+    if (o.snow > 0) { o.rgb = mix(o.rgb, o.snow < 0.8 ? float3(187, 213, 239) : float3(236, 244, 255), o.snow); o.material = 0; }
+    return;
+  }
+  int2 a = int2(floor(u / q)); float d = (gUnit(a, 331) - 0.5) * 0.14, n = gNoise(u / 15, 333) * 0.62 + gNoise(u / 6, 335) * 0.38 + d;
   auto over = [&](uint shift, float reach) { float k = float((z >> shift) & 15) / 15; return k <= 0 ? -1.0 : k * reach + 0.12 - n; }; float grey = dot(o.rgb, float3(0.3, 0.59, 0.11));
   float taint = over(16, 0.9); if (taint > 0) { o.rgb = mix(o.rgb, float3(92, 70, 112) * (0.5 + grey / 260), taint > 0.12 ? 0.72 : 0.42); if (gUnit(a >> 1, 337) < 0.05) { o.rgb = float3(196, 96, 214); o.light = o.rgb; o.glow = max(o.glow, 0.7); } o.glow *= 0.8; }
   float wet = over(24, 0.9); if (wet > 0) { o.rgb *= 0.78; if (gNoise(u / float2(13, 5), 339) > 0.74) o.rgb = min(255.0, o.rgb * 1.2 + float3(22, 34, 44)); }
@@ -133,9 +186,10 @@ static void gLayers(thread GroundFace& o, uint z, uint w, float2 u, float q, flo
     o.glow *= 1 - 0.5 * burnt;
   }
   float frost = float((z >> 8) & 15) / 15 * top;
-  if (frost > 0) {
-    float cold = saturate(frost - 0.5 * drift * (4 * frost * (1 - frost)));
+  if (frost > 0 || o.snow > 0) {
+    float cold = max(o.snow, saturate(frost - 0.5 * drift * (4 * frost * (1 - frost))));
     float3 snow = drift < -0.15 ? float3(240, 246, 255) : drift > 0.19 ? float3(222, 233, 247) : float3(232, 241, 250);
+    if (o.snow > 0 && cold == o.snow) snow = o.snow < 0.8 ? float3(187, 213, 239) : float3(236, 244, 255);
     o.rgb = mix(o.rgb, snow, cold); o.material = 0; o.glow *= 1 - 0.6 * cold;
   }
   float odd = over(20, 0.8); if (odd > 0) { float3 x = 128 + 110 * cos(6.283 * (float3(0, 0.33, 0.67) + n * 1.4 + (u.x - u.y) / 160)); o.rgb = mix(o.rgb, x, 0.34); o.light = mix(o.light, x, 0.6); o.glow = max(o.glow, 0.16); }
@@ -167,6 +221,7 @@ static inline float gBlot(float2 u, uint4 k, device const Scene& S) {
 static void gStain(thread GroundFace& o, float2 u, uint4 k, device const Scene& S) {
   float inside = gBlot(u, k, S);
   if (inside < 0) return;
+  o.snow = 0;
   uint hue = (k.w >> 26) & 7;
   float dry = float(k.w >> 29) / 7;
   float3 ink = hue == 0 ? mix(float3(194, 20, 31), float3(97, 53, 37), dry) : gRGB(gSpilt[hue]) * (1 - 0.4 * dry);
@@ -184,8 +239,8 @@ static int2 gOwner(int2 c, float2 u, device const Scene& S) { uint4 k = S.skin[c
   uint4 n = S.skin[o.y * int(S.landSize.x) + o.x]; float2 there = gAt(o, S); if ((n.x >> 24) == 0 || (n.w >> 24 & 1) || abs(there.x - here.x) > 12 || (there.y >= there.x) != (here.y >= here.x)) return c; return o; }
 static inline float gGrain(constant Frame& F) { float x = F.cam.z * 36 / 5.5 * float(F.origin.z) * 0.8; return F.cam.w > 0 ? max(2.0, round(F.cam.w * 36 / 5.5)) : x <= 2 ? 2 : exp2(ceil(log2(x))); }
 
-static GroundFace groundFace(float3 p, uint face, uint paint, constant Frame& F, device const Scene& S) {
-  float2 at = p.xy - (face == 1 ? float2(1, 0) : face == 2 ? float2(0, 1) : float2(0)); int2 size = int2(S.landSize.xy), c = clamp(int2(floor((at - S.land.xy) * S.land.z)), 0, size - 1); uint4 k = S.skin[c.y * size.x + c.x]; GroundFace o = {gRGB(paint), paint >> 24, 0, 0, false}; float q = gGrain(F);
+static GroundFace groundFace(float3 p, uint face, uint paint, constant Frame& F, device const Scene& S, float3 year, bool sunny, uint2 run) {
+  float2 at = p.xy - (face == 1 ? float2(1, 0) : face == 2 ? float2(0, 1) : float2(0)); int2 size = int2(S.landSize.xy), c = clamp(int2(floor((at - S.land.xy) * S.land.z)), 0, size - 1); uint4 k = S.skin[c.y * size.x + c.x]; GroundFace o = {gRGB(paint), paint >> 24, 0, 0, false, 0}; float q = gGrain(F);
   if (face) { if ((k.x >> 24) == 0) return o; // a cliff: a lip of what grows on top, then earth and stone in bands
     float top = gAt(c, S).x, down = top - p.z, along = face == 1 ? p.y : p.x; float2 u = float2(along, p.z); float3 rock = gRGB(k.w & 0xFFFFFF); if ((k.w & 0xFFFFFF) == 0) rock = float3(134, 104, 82); float3 sod = gRGB(S.paint[c.y * size.x + c.x] & 0xFFFFFF);
     float lip = 3.4 + 4.2 * gNoise(float2(u.x / 5, float(c.x + c.y)), 411), band = floor((u.y + 5 * gNoise(u / 24, 413)) / 9), tone = gUnit(int2(int(band), 0), 415); GroundCell s = gCells(float2(u.x / 15, u.y / 9), 0.8, 417);
@@ -194,7 +249,8 @@ static GroundFace groundFace(float3 p, uint face, uint paint, constant Frame& F,
     uint kind = k.x >> 24; if ((kind == 21 || kind == 5) && gNoise(float2(u.x / 5, u.y / 26), 423) > 0.7) { o.rgb = gRGB(k.y & 0xFFFFFF); o.light = o.rgb; o.glow = 0.9; }
     o.rgb *= face == 1 ? 0.92 : 0.74; uint4 lay = k; lay.z &= 0x000F0FFF; if (lay.z) gLayers(o, lay.z, k.w, u * float2(1, 1.7), q, down < 7 ? 1 : 0); return o; }
   float2 u = p.xy; int2 w = gOwner(c, u, S); uint4 n = S.skin[w.y * size.x + w.x]; uint kind = n.x >> 24;
-  if (kind) { uint body = S.paint[w.y * size.x + w.x] & 0x1FFFFFFF; o = gPattern(kind, p.xy, q, gRGB(body), gRGB(n.x), gRGB(n.y), float(n.y >> 24) / 255); float2 me = gAt(c, S);
+  float snowShade = 0;
+  if (kind) { uint body = S.paint[w.y * size.x + w.x] & 0x1FFFFFFF; float broad; o = gPattern(kind, p.xy, q, gRGB(body), gRGB(n.x), gRGB(n.y), float(n.y >> 24) / 255, broad); float2 me = gAt(c, S);
     if (me.y >= me.x) { o.glow = 0; return o; }
     // The grass grows back into the corners of a clearing. Use the actual
     // neighbour's pigment; a path or a stone floor keeps its laid edge.
@@ -224,8 +280,12 @@ static GroundFace groundFace(float3 p, uint face, uint paint, constant Frame& F,
     float2 r = p.xy - (S.land.xy + float2(c) / S.land.z); float cell = 1 / S.land.z; const int2 way[4] = {int2(-1, 0), int2(0, -1), int2(1, 0), int2(0, 1)}; float off[4] = {r.x, r.y, cell - r.x, cell - r.y}; float dark = 0;
     for (int i = 0; i < 4; i++) { int2 e = c + way[i]; if (!gHas(e, S)) { if (off[i] < 2.4 && i > 1) o.rgb = min(255.0, o.rgb * 1.1 + 8); continue; } float2 h = gAt(e, S); float rise = max(h.x, h.y) - me.x; if (rise > 4) { float deep = min(9.0, 2 + rise * 0.22) * (i < 2 ? 1.0 : 0.55); if (off[i] < deep) dark = max(dark, off[i] < deep * 0.45 ? 0.36 : 0.2); }
       else if (i > 1 && me.x - max(h.x, h.y) > 4 && off[i] < 2.4) o.rgb = min(255.0, o.rgb * 1.12 + 9); else if (h.y >= h.x && off[i] < 3 + 3 * gNoise(u / 7, 431)) o.rgb = mix(o.rgb, float3(120, 98, 80), 0.36); }
-    o.rgb *= 1 - dark; }
-  uint z = n.z; if (z == 0 && (kind == 0)) z = k.z; gLayers(o, z & ~15u, k.w, p.xy, q, 1);
+    if (any(year > 0) && !(k.z & 0xF000)) gCalendar(o, p, n, broad, dark, sunny, year, run, S);
+    if (o.snow > 0) snowShade = dark;
+    else o.rgb *= 1 - dark;
+  }
+  gLayers(o, (kind ? n.z : k.z) & ~15u, k.w, p.xy, q, 1);
+  if (snowShade > 0) { o.rgb *= 1 - snowShade; o.snow *= 1 - snowShade; }
   if (k.z & 15) gStain(o, p.xy, k, S);
   return o; }
 // Hills throw their shade on the land beside them. A few steps towards the sun find anything that matters.

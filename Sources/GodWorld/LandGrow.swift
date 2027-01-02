@@ -25,7 +25,8 @@ extension LandDomain {
     func sweep(_ r: Realm) { let n = r.land.tiles.count, k = Int(r.steps % 30); let x = Rules(r)
         var i = k
         while i < n { let t = r.land[i]; count(t); tend(i, t, x, r)
-            let leaf = x.seasons ? Self.leaf(i, r.land, r.years) : 0; if leaves[i] != leaf { leaves[i] = leaf; r.land.redraw(i) }
+            let leaf = x.seasons ? Self.leaf(i, r.land, r.years) : 0
+            if leaves[i] != leaf { leaves[i] = leaf }
             i += 30 }
         if k == 0 { settleCounts(r); seasons(r) }
     }

@@ -9,7 +9,7 @@ enum ShaderSource {
         guard let root = folder ?? EngineShaders.folder else { throw CocoaError(.fileNoSuchFile) }; let files = try FileManager.default.contentsOfDirectory(atPath: root.path).filter { $0.hasSuffix(".metal") && $0 != "Ink.metal" }.sorted()
         var text = try (["Layout.h"] + files).map { try String(contentsOf: root.appendingPathComponent($0), encoding: .utf8) }.joined(separator: "\n").replacingOccurrences(of: "#include \"Layout.h\"", with: "")
         // Without the water pass, water shows its bed with a little haze.
-        if !files.contains("Water.metal") { text += "\nfloat3 waterColour(Ray r, float3 bed, float3 mirrored, float3 light, uint2 P, constant Frame& F, device const Scene& S, float4 air) { return mix(bed, mirrored, 0.2); }\n" }
+        if !files.contains("Water.metal") { text += "\nfloat3 waterColour(Ray r, float3 bed, float3 mirrored, float3 light, uint2 P, constant Frame& F, device const Scene& S, float4 air, float winter) { return mix(bed, mirrored, 0.2); }\n" }
         return text }
 }
 

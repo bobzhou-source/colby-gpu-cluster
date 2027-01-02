@@ -98,14 +98,10 @@ extension GroundCells {
     func sameHeight(as other: Self) -> Bool { heights == other.heights || heights.x.isNaN && other.heights.x.isNaN }
     static func == (a: Self, b: Self) -> Bool { a.paint == b.paint && a.water == b.water && a.skin == b.skin && a.sameHeight(as: b) }
     /// `rise` of the eight neighbours, or nil where water stands or the map ends: a slope climbs over the half tiles along its foot, so whoever walks there takes two small steps and not one big one.
-    init(_ t: Tile, fresh: Bool, verge: Float? = nil, leaf: Int = 0, rises: (Int, Int) -> Int?) { let own = Float(t.rise) * 0.25, solder: Float = t.cover == .solder || t.cover == .etchant ? min(0.5, Float(max(1, t.depth & 0x7F)) * 0.1) : 0
+    init(_ t: Tile, fresh: Bool, verge: Float? = nil, rises: (Int, Int) -> Int?) { let own = Float(t.rise) * 0.25, solder: Float = t.cover == .solder || t.cover == .etchant ? min(0.5, Float(max(1, t.depth & 0x7F)) * 0.1) : 0
         var look = GroundLook.ground(t, fresh: fresh)
         if t.growth == .grass, t.stage >= 160, t.soil.isFertile, !t.hasPool, t.cover == .none {
             look.base = GroundLook.mix(look.base, 0x58A240, 0.16)
-        }
-        if leaf > 0, t.biome.turns, t.soil == .soil || t.soil == .hills, t.cover == .none, !t.hasPool {
-            let tone: UInt32 = leaf == 1 ? 0xC8A24A : 0x9C9468
-            look.base = GroundLook.mix(look.base, tone, 0.18); look.accent = GroundLook.mix(look.accent, tone, 0.3); look.second = GroundLook.mix(look.second, look.base, 0.5)
         }
         if let verge, t.soil == .soil, t.cover == .none, !t.hasPool {
             let base = GroundLook.mix(look.base, 0x6E994D, verge)

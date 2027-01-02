@@ -318,7 +318,11 @@ public final class Desk: Companion, @unchecked Sendable { // `realm` belongs to 
                 if dt > 0, r.frames % 296 == 0 || isNew && b.view.sampleYears.isEmpty { b.view.sample(counts, at: r.years) }
             }
         }
-        if isNew || beats % 60 == 0 || m.wantsSave || (dt == 0 && edited) { let ground = r.land.picture(); mail.withLockUnchecked { $0.view.ground = ground } }; beats += 1
+        if isNew || beats % 60 == 0 || m.wantsSave || (dt == 0 && edited) {
+            let ground = r.land.picture(calendar: Season.colours(year: r.years, enabled: r.hasSeasons))
+            mail.withLockUnchecked { $0.view.ground = ground }
+        }
+        beats += 1
         if said != nil || failure != nil || saved != nil { mail.withLockUnchecked { b in
             if let said { b.view.said = said; b.view.reply += 1 }
             if let failure, !m.wantsSave || b.saveID == m.saveID { b.view.failure = failure; b.view.error += 1 }
@@ -329,7 +333,10 @@ public final class Desk: Companion, @unchecked Sendable { // `realm` belongs to 
 
 extension Land {
     /// The land from far above, 0xRRGGBB in rows.
-    public func picture() -> [UInt32] { tiles.map(\.colour) }
+    public func picture(calendar: SIMD3<Float> = .zero) -> [UInt32] {
+        if calendar == .zero { return tiles.map(\.colour) }
+        return tiles.map { $0.mapColour(calendar) }
+    }
 }
 extension Tile {
     /// The same pool, ice or snow as on the ground, over the underlying tile.
@@ -341,6 +348,21 @@ extension Tile {
     var colour: UInt32 {
         if fire > 40 { return 0xF08A2E }
         return surfaceColour ?? dryColour
+    }
+    /// The save thumbnail has one sample per tile, so use the mean coverage of a
+    /// drift here. All camera zooms use the actual contour in Ground.metal.
+    func mapColour(_ calendar: SIMD3<Float>) -> UInt32 {
+        guard !hasPool, fire == 0, cover == .none, soil != .sand, !soil.isSea,
+              biome.warmth < 10, biome != .coolantFen else { return colour }
+        var base = dryColour
+        if biome.turns {
+            let tree = growth == .tree
+            if calendar.y > 0 { base = GroundLook.mix(base, tree ? 0xDF8224 : 0xD39235, calendar.y * (tree ? 0.87 : 0.4)) }
+            if calendar.z > 0 { base = GroundLook.mix(base, tree ? 0xF7B6C4 : 0x9EDB55, calendar.z * (tree ? 0.18 : 0.24)) }
+        }
+        let drift = max(0, calendar.x - 0.18) * (soil == .summit || soil == .mountain ? 1 : 0.79)
+        let snow = max(Float(snowDepth) / 15, drift)
+        return snow > 0 ? GroundLook.mix(base, 0xE4EDF0, snow) : base
     }
     private var dryColour: UInt32 {
         switch cover { case .solder: return 0xF0A040; case .slag: return 0x4A4346; case .etchant: return 0x9BE05A; case .etched: return 0x7F8A5C; case .bitrot: return 0xC04FB8; case .saltsand: return 0xE6DCC0; case .road: return 0x6E6A66; case .field: return 0xB99B4B

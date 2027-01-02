@@ -99,8 +99,23 @@ final class LandTests: XCTestCase {
         XCTAssertFalse(r.land.tiles.indices.contains { $0 % 64 < 8 && land.leaves[$0] > 0 }, "a cactus has no autumn")
         run(t, toYear: 1.05); XCTAssertFalse(land.leaves.contains { $0 > 0 })
         var tree = Tile(); tree.biome = .meadow; tree.growth = .tree; tree.stage = 200
-        XCTAssertNotEqual(Picture.plantKey(tree, 7), Picture.plantKey(tree, 7, leaf: 1)); XCTAssertEqual(Picture.Plant(Picture.plantKey(tree, 7, leaf: 2), 7).leaf, 2)
-        XCTAssertNotEqual(GroundCells(tree, fresh: false) { _, _ in nil }.paint, GroundCells(tree, fresh: false, leaf: 1) { _, _ in nil }.paint)
+        // Even a forced visit to a tile whose leaves turned must reuse its paint and tree.
+        let picture = Picture()
+        r.land.edit(7) { $0 = tree }
+        r.news.scene.removeAll(); picture.draw(r)
+        XCTAssertTrue(r.news.scene.contains { if case let .put(_, x) = $0 { return x.deciduous && x.catchesSnow }; return false })
+        land.leaves[7] = 1; r.land.redraw(7)
+        r.news.scene.removeAll(); picture.draw(r)
+        XCTAssertFalse(r.news.scene.contains { switch $0 { case .patch, .put: true; default: false } })
+        var view = Desk.View(); view.laws["sky.seasons"] = true; view.year = 0.49
+        let autumn = tree.mapColour(view.calendarTint)
+        XCTAssertGreaterThan(autumn >> 16, tree.colour >> 16)
+        view.year = 0.70
+        XCTAssertGreaterThan(tree.mapColour(view.calendarTint) & 255, autumn & 255)
+        var field = tree; field.cover = .field
+        XCTAssertEqual(field.mapColour(view.calendarTint), field.colour)
+        view.laws["sky.seasons"] = false
+        XCTAssertEqual(tree.mapColour(view.calendarTint), tree.colour)
     }
     func testRainDoesNotRipenAVillageField() {
         for seasons in [true, false] { let t = field(.meadow), r = t.r, i = 30 * 64 + 30; r.setLaw("sky.seasons", seasons)
