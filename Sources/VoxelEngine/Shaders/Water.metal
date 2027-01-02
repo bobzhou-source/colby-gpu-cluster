@@ -32,7 +32,9 @@ kernel void fxMirror(constant Frame& F [[buffer(0)]], device const Scene& S [[bu
 
 // Tones from the app's canyon palette: abyss, deep, mid, jade, shelf, shallows; and what cold and snow make of them.
 constant uint fxTones[6] = {0x20697F, 0x257589, 0x297F90, 0x2D8A97, 0x45A9A8, 0x8AD0C4}, fxCold[6] = {0x2D4860, 0x32506A, 0x36566F, 0x3B5F78, 0x5F86A0, 0xB9CBD8};
-float3 waterColour(Ray r, float3 bed, float3 mirrored, float3 light, uint2 P, constant Frame& F, device const Scene& S, float4 air, float winter) {
+// Keep the water arithmetic independent of the inlined land pass. Otherwise a
+// change to valley ground can shift the live city's reflections by a texel.
+__attribute__((noinline)) float3 waterColour(Ray r, float3 bed, float3 mirrored, float3 light, uint2 P, constant Frame& F, device const Scene& S, float4 air, float winter) {
   float2 pp = projectedOf(P, F), at = groundOf(pp) + r.s, w = at / TEXELS;
   float bar = 0.77 * sin(w.x * 0.153 + 1.6 * sin(w.y * 0.084)) + 0.6 * sin(w.y * 0.2 - w.x * 0.059), shore = fxShore(at, S), depth = shore + bar; uint tone;
   if (depth < 1.7) tone = 5; else if (depth < 3.7) tone = 4; else if (depth < 7.6) tone = 3;

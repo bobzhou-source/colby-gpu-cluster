@@ -100,7 +100,7 @@ final class LandTests: XCTestCase {
         run(t, toYear: 1.05); XCTAssertFalse(land.leaves.contains { $0 > 0 })
         var tree = Tile(); tree.biome = .meadow; tree.growth = .tree; tree.stage = 200
         // Even a forced visit to a tile whose leaves turned must reuse its paint and tree.
-        let picture = Picture()
+        let picture = GodWorld.Picture()
         r.land.edit(7) { $0 = tree }
         r.news.scene.removeAll(); picture.draw(r)
         XCTAssertTrue(r.news.scene.contains { if case let .put(_, x) = $0 { return x.deciduous && x.catchesSnow }; return false })
