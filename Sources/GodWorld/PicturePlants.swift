@@ -115,7 +115,7 @@ enum Plants {
             else { self = t.taint >= 32 ? .tainted : .healthy }
         }
     }
-    static func model(_ g: Growth, _ b: Biome, _ v: Int, _ stage: Int, _ condition: Condition = .healthy, art: (any PlaceArt)?) -> Kit {
+    static func model(_ g: Growth, _ b: Biome, _ v: Int, _ stage: Int, _ condition: Condition = .healthy, leaf: Int = 0, art: (any PlaceArt)?) -> Kit {
         if g == .tree, condition == .charred || condition == .smouldering {
             var k = Kit()
             let h = 25 + 4 * v, bark = GroundLook.mix(crown(b).trunk, 0x56443F, 0.8)
@@ -148,6 +148,11 @@ enum Plants {
         case .stone, .copper, .silicon, .gold, .cobalt, .moonstone: ore(g, b, v)
         case .bones: bones(v % 2)
         case .coral: coral(v) }
+        if leaf > 0 {
+            // Autumn has three colours; in winter what still hangs there is merely tired.
+            let tone: C = leaf == 1 ? [0xD9A63A, 0xD07A34, 0xB8553A][v % 3] : 0x8C8464, much: Float = leaf == 1 ? 0.42 : 0.34
+            for i in k.boxes.indices where k.boxes[i].material == .foliage { k.boxes[i].color = GroundLook.mix(k.boxes[i].color, tone, much) }
+        }
         if condition == .tainted {
             // Dry tips and patches of rot, without losing the underlying species' palette.
             for i in k.boxes.indices where k.boxes[i].material != .wood {
