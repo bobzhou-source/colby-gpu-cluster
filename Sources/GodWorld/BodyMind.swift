@@ -18,7 +18,7 @@ enum BodyMind {
         u("landfall", "Getting out of the water", "This is deeper than it looked.", .now, 2, 3, common: true, [.ground(.water, above: 0.6), .not(.me(.swimming)), .not(.me(.flying))], to: ["urge.body.warm", "urge.body.wash"], from: ["make.finned"])
         u("flee", "Running away", "Remembers an appointment elsewhere.", .now, 1, 4, common: true, [person, .need(.safety, below: 0.35)], to: quarrel, from: ["trait.brave"])
         u("hitback", "Hitting back", "They started it.", .now, 1.4, 3, common: true, [person, grown, .need(.safety, below: 0.85)], to: ["trait.veteran", "trait.limping"] + quarrel)
-        u("standback", "Giving them room", "Everybody knows what runs in that family.", .pressing, 1, 3, [person], to: ["status.brimming"])
+        u("standback", "Giving them room", "Everybody knows what runs in that family.", .pressing, 1, 3, [person], to: ["status.brimming", "clan.fizzblood", "trait.shortcircuit"])
         u("lastwalk", "A last walk", "Has hugged everybody once. Asks them not to come along.", .wish, 30, 8, [person, grown, awake, .status("brimming")], to: ["status.brimming", "urge.body.standback", "urge.body.mourn"])
         u("provisions", "Fetching a meal", "Carries a share from the village stores to a hungry neighbour, or eats there.", .pressing, 1, 0, [person], to: ["event.ate", "event.gave"], from: ["need.food", "status.starving"])
         u("forage", "Looking for food", "Berries do not run away.", .pressing, 1, 4, common: true, [.need(.food, below: 0.35)], to: ["food.berries"])
