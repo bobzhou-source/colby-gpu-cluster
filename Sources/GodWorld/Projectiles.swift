@@ -7,7 +7,7 @@ import simd
 struct Impact: Codable {
     enum Effect: Codable {
         case art(String), arrow(Float), naval, tower(Float, String?, Double), hunt(Float, Wound)
-        case curse, snow, brew, ray(Float), breath(Bool), spit, kindle(Int)
+        case curse, snow, brew, ray(Float), breath(Bool), spit, kindle(Int), play
     }
     var effect: Effect, shot: Shot, by, target: BodyID?
     var hit: BodyID?, point: SIMD2<Float> = .zero, hull: Ref?
@@ -58,6 +58,7 @@ struct Impact: Codable {
             guard let by else { return }
             if let i = r.land.index(point), !r.land[i].isBuilt { r.land.edit(i) { $0.cover = .etchant; $0.depth = 2 } }
             r.part(LifeDomain.self).splash(by, point, 1.1, 35, .etch, 0, r)
+        case .play: if let hit, let by { r.part(BodyDomain.self).snowed(hit, by: by, r) }
         case .kindle(let tile): if r.land.tiles.indices.contains(tile), r.land[tile].growth == .tree { r.part(LandDomain.self).ignite(tile, r) }
         }
     }
@@ -115,6 +116,8 @@ extension Realm: ShotWatch {
     }
 
     public func stray(_ victim: BodyID, by id: BodyID?, camp: UInt16, at p: SIMD3<Float>) {
+        // A snowball thrown in fun is no stray shot, whoever it finds.
+        if let id, souls[id]?.urge == "body.snow" { return }
         // Nobody apologises to a wild boar, and who is at somebody's throat has no stray shots for him.
         guard let hurt = souls[victim], victim != id, has(victim, tag: .person) || hurt.isFavourite || hurt[.village] != 0 else { return }
         let theirs = hurt[.kingdom], ours = id.flatMap { souls[$0]?[.kingdom] } ?? Ref(camp), gifts = part(GiftsDomain.self)

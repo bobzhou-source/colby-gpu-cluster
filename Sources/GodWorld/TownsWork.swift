@@ -75,7 +75,7 @@ extension TownsDomain {
                 d.phase = 1; if r.thinker != nil { r.afflict(id, "asleep", for: 30) } }
             if r.thinker == nil { r.souls[id]!.needs[Need.sleep.rawValue] = min(1, s.needs[Need.sleep.rawValue] + 0.012) }; let isMorning = urge == "towns.nap" ? r.isNight : !r.isNight; return s.needs[Need.sleep.rawValue] >= 0.98 || isMorning && s.needs[Need.sleep.rawValue] > 0.5 ? .done : .going
         case "towns.mend": return find("infirmary", t, near: p, r) != nil ? into("infirmary", 12) : s.home != 0 && works(s.home, r) ? { d.thing = s.home; return into("house", 12) { r.mend(id, 10) } }() : .failed
-        case "towns.warm": if d.thing == 0, s.home != 0, works(s.home, r) { d.thing = s.home }; return d.thing != 0 && r.structures[d.thing]?.kind != "fire" ? into("house", 9) : beside("fire", 9) {}
+        case "towns.warm": if d.thing == 0, s.home != 0, works(s.home, r), r.structures[s.home]?.fire == 0 { d.thing = s.home }; return d.thing != 0 && r.structures[d.thing]?.kind != "fire" ? into("house", 9) : beside("fire", 9) {}
         case "towns.shelter": let sky = r.part(SkyDomain.self)
             if d.phase == 1 { return works(d.thing, r) && r.structures[d.thing]!.fire == 0 ? sky.isThundering(over: p, r) ? .going : .done : .failed }
             if d.thing == 0 { let roofs = t.builds.filter { b in works(b, r) && r.structures[b]!.fire == 0 && ["house", "hall", "store", "temple", "library"].contains(r.structures[b]!.kind) }
