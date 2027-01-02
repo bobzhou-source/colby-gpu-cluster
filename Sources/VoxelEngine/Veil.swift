@@ -55,21 +55,34 @@ final class GroundPass: EnginePass {
     var zoom: Float = 1
     var isMoving: Bool { veil.map { !$0.brush.isEmpty } ?? false }
     private let device: MTLDevice, cover: MTLRenderPipelineState, shade: MTLRenderPipelineState
-    private var zones: MTLBuffer?, clouds: [Plume] = []
+    private var zones: MTLBuffer?
+    private(set) var clouds: [Plume] = []
     init(device: MTLDevice, library: MTLLibrary, format: MTLPixelFormat) throws { self.device = device
         cover = try EffectPipes.over(device, library, format, "fxVeilVertex", "fxVeilFragment"); shade = try EffectPipes.over(device, library, format, "fxShadeVertex", "fxShadeFragment") }
     /// Clouds where they are now.
-    func look(_ plumes: [Plume]) { clouds = plumes.filter { $0.kind == .cloud && $0.strength > 0.02 } }
+    func look(_ plumes: [Plume]) {
+        clouds = plumes.filter { $0.kind == .cloud && $0.strength > 0.02 && ($0.style == .classic || $0.age < 1 && $0.radius.x > 0) }
+    }
     /// The round lumps a cloud is made of, around its middle, in its own widths: x, y, z, radius. The same for its picture and its shadow.
     static func lumps(_ id: UInt64) -> [SIMD4<Float>] { let n = 9 + Int(id % 4); return (0..<n).map { i in let a = Float(i) * 2.39996 + Float(id % 89) * 0.7, r = i == 0 ? 0 : 0.28 + 0.62 * Float(i) / Float(n), big = i == 0 ? 0.5 : 0.42 - 0.2 * Float(i) / Float(n)
         return SIMD4(cos(a) * r, sin(a) * r * 0.62, big * 0.55 + (i == 0 ? 0.16 : 0), big) } }
     func overPicture(_ c: PassContext, _ e: MTLRenderCommandEncoder) {
         if !clouds.isEmpty { var quads: [Shade] = [], lumps: [SIMD4<Float>] = []; let ray = c.frame.sunRay, lean = ray.w > 0 ? SIMD2(ray.x, ray.y) : .zero, deep = Float(0.34) * (ray.w > 0 ? 1 : 0.6) * (1 - 0.5 * c.sky.night) * (1 - 0.5 * c.sky.overcast)
-            for p in clouds.prefix(64) { let from = lumps.count, wide = p.radius.x, flow = VolumesPass.flowing(p)
-                if flow { lumps.append(SIMD4(p.base.x, p.base.y, wide, 0) * texels) }
-                else { for l in Self.lumps(p.id) { lumps.append(SIMD4(p.base.x + l.x * wide, p.base.y + l.y * wide, l.w * wide, 0) * texels) } }
-                var box = SIMD4<Float>(.infinity, .infinity, -.infinity, -.infinity); for z in [Float(-1), 4] { let m = p.base.xy - lean * (p.base.z - z), r = wide * (flow ? 1.4 : 1.2); for q in [SIMD2<Float>(-r, -r), SIMD2<Float>(r, -r), SIMD2<Float>(-r, r), SIMD2<Float>(r, r)] { let s = VolumesPass.project(SIMD3(m + q, z)); box = SIMD4(min(box.x, s.x), min(box.y, s.y), max(box.z, s.x), max(box.w, s.y)) } }
-                let run = SIMD4(UInt32(from), UInt32(lumps.count - from), flow ? max(1, UInt32(p.style.rawValue)) : 0, VolumesPass.seed(p))
+            for (index, p) in clouds.enumerated() { let from = lumps.count, wide = p.radius.x
+                if VolumesPass.flowing(p) {
+                    lumps.append(WeatherBank.shadow(p))
+                    WeatherBank.each(p) { c in lumps.append(SIMD4(c.x, c.y, 1 / (c.z * c.z), 0)) }
+                    let run = SIMD4(UInt32(from), UInt32(lumps.count - from), 1, 0)
+                    let a = VolumesPass.project(p.base), pad = wide * 10 + 1
+                    let box = SIMD4(a.x - pad, a.y - pad, a.x + pad, a.y + pad + 5.5 * (p.base.z + 4))
+                    let ink = (0.34 - 0.12 * c.sky.night) * min(1, p.strength)
+                    quads.append(Shade(box: box, run: run, body: SIMD4(0, 0, p.base.z * texels, ink)))
+                    continue
+                }
+                guard index < 64 else { continue }
+                for l in Self.lumps(p.id) { lumps.append(SIMD4(p.base.x + l.x * wide, p.base.y + l.y * wide, l.w * wide, 0) * texels) }
+                var box = SIMD4<Float>(.infinity, .infinity, -.infinity, -.infinity); for z in [Float(-1), 4] { let m = p.base.xy - lean * (p.base.z - z), r = wide * 1.2; for q in [SIMD2<Float>(-r, -r), SIMD2<Float>(r, -r), SIMD2<Float>(-r, r), SIMD2<Float>(r, r)] { let s = VolumesPass.project(SIMD3(m + q, z)); box = SIMD4(min(box.x, s.x), min(box.y, s.y), max(box.z, s.x), max(box.w, s.y)) } }
+                let run = SIMD4(UInt32(from), UInt32(lumps.count - from), 0, VolumesPass.seed(p))
                 quads.append(Shade(box: box, run: run, body: SIMD4<Float>(lean.x, lean.y, p.base.z * texels, deep * min(1, p.strength)))) }
             let a = device.buffer(quads), b = device.buffer(lumps); EffectPipes.bind(c, e); e.setRenderPipelineState(shade); e.setVertexBuffer(a, offset: 0, index: 6); e.setFragmentBuffer(a, offset: 0, index: 6); e.setFragmentBuffer(b, offset: 0, index: 7); e.drawPrimitives(type: .triangleStrip, vertexStart: 0, vertexCount: 4, instanceCount: quads.count) }
         guard let v = veil, v.width > 0, !v.zones.isEmpty else { return }

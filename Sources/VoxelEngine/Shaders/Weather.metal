@@ -33,6 +33,39 @@ vertex FxMark fxFallVertex(uint v [[vertex_id]], uint i [[instance_id]], constan
   m.kind = 2; m.from = floor(a); m.to = m.from + side; float alpha = (kind == 1 ? 0.92 : ember ? 0.95 : 0.75) * fade; float3 tone = kind == 1 ? fxRGB(0xF4F7FB) * day : ember ? fxRGB(0xFF8A3D) : fxRGB(0x2A2630) * day; m.ink = float4(tone * alpha, alpha);
   return fxBounds(v, m, m.from, m.to, F, A); }
 
+// Unlike global weather, a shower belongs to a moving plume, even under a clear sky.
+// World-space height lets the usual mark fragment hide drops behind roofs and hills.
+struct FxShower { float4 place; uint seed, style; float strength; }; // centre, radius in world units
+vertex FxMark fxShowerVertex(uint v [[vertex_id]], uint i [[instance_id]], constant Frame& F [[buffer(0)]],
+                            constant FxAir& A [[buffer(5)]], constant FxShower& source [[buffer(6)]]) {
+  uint seed = fxMix(i ^ fxMix(source.seed)), style = source.style;
+  bool rain = style == fxRainBank || style == fxThunder;
+  float4 h = fxUnit(seed);
+  float beat = A.clock.x * (rain ? 2.1 : style == fxEmberBank ? 0.5 : 0.28) * (0.84 + 0.32 * h.y) + h.x + h.w / 256;
+  float u = fract(beat);
+  float4 drop = fxUnit(fxMix(seed + uint(int(floor(beat))) * 977u));
+  float angle = drop.x * 2 * M_PI_F;
+  float2 d = float2(cos(angle), sin(angle)) * sqrt(drop.y) * source.place.w;
+  // Spread along the bank's width, with a shallower row in the direction of the viewer.
+  float2 xy = source.place.xy + float2(d.x + 0.58 * d.y, -d.x + 0.58 * d.y) * 0.64;
+  float z = mix(source.place.z, -1.0, u);
+  float2 p = projectWorld(float3(xy, z) * TEXELS);
+  p.x += rain ? 1.8 * u : 1.45 * sin(6.28 * (drop.z + u) + u * 3);
+  float2 cell = floor(fxCellAt(p, F));
+  float alpha = source.strength * smoothstep(0.0, 0.09, u);
+  FxMark m;
+  m.s = z * TEXELS / RISE; m.size = 1;
+  if (rain) {
+    m.kind = 0; m.from = cell + 0.5; m.to = m.from - float2(1, 3 + floor(drop.z * 4));
+    m.ink = float4(fxRGB(drop.w < 0.5 ? 0xA4D7FF : 0xD8F2FF), 1) * (alpha * 0.86);
+    return fxBounds(v, m, floor(m.to) - 1, cell + 2, F, A);
+  }
+  m.kind = 2; m.from = cell; m.to = cell + (drop.w < 0.56 ? 2.0 : 1.0);
+  float3 tint = style == fxSnowBank ? float3(1) : fxRGB(drop.z < 0.55 ? 0xFF722D : 0xFFDE67);
+  m.ink = float4(tint, 1) * alpha;
+  return fxBounds(v, m, m.from, m.to, F, A);
+}
+
 // Where a drop lands: a ring that opens on water and wet flats, two flecks thrown up from anything else.
 vertex FxMark fxSplashVertex(uint v [[vertex_id]], uint i [[instance_id]], constant Frame& F [[buffer(0)]], device const Ray* kept [[buffer(2)]], device const Ray* layer [[buffer(3)]], device const ushort* tiles [[buffer(4)]], constant FxAir& A [[buffer(5)]], constant FxRain& R [[buffer(6)]]) {
   FxFall f = fxFall(i >> 1, 16, 0.24, F, A, R, kept, layer, tiles); if (f.age < 0 || !f.lands || f.h.w >= min(1.0, A.weather.z)) return fxNothing();

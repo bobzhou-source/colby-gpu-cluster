@@ -3,16 +3,46 @@ import Foundation
 import Metal
 import simd
 
+/// Translucent weather does not replace a solid in the depth buffer. Inspect it
+/// separately so brushes and powers still reach the land underneath.
+public protocol CloudQuery: Sendable {
+    func cloud(above ground: SIMD3<Float>, zoom: Float) -> (id: UInt64, shadow: Bool)?
+}
+
 /// Answers from the same bricks and the same rays the picture is made of. Safe from any thread.
-final class EngineQuery: WorldQuery, @unchecked Sendable {
+final class EngineQuery: WorldQuery, CloudQuery, @unchecked Sendable {
     private struct Solid { let id: InstanceID, number: Int, tag: UInt32, instance: Instance, box: Extent, cos, sin: Float }
-    private struct Picture { let camera: Camera, view: View, torus: SIMD2<Int>, rays, layer: MTLBuffer, table: [UInt16] }
+    private struct Picture { let camera: Camera, view: View, torus: SIMD2<Int>, rays, layer: MTLBuffer, table: [UInt16], clouds: [Plume] }
     private let store: BrickStore, lock = NSLock(); private static let cell: Float = 8 * texels
     private var owner: [Int: UInt32] = [:], solids: [Solid] = [], cells: [SIMD2<Int32>: [Int]] = [:], terrain = Terrain(), picture: Picture?
     init(_ store: BrickStore) { self.store = store }
 
     /// Which rays are on screen. Every frame.
-    func show(_ camera: Camera, _ view: View, torus: SIMD2<Int>, rays: MTLBuffer, layer: MTLBuffer, table: [UInt16]) { lock.withLock { picture = Picture(camera: camera, view: view, torus: torus, rays: rays, layer: layer, table: table) } }
+    func show(_ camera: Camera, _ view: View, torus: SIMD2<Int>, rays: MTLBuffer, layer: MTLBuffer, table: [UInt16], clouds: [Plume]) { lock.withLock { picture = Picture(camera: camera, view: view, torus: torus, rays: rays, layer: layer, table: table, clouds: clouds) } }
+
+    func cloud(above ground: SIMD3<Float>, zoom: Float) -> (id: UInt64, shadow: Bool)? {
+        guard let clouds = lock.withLock({ picture?.clouds }), !clouds.isEmpty else { return nil }
+        let at = VolumesPass.project(ground), cover = WeatherBank.cover(zoom)
+        var front: (Float, UInt64)?, shade: UInt64?
+        for p in clouds where p.style != .classic {
+            let d = (at - VolumesPass.project(p.base)) / (7.5 * p.radius.x)
+            let b = WeatherBank.shadow(p), q = ground.xy - SIMD2(b.x, b.y)
+            let s = SIMD2((q.x - q.y) * b.z, (-q.x - q.y) * b.w)
+            let body = cover > 0 && abs(d.x) < 1.2 && abs(d.y) < 1.12
+            let shadow = cover < 1 && ground.z < p.base.z && abs(s.x) < 1.32 && abs(s.y) < 1.32
+            guard body || shadow else { continue }
+            WeatherBank.each(p) { c in
+                let v = SIMD2(c.x, c.y), rr = c.z * c.z
+                if body && simd_distance_squared(SIMD2(d.x, -d.y), v) < rr {
+                    let key = (p.base.x + p.base.y + p.base.z, p.id)
+                    if front == nil || key > front! { front = key }
+                }
+                if shadow && simd_distance_squared(s, v) < rr { shade = p.id }
+            }
+        }
+        if let front { return (front.1, false) }
+        return shade.map { ($0, true) }
+    }
     /// What stands where. When something settled changed, and a few times a second for movers.
     private var describing = false
     var isBusy: Bool { lock.withLock { describing } }

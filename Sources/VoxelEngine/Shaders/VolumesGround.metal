@@ -10,10 +10,17 @@ fragment float4 fxShadeFragment(FxFlat in [[stage_in]], constant Frame& F [[buff
   uint2 P = uint2(int2(in.at.xy) * F.origin.z + F.origin.xy); Ray r = seenAt(P, F, kept, layer, tiles); if (r.s < -1e8) discard_fragment(); device const FxShade& C = list[in.one];
   int2 cell = fxCell(in.at.xy, F); float3 p = float3(groundOf(fxPoint(float2(cell) + 0.5, F)), 0) + r.s * float3(1, 1, RISE); float2 q = p.xy + C.body.xy * (C.body.z - p.z); float in_ = -1;
   if (C.run.z > 0) {
-    float4 bank = lumps[C.run.x]; float2 d = (q - bank.xy) / bank.z;
-    float k = fxBank(float2(d.x - d.y, -d.x - d.y) * float2(0.7333, 0.94), A.clock.x, fxMix(C.run.w), C.run.z, true).x;
-    if (k <= 0) discard_fragment();
-    float a = C.body.w * (k > 0.2 ? 0.82 : 0.4); return float4(float3(22, 26, 58) / 255 * a, a); }
+    if (p.z >= C.body.z) discard_fragment();
+    float4 bank = lumps[C.run.x]; float2 d = p.xy / TEXELS - bank.xy;
+    float2 at = float2(d.x - d.y, -d.x - d.y) * bank.zw;
+    if (any(abs(at) > 1.32)) discard_fragment();
+    float nearest = 2;
+    for (uint i = C.run.x + 1; i < C.run.x + C.run.y; ++i) {
+      float2 v = at - lumps[i].xy;
+      nearest = min(nearest, dot(v, v) * lumps[i].z);
+    }
+    float a = C.body.w * (1 - smoothstep(0.34, 1.62, nearest));
+    return float4(float3(22, 26, 58) / 255 * a, a); }
   for (uint i = C.run.x; i < C.run.x + C.run.y; i++) in_ = max(in_, 1 - length(q - lumps[i].xy) / lumps[i].z); float k = in_ * 5 + (fxBayer(cell) - 0.5) * 0.7; if (k <= 0) discard_fragment();
   float a = C.body.w * (k > 0.7 ? 1 : 0.5); return float4(float3(22, 26, 58) / 255 * a, a); }
 

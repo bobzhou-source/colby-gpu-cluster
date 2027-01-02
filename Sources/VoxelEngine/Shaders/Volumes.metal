@@ -64,7 +64,7 @@ static inline float2 fxCurrent(float2 q, float t, uint seed) {
   return roll + 0.44 * fxEddy(q * 2.43 + roll.yx * 0.82 - float2(0.29, 2.91) * t, seed ^ 131u);
 }
 
-// Mirrors Plume.Style. The crown and the sun's view of it share the same ragged footprint.
+// Mirrors Plume.Style.
 enum FxStyle { fxClassic, fxFlow, fxSpark, fxTrail, fxWhirl, fxSpout, fxMolten,
                fxRainBank, fxThunder, fxSnowBank, fxSoot, fxSeedBank, fxStray, fxTemper, fxEmberBank, fxEtch, fxSolder };
 // Lay the nearer curl over the farther one; comparing distances to their centres would leave straight seams.
@@ -77,36 +77,28 @@ static inline void fxCurl(thread float2& hit, float2 p, float2 centre, float rad
   hit = float2(1, tint + shade);
 }
 
-// One continuous span per column, like the city's overlapping stepped cloud stamp.
-// Return distance inside the silhouette and a palette tone. The sun sees the same
-// shoulders from above; only the picture has a belly, a shaded shelf and a lit rim.
-static inline float2 fxBank(float2 q, float clock, uint seed, uint style, bool shadow) {
-  float t = clock * (style == fxStray ? 0.24 : 0.14);
-  float crown = style == fxThunder ? 1.18 : style == fxTemper ? 0.48 : style == fxSoot ? 0.53 :
-                style == fxEmberBank ? 0.97 : style == fxRainBank ? 0.67 : style == fxSolder ? 0.61 : 0.82;
-  float width = style == fxStray ? 0.7 : style == fxSeedBank ? 0.82 : style == fxSoot ? 1.08 : 0.96;
-  float x = q.x / width, y = shadow ? q.y : q.y / crown;
-  if (abs(x) >= 1.1 || (!shadow && (y < -0.28 || y > 1.04))) return float2(-1, 0);
-  float2 roll = fxEddy(float2(x * 6.3, t), seed ^ 19u);
-  float span = sqrt(max(0.0, 1 - x*x / 1.21));
-  float top = 0.05 + span * 0.26;
-  for (int i = -2; i <= 2; i++) {
-    float side = abs(float(i)), column = float(i) * 0.38;
-    if (abs(x - column) > 0.51) continue;
-    float2 swell = fxEddy(float2(float(i) * 3.7, t), seed);
-    float size = 0.43 - side * 0.084 + 0.035 * swell.y;
-    float dx = (x - column - 0.04 * swell.x) / size;
-    float height = 0.81 - 0.20 * side + 0.105 * swell.y;
-    top = max(top, 0.05 + height * sqrt(max(0.0, 1 - dx*dx)));
+// The first round in front owns the cell. Only the union is composited, so
+// overlapping lobes never darken one another or leave seams as the bank fades.
+static float4 fxBank(device const FxPlume& U, device const FxPuff* puffs, float2 p, float4 depths, constant FxAir& A) {
+  for (uint i = U.run.y; i > 0; --i) {
+    FxPuff f = puffs[U.run.x + i - 1];
+    float2 d = (p - f.at.xy) / f.at.w;
+    float rr = dot(d, d);
+    if (rr >= 1) continue;
+    float bulge = sqrt(1 - rr);
+    float open = U.body.x * fxOpen(depths, f.at.z + bulge * f.at.w * 3.3);
+    if (open <= 0) continue;
+    // Three flat inks. The light wraps round each dome from the upper left;
+    // the small curls low on its belly catch less of it.
+    float lit = dot(float3(d, bulge), float3(-0.53, -0.71, 0.46)) + f.heat.x * 0.56;
+    uint tone = lit > 0.59 ? 5 : lit > -0.08 ? 3 : 1;
+    float3 light = min(1.0, fxLight(A, float3(0, 0, 1)) * 0.72 + 0.28);
+    uint style = uint(U.body.w);
+    if (style == fxEmberBank || style == fxSolder || style == fxStray) light = mix(light, float3(1), float(tone) * 0.18);
+    return float4(U.ramp[tone].rgb * light * open, open);
   }
-  top += span * roll.y * (style == fxSnowBank ? 0.031 : 0.054);
-  if (shadow) return float2(0.48 * span + 0.55 * top - abs(y), 0);
-  float bottom = 0.05 - span * (0.23 + 0.046 * roll.x);
-  float rim = top - y, base = y - bottom;
-  float shade = base < 0.075 ? 1 : base < 0.18 + 0.045 * roll.y ? 2 :
-                rim < 0.066 ? 5 : rim < 0.17 + 0.06 * roll.x ? 4 : 3;
-  if (style == fxEmberBank || style == fxSolder) shade = min(5.0, shade + (x*x + y*y < 0.39 + 0.19 * roll.x ? 2 : 0));
-  return float2(min(min(rim, base), 1.1 - abs(x)), shade);
+  discard_fragment();
+  return 0;
 }
 
 // Each birth keeps its own winding path until it disperses. Three shrinking curls separate at the tip.
@@ -176,20 +168,7 @@ static float4 fxField(device const FxPlume& U, FxPuff f, float2 p, int2 cell, fl
   float wind = clamp((A.weather.x - A.weather.y) * 0.48, -0.72, 0.72);
   float tone = 0, a = 1, front = r, u = saturate(y);
   float3 light = min(1.03, fxLight(A, float3(0, 0, 1)));
-  if (kind == 7) {
-    // Quantize to whole art cells even at street zoom. Zoom thins the ink,
-    // not the lobes: reducing their radii independently tore the bank apart.
-    float grain = A.view.z * max(1.0, round(r / (28 * A.view.z)));
-    float2 q = floor(delta / grain + 0.5) * (grain / r) * float2(1, -1);
-    float2 bank = fxBank(q, A.clock.x, seed, style, false);
-    float edge = mix(0.16, 0.045, U.body.x);
-    if (bank.x <= edge * fxBayer(cell)) discard_fragment();
-    tone = bank.y;
-    if (style == fxEmberBank || style == fxSolder || style == fxStray) light = mix(light, float3(1), saturate(tone * 0.23));
-    float pixel = A.view.z / A.view.w;
-    a = mix(0.32, 0.72, smoothstep(0.07, 0.45, pixel)) * sqrt(U.body.x);
-    front = r * 0.6; u = 0;
-  } else if (kind == 4) {
+  if (kind == 4) {
     if (y < -0.24 || y > 1.42) discard_fragment();
     light = 1;
     if (style == fxSpark) {
@@ -288,20 +267,10 @@ static float4 fxField(device const FxPlume& U, FxPuff f, float2 p, int2 cell, fl
     light = 1; front = width;
   }
   float open = fxOpen(depths, mix(f.at.z, f.heat.z, u) + front * 3.3);
-  if (kind == 7) {
-    open *= a;
-    if (open <= 0) discard_fragment();
-  } else {
-    // The last few cells go out in steps; do not mix the ground colour into a living puff.
-    if (open <= 0 || a * U.body.x < 0.08) discard_fragment();
-    if (a * U.body.x < 0.28 && fxBayer(int2(floor(p / A.view.z))) > a * U.body.x * 3.57) discard_fragment();
-  }
+  // The last few cells go out in steps; do not mix the ground colour into a living puff.
+  if (open <= 0 || a * U.body.x < 0.08) discard_fragment();
+  if (a * U.body.x < 0.28 && fxBayer(int2(floor(p / A.view.z))) > a * U.body.x * 3.57) discard_fragment();
   float3 tint = U.ramp[uint(clamp(floor(tone + 0.5), 0.0, 5.0))].rgb;
-  if (kind == 7 && style != fxThunder) {
-    // Even the coloured banks catch white light at the top; keep the cast of the weather below.
-    float cap = style == fxEmberBank || style == fxSolder ? 0.22 : 0.46;
-    tint = mix(tint, float3(0.95,0.98,1), cap * (tone < 3 ? 0.48 : tone == 3 ? 0.69 : 1.0));
-  }
   return float4(tint * light * open, open);
 }
 
@@ -310,6 +279,7 @@ fragment float4 fxPlumeFragment(FxPlumeV in [[stage_in]], constant Frame& F [[bu
                                 constant FxAir& A [[buffer(5)]], device const FxPlume* plumes [[buffer(6)]], device const FxPuff* puffs [[buffer(7)]]) {
   device const FxPlume& U = plumes[in.plume]; int2 cell = fxCell(in.at.xy, F); float2 p = fxPoint(float2(cell) + 0.5, F); float4 depths = fxDepths(in.at.xy, F, kept, layer, tiles);
   if (U.run.z == 2) return fxCone(U, puffs[U.run.x], p, cell, depths);
+  if (U.run.z == 10) return fxBank(U, puffs, p, depths, A);
   if (U.run.z >= 3) return fxField(U, puffs[U.run.x], p, cell, depths, A);
   float grit = fxUnit(fxHash(cell, 7)).x * U.body.z, density = 0, bright = 0, seen = 0, nearest = -1e9; float3 lean = 0;
   for (uint i = U.run.x; i < U.run.x + U.run.y; i++) { FxPuff f = puffs[i]; float2 d = (p - f.at.xy) / f.at.w; float rr = dot(d, d) + grit; if (rr >= 1) continue;

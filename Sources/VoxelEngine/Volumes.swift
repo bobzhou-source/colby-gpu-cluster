@@ -39,6 +39,41 @@ enum EffectPipes {
 /// One round puff, or the two ends of a flowing plume. Mirrors FxPuff in Volumes.metal.
 struct Puff { var at, heat: SIMD4<Float> }
 
+/// A weather bank is one stamp. Painter's order, from the high crown to the little
+/// curls in front. Every coordinate, including the offsets, scales with its lifetime.
+enum WeatherBank {
+    // Right, up, radius in bank widths. Neighbours overlap even at opposite jitter limits.
+    private static let curls: [SIMD3<Float>] = [
+        [-0.46, 0.23, 0.32], [0.32, 0.30, 0.36], [-0.10, 0.43, 0.41],
+        [-0.77, 0.08, 0.24], [0.71, 0.11, 0.28], [0.92, -0.03, 0.16],
+        [-0.90, -0.08, 0.17], [-0.59, -0.03, 0.29], [0.51, -0.01, 0.32],
+        [0.04, 0.08, 0.37], [0.77, -0.14, 0.19], [-0.31, -0.11, 0.26],
+        [0.29, -0.16, 0.23], [-0.02, -0.20, 0.22]
+    ]
+    static func each(_ p: Plume, _ visit: (SIMD3<Float>) -> Void) {
+        var seed = VolumesPass.seed(p)
+        let mirror: Float = seed & 1 == 0 ? 1 : -1
+        let rise: Float = p.style == .thunder ? 1.32 : p.style == .rain || p.style == .soot ? 0.72 : 1
+        for c in curls {
+            seed = seed &* 1664525 &+ 1013904223
+            let dx = Float(seed >> 24) / 4096 - 0.03125, dy = Float(seed >> 16 & 255) / 4096 - 0.03125
+            let r = c.z * (0.92 + Float(seed >> 8 & 255) / 1600)
+            visit(SIMD3((c.x + dx) * mirror, c.y * rise + dy, r))
+        }
+    }
+    /// Centre and inverse axes on the land. Spread the shallower crown in depth
+    /// so the shadow covers the places where the drops actually land.
+    static func shadow(_ p: Plume) -> SIMD4<Float> {
+        let offset = 0.14 * p.radius.x
+        return SIMD4(p.base.x + offset, p.base.y + offset, 5.5 / (7.5 * p.radius.x), 0.5 / p.radius.x)
+    }
+    /// Camera points, not device pixels: go below the cloud between scales 5 and 6.
+    static func cover(_ zoom: Float) -> Float {
+        let u = min(1, max(0, 6 - zoom))
+        return u * u * (3 - 2 * u)
+    }
+}
+
 /// Steam, smoke, fire, spray, dust and magic, one quad each, from the list the app sends. Puffs are a function of the clock, so nothing is stored between frames.
 ///
 /// What the fields of a `Plume` mean here: `reach` is where a puff ends up relative to `base`, `radius` its size at birth and at the end, `rate` lives per second.
@@ -51,9 +86,9 @@ final class VolumesPass: EnginePass {
     static func flowing(_ p: Plume) -> Bool { p.style != .classic || preview }
     static func seed(_ p: Plume) -> UInt32 { UInt32(truncatingIfNeeded: p.id ^ (p.id >> 32)) }
     var plumes: [Plume] = []
-    var hasClouds = false
+    var hasClouds = false, zoom: Float = 1
     var isMoving: Bool { !plumes.isEmpty }
-    private let device: MTLDevice, pipe: MTLRenderPipelineState
+    private let device: MTLDevice, pipe, shower: MTLRenderPipelineState
     private var rings: [(plumes: MTLBuffer, puffs: MTLBuffer)] = [], turn = 0
 
     typealias Ramp = (SIMD4<Float>, SIMD4<Float>, SIMD4<Float>, SIMD4<Float>, SIMD4<Float>, SIMD4<Float>)
@@ -62,32 +97,64 @@ final class VolumesPass: EnginePass {
 
     init(device: MTLDevice, library: MTLLibrary, format: MTLPixelFormat) throws {
         self.device = device; pipe = try EffectPipes.over(device, library, format, "fxPlumeVertex", "fxPlumeFragment")
+        shower = try EffectPipes.over(device, library, format, "fxShowerVertex", "fxMarkFragment")
         for _ in 0..<3 { rings.append((try EffectPipes.buffer(device, 64 * MemoryLayout<Quad>.stride), try EffectPipes.buffer(device, 2048 * MemoryLayout<Puff>.stride))) } }
 
     func overPicture(_ c: PassContext, _ encoder: MTLRenderCommandEncoder) {
         guard !plumes.isEmpty else { return }
         let pixel = c.frame.cam.z * Float(max(1, c.frame.origin.z)), low = SIMD2(c.frame.cam.x, c.frame.cam.y) + SIMD2(Float(c.frame.origin.x), Float(c.frame.origin.y)) * c.frame.cam.z, high = low + SIMD2(Float(c.viewport.x), Float(c.viewport.y)) * pixel
-        // Up close a cloud must not hide what lies under it.
-        let (quads, puffs) = Self.build(plumes, time: c.time, wind: c.sky.wind, low: low, high: high, pixel: hasClouds ? pixel : 1)
+        // Local weather falls behind the bank. Its column may still be in view when
+        // the crown is above the screen or the camera has passed underneath it.
+        var bound = false
+        if hasClouds {
+            for p in plumes where p.kind == .cloud && p.strength > 0.02 && p.age < 1 {
+                switch p.style { case .rain, .thunder, .snow, .ember: break; default: continue }
+                let a = Self.project(p.base), r = p.radius.x, pad = r * 8 + 4
+                guard a.x + pad > low.x, a.x - pad < high.x, a.y - pad < high.y, a.y + pad + (p.base.z + 1) * 5.5 > low.y else { continue }
+                if !bound { EffectPipes.bind(c, encoder); encoder.setRenderPipelineState(shower); bound = true }
+                var source = Shower(place: SIMD4(p.base, r), seed: Self.seed(p), style: UInt32(p.style.rawValue), strength: min(1, p.strength))
+                encoder.setVertexBytes(&source, length: MemoryLayout<Shower>.stride, index: 6)
+                encoder.drawPrimitives(type: .triangleStrip, vertexStart: 0, vertexCount: 4, instanceCount: Int(min(4096, 12 + 3 * r * r)))
+            }
+        }
+        let (quads, puffs) = Self.build(plumes, time: c.time, wind: c.sky.wind, low: low, high: high, pixel: hasClouds ? pixel : 1, zoom: zoom)
         guard !quads.isEmpty else { return }
         turn = (turn + 1) % 3; let q = quads.count * MemoryLayout<Quad>.stride, p = puffs.count * MemoryLayout<Puff>.stride
         if rings[turn].plumes.length < q { guard let b = try? EffectPipes.buffer(device, q * 2) else { return }; rings[turn].plumes = b }
         if rings[turn].puffs.length < p { guard let b = try? EffectPipes.buffer(device, p * 2) else { return }; rings[turn].puffs = b }
         quads.withUnsafeBytes { rings[turn].plumes.contents().copyMemory(from: $0.baseAddress!, byteCount: q) }; puffs.withUnsafeBytes { rings[turn].puffs.contents().copyMemory(from: $0.baseAddress!, byteCount: p) }
-        EffectPipes.bind(c, encoder); encoder.setRenderPipelineState(pipe)
+        if !bound { EffectPipes.bind(c, encoder) }
+        encoder.setRenderPipelineState(pipe)
         encoder.setVertexBuffer(rings[turn].plumes, offset: 0, index: 6); encoder.setFragmentBuffer(rings[turn].plumes, offset: 0, index: 6); encoder.setFragmentBuffer(rings[turn].puffs, offset: 0, index: 7)
         encoder.drawPrimitives(type: .triangleStrip, vertexStart: 0, vertexCount: 4, instanceCount: quads.count) }
 
+    private struct Shower { var place: SIMD4<Float>, seed, style: UInt32, strength: Float }
+
     /// Plumes inside the projected window, farthest first, with their puffs.
-    static func build(_ plumes: [Plume], time: Double, wind: SIMD2<Float>, low: SIMD2<Float>, high: SIMD2<Float>, pixel: Float = 1) -> ([Quad], [Puff]) {
-        var quads: [Quad] = [], puffs: [Puff] = []; puffs.reserveCapacity(plumes.count * 24)
+    static func build(_ plumes: [Plume], time: Double, wind: SIMD2<Float>, low: SIMD2<Float>, high: SIMD2<Float>, pixel: Float = 1, zoom: Float = 1) -> ([Quad], [Puff]) {
+        let cover = WeatherBank.cover(zoom)
         let shown = plumes.filter { p in guard p.strength > 0.015 else { return false }
+            if p.kind == .cloud && flowing(p) && (cover == 0 || p.age >= 1 || p.radius.x <= 0) { return false }
             let far = simd_length(p.reach) + 3 * max(p.radius.x, p.radius.y) + simd_length(wind) * 2 + 1, at = project(p.base), r = far * 8
             return at.x + r > low.x && at.x - r < high.x && at.y + r > low.y && at.y - r < high.y }
+        var quads: [Quad] = [], puffs: [Puff] = []; puffs.reserveCapacity(shown.count * 24)
         for p in shown.sorted(by: { ($0.base.x + $0.base.y + $0.base.z, $0.id) < ($1.base.x + $1.base.y + $1.base.z, $1.id) }) {
             var quad = Quad(ramp: ramp(p)); quad.run = SIMD4(UInt32(puffs.count), 0, 0, 0); quad.body = SIMD4(min(1, p.strength), 1, 0.25, 0)
-            // Weather banks handle zoom in the shader, independently of their lifetime.
-            if p.kind == .cloud && !flowing(p) && pixel < 0.3 { quad.body.x = min(1, p.strength * max(0.35, pixel / 0.3)) }
+            if p.kind == .cloud {
+                if flowing(p) {
+                    let a = project(p.base), r = p.radius.x * 7.5, z = p.base.z * 36 / (2 * 3.4 / 5.5)
+                    quad.box = SIMD4(a.x - 1.2 * r, a.y - 1.12 * r, a.x + 1.2 * r, a.y + 0.56 * r)
+                    guard quad.box.z > low.x, quad.box.w > low.y, quad.box.x < high.x, quad.box.y < high.y else { continue }
+                    WeatherBank.each(p) { c in
+                        let at = SIMD4(a.x + c.x * r, a.y - c.y * r, z, c.z * r)
+                        puffs.append(Puff(at: at, heat: SIMD4(c.y, 0, 0, 0)))
+                    }
+                    quad.run.y = UInt32(puffs.count) - quad.run.x; quad.run.z = 3 + UInt32(p.kind.rawValue)
+                    quad.body.x = cover * quad.body.x.squareRoot(); quad.body.w = Float(p.style.rawValue)
+                    quads.append(quad); continue
+                }
+                if pixel < 0.3 { quad.body.x = min(1, p.strength * max(0.35, pixel / 0.3)) }
+            }
             if p.kind == .light { let a = project(p.base), b = project(p.base + p.reach), wide = SIMD2<Float>(repeating: max(p.radius.x, p.radius.y) * 7.8), low = simd_min(a, b) - wide, high = simd_max(a, b) + wide
                 quad.box = SIMD4(low.x, low.y, high.x, high.y); quad.run.y = 1; quad.run.z = 2; quad.body.w = p.stop; quads.append(quad)
                 puffs.append(Puff(at: SIMD4(p.base, p.radius.x) * 36, heat: SIMD4(p.reach, p.radius.y) * 36)); continue }
@@ -97,8 +164,7 @@ final class VolumesPass: EnginePass {
                 // A whole field occupies one puff slot. Its axis is projected once, including the depth at both ends.
                 let r = max(0.1, p.radius.x, p.radius.y) * 7.5, depth = Float(36 / (2 * 3.4 / 5.5))
                 var margin = SIMD2<Float>(repeating: r * 1.65 + 1)
-                if p.kind == .cloud { margin = SIMD2(r * 1.4, r * 1.55) }
-                else if p.kind == .fire { margin.y += abs(b.y - a.y) * 0.42 }
+                if p.kind == .fire { margin.y += abs(b.y - a.y) * 0.42 }
                 else if p.kind == .glow && p.age >= 0 { margin += SIMD2<Float>(repeating: simd_length(p.reach) * 7.5) }
                 else if p.kind == .spray || p.kind == .dust { margin.x += 7.5 * max(abs(p.reach.x), abs(p.reach.y)) }
                 let lo = simd_min(a, b) - margin, hi = simd_max(a, b) + margin

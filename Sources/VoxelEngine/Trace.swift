@@ -315,7 +315,7 @@ public final class EngineRenderer: VoxelRenderer {
         phase("tiles")
         // 6. Encode.
         // Clouds are told of a few times a second and glide in between.
-        volumes.hasClouds = world.hasClouds
+        volumes.hasClouds = world.hasClouds; volumes.zoom = v.zoom
         if world.hasClouds { let glide = Float(min(0.6, max(0, time - world.plumesAt))); volumes.plumes = world.plumes.map { p in guard p.kind == .cloud else { return p }; var q = p; q.base += p.reach * glide; return q }; veiling.look(volumes.plumes) }
         else { volumes.plumes = world.plumes; veiling.look([]) }
         var F = FrameConstants(); F.cam = SIMD4(View.base.x, View.base.y, v.sample, v.lattice); F.bins = SIMD4(bins.low.x, bins.low.y, 1 / bins.size, bakeLightning ? 0 : world.drawn.flash); F.sunRay = SIMD4(-cells.lean.x, -cells.lean.y, 1, casts ? 1 : 0); F.sunCells = SIMD4(cells.origin.x, cells.origin.y, cells.cell, Float(DirectionCells.side))
@@ -359,7 +359,7 @@ public final class EngineRenderer: VoxelRenderer {
         // The table for questions about solidity follows on its own thread; movers are refreshed four times a second.
         if ch.bodies && !ch.traced.isEmpty || ch.settled || ch.ground || first { described = false } else if ch.bodies || landStale, world.frame % 15 == 0 { described = false }
         // A land that changes many times a second is not told each time: the copy of all bodies costs more than the change.
-        landStale = landStale || ch.rows != nil; if !described { described = answers.describe(world, on: builder); if described { landStale = false } }; answers.show(camera, v, torus: torus, rays: rays!, layer: layer!, table: slotTable)
+        landStale = landStale || ch.rows != nil; if !described { described = answers.describe(world, on: builder); if described { landStale = false } }; answers.show(camera, v, torus: torus, rays: rays!, layer: layer!, table: slotTable, clouds: veiling.clouds)
         phase("answers")
         report.gpuMilliseconds = lock.withLock { lastGPU }; report.tracedPixels = (traced.count + bare.count / 16) * 256
         // The visible picture is not final yet. A list build alone changes nothing on screen, unless the sun has moved.

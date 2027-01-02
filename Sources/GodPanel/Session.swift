@@ -10,6 +10,7 @@ import WorldSim
 public struct Spot: Sendable, Equatable { public var ground: SIMD2<Float>, seat: Usher.Seat?, reach: Float
     public var height: Float
     var body: CrowdBody?, feet: SIMD3<Float>?, loose: Subject?
+    var cloud: Ref?, shadow = false
     public init(ground: SIMD2<Float>, seat: Usher.Seat? = nil, reach: Float = 0, height: Float = 0) {
         (self.ground, self.seat, self.reach, self.height) = (ground, seat, reach, height)
     }
@@ -54,8 +55,10 @@ public struct GodPicture: Sendable {
             z = height
         }
         let p = ground(z)
-        guard land.index(p) != nil || actor != nil else { return nil }
+        let cloud = (query as? any CloudQuery)?.cloud(above: SIMD3(p, z), zoom: Float(c.scale))
+        guard land.index(p) != nil || actor != nil || cloud?.shadow == false else { return nil }
         var spot = Spot(ground: p, seat: actor?.seat, height: z)
+        if let cloud { spot.cloud = Ref(truncatingIfNeeded: cloud.id); spot.shadow = cloud.shadow }
         if let actor { spot.feet = SIMD3(actor.ground, actor.height) }
         return spot
     }
@@ -698,6 +701,10 @@ public enum BookTab: String, CaseIterable, Sendable {
     /// Resolve against the drawn camera now, including a stationary mouse over a moving picture.
     func pointed(_ at: CGPoint, inspecting: Bool = false) -> Spot? {
         guard var spot = host.spot(at) else { return nil }
+        // The crown is in front of the crowd; its shadow is underneath them.
+        // Neither can be lifted or block a tool aimed at the land.
+        if !inspecting && (power != nil || tool == .loop) || grip != nil || giving != nil { spot.cloud = nil }
+        if spot.cloud != nil && !spot.shadow { spot.seat = nil; spot.feet = nil; return spot }
         let loose = inspecting || power == nil || power?.id == "hand.magnet" || power?.id == "hand.pack"
         if let crowd = host.crowd, grip == nil, loose || power?.aim == .person || power?.use == .pair || power?.id == "hand.flick" {
             if spot.seat == nil, let hit = Silhouette.pick(spot, crowd), loose || hit.body.kind != BodyKind.limb.rawValue {
@@ -705,6 +712,7 @@ public enum BookTab: String, CaseIterable, Sendable {
             }
         }
         if inspecting || power == nil, spot.seat == nil, grip == nil { spot.loose = desk.aim.loose(at: spot.ground, height: spot.height, slope: Silhouette.Ray.slope) }
+        if spot.seat != nil || spot.loose != nil { spot.cloud = nil }
         return spot
     }
     public func down(_ at: CGPoint, shift: Bool = false, option: Bool = false, clicks: Int = 1) {
@@ -799,6 +807,7 @@ public enum BookTab: String, CaseIterable, Sendable {
         if wheel != nil { wheel = nil; return }
         guard !acting else { return }
         let spot = pointed(at, inspecting: true)
+        if spot?.cloud != nil { gesture = .inspect(spot); return }
         if let subject = wheelSubject(at, spot) {
             var w = ActionWheel(subject: subject, origin: at, anchor: at, press: .secondary, dead: isBody(subject))
             if case let .being(id) = subject, let p = desk.aim.face(id)?.place, let feet = host.project(spot?.feet ?? p) {
@@ -824,6 +833,7 @@ public enum BookTab: String, CaseIterable, Sendable {
         let seats = host.crowd.map { Silhouette.inside(path, host, $0) }
         usher.gather(line, seats: seats) { all in desk.choose(old + all.filter { !old.contains($0) }) } }
     private func look(there spot: Spot, details: Bool = false) { let land = usher.land
+        if let cloud = spot.cloud { open(.cloud(cloud)); return }
         if spot.body?.kind == BodyKind.limb.rawValue, let i = land.index(spot.ground) { open(.tile(i)); return }
         if spot.seat == nil {
             if let x = spot.loose { open(x); return }
@@ -856,9 +866,9 @@ public enum BookTab: String, CaseIterable, Sendable {
         if !view.driven.isEmpty { steer(); return }
         var s = power.map { stroke($0, spot) } ?? Stroke("look", at: spot.ground, value: .switched(shiftHeld))
         if let first { s.from = usher.land.index(first).map(Subject.tile) }
-        else if power == nil, spot.seat == nil, spot.loose == nil, let point = pointerAt,
+        else if power == nil, spot.seat == nil, spot.loose == nil, spot.cloud == nil, let point = pointerAt,
                 let hit = labelHits.first(where: { $0.rect.contains(point) }) { s.from = .group(hit.group) }
-        s.hit = spot.loose; usher.hover(s, seat: spot.seat) }
+        s.hit = spot.cloud.map(Subject.cloud) ?? spot.loose; usher.hover(s, seat: spot.seat) }
     func panView(_ by: CGSize) {
         guard case .none = gesture, wheel == nil else { return }
         following = false; host.pan(by)
