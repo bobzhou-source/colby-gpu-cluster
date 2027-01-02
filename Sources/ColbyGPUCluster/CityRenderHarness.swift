@@ -1,6 +1,6 @@
 import AppKit
 import AVFoundation
-import GodPanel
+@_spi(Capture) import GodPanel
 import GodWorld
 import os
 import VoxelEngine
@@ -117,7 +117,7 @@ private func pinned<T>(_ dayFraction: Double, dayOfYear: Double = CityPalette.mi
     /// --render-god DIR [--kept FILE | --seed N --side N --shape islands] [--years Y --steps N --hour H --city-date EPOCH]
     /// [--law id=on|off ...] [--at-step N --radius R --amount N --power id@x,y ...]
     /// [--view whole|x,y[,z]|village|fight|boat ...] [--layer kingdoms] [--inspect Body]
-    /// [--desk] [--desk-state map|world[:TAB]|tray:GROUP|drawer:BUTTON|card:nearest|card:NAME|wheel:nearest] [--light]
+    /// [--desk] [--desk-state map|world[:TAB]|tray:GROUP|drawer:BUTTON|card:nearest|card:NAME|wheel:nearest|prayer|prayer-edge] [--light]
     /// [--desk-bench TICKS --desk-speed 1|10] (one view and frame; also measures a frozen mailbox)
     /// [--frames N --step N --city-size WxH --city-scale N --city-camera-scale N --city-scenario colby]
     /// Positions are world coordinates, not tile indices. An explicit hour pins the lighting, not the simulation.
@@ -125,15 +125,17 @@ private func pinned<T>(_ dayFraction: Double, dayOfYear: Double = CityPalette.mi
         var plan = WorldPlan(), views = [String](), strokes = [Int: [Stroke]](), layer = Layer.none
         var inspector: String?
         enum DeskState {
-            case plain, map, world(BookTab), tray(PowerTab), search, drawer(String), card(String), wheel(String)
+            case plain, map, world(BookTab), tray(PowerTab), search, drawer(String), card(String), wheel(String), prayer(edge: Bool)
             var needsResidents: Bool {
-                switch self { case .card(let who): return who.lowercased() == "nearest"; case .wheel: return true; default: return false }
+                switch self { case .card(let who): return who.lowercased() == "nearest"; case .wheel, .prayer: return true; default: return false }
             }
             init(_ value: String) throws {
                 let parts = value.split(separator: ":", maxSplits: 1, omittingEmptySubsequences: false)
                 let rest = parts.count == 2 ? String(parts[1]) : ""
                 switch value.lowercased() {
                 case "map": self = .map
+                case "prayer": self = .prayer(edge: false)
+                case "prayer-edge": self = .prayer(edge: true)
                 case "world": self = .world(.story)
                 case let s where s.hasPrefix("world:"):
                     let aliases: [String: BookTab] = ["list": .who, "who": .who, "graphs": .numbers, "laws": .rules,
@@ -150,7 +152,7 @@ private func pinned<T>(_ dayFraction: Double, dayOfYear: Double = CityPalette.mi
                     let name = ["hand": "chosen", "people": "peoples", "city": "world"][rest.lowercased()] ?? rest.lowercased()
                     guard let tab = PowerTab.allCases.first(where: { $0.rawValue.lowercased() == name }) else { throw ArgumentError("Unknown tray group: \(rest)") }
                     self = .tray(tab)
-                default: throw ArgumentError("Expected map, world, tray:GROUP, drawer:BUTTON, card:NAME, card:nearest or wheel:nearest")
+                default: throw ArgumentError("Expected map, world, tray:GROUP, drawer:BUTTON, card:NAME, card:nearest, wheel:nearest, prayer or prayer-edge")
                 }
             }
         }
@@ -362,6 +364,17 @@ private func pinned<T>(_ dayFraction: Double, dayOfYear: Double = CityPalette.mi
                     if g.state != nil || g.inspector != nil {
                         installLens(session, camera, size, scale)
                         if let state = g.state { try prepareDesk(state, session, size, residents, g.inspector, tick) }
+                        if case let .prayer(edge)? = g.state, let request = session.view.prayers.first {
+                            let p = IsoProjection.project(desk.aim.point(request.place))
+                            let centre = camera.apply(p)
+                            if edge {
+                                camera = .centered(on: p, scale: o.cameraScale ?? max(6, camera.scale), in: size)
+                                camera.translation.width += (p.x < ground.projected.midX ? -1 : 1) * (size.width / 2 + 64)
+                            } else if !CGRect(origin: .zero, size: size).insetBy(dx: 32, dy: 120).contains(centre) {
+                                camera = .centered(on: p, scale: camera.scale, in: size)
+                            }
+                            installLens(session, camera, size, scale)
+                        }
                         let by = session.cardPan(in: size)
                         if by != 0 { camera.translation.width += by; installLens(session, camera, size, scale) }
                     }
@@ -407,6 +420,22 @@ private func pinned<T>(_ dayFraction: Double, dayOfYear: Double = CityPalette.mi
         switch state {
         case .plain: break
         case .map: session.showsMap = true
+        case .prayer:
+            if let request = desk.prayers.first(where: { !$0.isIgnored }) {
+                session.capturePrayer(request)
+            } else {
+                // Old saves have no prayers. Use a real resident for this render only.
+                let world = desk.aim
+                let resident = residents?.beings.lazy.compactMap { world.face($0.id) }.first {
+                    !$0.dead && !$0.indoors && Lore.species[$0.species]?.isSapient == true
+                }
+                guard let f = resident else { throw ArgumentError("A prayer picture needs a living person outside.") }
+                let example = PrayerSight(id: 0, words: "Rain, please.", name: f.name, line: world.village(f.village)?.name ?? "",
+                                          power: "sky.rain", powerName: "Rain", subject: .being(f.id), place: [f.place.x, f.place.y],
+                                          portrait: f.kind.rawValue, look: f.look)
+                print("No open notice; rendering a prayer example only, not an event in the world.")
+                session.capturePrayer(example)
+            }
         case let .world(tab):
             session.book = tab
             // A paused desk publishes the requested list or page once every eight beats.
