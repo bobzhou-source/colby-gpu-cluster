@@ -86,7 +86,8 @@ final class VolumesPass: EnginePass {
             return at.x + r > low.x && at.x - r < high.x && at.y + r > low.y && at.y - r < high.y }
         for p in shown.sorted(by: { ($0.base.x + $0.base.y + $0.base.z, $0.id) < ($1.base.x + $1.base.y + $1.base.z, $1.id) }) {
             var quad = Quad(ramp: ramp(p)); quad.run = SIMD4(UInt32(puffs.count), 0, 0, 0); quad.body = SIMD4(min(1, p.strength), 1, 0.25, 0)
-            if p.kind == .cloud && pixel < 0.3 { quad.body.x = min(1, p.strength * max(0.35, pixel / 0.3)) }
+            // Weather banks handle zoom in the shader, independently of their lifetime.
+            if p.kind == .cloud && !flowing(p) && pixel < 0.3 { quad.body.x = min(1, p.strength * max(0.35, pixel / 0.3)) }
             if p.kind == .light { let a = project(p.base), b = project(p.base + p.reach), wide = SIMD2<Float>(repeating: max(p.radius.x, p.radius.y) * 7.8), low = simd_min(a, b) - wide, high = simd_max(a, b) + wide
                 quad.box = SIMD4(low.x, low.y, high.x, high.y); quad.run.y = 1; quad.run.z = 2; quad.body.w = p.stop; quads.append(quad)
                 puffs.append(Puff(at: SIMD4(p.base, p.radius.x) * 36, heat: SIMD4(p.reach, p.radius.y) * 36)); continue }

@@ -270,6 +270,8 @@ public struct Structure: Sendable, Codable { public var id: Ref, kind: String, l
     public var middle: SIMD2<Float> { (low + high) / 2 }
     public init(id: Ref, kind: String, low: SIMD2<Float>, high: SIMD2<Float>) { (self.id, self.kind, self.low, self.high) = (id, kind, low, high) } }
 public struct Cloud: Sendable, Codable { public var id: Ref, kind: String, at: SIMD3<Float>, drift: SIMD2<Float>, size: Float, left: Float
+    /// Calendar time for the picture only. Clouds in older saves are already formed.
+    var born: Double?
     public init(id: Ref, kind: String, at: SIMD3<Float>, drift: SIMD2<Float>, size: Float, left: Float) { (self.id, self.kind, self.at, self.drift, self.size, self.left) = (id, kind, at, drift, size, left) } }
 
 // MARK: What can be looked at

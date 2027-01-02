@@ -11,7 +11,7 @@ fragment float4 fxShadeFragment(FxFlat in [[stage_in]], constant Frame& F [[buff
   int2 cell = fxCell(in.at.xy, F); float3 p = float3(groundOf(fxPoint(float2(cell) + 0.5, F)), 0) + r.s * float3(1, 1, RISE); float2 q = p.xy + C.body.xy * (C.body.z - p.z); float in_ = -1;
   if (C.run.z > 0) {
     float4 bank = lumps[C.run.x]; float2 d = (q - bank.xy) / bank.z;
-    float k = fxBank(float2(d.x - d.y, -d.x - d.y) * float2(0.7333, 0.94), A.clock.x, fxMix(C.run.w), C.run.z, true, 1).x;
+    float k = fxBank(float2(d.x - d.y, -d.x - d.y) * float2(0.7333, 0.94), A.clock.x, fxMix(C.run.w), C.run.z, true).x;
     if (k <= 0) discard_fragment();
     float a = C.body.w * (k > 0.2 ? 0.82 : 0.4); return float4(float3(22, 26, 58) / 255 * a, a); }
   for (uint i = C.run.x; i < C.run.x + C.run.y; i++) in_ = max(in_, 1 - length(q - lumps[i].xy) / lumps[i].z); float k = in_ * 5 + (fxBayer(cell) - 0.5) * 0.7; if (k <= 0) discard_fragment();
@@ -66,7 +66,17 @@ fragment float4 fxEmberFragment(FxFlat in [[stage_in]], constant Frame& F [[buff
       float3 c = flame.y > 4 ? float3(1, 0.97, 0.72) : flame.y > 2.8 ? float3(1, 0.78, 0.24) :
         flame.y > 1.5 ? float3(1, 0.39, 0.09) : u < 0.15 ? float3(0.37, 0.48, 0.97) : float3(0.84, 0.16, 0.1);
       out = float4(c, 1); best = s; continue; }
-    if (kind == 2) { float life = fract(clock * 0.45 + h.z), tw = sin(life * 3.14159), rise = life * 4.5 * (0.5 + g.x); float2 r = abs(float2(d.x, up - rise)); float s = (at.z + rise * 6.5) / RISE + 6; if (s < behind) continue; float arm = tw * 1.5 * (0.6 + g.y); float thin = grain * 0.6; bool star = (r.x < thin && r.y < arm) || (r.y < thin && r.x < arm); if (star) { float3 x = 0.62 + 0.38 * cos(6.283 * (float3(0, 0.33, 0.67) + h.w)); out = float4(max(r.x, r.y) < thin ? float3(1) : x, 0.95); } continue; }
+    if (kind == 2) {
+      float life = fract(clock * 0.45 + h.z), tw = sin(life * 3.14159), rise = life * 4.5 * (0.5 + g.x);
+      if ((at.z + rise * 6.5) / RISE + 6 < behind) continue;
+      // Magic on a God Box tile. A point, with a single art cell on each side at its brightest.
+      float2 centre = floor(fxCellAt(projectWorld(at) - float2(0, rise), F));
+      float2 r = abs(float2(fxCell(in.at.xy, F)) - centre);
+      if (r.x + r.y > (tw > 0.7 && fxPitch(F) < 0.35 ? 1 : 0)) continue;
+      float3 hue = 0.62 + 0.38 * cos(6.283 * (float3(0, 0.33, 0.67) + h.w));
+      out = float4(r.x + r.y == 0 ? mix(hue, float3(1), tw * 0.8) : hue, tw * 0.95);
+      continue;
+    }
     if (kind == 3) { float t = clock * (0.35 + 0.3 * g.x) + h.z, life = fract(t); float4 k = fxUnit(fxHash(int2(int(floor(t)), int(seed >> 8) + i), 507)); at = E.at.xyz + float3((k.xy - 0.5) * 32, 0); d = (p - projectWorld(at)) * float2(1, -1); float size = min(1.0, life * 2.4) * (0.55 + 0.7 * k.z);
       if (life < 0.62) { float r = length(d * float2(1, 1.25) - float2(0, size * 0.4)); if (at.z / RISE + 5 > behind && r < size) out = float4(d.y > size * 0.55 && d.x < 0 ? float3(1, 0.98, 0.8) : r > size * 0.72 ? tint * 0.8 : float3(1, 0.8, 0.36), 1); }
       else { float fly = (life - 0.62) / 0.38; for (int j = 0; j < 3; j++) { float2 b = float2((float(j) - 1) * 1.7 * fly, 3.6 * fly * (1.3 - fly) * (j == 1 ? 1.4 : 1)); if (all(abs(d - b) < grain * 0.7) && (at.z + b.y * 6.5) / RISE + 6 > behind) out = float4(1, 0.72, 0.3, 1 - fly * 0.6); } } continue; }
