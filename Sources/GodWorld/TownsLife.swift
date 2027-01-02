@@ -33,7 +33,7 @@ extension TownsDomain {
         guard let first = folk.first, let s = r.souls[first] else { return "People. All of them are gone" }
         if !sows(r), years < 1 { return r.hasSeasons ? "Light for the fields. What is sown now would hardly fill a hat by autumn" : "Light for the fields. Sown now, it would be ripe in four years" }
         if g.numbers["famine"] != nil { return folk.filter { r.souls[$0]?.job == "soldier" }.count * 3 > adults ? "Food. The hands that should bring it carry spears" : "Food. Everybody who can walk is looking for some" }
-        if years < (hasHarvest(t, eaters(folk, r), r) ? untilHarvest(t, r) : 0.5) { return t.isReaping ? "Hands for the harvest. The shelves are bare and the wheat is ripe" : "Food. The store will not see the next harvest" }
+        let mouths = eaters(folk, r); if years < (hasHarvest(t, mouths, r) ? untilHarvest(t, r) * max(0, 1 - besides(t.id, mouths, r)) : 0.5) { return t.isReaping ? "Hands for the harvest. The shelves are bare and the wheat is ripe" : "Food. The store will not see the next harvest" }
         if r.part(GiftsDomain.self).isShut(t.id, r) { return "Health. The gate is shut until the coughing stops" }
         if t.beds < adults { if t.isFull { return "Room. There is no space left for another house" }
             if t.builds.contains(where: { r.structures[$0].map { $0.kind == "house" && $0.health > 0 && $0.done < 1 } ?? false }) { return "Beds. The next house is on its way up" }
@@ -242,6 +242,7 @@ extension TownsDomain {
     /// The month's books: what came in, with how many hands. Where there is one harvest a year, the farmers and their grain are not in them: a few weeks say nothing about what a pair of hands brings home in spring.
     private func reckon(_ t: Town, _ folk: [BodyID], _ r: Realm) { let v = t.id, got = Double(t.got), isYearly = r.hasSeasons, hands = Double(folk.reduce(0) { let j = r.souls[$1]!.job; return Self.feeders.contains(j) && !(isYearly && j == "farmer") ? $0 + 1 : $0 }); t.got = 0
         let was = r.groups[v]!.numbers["reapers"] ?? max(1, hands); r.groups[v]!.numbers["reaped"] = (r.groups[v]!.numbers["reaped"] ?? was * 6) * 11 / 12 + max(0, got); r.groups[v]!.numbers["reapers"] = was * 11 / 12 + hands / 12
+        if isYearly { r.groups[v]!.numbers["besides"] = (r.groups[v]!.numbers["besides"] ?? 0) * 11 / 12 + max(0, got); r.groups[v]!.numbers["besides.months"] = min(120, (r.groups[v]!.numbers["besides.months"] ?? 0) + 1) }
         for id in folk { let j = r.souls[id]!.job; if Self.tradeIDs.contains(j) { r.practise(id, j, 1.0 / 12) } } }
     /// How many hands it takes to feed everybody and to fill the shelves again, going by what a pair of hands really brought home here last year.
     func feedersWanted(_ v: Ref, _ eaters: [Diet: Int], ahead: Float = 0, _ r: Realm) -> Int { let lasting = lasts(v, eaters, r); var short = putBy(v, r) + ahead - lasting
@@ -401,7 +402,8 @@ extension TownsDomain {
         var open = 0, rising = 0; for s in t.builds { if let x = r.structures[s], x.health > 0, x.done < 1 { open += 1; if x.kind == "house", !works(s, r) { rising += Blueprint.all["house"]!.tiers[x.tier].beds } } }
         func space() -> Bool { Double(count("house", t, r)) < Double(t.zone.count) / 14 * dense }
         // Who sleeps outside does not wait for the neighbour's roof: as many houses at once as there are hands and wood for.
-        t.isFull = !space(); let most = 1 + n / 20; var hasBegun = false
+        // What is begun is finished before anything else is begun: never more at once than there are hammers.
+        t.isFull = !space(); let most = max(1, min(1 + n / 20, folk.reduce(0) { r.souls[$1]?.job == "builder" ? $0 + 1 : $0 })); var hasBegun = false
         if count("fire", t, r) > 0 { while t.beds + rising < adults, open < max(most, Self.crew(n)) {
             if !t.builds.contains(where: { r.structures[$0].map { $0.kind == "house" && $0.health <= 0 } ?? false }), !space() { t.isFull = true; break }
             guard begin("house", t, r) else { if open == 0, pays(v, Blueprint.all["house"]!.tiers[0].cost, r) { t.grove = grove("house", t, r); t.isFull = t.grove.isEmpty }; break }
@@ -478,7 +480,9 @@ extension TownsDomain {
         if lean < 5, !t.fruit.isEmpty, lean >= 3 { want.append(("gatherer", 1)) }
         // A roof is a few hours' work and keeps the wolves out for years, so it comes even before the second year's bread. When the shelves are bare one pair of hands has to do.
         let isBare = lean < 0.5 || r.groups[v]!.numbers["famine"] != nil
-        t.roofers = isRoofless && work ? isBare ? (n > 2 ? 1 : 0) : min(n, Self.crew(n)) : isCramped && work && n > 2 ? 1 : 0
+        // The same goes for whatever has been begun: the wood is paid for, and half a house helps nobody. Only hunger and the harvest come first.
+        let isBegun = t.builds.contains { r.structures[$0].map { $0.health > 0 && $0.fire == 0 && $0.done < 1 } ?? false }
+        t.roofers = isRoofless && work ? isBare ? (n > 2 ? 1 : 0) : min(n, Self.crew(n)) : n > 2 && (isCramped && work || isBegun && !isBare && !t.isReaping) ? 1 : 0
         var seats: [String: Int] = t.roofers > 0 ? ["builder": t.roofers] : [:], left = n - t.roofers
         if isCramped, g[.wood, default: 0] < 6, !t.trees.isEmpty, left > 2 { seats["woodcutter"] = 1; left -= 1 }
         // One harvest a year: every hand that holds no hammer goes out until it is in, and the older children carry. One stays with the axe if the woodpile will not see the winter.
