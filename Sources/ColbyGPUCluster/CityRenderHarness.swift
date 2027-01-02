@@ -116,7 +116,7 @@ private func pinned<T>(_ dayFraction: Double, dayOfYear: Double = CityPalette.mi
             return 1 } }
     /// --render-god DIR [--kept FILE | --seed N --side N --shape islands] [--years Y --steps N --hour H --city-date EPOCH]
     /// [--law id=on|off ...] [--at-step N --radius R --amount N --power id@x,y ...]
-    /// [--view whole|x,y[,z]|village|fight|boat ...] [--layer kingdoms] [--inspect Body]
+    /// [--view whole|x,y[,z]|village|fight|boat|building:KIND ...] [--layer kingdoms] [--inspect Body]
     /// [--desk] [--desk-state map|world[:TAB]|tray:GROUP|drawer:BUTTON|card:nearest|card:NAME|wheel:nearest|prayer|prayer-edge] [--light]
     /// [--desk-bench TICKS --desk-speed 1|10] (one view and frame; also measures a frozen mailbox)
     /// [--frames N --step N --city-size WxH --city-scale N --city-camera-scale N --city-scenario colby]
@@ -203,7 +203,7 @@ private func pinned<T>(_ dayFraction: Double, dayOfYear: Double = CityPalette.mi
                     var stroke = Stroke(String(pair[0]), at: [p.x, p.y], brush: brush)
                     stroke.amount = amount; strokes[at, default: []].append(stroke)
                 case "--view":
-                    if !["whole", "village", "fight", "boat"].contains(value) { _ = try Self.point(value) }
+                    if !["whole", "village", "fight", "boat"].contains(value), !value.hasPrefix("building:") { _ = try Self.point(value) }
                     views.append(value)
                 case "--render-god", "--kept", "--city-date", "--city-size", "--city-scale", "--city-camera-scale", "--city-scenario", "--years", "--audit", "--villages", "--steps", "--frames", "--step", "--hour": break
                 default: throw ArgumentError("Unknown render-god option: \(key)")
@@ -237,6 +237,7 @@ private func pinned<T>(_ dayFraction: Double, dayOfYear: Double = CityPalette.mi
                 (membership[$0.id]?.count ?? 0, $0.id) < (membership[$1.id]?.count ?? 0, $1.id)
             }?.middle
         }
+        func building(_ kind: String) -> SIMD2<Float>? { structures.values.filter { $0.kind == kind && $0.health > 0 && $0.done >= 1 }.min { $0.id < $1.id }?.middle }
         var boat: SIMD2<Float>? { structures.values.filter { $0.kind.hasSuffix("Boat") && $0.health > 0 }.min { $0.id < $1.id }?.middle }
     }
     private static func renderGod(_ args: [String]) throws {
@@ -355,6 +356,7 @@ private func pinned<T>(_ dayFraction: Double, dayOfYear: Double = CityPalette.mi
                         switch name {
                         case "village": point = subjects?.village.map { SIMD3($0, 1) }
                         case "boat": point = subjects?.boat.map { SIMD3($0, 1) }
+                        case _ where name.hasPrefix("building:"): point = subjects?.building(String(name.dropFirst(9))).map { SIMD3($0, 1) }
                         case "fight": point = fight.withLock { $0 }
                         default: point = try GodOptions.point(name)
                         }
