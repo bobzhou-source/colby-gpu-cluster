@@ -412,7 +412,7 @@ public final class GoreDomain: Domain {
         for g in graves.keys { graves[g]!.of = nil; guard var s = graves[g]!.soul else { continue }
             (s.mother, s.father, s.lover, s.friend, s.owner) = (now(s.mother), now(s.father), now(s.lover), now(s.friend), nil)
             s.feelings = Dictionary(uniqueKeysWithValues: s.feelings.compactMap { k, v in now(k).map { ($0, v) } }); s.bruises = nil
-            for i in s.memories.indices { s.memories[i].other = now(s.memories[i].other) }; graves[g]!.soul = s }
+            for i in s.memories.indices { s.memories[i].other = now(s.memories[i].other) }; s.remapCivic(now); graves[g]!.soul = s }
         remains = k.remains.map { var x = $0; (x.body, x.killer) = (now(x.body), now(x.killer)); return x }; stirs = k.stirs.compactMap { x in now(x.body).map { Stir(body: $0, into: x.into, at: x.at) } }; digs = [:]; noses = [:]; bites = [:]; haunts = [:]; for (old, h) in k.haunts ?? [:] { if let g = now(old) { haunts[g] = Haunt(body: now(h.body), killer: now(h.killer), isBuried: h.isBuried) } }
         for (old, value) in k.digs ?? [:] { if let id = now(old) { digs[id] = value } }; for (old, value) in k.noses ?? [:] { if let id = now(old) { noses[id] = value; bites[id] = k.bites?[old] } }
         countedAt = nil; count(r)

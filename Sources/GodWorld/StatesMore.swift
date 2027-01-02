@@ -44,6 +44,7 @@ extension StatesDomain {
             if s[.army] == 0 { demob(id, r) }
             else if s.office == "captain", r.groups[s[.army]]?.leader != id { office(id, "", r) }
         case .village:
+            if s.trialCase != nil { justiceDeparted(id, g, r) }
             if let h = r.structures[s.home], h.group == g {
                 r.structures[h.id]?.residents.removeAll { $0 == id }; r.souls[id]?.home = 0
             }
@@ -110,6 +111,7 @@ extension StatesDomain {
         guard r.groups[k]?.kind == .kingdom else { return "Only kingdoms have heirs" }
         if let id {
             guard r.isAlive(id) else { return "Is dead" }
+            guard r.souls[id]?.isCivicFree == true else { return "Not free to take office" }
             guard r.souls[id]?.office != "king" else { return "Is king already" }
             let seat = r.groups[k]!.seat
             if r.souls[id]?[.kingdom] != k {
@@ -156,12 +158,34 @@ extension TownsDomain {
     }
 
     func welcomes(_ s: Soul, to v: Ref, among residents: [BodyID], _ r: Realm, id: BodyID? = nil) -> Bool {
-        if let id, let k = r.groups[v]?.parent, r.part(StatesDomain.self).isDisgraced(id, in: k, r) { return false }
-        guard let first = residents.first, let host = r.souls[first] else { return true }
+        reception(s, to: v, among: residents, r, id: id).welcome
+    }
+
+    /// Looking for a home does not itself leave a memory or change village practice.
+    func reception(_ s: Soul, to v: Ref, among residents: [BodyID], _ r: Realm, id: BodyID?) -> (welcome: Bool, sponsor: BodyID?) {
+        if let id, let k = r.groups[v]?.parent, r.part(StatesDomain.self).isDisgraced(id, in: k, r) { return (false, nil) }
+        guard let first = residents.first, let local = r.souls[first] else { return (true, nil) }
         let ways = r.part(StatesDomain.self).ways(v, r)
-        if ways.contains("openhouse") { return true }
-        if ways.contains("closedhouse") { return s.species == host.species && s[.culture] == host[.culture] }
-        return s.species == host.species || s.traits.contains("generous")
+        let same = s.species == local.species && (!ways.contains("closedhouse") || s[.culture] == local[.culture])
+        let door: Float = ways.contains("openhouse") ? 0.5 : same ? 0.4 : ways.contains("closedhouse") ? -0.45 : s.traits.contains("generous") ? 0.25 : -0.3
+        let host = r.groups[v]?.leader.flatMap { canSpeak($0, in: v, r) ? $0 : nil } ?? residents.first { canSpeak($0, in: v, r) }
+        let welcome = host.map { r.civicResolve($0, toward: id) } ?? 0
+        let custom = door + r.civicPressure(.hospitality, in: v)
+        if custom + welcome > 0 { return (true, nil) }
+        guard let guest = id else { return (false, nil) }
+        // A former guest can speak for somebody the village would otherwise turn away.
+        let states = r.part(StatesDomain.self)
+        let sponsor = residents.first { id in
+            guard let s = r.souls[id], let meal = states.onceAGuest(s), canSpeak(id, in: v, r) else { return false }
+            return custom + r.civicResolve(id, toward: guest) + (meal.other == guest ? 0.8 : 0.5) > 0
+        }
+        return (sponsor != nil, sponsor)
+    }
+
+    private func canSpeak(_ id: BodyID, in v: Ref, _ r: Realm) -> Bool {
+        guard r.souls[id]?[.village] == v, r.canAct(id), !r.has(status: "silenced", id),
+              let p = r.place(id), let center = r.groups[v]?.middle else { return false }
+        return simd_distance_squared(p, center) <= 14 * 14
     }
 
     func canTrade(_ v: Ref, _ o: Ref, _ r: Realm) -> Bool {
@@ -192,7 +216,7 @@ extension StatesDomain {
         guard let n = r.groups[k]?.numbers, let i = n["regent.i"], let g = n["regent.g"] else { return nil }
         guard let king = ruler(k, r), r.souls[king]?.isGrown == false, n["regent.for"] == Double(king.index) else { return nil }
         let id = BodyID(index: UInt32(i), generation: UInt32(g))
-        return isAdult(id, r) && r.souls[id]?[.kingdom] == k ? id : nil
+        return isAdult(id, r) && r.souls[id]?.isCivicFree == true && r.souls[id]?[.kingdom] == k ? id : nil
     }
     func boss(_ k: Ref, _ r: Realm) -> BodyID? { regent(of: k, r) ?? ruler(k, r) }
 
@@ -208,7 +232,7 @@ extension StatesDomain {
             return
         }
         guard regent(of: k, r) == nil else { return }
-        func may(_ id: BodyID) -> Bool { isAdult(id, r) && thinks(id, r) && r.souls[id]?[.kingdom] == k && !isDisgraced(id, in: k, r) }
+        func may(_ id: BodyID) -> Bool { isAdult(id, r) && r.souls[id]?.isCivicFree == true && thinks(id, r) && r.souls[id]?[.kingdom] == k && !isDisgraced(id, in: k, r) }
         let house = s[.clan] == 0 ? [] : (r.members[s[.clan]] ?? []).filter(may)
         let eldest = house.min { (r.souls[$0]!.born, $0) < (r.souls[$1]!.born, $1) }
         guard let id = [s.mother, s.father].compactMap({ $0 }).first(where: may) ?? eldest ?? merit(adults(r.groups[k]!.seat, r).filter(may), r) else { return }
@@ -266,7 +290,7 @@ extension StatesDomain {
         return true
     }
     func camp(_ v: Ref, _ r: Realm) {
-        let grown = adults(v, r).filter { thinks($0, r) }
+        let grown = adults(v, r).filter { r.souls[$0]!.isCivicFree && thinks($0, r) }
         // Whoever lit the first fire is in charge already, as long as he still sits at it.
         var founder = ruler(v, r)
         if let lead = founder, !grown.contains(lead) {

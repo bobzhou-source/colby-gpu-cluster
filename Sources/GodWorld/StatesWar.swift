@@ -33,6 +33,7 @@ extension StatesDomain {
         if k.seat != v { let isStarving = x.numbers["famine"] != nil; add("We starve and he still collects", isStarving && tax(k.id, r) > 0.4 ? -16 : 0); add("The king sent help when we needed it", fades("helped", v, 18, 12)); add("We asked for help and nobody came", fades("unheard", v, -18, 10)) }
         if let crowned = k.numbers["crowned"] { if let t = k.numbers["lostface"], t >= crowned { add("The king lost the war", fades("lostface", k.id, -16, 8)) }; if let t = k.numbers["won"], t >= crowned { add("The king won the war", fades("won", k.id, 10, 8)) }; if let t = k.numbers["horror"], t >= crowned { add("The king called the sky down on people in their beds", fades("horror", k.id, -18, 8)) }; if let t = k.numbers["tainted"], t >= crowned { add("Everybody knows who cooked that soup", fades("tainted", k.id, -24, 15)) } }
         if owes(k.id, r) { add("We are still paying for the war", -6) }
+        if let reason = civicLoyalty(v, r) { add(reason.text, reason.weight) }
         let mood = (r.members[v] ?? []).prefix(40).compactMap { r.souls[$0]?.mood }; if !mood.isEmpty { let m = mood.reduce(0, +) / Float(mood.count); add(m > 0 ? "People here are content" : "People here are miserable", m * 12) }
         for t in k.traits.sorted() { if let w = Customs.ways["kingdom." + t]?[.loyalty] { add(lore("kingdom." + t)?.name ?? t, Float(w)) } }; for t in ways(v, r).sorted() { if let w = Customs.ways["culture." + t]?[.loyalty] { add(lore("culture." + t)?.name ?? t, Float(w)) } }; if let l, let c = r.groups[l[.clan]] { for t in c.traits.sorted() { if let w = Customs.ways["clan." + t]?[.loyalty] { add("\(c.name): \(lore("clan." + t)?.name ?? t)", Float(w)) } } }
         if let ks, abs(ks[.loyalty]) > 0 { add("The king's manner", ks[.loyalty]) }; if let lead { add("Our leader's manner", r.stats(lead)[.loyalty]) }; if num(v, "letters", r) > r.years { add("Letters from a friend", -40) }
@@ -85,7 +86,16 @@ extension StatesDomain {
         r.tell(Tiding(.warBegan, ruler(b, r), by: ruler(a, r), at: middle(b, r), word: kind, subject: .group(w))); spread(.warBegan, to: x, by: true, r); spread(.warBegan, to: y, by: false, r)
         let because = (quarrel(a, b, why, r).text ?? why.first { $0.weight < 0 && $0.text != "We are at war" }?.text).map { ": \"\($0)\"" } ?? ""; r.record("\(title(a, r)) marches on \(title(b, r))\(kind == "rebellion" ? ", its own king" : because).", 0xD1493F, at: middle(b, r), in: .wars, of: .group(w)); return w }
     /// Who is at war with whom follows from the wars that are on.
-    func refreshWars(_ r: Realm) { var on: Set<SIMD2<Ref>> = []; for w in all(.war) where lives(w, r) { let s = r.groups[w]!.sides; for a in s[0] where lives(a, r) { for b in s[1] where lives(b, r) { on.insert(pair(a, b)) } } }; for p in r.wars.symmetricDifference(on).sorted(by: { ($0.x, $0.y) < ($1.x, $1.y) }) { r.setWar(p.x, p.y, on.contains(p)) } }
+    func refreshWars(_ r: Realm) { var on: Set<SIMD2<Ref>> = []; for w in all(.war) where lives(w, r) { let s = r.groups[w]!.sides; for a in s[0] where lives(a, r) { for b in s[1] where lives(b, r) { on.insert(pair(a, b)) } } }
+        var leaving = Set<Ref>()
+        for p in r.wars.symmetricDifference(on).sorted(by: { ($0.x, $0.y) < ($1.x, $1.y) }) {
+            if !on.contains(p) { leaving.insert(p.x); leaving.insert(p.y) }
+            r.setWar(p.x, p.y, on.contains(p))
+        }
+        for k in leaving.sorted() where allEnemies(k, r).isEmpty {
+            for a in armies(of: k, r) { for id in r.members[a] ?? [] where r.souls[id]?.levied == true { r.join(id, .army, 0); demob(id, r) } }
+        }
+    }
     func endWar(_ w: Ref, _ outcome: String, winner: Int?, _ r: Realm) { guard lives(w, r) else { return }; let s = r.groups[w]!.sides; r.groups[w]!.motto = outcome; r.groups[w]!.numbers["winner"] = winner.map { Double($0) }
         for a in s[0] { for b in s[1] { truces[pair(a, b)] = r.years + 7; set(a, "calm.\(b)", r.years, r); set(b, "calm.\(a)", r.years, r); stopCounting(a, b, r) } }; r.end(w); isListed = false; list(r); refreshWars(r)
         let deal = winner.flatMap { terms(w, winner: $0, r) }; if let deal { r.groups[w]!.motto = "\(outcome). \(deal)" }
@@ -118,16 +128,39 @@ extension StatesDomain {
         if spare < 0, !isTaken, !have.isEmpty { let home = have.sorted { (r.souls[$0]?.office == "captain" ? 1 : 0, $0) < (r.souls[$1]?.office == "captain" ? 1 : 0, $1) }.prefix(-spare); for id in home { r.join(id, .army, 0); r.cheer(id, 0.05, "I put down my spear and picked up a hoe.") }
             if home.count >= 3, r.years - (r.groups[v]!.numbers["furlough"] ?? -9) > 2 { set(v, "furlough", r.years, r); r.record("\(title(v, r)) sent \(home.count) soldiers home to dig. You cannot eat a spear.", 0xE8C79A, at: middle(v, r), in: .places, of: .group(v), as: .first("furlough")) }; return }
         if have.count > want + want / 2 + 1, !atWar, let id = have.first(where: { r.souls[$0]?.office != "captain" }) { r.join(id, .army, 0) }
-        guard have.count < want, !isTaken, spare > 0 else { return }
-        let fit = grown.filter { let s = r.souls[$0]!; return s.office.isEmpty && s.urge != "towns.settle" && s.urge != "towns.board" && s.job != "soldier" && s[.army] == 0 && s[.plot] == 0 && !(ways.contains("womenarms") && s.sex == .male) && !(ways.contains("menarms") && s.sex == .female) }; guard !fit.isEmpty else { return }
+        let fit = have.count < want && !isTaken && spare > 0 ? grown.filter { let s = r.souls[$0]!; return s.isCivicFree && s.office.isEmpty && s.urge != "towns.settle" && s.urge != "towns.board" && s.job != "soldier" && s[.army] == 0 && s[.plot] == 0 && !(ways.contains("womenarms") && s.sex == .male) && !(ways.contains("menarms") && s.sex == .female) } : []
+        guard !fit.isEmpty else { if atWar, a != 0 { levy(v, a, r) }; return }
         if a == 0 { a = r.found(.army, "The \(["Kettles", "Hedgehogs", "Umbrellas", "Early Shift", "Third Spoons", "Copper Boots", "Polite Few", "Loose Screws", "Night Lamps", "Sunday Watch"][r.dice.below(10)]) of \(title(v, r))") { $0.parent = k; $0.seat = v; $0.middle = r.groups[v]!.middle; $0.banner = r.groups[k]!.banner }; isListed = false; list(r) }
         let rush = 1 + (yards[v] != nil ? 1 : 0) + max(0, Int(lead / 8)) + (atWar ? 1 : 0)
         for id in fit.sorted(by: { (r.souls[$0]!.job.isEmpty ? 0 : 1, $0) < (r.souls[$1]!.job.isEmpty ? 0 : 1, $1) }).prefix(min(want - have.count, spare, rush)) { r.join(id, .army, a); r.souls[id]!.job = "soldier"; r.renew(id) } }
-    func demob(_ id: BodyID, _ r: Realm) { guard let s = r.souls[id] else { return }; if s.job == "soldier" { r.souls[id]!.job = "" }; if s.office == "captain" { r.souls[id]!.office = "" }; r.cure(id, "marching"); r.cure(id, "mustered"); r.renew(id) }
+    func demob(_ id: BodyID, _ r: Realm) { guard let s = r.souls[id] else { return }
+        if s.levied == true {
+            r.souls[id]!.levied = nil; foes[id] = nil
+            if ["states.fight", "states.march", "states.guard", "states.drill"].contains(s.urge) {
+                r.souls[id]!.urge = ""; r.souls[id]!.task = ""
+                if !r.driven.contains(id), !r.held.contains(id) { r.people.order(id, nil) }
+            }
+            if r.isAlive(id) { r.civicMemory(id, "My name came off the army roll. I was a child when they put it there.", about: nil, mood: 0.12) }
+        }
+        if s.job == "soldier" { r.souls[id]!.job = "" }; if s.office == "captain" { r.souls[id]!.office = "" }; r.cure(id, "marching"); r.cure(id, "mustered"); r.renew(id) }
     /// Every second for each army: who leads, where to, who marches and who fights.
-    func muster(_ a: Ref, _ r: Realm) { let v = r.groups[a]!.seat, men = folk(a, r); guard lives(v, r), !men.isEmpty else { r.end(a); return }; let k = r.groups[v]!.parent; r.groups[a]!.parent = k
-        if r.groups[a]!.leader.map({ r.isAlive($0) && r.souls[$0]?[.army] == a }) != true { let from = r.groups[a]!.middle, id = men.min { (simd_distance(r.place($0) ?? .zero, from), $0) < (simd_distance(r.place($1) ?? .zero, from), $1) }!; r.groups[a]!.leader = id; office(id, "captain", r) }
-        let captain = r.groups[a]!.leader!, at = r.place(captain) ?? middle(v, r); r.groups[a]!.middle = at; let foes = allEnemies(k, r); guard !foes.isEmpty else { waiting.remove(a); waitingForShip.remove(a); if clearNest(a, men, at, r) { return }; if r.groups[a]!.target != nil { r.groups[a]!.target = nil; r.groups[a]!.text = "Keeping the peace, mostly by leaning on things" }
+    func muster(_ a: Ref, _ r: Realm) { let v = r.groups[a]!.seat; guard lives(v, r) else { r.end(a); return }; let k = r.groups[v]!.parent; r.groups[a]!.parent = k
+        let foes = allEnemies(k, r)
+        let men = (r.members[a] ?? []).filter { id in
+            guard r.isAlive(id), let s = r.souls[id] else { return false }
+            if s.levied == true, foes.isEmpty || !r.isLaw("states.armies") || s[.village] != v || s[.kingdom] != k || !s.isCivicFree || !levyAge(id, s, r) {
+                r.join(id, .army, 0); demob(id, r); return false
+            }
+            return true
+        }
+        func mayLead(_ id: BodyID) -> Bool { isAdult(id, r) && r.souls[id]?[.army] == a && r.souls[id]?.isCivicFree == true }
+        if r.groups[a]!.leader.map(mayLead) != true {
+            if let old = r.groups[a]!.leader, r.souls[old]?[.army] == a, r.souls[old]?.office == "captain" { office(old, "", r) }
+            let from = r.groups[a]!.middle
+            guard let id = men.lazy.filter(mayLead).min(by: { (simd_distance(r.place($0) ?? .zero, from), $0) < (simd_distance(r.place($1) ?? .zero, from), $1) }) else { r.end(a); return }
+            r.groups[a]!.leader = id; office(id, "captain", r)
+        }
+        let captain = r.groups[a]!.leader!, at = r.place(captain) ?? middle(v, r); r.groups[a]!.middle = at; guard !foes.isEmpty else { waiting.remove(a); waitingForShip.remove(a); if clearNest(a, men, at, r) { return }; if r.groups[a]!.target != nil { r.groups[a]!.target = nil; r.groups[a]!.text = "Keeping the peace, mostly by leaning on things" }
             // Whoever the peace finds on the wrong shore stays there.
             for id in men { if let p = r.place(id), coast(p, r) != 0, coast(p, r) != coast(v, r), r.dice.roll() < 0.02, let u = all(.village).filter({ coast($0, r) == coast(p, r) }).min(by: { (simd_distance(middle($0, r), p), $0) < (simd_distance(middle($1, r), p), $1) }) { r.join(id, .army, 0); r.join(id, .village, u); r.cheer(id, -0.1, "The boat had gone, and the soup here is fine.") } }; return }
         var goal: Ref? = { if case let .group(g)? = r.groups[a]!.target { return g }; return nil }()
@@ -154,7 +187,7 @@ extension StatesDomain {
         if sum > ours, let top = theirs.max(by: { ($0.value, $1.key) < ($1.value, $0.key) })?.key { let speed = min(0.06, 0.012 * Double(sum - ours) + 0.008), now = was + speed * lap; set(v, "capture", now, r); set(v, "captor", Double(top), r)
             if was == 0 { set(k, "blow.\(top)", r.years, r); r.record("Troops from \(title(top, r)) moved in to capture \(title(v, r)).", 0xE88A3A, at: x.middle, in: .wars, of: .group(v)) }
             let isHome = num(v, "loyalty", r) >= 0
-            for id in adults(v, r) where simd_distance(r.place(id) ?? .zero, x.middle) < 14 { need(r, id, .safety, -0.2); if isHome && stands(id, r) || r.isLaw("states.angry") || ways(top, r).contains("closedhouse") || r.souls[id]!.species != r.souls[r.groups[top]?.leader ?? id]?.species { r.afflict(id, "mustered", for: 4 * lap) } }
+            for id in adults(v, r) where r.souls[id]?.isCivicFree == true && simd_distance(r.place(id) ?? .zero, x.middle) < 14 { need(r, id, .safety, -0.2); if isHome && stands(id, r) || r.isLaw("states.angry") || ways(top, r).contains("closedhouse") || r.souls[id]!.species != r.souls[r.groups[top]?.leader ?? id]?.species { r.afflict(id, "mustered", for: 4 * lap) } }
             if now >= 1 { take(v, by: top, r) } } else if was > 0 { let now = was - 0.03 * lap; set(v, "capture", now > 0 ? now : nil, r); if now <= 0 { set(v, "captor", nil, r); r.record("\(title(v, r)) fought off the invaders.", 0x9FD8CB, at: x.middle, in: .wars, of: .group(v)) } } }
     func take(_ v: Ref, by captor: Ref, _ r: Realm) { let old = r.groups[v]!.parent, isOpen = num(v, "loyalty", r) < 0 && r.groups[old]?.seat != v, war = all(.war).first { enemies(of: captor, in: $0, r).contains(old) }
         // It goes to whoever took it, or to the friend it was all about if the taker lives too far off.

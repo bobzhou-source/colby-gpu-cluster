@@ -53,7 +53,7 @@ extension HandDomain {
         case "urge": guard let t = v?.pick, let u = Lore.urge[t] else { return nil }; let on = r.souls[id]!.hushed.contains(t); for i in ids { r.hush(i, t, !on); touch(i, r) }; return on ? "\(u.name): plugged in again." : "\(u.name): unplugged."
         case "mind": let on = v?.isOn ?? false; return all(on ? "It blinks, and has opinions again." : "It stands politely on standby.") { i, x in x.hushed = on ? [] : Set(Lore.urges.map(\.id)); if !on { x.urge = ""; x.task = ""; r.people.order(i, .stay) } }
         case "food": guard let k = v?.pick else { return nil }; return all { _, x in x.favouriteFood = Good(rawValue: k) }
-        case "job": guard let k = v?.pick else { return nil }; return all { _, x in x.job = k }
+        case "job": guard let k = v?.pick else { return nil }; return all { _, x in if k.isEmpty || !x.isConfined && (k != "soldier" || x.isCivicFree) { x.job = k } }
         case "office": guard let k = v?.pick else { return nil }; if !k.isEmpty { return enthrone(id, k, r) }; return abdicate(id, r)
         case "home": guard let k = v?.pick else { return nil }; let to = Ref(k) ?? 0; for i in ids { let was = r.souls[i]!.home; if was != 0 { r.heed(.structure(was)); r.structures[was]?.residents.removeAll { $0 == i } }; if to != 0, r.structures[to] != nil { r.heed(.structure(to)); r.structures[to]!.residents.append(i) } }; return all { _, x in x.home = to }
         case "lover": guard let o = somebody() else { return nil }; if let o, !r.souls[id]!.isGrown || !r.souls[o]!.isGrown { return "They are children. Let them build a tree house." }; if let w = r.souls[id]!.lover, r.souls[w]?.lover == id { r.heed(.being(w)); r.souls[w]!.lover = nil }; if let o { r.heed(.being(o)); if let w = r.souls[o]!.lover, w != id { r.heed(.being(w)); r.souls[w]?.lover = nil }; r.fallInLove(id, o); r.souls[id]!.lover = o; r.souls[o]!.lover = id } else { r.souls[id]!.lover = nil }; touch(id, r); return o.map { "\(name(id, r)) and \(name($0, r)): it was in the stars, or in the menu." } ?? "It is over. They keep the kettle."
@@ -85,7 +85,7 @@ extension HandDomain {
     // MARK: Belonging
     /// Out of one group and into another with all that hangs on it.
     @discardableResult func settle(_ id: BodyID, _ k: GroupKind, _ to: Ref, _ r: Realm) -> String? { switch k { case .make, .plot, .war, .alliance, .book: r.join(id, k, to); return nil; default: return r.part(StatesDomain.self).move(id, k, to: to, r) } }
-    @discardableResult func enthrone(_ id: BodyID, _ office: String, _ r: Realm) -> String? { guard let x = r.souls[id] else { return nil }; let st = r.part(StatesDomain.self); switch office {
+    @discardableResult func enthrone(_ id: BodyID, _ office: String, _ r: Realm) -> String? { guard let x = r.souls[id] else { return nil }; guard x.isCivicFree else { return "Not free to take office" }; let st = r.part(StatesDomain.self); switch office {
         case "king": guard x[.kingdom] != 0 else { return "A king needs a kingdom first." }; return st.crown(x[.kingdom], id, r)
         case "heir": guard x[.kingdom] != 0 else { return "An heir needs a kingdom first." }; return st.setHeir(x[.kingdom], id, r)
         case "leader": guard x[.village] != 0 else { return "A village leader needs a village first." }; return st.appoint(id, leaderOf: x[.village], r)

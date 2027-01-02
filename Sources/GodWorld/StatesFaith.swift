@@ -65,7 +65,7 @@ extension StatesDomain {
         }
     }
     func gather(_ c: Ref, _ r: Realm) { let m = folk(c, r), x = r.groups[c]!; if m.isEmpty { if r.years - x.founded > 0.5 { r.record("\(house(c, r)) has died out.", 0xE8C79A, in: .houses, of: .group(c), as: x.numbers["throned"] != nil ? .world : .own); r.end(c); isListed = false }; return }
-        if x.leader.map({ !r.isAlive($0) || r.souls[$0]?[.clan] != c }) ?? true { let grown = m.filter { isAdult($0, r) }, old = x.leader; if let old, r.souls[old]?.office == "chief" { office(old, "", r) }; r.groups[c]!.leader = best(grown.isEmpty ? m : grown, by: x.parent, r) }; if let l = r.groups[c]!.leader { if r.souls[l]!.office.isEmpty, r.souls[l]!.isGrown { office(l, "chief", r) }; if r.souls[l]![.culture] != 0 { r.groups[c]!.parent = r.souls[l]![.culture] } }
+        if x.leader.map({ !isHere($0, r) || r.souls[$0]?[.clan] != c }) ?? true { let grown = m.filter { isAdult($0, r) }, old = x.leader; if let old, r.souls[old]?.office == "chief" { office(old, "", r) }; r.groups[c]!.leader = best(grown.isEmpty ? m : grown, by: x.parent, r) }; if let l = r.groups[c]!.leader { if r.souls[l]!.office.isEmpty, r.souls[l]!.isGrown { office(l, "chief", r) }; if r.souls[l]![.culture] != 0 { r.groups[c]!.parent = r.souls[l]![.culture] } }
         let f = x.traits.contains("sparkfathers"), g = x.traits.contains("sparkmothers"); for id in m { let s = r.souls[id]!, on = f && s.sex == .male || g && s.sex == .female || x.traits.contains("ascended"); if on != r.has(id, "sparkgift") { on ? r.gain(id, "sparkgift") : r.lose(id, "sparkgift") } }
         takeAfter(c, m, r)
         // Whoever serves another crown has no chair here.

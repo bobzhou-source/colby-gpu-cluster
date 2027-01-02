@@ -167,7 +167,7 @@ public final class HorrorDomain: Domain {
         case .healed: if let id, r.isAlive(id), !returns.isEmpty { returns.removeAll { $0.body == id } }
         case .turned: if let id, packs.contains(id), t.word == "werewolf", r.souls[id]?.species != "werewolf" { wake(id, r) }
         case .ate: if let id, t.word == Good.stew.rawValue, r.has(status: "hollow", id) { r.cure(id, "hollow"); r.cheer(id, 0.2, "Soup. I had forgotten soup.") }
-            if let id, let o, id != o, r.isAlive(id), r.has(id, tag: .person), t.word == "kin" || t.word == "famine" || r.souls[id]?.species == r.souls[o]?.species { devoured(id, famine: t.word == "famine", r) }
+            if let id, let o, id != o, r.isAlive(id), r.has(id, tag: .person), t.word == "kin" || t.word == "famine" || r.souls[id]?.species == r.souls[o]?.species { devoured(id, t, r) }
         case .buried: for (k, m) in masks where m.name == t.word && !m.name.isEmpty { masks[k]!.doubt = 1 }
         case .struck: if let p = t.at, mayRise("fleshGolem", r), r.part(GoreDomain.self).remains.filter({ $0.meat > 0.3 && simd_distance($0.at, p) < 6 }).count >= 3 { golem(at: p, r) }
         case .bloodMoon: gather(r)
@@ -195,9 +195,13 @@ public final class HorrorDomain: Domain {
             // Killed by somebody it had been fond of.
             if let by, by != id, r.isAlive(by), r.has(by, tag: .person), s.species != "wraith", (s.feelings[by] ?? 0) > 0.15 || s.lover == by || s.friend == by || s[.family] != 0 && s[.family] == r.souls[by]![.family], mayRise("wraith", r) { if let w = r.create("wraith", at: p, shape: { $0.name = s.name; $0.sex = s.sex }) { grudges[w] = by; r.record("\(s.called) returned as a wraith to haunt \(r.souls[by]!.called).", 0xBFD8FF, at: p, in: .horrors, of: .being(w)) } } } }
     /// Somebody ate one of its own.
-    private func devoured(_ id: BodyID, famine: Bool, _ r: Realm) { guard let p = r.place(id), let i = r.land.index(p) else { return }; let v = r.souls[id]![.village]
-        for (o, _) in r.around(p, 6, most: 12) where o != id && r.has(o, tag: .person) && r.isAlive(o) { r.cheer(o, -0.3, "I know what was in that pot."); r.feel(o, for: id, -0.6) }
-        if v != 0, r.dice.roll() < 0.5 { r.join(id, .village, 0); frighten(v, 1, at: p, r); r.record("\(r.say(id)) was banished for eating one of their own.", 0xE2582E, at: p, in: .horrors, of: .being(id)) }
+    private func devoured(_ id: BodyID, _ t: Tiding, _ r: Realm) { guard let p = r.place(id), let i = r.land.index(p) else { return }; let v = r.souls[id]![.village], famine = t.word == "famine"
+        // The village hears a meal once, through its own witnesses. The cold
+        // is indifferent to whether they approved.
+        if r.laws["hand.run.states"] == false || t.word != "kin" && !famine {
+            for (o, _) in r.around(p, 6, most: 12) where o != id && r.has(o, tag: .person) && r.isAlive(o) { r.cheer(o, -0.3, "I know what was in that pot."); r.feel(o, for: id, -0.6) }
+            if v != 0, !r.part(StatesDomain.self).keepsTable(v, r), r.dice.roll() < 0.5 { r.join(id, .village, 0); frighten(v, 1, at: p, r); r.record("\(r.say(id)) was banished for eating one of their own.", 0xE2582E, at: p, in: .horrors, of: .being(id)) }
+        }
         let isCold = r.land[i].frost > 30 || r.land[i].heat < -35 || [.frostrack, .coolantFen].contains(r.land[i].biome) || r.age == .deepFreeze || r.souls[id]![.warmth] < 0.3; if isCold || famine { hollow(id, r) } }
     /// Cold and hunger have found a door. A warm fire within half a minute shuts it.
     @discardableResult func hollow(_ id: BodyID, _ r: Realm) -> Bool { guard r.isAlive(id), r.has(id, tag: .person), !r.has(status: "hollow", id), many("wendigo", r) < max(3, people(r) / 30) else { return false }; r.afflict(id, "hollow", for: 30); r.cheer(id, -0.3, "I am still hungry. How can I still be hungry?"); return true }

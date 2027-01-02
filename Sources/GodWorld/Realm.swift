@@ -300,7 +300,7 @@ public final class Realm {
         keep(id, m)
     }
     /// The same again is one memory, fresher.
-    private func keep(_ id: BodyID, _ m: Memory) {
+    func keep(_ id: BodyID, _ m: Memory) {
         if let i = souls[id]?.memories.firstIndex(where: { $0.what == m.what && $0.other == m.other && $0.isYours == m.isYours }) { heed(.being(id)); souls[id]!.memories.remove(at: i) }
         remember(id, m)
     }
@@ -368,7 +368,10 @@ public final class Realm {
     @discardableResult public func found(_ kind: GroupKind, _ name: String, by id: BodyID? = nil, shape: ((inout Group) -> Void)? = nil) -> Ref { let n = ref(); var g = Group(id: n, kind: kind); g.name = name; g.founded = years; g.leader = id; g.founder = id.flatMap { souls[$0]?.name } ?? ""; if let p = id.flatMap(place) { g.middle = p }; shape?(&g); groups[n] = g; tell(Tiding(.founded, id, at: g.middle, word: "\(kind)", subject: .group(n))); return n }
     /// 0 leaves.
     public func join(_ id: BodyID, _ kind: GroupKind, _ g: Ref) { guard let was = souls[id]?[kind], was != g else { return }; heed(.being(id)); heed(.group(was)); heed(.group(g)); if was != 0 { members[was]?.removeAll { $0 == id }
-            if kind == .village, isAlive(id) { lastResident(was, "its last resident moved away") }
+            if kind == .village {
+                souls[id]?.bond = nil; souls[id]?.tableYear = nil
+                if isAlive(id) { lastResident(was, "its last resident moved away") }
+            }
             if groups[was]?.leader == id { groups[was]!.leader = nil }; tell(Tiding(.left, id, at: place(id), subject: .group(was))) }
         souls[id]!.groups[kind.rawValue] = g; if g != 0 { members[g, default: []].append(id); tell(Tiding(.joined, id, at: place(id), subject: .group(g))) }; renew(id); if kind == .kingdom || kind == .army { people.enlist(id, camp: UInt16(truncatingIfNeeded: souls[id]![.kingdom])) } }
     /// It is over; its name stays in the books.
@@ -617,8 +620,8 @@ public final class Realm {
         for i in loop.indices where loop[i] == a { loop[i] = b }
         part(GoreDomain.self).remap(a, b); part(HandDomain.self).remap(a, b); for i in history.indices where history[i].subject == .being(a) { history[i].subject = .being(b) }; for id in souls.keys { souls[id] = swap(souls[id]!, [a: b]) }; for g in groups.keys { groups[g] = swap(groups[g]!, [a: b]) }; for i in items.keys { items[i] = swap(items[i]!, [a: b]) }; for s in structures.keys { if let k = structures[s]!.residents.firstIndex(of: a) { structures[s]!.residents[k] = b } }
         for n in undone.indices { if let x = undone[n].souls.removeValue(forKey: a) { undone[n].souls[b] = x }; undone[n].born = undone[n].born.map { $0 == a ? b : $0 }; undone[n].souls = undone[n].souls.mapValues { var x = $0; x.soul = swap(x.soul, [a: b]); return x }; undone[n].groups = undone[n].groups.mapValues { swap($0, [a: b]) }; undone[n].structures = undone[n].structures.mapValues { var x = $0; if let i = x.residents.firstIndex(of: a) { x.residents[i] = b }; return x }; undone[n].items = undone[n].items.mapValues { swap($0, [a: b]) } } }
-    private func swap(_ s: Soul, _ m: [BodyID: BodyID]) -> Soul { guard !m.isEmpty else { return s }; var s = s; func now(_ x: BodyID?) -> BodyID? { x.map { m[$0] ?? $0 } }; (s.mother, s.father, s.lover, s.friend) = (now(s.mother), now(s.father), now(s.lover), now(s.friend)); for (a, b) in m { if let v = s.feelings.removeValue(forKey: a) { s.feelings[b] = v } }; for i in s.memories.indices { s.memories[i].other = now(s.memories[i].other) }; return s }
-    private func swap(_ g: Group, _ m: [BodyID: BodyID]) -> Group { guard !m.isEmpty else { return g }; var g = g; g.leader = g.leader.map { m[$0] ?? $0 }; g.heir = g.heir.map { m[$0] ?? $0 }; if case let .being(x)? = g.target { g.target = .being(m[x] ?? x) }; return g }
+    private func swap(_ s: Soul, _ m: [BodyID: BodyID]) -> Soul { guard !m.isEmpty else { return s }; var s = s; func now(_ x: BodyID?) -> BodyID? { x.map { m[$0] ?? $0 } }; (s.mother, s.father, s.lover, s.friend) = (now(s.mother), now(s.father), now(s.lover), now(s.friend)); for (a, b) in m { if let v = s.feelings.removeValue(forKey: a) { s.feelings[b] = v } }; for i in s.memories.indices { s.memories[i].other = now(s.memories[i].other) }; s.remapCivic(now); return s }
+    private func swap(_ g: Group, _ m: [BodyID: BodyID]) -> Group { guard !m.isEmpty else { return g }; var g = g; g.leader = g.leader.map { m[$0] ?? $0 }; g.heir = g.heir.map { m[$0] ?? $0 }; if case let .being(x)? = g.target { g.target = .being(m[x] ?? x) }; g.remapVoices { $0.map { m[$0] ?? $0 } }; return g }
     private func swap(_ i: Item, _ m: [BodyID: BodyID]) -> Item { guard case let .being(x) = i.holder, let y = m[x] else { return i }; var i = i; i.holder = .being(y); return i }
 
     // MARK: Keeping
@@ -661,9 +664,10 @@ public final class Realm {
         people.setGore(0)
         let showMarks = gore != .off
         for b in s.beings { guard let id = reborn[b.id] else { continue }; var t = b.soul; if s.structures[t.home] == nil { t.home = 0 }; if s.structures[t.maker] == nil { t.maker = 0 }; (t.mother, t.father, t.lover, t.friend, t.owner) = (now(t.mother), now(t.father), now(t.lover), now(t.friend), now(t.owner)); t.feelings = Dictionary(uniqueKeysWithValues: t.feelings.compactMap { k, v in now(k).map { ($0, v) } }); t.bruises = t.bruises.map { Dictionary(uniqueKeysWithValues: $0.compactMap { k, v in now(k).map { ($0, v) } }) }; for i in t.memories.indices { t.memories[i].other = now(t.memories[i].other) }
+            t.remapCivic(now)
             enrol(id, t); for p in Part.allCases where showMarks && t.lost & p.mark != 0 { people.sever(id, p, velocity: .zero) }; if b.health <= 0 { dead.insert(id) } }
         if let saved = s.membership { members = saved.mapValues { $0.compactMap(now) } }
-        groups = s.groups.mapValues { var g = $0; (g.leader, g.heir) = (now(g.leader), now(g.heir)); if case let .being(x)? = g.target { g.target = now(x).map { .being($0) } }; return g }
+        groups = s.groups.mapValues { var g = $0; (g.leader, g.heir) = (now(g.leader), now(g.heir)); if case let .being(x)? = g.target { g.target = now(x).map { .being($0) } }; g.remapVoices(now); return g }
         items = s.items.compactMapValues { var i = $0; if case let .being(x) = i.holder { guard let y = now(x) else { return nil }; i.holder = .being(y) }; return i }
         structures = s.structures.mapValues { var b = $0; b.residents = b.residents.compactMap(now); return b }; clouds = s.clouds; wars = []; for w in s.wars { setWar(w.x, w.y, true) }
         for (id, x) in souls where x[.kingdom] != 0 { people.enlist(id, camp: UInt16(truncatingIfNeeded: x[.kingdom])) }

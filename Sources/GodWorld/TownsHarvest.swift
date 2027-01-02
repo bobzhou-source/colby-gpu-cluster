@@ -119,7 +119,7 @@ extension TownsDomain {
         }
     }
     func canWorkFields(_ id: BodyID, _ s: Soul, _ r: Realm) -> Bool {
-        guard !s.isEgg, s.isGrown || r.years - s.born >= BodyDomain.grownAt(Double(r.stats(id)[.lifespan])) / 2,
+        guard !s.isConfined, !s.isEgg, s.isGrown || r.years - s.born >= BodyDomain.grownAt(Double(r.stats(id)[.lifespan])) / 2,
               s.job != "soldier", s.job != "firefighter", s.office != "captain", s.urge != "towns.board", s.urge != "towns.settle",
               s.urge != "body.nurse", s.urge != "gifts.nurse", s.urge != "towns.healer", s.urge != "body.flee", s.urge != "gifts.flee",
               !r.driven.contains(id), !r.held.contains(id), !awaitingPassage(id), isThinker(id, r),

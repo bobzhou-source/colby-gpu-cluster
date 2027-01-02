@@ -27,6 +27,8 @@ public final class BodyDomain: Domain {
         var wed: Double?, graveOf: BodyID?
         /// Children it outlived. They do not count towards a full house.
         var buried: Int?
+        /// A decision holds for this pregnancy. Only the last family crisis is singled out in the life story.
+        var carriedOn: Bool?, kinStory: String?
         /// Lost a tooth in a fight, and has not had it seen to.
         var isGapped: Bool?
         /// Whoever goes off at the end feels old age coming: when it is over. And whether the goodbyes are said.
@@ -51,7 +53,7 @@ public final class BodyDomain: Domain {
     public func save(_ r: Realm) throws -> Data { let ids = more.keys.sorted(); return try PropertyListEncoder.binary.encode(Kept(ids: ids, more: ids.map { more[$0]! })) }
     public func load(_ d: Data, _ r: Realm) throws { begin(r); more = [:]; acts = [:]; paused = [:]; settled = [:]; sights = []; lastTime = r.time
         for (g, x) in r.groups where x.ended == nil { if let m = x.make, !m.genes.isEmpty, !Self.isHollow(x.traits) { settled[g] = (x.traits, m.genes) } }
-        muster(r); guard !d.isEmpty else { return }; let k = try PropertyListDecoder().decode(Kept.self, from: d)
+        defer { muster(r) }; guard !d.isEmpty else { return }; let k = try PropertyListDecoder().decode(Kept.self, from: d)
         for (id, m) in zip(k.ids, k.more) { if let now = r.reborn[id] { var m = m; m.sire = m.sire.flatMap { r.reborn[$0] }; m.foe = m.foe.flatMap { r.reborn[$0] }; m.feeding = m.feeding.flatMap { r.reborn[$0] }; m.waitingFor = m.waitingFor.flatMap { r.reborn[$0] }; m.graveOf = m.graveOf.flatMap { r.reborn[$0] }; more[now] = m; if m.isHidden { r.people.hide(now, true) } } } }
 
     public func wield(_ s: Stroke, _ r: Realm) -> String? { nil }
@@ -149,6 +151,9 @@ public final class BodyDomain: Domain {
         }
         if let due = m.due, due <= r.time, s.turnsBack == nil { m.due = nil; let kind = m.kind, sire = m.sire; m.sire = nil; more[id] = m; arrive(id, kind, sire, r); return }
         more[id] = m
+        if m.due != nil, m.kind == .belly, m.carriedOn != true, isPerson, s.turnsBack == nil {
+            considerPregnancy(id, s, m, r)
+        }
         if isPerson, s.isGrown, let p { brink(id, s, at: p, r) }
         if isPerson, s.isGrown, !isIn, !asleep, m.feeding == nil { socialCall(id, s, m, r) }
         let isOver = r.isLaw("body.age") && isBorn && !s.traits.contains("immortal") && age > span
@@ -174,7 +179,7 @@ public final class BodyDomain: Domain {
         case .born: // Whoever comes from nowhere is grown and has a past; whoever has a mother is a child.
             if let s = r.souls[id], s.mother == nil, s.father == nil, s.isGrown, !s.isEgg, !HorrorDomain.lesser.contains(s.species), abs(r.years - s.born) < 0.2 { let span = s.species == "vampire" ? r.lifespan("human") : s.traits.contains("vampirism") ? r.lifespan(s.species) : Double(r.stats(id)[.lifespan]), a = Self.grownAt(span); r.souls[id]!.born -= a + (span * 0.45 - a) * Double(r.dice.roll()); if s.turnsBack == nil, s[.make] == 0, let k = Lore.species[s.species], k.birth != .made, k.birth != .none { welcome(id, r) } }
         case .turned: if r.souls[id]!.turnsBack == nil, let g = r.groups[r.souls[id]![.make]]?.make, g.species != r.souls[id]!.species {
-            more[id]?.due = nil; more[id]?.sire = nil; for k in ["pregnant", "budding", "rooting"] { r.cure(id, k) }; r.join(id, .make, 0) }
+            more[id]?.due = nil; more[id]?.sire = nil; more[id]?.carriedOn = nil; for k in ["pregnant", "budding", "rooting"] { r.cure(id, k) }; r.join(id, .make, 0) }
         case .hurt, .bitten: if isBody { scare(id, t, r) }
             guard isBody, let by = t.other, by != id, r.souls[by] != nil, ![Wound.hunger, .age, .sickness, .drowning, .hand].contains(t.cause) else { if isBody, t.cause == .burn { r.souls[id]![.safety] -= 0.2; if r.dice.roll() < 0.02 { r.gain(id, "singed") } }; return }
             // A shot meant for somebody else hurts and annoys, but it makes no enemy.
@@ -216,14 +221,16 @@ public final class BodyDomain: Domain {
                 r.remember(who, what, about: id, at: p, weight: key == "lostfriend" ? 0.8 : 0.95)
                 if r.souls[who]!.isGrown { if key == "lostchild" { mark(who, "child", ["gloomy", "strongminded", "kindhearted"], what, r) } } else { live(who, \.lost, 1) }
             }
-            if let k = killer, k != who { r.feel(who, for: k, -0.7) } }
+            if let k = killer, k != who, r.knowsKiller(k, of: id, witness: who) { r.feel(who, for: k, -0.7) } }
         if let l = s.lover { if r.souls[l]?.lover == id { r.souls[l]!.lover = nil }; grieve(l, "lostlove", 90) }; if let f = s.friend { if r.souls[f]?.friend == id { r.souls[f]!.friend = nil }; grieve(f, "lostfriend", 60) }
         for parent in [s.mother, s.father] { if let parent, r.isAlive(parent) { more[parent, default: More()].buried = (more[parent]?.buried ?? 0) + 1 } }
         grieve(s.mother, "lostchild", 90); grieve(s.father, "lostchild", 90); for c in r.members[s[.make]] ?? [] where r.souls[c]?.mother == id || r.souls[c]?.father == id { grieve(c, "lostparent", 60) }
         for (o, v) in s.feelings.sorted(by: { $0.key < $1.key }) where v < -0.6 && r.isAlive(o) && (r.souls[o]?.feelings[id] ?? 0) < -0.5 { muse(o, "rivaldied", r) } }
     /// Different growths on free ground about a place.
     func plant(_ p: SIMD2<Float>, _ radius: Int, _ kinds: [Growth], _ r: Realm) { for i in r.land.under(p, Brush(radius: radius)) { let t = r.land[i]; guard !t.isBuilt, !t.soil.isSea, !t.isBarred, t.growth == .none || t.growth == .grass, radius == 0 || r.dice.roll() < 0.5, let k = r.dice.pick(kinds) else { continue }; r.land.edit(i) { $0.growth = k; $0.stage = [.stone, .copper, .silicon, .gold, .moonstone].contains(k) ? 160 : 1; $0.isTouched = true } } }
-    private func slew(_ id: BodyID, _ prey: BodyID, _ r: Realm) { guard let s = r.souls[id], let v = r.souls[prey] else { return }; let worth = Float(max(1, v.level)) * 2 + r.stats(prey)[.health] / 40; learn(id, worth, r); teach(id, .warfare, r); let isPerson = r.has(id, tag: .person)
+    private func slew(_ id: BodyID, _ prey: BodyID, _ r: Realm) { guard let s = r.souls[id], let v = r.souls[prey] else { return }
+        if !v.isGrown, v.mother == id || v.father == id { return } // No martial distinction for killing one's own child.
+        let worth = Float(max(1, v.level)) * 2 + r.stats(prey)[.health] / 40; learn(id, worth, r); teach(id, .warfare, r); let isPerson = r.has(id, tag: .person)
         r.souls[id]!.renown += 1 + v.renown / 10; if isPerson { muse(id, r.regard(id, prey) < -0.3 ? "revenge" : r.has(prey, tag: .person) ? "killedperson" : "killedbeast", r) }
         if s.kills >= 12 { r.gain(id, "veteran") }; if r.has(prey, tag: .giant) { r.gain(id, "giantslayer") }; if r.has(prey, tag: .royal), isPerson { r.gain(id, "crownbreaker") }; if r.has(prey, tag: .mage) { r.gain(id, "spellbreaker") } }
 

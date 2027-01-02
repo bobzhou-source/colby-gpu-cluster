@@ -82,12 +82,25 @@ extension BodyDomain {
         if make.contains("carries") { wait(.belly, "pregnant", make.compactMap { BodyMakes.months[$0] }.max() ?? 6); return [] }
         return young(mother, father, n, r) }
     private func brood(_ id: BodyID, _ r: Realm) -> Int { let l = r.stats(id)[.litter]; return max(1, Int(l) + (r.dice.roll() < l - Float(Int(l)) ? 1 : 0) + (r.dice.roll() < 0.02 ? 1 : 0)) }
+    /// Whether carried to term or not, release the one reserved place and keep the original rest date.
+    @discardableResult func finishPregnancy(_ id: BodyID, _ r: Realm) -> Bool {
+        more[id]?.due = nil; more[id]?.sire = nil; more[id]?.carriedOn = nil
+        if let species = r.souls[id]?.species { crowd[species] = max(0, (crowd[species] ?? 0) - 1) }
+        guard r.has(status: "pregnant", id) else { return false }
+        r.cure(id, "pregnant")
+        if let until = more[id]?.lastBirth, until > r.time { r.afflict(id, "afterglow", for: until - r.time) }
+        return true
+    }
     /// The time has come.
-    func arrive(_ id: BodyID, _ kind: Due, _ sire: BodyID?, _ r: Realm) { if kind == .belly || kind == .bud || kind == .root, let species = r.souls[id]?.species { crowd[species] = max(0, (crowd[species] ?? 0) - 1) }; switch kind {
+    func arrive(_ id: BodyID, _ kind: Due, _ sire: BodyID?, _ r: Realm) { if kind == .bud || kind == .root, let species = r.souls[id]?.species { crowd[species] = max(0, (crowd[species] ?? 0) - 1) }; switch kind {
         case .egg: hatch(id, r)
-        case .belly: guard r.has(status: "pregnant", id) else { return }; r.cure(id, "pregnant")
-            if let until = more[id]?.lastBirth, until > r.time { r.afflict(id, "afterglow", for: until - r.time) }
-            young(id, sire, brood(id, r), r); r.harm(id, r.stats(id)[.health] * 0.05, .hand); muse(id, "birth", r); if let sire, sire != id { muse(sire, "birth", r) }
+        case .belly:
+            let promised = more[id]?.carriedOn == true
+            guard finishPregnancy(id, r) else { return }
+            let born = young(id, sire, brood(id, r), r)
+            if let child = born.first { atCradle(child, mother: id, father: sire, promised: promised, r) }
+            r.harm(id, r.stats(id)[.health] * 0.05, .hand)
+            if born.contains(where: r.isAlive) { muse(id, "birth", r); if let sire, sire != id { muse(sire, "birth", r) } }
         case .bud: guard r.has(status: "budding", id) else { return }; r.cure(id, "budding"); young(id, nil, 1, r); muse(id, "birth", r)
         case .root: guard r.has(status: "rooting", id) else { return }; r.cure(id, "rooting"); young(id, nil, brood(id, r) + 1, r); muse(id, "birth", r)
         case .marked, .swapped: guard let s = sire.flatMap({ r.souls[$0] }), let was = r.souls[id]?.species, was != s.species, let k = Lore.species[s.species], r.hasRoom(for: k) else { return }; let g = s[.make]; r.turn(id, into: s.species, by: sire); r.join(id, .make, r.groups[g]?.ended == nil ? g : 0); r.gain(id, "changed"); if kind == .swapped { for p in [r.souls[id]?.mother, r.souls[id]?.father] { if let p { muse(p, "changeling", r) } } } } }

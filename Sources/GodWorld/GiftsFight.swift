@@ -78,7 +78,7 @@ extension GiftsDomain {
     func settle(_ id: BodyID, _ foe: BodyID, _ r: Realm) { fights[id] = nil; unclench(id, r); if let sore = r.souls[id]?.bruises?[foe] { r.feel(id, for: foe, sore) }; r.cure(id, "fighting"); r.cure(id, "angry"); r.people.order(id, .stay); if fights[foe]?.foe == id { fights[foe] = nil; r.cure(foe, "fighting") } }
 
     /// While two are at each other, each looks for an opening three times a second. The hitting itself is the crowd's.
-    func brawl(_ r: Realm) { guard r.frames % 10 == 0 else { return }; if !fists.isEmpty { for (id, until) in fists where until < r.time { unclench(id, r) } }; for id in fights.keys.sorted() { guard let (foe, until) = fights[id], until > r.time, r.isAlive(id), r.isAlive(foe), let p = r.place(id), let q = r.place(foe), !isBeaten(foe, by: id, r) else { fights[id] = nil; continue }
+    func brawl(_ r: Realm) { guard r.frames % 10 == 0 else { return }; if !fists.isEmpty { for (id, until) in fists where until < r.time { unclench(id, r) } }; for id in fights.keys.sorted() { guard let (foe, until) = fights[id], until > r.time, r.isAlive(id), r.isAlive(foe), r.souls[id]?.isConfined != true, r.souls[foe]?.isConfined != true, let p = r.place(id), let q = r.place(foe), !isBeaten(foe, by: id, r) else { fights[id] = nil; continue }
         if (r.souls[id]?.statuses["fighting"] ?? 0) < r.time + 1 { r.afflict(id, "fighting", for: 2) }; let d = simd_distance(p, q); guard d < 10, let arts = r.build(id)?.arts, !arts.isEmpty else { continue }
         if r.dice.roll() < 0.12, castInAnger(id, foe, d, arts, r) { continue }
         guard canMove(id, r), r.dice.roll() < skill(id, r) * 1.5 else { continue }; let w = apart(id, foe, r); let onSnow = r.land.index(p).map { r.snowy($0) } ?? false

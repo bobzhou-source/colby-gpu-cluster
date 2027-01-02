@@ -59,7 +59,15 @@ extension TownsDomain {
                 guard folk.isEmpty || g.numbers["famine"] == nil, folk.count < 12 || g.numbers["room", default: 0] > 0, !r.part(GiftsDomain.self).isShut(v, r), welcomes(s, to: v, among: folk, r, id: id) else { continue }
                 let e = distance - (folk.count < 10 ? 10 : 0); if e < far { far = e; best = v } } }
             if best != 0 { d.thing = best; d.phase = 1 } else { var spot: (Float, Int)?; for _ in 0..<14 { let a = r.dice.roll() * 2 * .pi, q = p + SIMD2(cos(a), sin(a)) * r.dice.roll() * 22; if let i = r.land.index(q), reach(q), let w = worth(i, for: s.species, by: id, r) { let n = w - simd_distance(q, p) * 0.4; if n > spot?.0 ?? -.infinity { spot = (n, i) } } }; guard let spot else { return .failed }; d.tile = spot.1; d.phase = 2 } }
-        if d.phase == 1 { guard let g = r.groups[d.thing], g.ended == nil else { return .failed }; guard walk(id, g.middle, within: 3, r) else { guard r.time - d.began > 150 else { return .going }; asked[id] = nil; return .failed }; let was = people(d.thing, r).isEmpty; r.join(id, .village, d.thing); r.cheer(id, 0.2, "They made room at the fire."); asked[id] = nil
+        if d.phase == 1 { guard let g = r.groups[d.thing], g.ended == nil else { return .failed }; guard walk(id, g.middle, within: 3, r) else { guard r.time - d.began > 150 else { return .going }; asked[id] = nil; return .failed }
+            let folk = people(d.thing, r), was = folk.isEmpty
+            let sponsor = reception(s, to: g.id, among: folk, r, id: id).sponsor
+            r.join(id, .village, d.thing); asked[id] = nil
+            if let sponsor {
+                r.civicChoice(sponsor, .hospitality, in: g.id, supports: true)
+                r.civicMemory(sponsor, "Someone once fed me on the road. I spoke up for \(s.called) today.", about: id, mood: 0.08, feeling: 0.1)
+                r.civicMemory(id, "\(r.say(sponsor)) spoke for me and I found a home in \(g.name).", about: sponsor, mood: 0.2, feeling: 0.25)
+            } else { r.cheer(id, 0.2, "They made room at the fire.") }
             if let v = origin.removeValue(forKey: id), v != g.id, let from = r.groups[v]?.name { r.remember(id, "Came from \(from) to \(g.name) with nothing, and they made room", about: nil, at: g.middle, weight: 0.8); if r.years - (g.numbers["arrived"] ?? -9) > 1 { r.groups[g.id]!.numbers["arrived"] = r.years; r.record("\(r.say(id)) of \(from) came to \(g.name) and stayed.", at: g.middle, in: .places, of: .being(id), as: .own, also: g.id) } }; if was { r.record("\(g.name) has people again. The first thing they did was light the fire.", at: g.middle, of: .group(g.id)) }; return .done }
         guard walk(id, r.land.middle(d.tile), within: 1.2, r) else { return r.time - d.began > 90 ? .failed : .going }; guard worth(d.tile, for: s.species, by: id, r) != nil, settle(id, at: r.land.middle(d.tile), r) != nil else { return .failed }; r.cheer(id, 0.3, "Here. This is the place."); return .done }
 

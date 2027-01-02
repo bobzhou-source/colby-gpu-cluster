@@ -154,6 +154,7 @@ public struct Item: Sendable, Equatable, Codable { public enum Slot: String, Sen
 public struct Memory: Sendable, Codable, Equatable { public var event: Event, other: BodyID?, name = "", year: Double, weight: Float
     /// In its own words, where it happened, and, if it was you, which of your deeds and how far it moved `Soul.awe`.
     public var what: String?, at: SIMD2<Float>?, deed: Int?, awe: Double?
+    var civicTrust: Float?
     public var isYours: Bool { deed != nil || awe != nil }
 }
 public struct Thought: Sendable, Codable, Equatable { public var text: String, change: Float, year: Double }
@@ -203,6 +204,8 @@ public struct Soul: Sendable, Codable {
     public var task = ""
     /// Whose own animal it is, and which village's herd it goes with. Only for animals, see `LifeKept`.
     public var owner: BodyID?, keeper: Ref?
+    var bondage: CivicRecord<Bond>?, pattern: CivicRecord<MurderPattern>?, hearing: CivicRecord<TrialCase>?
+    var levied: Bool?, tableYear: Double?
     public init(species: String = "human") { self.species = species }
     public subscript(_ n: Need) -> Float { get { needs[n.rawValue] } set { needs[n.rawValue] = min(1, max(0, newValue)) } } }
 extension BodyID: Codable { public init(from d: any Decoder) throws { let c = try d.singleValueContainer().decode([UInt32].self); guard c.count == 2 else { throw CocoaError(.fileReadCorruptFile) }; self.init(index: c[0], generation: c[1]) }
@@ -246,6 +249,7 @@ public struct Group: Sendable, Codable { public var id: Ref, kind: GroupKind, na
     public var regard: [Ref: [String: Float]] = [:]
     /// Free numbers of the part that owns it: "loyalty", "progress".
     public var numbers: [String: Double] = [:], text = ""
+    var precedents: [CivicCustom: [CivicVoice]]?, grievance: String?
     public var make: Make?
     /// A sample a year of people, land, money and kills, for graphs.
     public var years: [String: [Float]] = [:], milestones: [Happening] = []

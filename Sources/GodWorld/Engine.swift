@@ -164,6 +164,7 @@ extension Realm {
             for (u, v) in source.weights { b.urges[u, default: 1] *= v }
             for (t, v) in source.likes { likes[t, default: 0] += v }
         }
+        if s.murders?.target != nil { b.urges[StatesDomain.murderUrge.id] = 1 }
         b.regard = likes.sorted { $0.key.rawValue < $1.key.rawValue }.map { ($0.key, $0.value) }
         for (_, v) in b.regard where v < 0 { b.enmity += v }
         let grown: Float = s.isGrown ? 1 : 0.55, level = Float(s.level - 1); add[Stat.health.rawValue] += level * 6; add[Stat.damage.rawValue] += level * 0.8
@@ -244,7 +245,13 @@ extension Realm {
             guard sticks, let o = about else { continue }
             var m = Memory(event: t.event, other: o, name: souls[o]?.name ?? "", year: years, weight: 0.5 + abs(regard(id, t.who ?? o)))
             if t.event == .killed, let killer { m.other = killer; m.name = souls[killer]?.name ?? ""; m.what = "Saw \(say(killer)) kill \(say(o))"; m.at = p }
-            remember(id, m) } } }
+            remember(id, m) }
+        if t.event == .killed || t.event == .stole, laws["hand.run.states"] != false {
+            let states = part(StatesDomain.self)
+            if t.event == .killed { states.murderEvidence(t, saw, self) }
+            states.justiceEvidence(t, saw, self)
+        }
+    } }
     private func run(_ e: Event, _ way: Rule.When, _ id: BodyID, _ other: BodyID?, _ t: Tiding) { guard souls[id] != nil else { return }; if trial != nil { trial!.heard["\(way)", default: 0] += 1 }
         guard let rules = build(id)?.on[e] else { return }; for (key, r) in rules where r.when == way { follow(r, Moment(me: id, other: other, at: t.at ?? place(id), key: key, reactingToHurt: e == .hurt, was: other == t.who ? t.was : nil)) } }
     func follow(_ r: Rule, _ m: Moment) { let start = profileMind == nil ? 0 : DispatchTime.now().uptimeNanoseconds
@@ -365,6 +372,10 @@ extension Realm {
                 // A blow can fall every third of a physical second. A mind
                 // changes jobs or reconsiders needs only on the calendar beat.
                 if combatOnly && !Moves.inCombat(s.urge, id, self) { continue }
+                if s.isConfined {
+                    if !combatOnly { part(StatesDomain.self).prisonTurn(id, self) }
+                    continue
+                }
                 let mind = builds[id]
                 let low = s.needs .< Self.pressure
                 let alerted = mind.map { $0.alerted || any(low .& ($0.previousNeeds .>= Self.pressure)) } ?? true
