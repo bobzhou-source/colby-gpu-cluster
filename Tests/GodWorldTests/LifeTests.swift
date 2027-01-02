@@ -222,6 +222,9 @@ final class LifeTests: XCTestCase {
     func testTheHandGivesAnAnimal() { let t = field(), r = t.r, man = bystander(t, at: [30, 32]), woman = bystander(t, at: [36, 32]), dog = tame(t, "dog", at: [33, 32])
         XCTAssertNotNil(t.wield("hand.own", 30, 32, from: .being(dog), hit: .being(man))); XCTAssertEqual(r.souls[dog]!.owner, man); XCTAssertGreaterThan(r.souls[man]!.awe ?? 0, 0)
         t.wield("hand.own", 36, 32, from: .being(dog), hit: .being(woman)); XCTAssertEqual(r.souls[dog]!.owner, woman); XCTAssertTrue(r.animals(of: man).isEmpty); XCTAssertEqual(r.animals(of: woman), [dog])
+        XCTAssertTrue(r.page(.being(dog)).summary.links.contains { $0.label == "Owner" && $0.link == .being(woman) })
+        XCTAssertTrue(r.page(.being(woman)).summary.links.contains { $0.label == "Pet" && $0.link == .being(dog) })
+        XCTAssertFalse(r.page(.being(man)).summary.links.contains { $0.link == .being(dog) })
         t.wield("hand.own", 36, 32, from: .being(man), hit: .being(woman)); XCTAssertNil(r.souls[man]!.owner) }
     func testADogGoesWhereItsPersonGoes() { let t = field(), r = t.r, man = bystander(t, at: [46, 32]), dog = tame(t, "dog", at: [24, 32], only: ["life.heel"]), stray = tame(t, "dog", at: [24, 36], only: ["life.heel"]); while r.isNight { r.time += 1 }
         r.part(LifeDomain.self).bestow(dog, on: man, r); XCTAssertTrue(wait(t, 25) { r.souls[dog]![.food] = 0.9; return simd_distance(r.place(dog)!, r.place(man)!) < 4.5 }); XCTAssertLessThan(r.place(stray)!.x, 30) }

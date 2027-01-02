@@ -220,7 +220,7 @@ struct ClockPlate: View {
                         Text(wide || (!session.isSaving && !paused) ? year : status).fontWeight(.semibold)
                         if wide {
                             ZStack { Text("Paused").hidden(); Text("Saving").hidden(); Text(status) }
-                            Text(v.age.title).foregroundStyle(god.soft)
+                            Text("Age of \(v.age.title)").foregroundStyle(god.soft)
                         }
                     }.font(.small)
                     ZStack(alignment: .leading) {
@@ -228,7 +228,7 @@ struct ClockPlate: View {
                         Text(wide ? date : Self.date(v, compact: true)).deskID("Calendar")
                     }.font(wide ? .small : .buttonName).foregroundStyle(god.soft)
                 }.frame(width: wide ? nil : 64, alignment: .leading).lineLimit(1).minimumScaleFactor(0.85)
-            }.buttonStyle(.plain).accessibilityLabel("\(year), \(date), \(status), \(v.age.title)")
+            }.buttonStyle(.plain).accessibilityLabel("\(year), \(date), \(status), Age of \(v.age.title)")
                 .accessibilityHint("Choose or pause an age")
                 .deskTip(v.age.title, year + " · " + date, action: v.age.line + " Click to choose or pause an age.")
         }.padding(6).frame(height: 40)

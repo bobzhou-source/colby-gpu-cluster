@@ -212,7 +212,7 @@ private struct CardContent: View {
                 ForEach(facts.meters.indices, id: \.self) { i in
                     let line = facts.meters[i], value = line.bar ?? 0
                     let word = line.label == "Mood" || line.label == "Food" && Int(line.value) == nil ? "" : line.label + " "
-                    let label = word + String(line.value.prefix { $0 != ":" })
+                    let label = word + String(line.value.prefix { $0 != ":" && !(line.label == "Food" && $0 == ",") })
                     VStack(alignment: .leading, spacing: 2) {
                         HStack(spacing: 3) {
                             if let art = meterPicture(line.label), let rows = PowerArt.art[art] { PixelIcon(rows: rows, size: 16) }

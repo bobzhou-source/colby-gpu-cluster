@@ -59,7 +59,12 @@ extension Realm {
                 else { c.stage = "Under a year old" }
             }
             c.home = group(x[.village], "Home")
-            c.links = [person(x.lover, "Loves"), person(x.mother, "Mother"), person(x.father, "Father")].compactMap { $0 }
+            if let owner = person(x.owner, "Owner") { c.links.append(owner) }
+            if let keeper = x.keeper, let herd = group(keeper, "Herd") { c.links.append(herd) }
+            for pet in animals(of: id) {
+                if let animal = person(pet, "Pet") { c.links.append(animal) }
+            }
+            c.links += [person(x.lover, "Loves"), person(x.mother, "Mother"), person(x.father, "Father")].compactMap { $0 }
             if let friend = person(x.friend, "Best friend"), !c.links.contains(where: { $0.link == friend.link }) { c.links.append(friend) }
             if let family = members[x[.family]] {
                 for member in family where member != id && member != x.lover {
