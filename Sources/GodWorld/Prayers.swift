@@ -164,7 +164,7 @@ extension HandDomain {
                 begin(.death, v, about: d, at: q, isLast: false, [id], r); continue
             }
             if !s.isGrown {
-                guard s.friend == nil, r.dice.roll() < 0.02, let pet = r.dice.pick(["dog", "cat", "rabbit"]), !hasPet(pet, near: p, r) else { continue }
+                guard r.part(LifeDomain.self).misses(id, r), r.dice.roll() < 0.02, let pet = r.dice.pick(["dog", "cat", "rabbit"]) else { continue }
                 begin(.small, v, at: p, isLast: true, [id], species: pet, r); continue
             }
             if v == 0 {
@@ -183,7 +183,6 @@ extension HandDomain {
     }
     private func awaits(_ id: BodyID, _ r: Realm) -> Bool { r.part(BodyDomain.self).more[id]?.due != nil || ["pregnant", "budding", "rooting"].contains { r.has(status: $0, id) } }
     private func isStruck(_ id: BodyID, _ r: Realm) -> Bool { !r.isAlive(id) || r.has(status: "cursed", id) || r.people.being(id)?.health ?? 0 < 0.4 }
-    private func hasPet(_ species: String, near p: SIMD2<Float>, _ r: Realm) -> Bool { r.around(p, 10).contains { r.souls[$0.id]?.species == species && r.isAlive($0.id) } }
 
     /// Whoever is out for the people of a place: a beast of the night, or soldiers of a king they are at war with.
     private func isThreat(_ id: BodyID, to v: Ref, _ r: Realm) -> Bool {
@@ -258,6 +257,7 @@ extension HandDomain {
                 // The next one goes on asking.
                 x.asker = next; x.with.removeAll { $0 == next || r.souls[$0] == nil }; x.name = r.souls[next]?.displayName
             }
+            if x.kind == .small, x.helped != nil { hand(over: x, r) }
             if let end = outcome(x, r) { prayers.remove(at: k); close(x, end, r); continue }
             if x.kind == .foes, let foe = threat(to: x.village, r), let p = r.place(foe) { x.place = p }
             for id in [x.asker] + x.with where isPraying(id) && mustGo(id, r) { getUp(id, r) }
@@ -295,6 +295,17 @@ extension HandDomain {
             } }
             if isMet { prayers[i].helped = b.deed; prayers[i].helpedAt = r.time }
         }
+    }
+    /// The animal you sent goes to whoever asked for it, if nobody else has taken it in.
+    private func hand(over x: Prayer, _ r: Realm) {
+        let life = r.part(LifeDomain.self); guard r.animals(of: x.asker).isEmpty, let p = r.place(x.asker) else { return }
+        guard let o = r.around(p, 16).first(where: { r.souls[$0.id]?.species == pet(x) && !r.isKept($0.id) && life.mayOwn(x.asker, $0.id, r) })?.id else { return }
+        r.inYourName(x.helped) { life.bestow(o, on: x.asker, r) }
+    }
+    /// You put an animal into somebody's arms, whichever way it got there.
+    func gave(to id: BodyID, _ r: Realm) {
+        guard let deed = r.deed else { return }
+        for i in prayers.indices where prayers[i].kind == .small && prayers[i].asker == id && prayers[i].helped == nil { prayers[i].helped = deed; prayers[i].helpedAt = r.time }
     }
     /// What a deed of yours did afterwards: it rid them of somebody, or it struck those who were asking.
     func blame(_ t: Tiding, _ deed: Int, _ r: Realm) {
@@ -342,7 +353,7 @@ extension HandDomain {
         case .war: return r.has(status: "blessed", x.asker) || r.part(StatesDomain.self).allEnemies(r.souls[x.asker]![.kingdom], r).isEmpty ? .over : .on
         case .child: if awaits(x.asker, r) || r.souls[x.asker]!.children > 0 { return .over }; guard let o = x.about, r.isAlive(o) else { return .lost }; return awaits(o, r) || r.souls[o]!.children > 0 ? .over : .on
         case .grudge: guard r.isAlive(x.asker) else { return .lost }; return x.about.map { isStruck($0, r) || r.regard(x.asker, $0) > -0.3 } ?? true ? .over : .on
-        case .small: return hasPet(pet(x), near: r.place(x.asker)!, r) ? .over : .on
+        case .small: return r.animals(of: x.asker).isEmpty ? .on : .over
         }
     }
     private func pet(_ x: Prayer) -> String { String((x.power ?? "").split(separator: ".").last ?? "") }
@@ -361,7 +372,6 @@ extension HandDomain {
                 // Whoever had no faith now knows where to go with it.
                 if let faith, r.souls[id]?[.religion] == 0, r.souls[id]?.isGrown == true, r.dice.roll() < 0.5 { r.part(StatesDomain.self).change(id, .religion, faith, by: nil, r) }
             }
-            if x.kind == .small, let p = r.place(x.asker), let o = r.around(p, 10).first(where: { r.souls[$0.id]?.species == pet(x) })?.id { r.feel(x.asker, for: o, 0.7); r.feel(o, for: x.asker, 0.7) }
             report(line(x, answer(x, r)), 0x6FBF73, at: r.place(x.asker) ?? x.place, of: subject(x, r), r)
         }
         case .passed: var thanks = 0

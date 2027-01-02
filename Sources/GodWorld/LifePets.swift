@@ -65,7 +65,7 @@ extension LifeDomain {
     private func hasPlace(for id: BodyID, with p: BodyID, _ r: Realm) -> Bool { guard let s = r.souls[p] else { return false }; return Lore.species[r.souls[id]?.species ?? ""]?.isLivestock == true ? s[.village] != 0 && r.part(TownsDomain.self).penRoom(s[.village], r) > 0 : misses(p, r) }
     /// Set down beside somebody by a hand from above. False: nobody here could keep it.
     func present(_ id: BodyID, _ r: Realm) -> Bool { guard !r.isKept(id), let p = nearest(id, 1.6, r, { x, _ in self.mayOwn(x, id, r) }) else { return false }; bestow(id, on: p, r); return true }
-    func bestow(_ id: BodyID, on p: BodyID, _ r: Realm) { adopt(id, by: p, { "\($0) came down from the sky, and it is mine." }, r); r.witness(p, 0.4, "A hand from the sky gave me an animal of my own", about: id, at: r.place(id)) }
+    func bestow(_ id: BodyID, on p: BodyID, _ r: Realm) { adopt(id, by: p, { "\($0) came down from the sky, and it is mine." }, r); r.witness(p, 0.4, "A hand from the sky gave me an animal of my own", about: id, at: r.place(id)); r.part(HandDomain.self).gave(to: p, r) }
     /// From one person to another, with the basket.
     private func hand(_ id: BodyID, from a: BodyID, to b: BodyID, _ thought: (String) -> String, _ r: Realm) { let species = r.souls[id]?.species ?? ""; adopt(id, by: b, thought, r); r.feel(b, for: a, 0.3); r.cheer(a, 0.1, "One fewer to trip over. I miss it already."); r.tell(Tiding(.gave, b, by: a, at: r.place(id), word: species, subject: .being(id))) }
     /// The young ones of somebody's own animal, with the mother's place taken. Animals of the herd are not given away like this.

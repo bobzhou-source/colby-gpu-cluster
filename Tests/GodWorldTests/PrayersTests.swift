@@ -97,6 +97,14 @@ final class PrayersTests: XCTestCase {
         XCTAssertFalse(hand(t).prayers.contains { $0.id == x.id }); XCTAssertTrue(god(t).contains { $0.contains("prayed for a child. You sent one.") }, "\(god(t))")
     }
 
+    func testAChildGetsTheAnimalItAskedForAndKeepsIt() throws {
+        let (t, v, folk) = try village(), r = t.r, child = folk[3]; r.souls[child]!.isGrown = false; r.souls[child]!.born = r.years - 7; r.groups[v]!.goods = [.grain: 60]
+        let x = try wait(t, for: .small, atMost: 1500); XCTAssertEqual(x.asker, child)
+        let p = try XCTUnwrap(r.place(child)); t.wield(try XCTUnwrap(x.power), p.x + 4, p.y, radius: 0); t.run(1.5)
+        let pet = try XCTUnwrap(r.animals(of: child).first, "it belongs to nobody"); XCTAssertEqual("hand.spawn." + r.souls[pet]!.species, x.power); XCTAssertFalse(r.souls[pet]!.name.isEmpty)
+        XCTAssertFalse(hand(t).prayers.contains { $0.id == x.id }); XCTAssertTrue(god(t).contains { $0.contains("You sent one.") }, "\(god(t))")
+    }
+
     func testTakingTheHelpBackTakesItBack() throws {
         let (t, _, _) = try village(); soak(t, 0); _ = try wait(t, for: .drought)
         t.wield("sky.rain", 36, 30); XCTAssertNotNil(hand(t).prayers.first?.helped); _ = t.r.undo(); XCTAssertNil(hand(t).prayers.first?.helped)
