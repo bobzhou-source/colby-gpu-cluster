@@ -234,7 +234,7 @@ final class BodyLivesTests: XCTestCase {
     }
     func testWhoeverGoesOffAtTheEndTakesALastWalk() throws {
         for isSpared in [false, true] {
-            let (t, folk, child, _, _, _) = try hamletWithAHouse(), r = t.r, body = r.part(BodyDomain.self), old = folk[0], other = folk[1]; r.driven = []
+            let (t, folk, child, village, _, _) = try hamletWithAHouse(), r = t.r, body = r.part(BodyDomain.self), old = folk[0], other = folk[1]; r.driven = []
             r.souls[old]!.traits = ["shortcircuit"]; r.souls[old]!.lover = other; r.souls[other]!.lover = old; r.souls[child]!.father = old; r.souls[child]!.mother = other; r.renew(old)
             let was = r.souls[old]!.born; r.souls[old]!.born = r.years - 500
             only("body.lastwalk", old, r); for id in [other, child] { only("body.standback", id, r); r.people.heal(id, 1) }
