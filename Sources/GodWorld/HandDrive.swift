@@ -13,7 +13,9 @@ extension HandDomain {
     /// What somebody was told to do, until when of `Realm.time`.
     struct Task: Codable { enum Kind: String, Codable { case walk, attack, follow, court, befriend, home
             /// Nobody told it to: what it does about something of yours, see `HandStory`.
-            case kneel, hide, curse, offer }
+            case kneel, hide, curse, offer
+            /// On the way to where it will kneel and ask for something, see `Prayers`.
+            case pray }
         var kind: Kind, goal = SIMD2<Float>.zero, other: BodyID? = nil, until: Double, deed: Int? = nil }
     static let urgesOfHand: [Urge] = [
         Urge("hand.heed", "Following a sudden conviction", "Something nice is over there. It is quite sure.", .now, rest: 0, if: [.status("ordered")]),

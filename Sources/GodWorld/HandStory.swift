@@ -34,6 +34,7 @@ extension HandDomain {
 
     /// After every stroke: whoever was changed by it, their families and whoever stood by remember it.
     func noticed(_ b: Realm.Before, _ s: Stroke, _ r: Realm) {
+        help(b, s, r)
         guard !Self.isPaper(s.power) else { return }
         // A change made on somebody's page is felt, but nobody sees a hand coming.
         let isSeen = !s.power.hasPrefix("hand.be.")
@@ -90,7 +91,7 @@ extension HandDomain {
     }
 
     /// Those it belongs to, and how each would call it. Of the dead and the erased only what they knew is left, so the soul comes along.
-    private func kin(_ id: BodyID, _ s: Soul, _ r: Realm) -> [(id: BodyID, calls: String, role: String)] {
+    func kin(_ id: BodyID, _ s: Soul, _ r: Realm) -> [(id: BodyID, calls: String, role: String)] {
         let who = s.displayName; var out: [(id: BodyID, calls: String, role: String)] = []
         func add(_ k: BodyID?, _ calls: String, _ role: String) {
             guard let k, k != id, r.isAlive(k), r.has(k, tag: .person), !out.contains(where: { $0.id == k }) else { return }
@@ -140,7 +141,7 @@ extension HandDomain {
         r.record(text, colour, at: p, in: .god, of: s)
     }
     /// Written down, and said aloud: you have long been busy with something else.
-    private func report(_ text: String, _ colour: UInt32, at p: SIMD2<Float>?, of s: Subject?, _ r: Realm) {
+    func report(_ text: String, _ colour: UInt32, at p: SIMD2<Float>?, of s: Subject?, _ r: Realm) {
         r.record(text, colour, at: p, in: .god, of: s); if let h = r.history.last { r.part(TalesDomain.self).announce(h) }
     }
     private func thank(_ id: BodyID, _ n: Int, _ wasDead: Bool, _ r: Realm) {
@@ -157,23 +158,29 @@ extension HandDomain {
         if x <= -0.1 { order(s.traits.contains("brave") || (isBereaved && !s.traits.contains("coward")) ? .curse : .hide, id, from: p, r) }
         else if x >= 0.1, s.awe ?? 0 > 0.3 { order(.kneel, id, from: p, r) }
     }
-    private func order(_ kind: Task.Kind, _ id: BodyID, from p: SIMD2<Float>, to: SIMD2<Float>? = nil, _ r: Realm) {
+    @discardableResult func order(_ kind: Task.Kind, _ id: BodyID, from p: SIMD2<Float>, to: SIMD2<Float>? = nil, _ r: Realm) -> Bool {
         guard let s = r.souls[id], r.isAlive(id), !s.isEgg, r.has(id, tag: .person), !r.driven.contains(id), !r.held.contains(id), tasks[id] == nil,
-              let here = r.place(id), r.people.being(id)?.isIndoors == false, !s.statuses.keys.contains(where: Self.busy.contains) else { return }
+              let here = r.place(id), r.people.being(id)?.isIndoors == false, !s.statuses.keys.contains(where: Self.busy.contains) else { return false }
         // Nobody kneels in the middle of a fight; anybody may run.
-        let layer = Lore.urge[s.urge]?.layer ?? .idle; guard layer.rawValue < (kind == .hide ? Urge.Layer.now : .pressing).rawValue else { return }
-        var t = Task(kind: kind, goal: to ?? here, until: r.time + (kind == .offer ? 40 : kind == .hide ? 4 : 3)); t.deed = r.deed
+        let layer = Lore.urge[s.urge]?.layer ?? .idle; guard layer.rawValue < (kind == .hide ? Urge.Layer.now : .pressing).rawValue else { return false }
+        var t = Task(kind: kind, goal: to ?? here, until: r.time + (kind == .offer || kind == .pray ? 40 : kind == .hide ? 4 : 3)); t.deed = r.deed
         if kind == .hide { var away = here - p; if simd_length(away) < 0.1 { away = SIMD2(cos(Float(id.index)), sin(Float(id.index))) }; t.goal = here + simd_normalize(away) * 7 }
         if kind == .curse { r.afflict(id, "swearing", for: 3) }
         tell([id], t, r)
         // It knows very well why it did that, so the errand must not end in a shrug of its own accord.
         r.souls[id]?.statuses["ordered"] = t.until + 1
         if kind == .kneel { r.renew(id); r.changes.show(.rite, id, r) }
+        return true
     }
     /// Those tasks that are about you and nobody else. Nil: not one of them.
     func answer(_ t: Task, _ id: BodyID, at p: SIMD2<Float>, _ r: Realm) -> Pursuit? {
         switch t.kind {
-        case .kneel: r.people.order(id, .stay); r.souls[id]?.task = "Kneeling"; return .going
+        case .kneel: r.people.order(id, .stay); let wish = prayer(of: id)?.wish; r.souls[id]?.task = wish.map { "Praying for \($0)" } ?? "Kneeling"; return .going
+        case .pray:
+            if simd_distance(p, t.goal) > 1, let q = r.people.footing(near: t.goal), simd_distance(SIMD2(q.x, q.y), p) > 0.7 { r.souls[id]?.task = "Going to pray"; r.people.order(id, .go(q, run: false)); return .going }
+            // There, and down.
+            var x = t; (x.kind, x.until) = (.kneel, r.time + 6); tasks[id] = x; r.souls[id]?.statuses["ordered"] = x.until + 1
+            r.people.order(id, .stay); r.renew(id); r.changes.show(.rite, id, r); return .going
         case .curse: r.people.order(id, .stay); r.souls[id]?.task = "Shouting at the sky"; return .going
         case .hide: r.souls[id]?.task = "Hiding from the sky"
             if simd_distance(p, t.goal) > 0.8, let q = r.people.footing(near: t.goal), simd_distance(SIMD2(q.x, q.y), p) > 0.8 { r.people.order(id, .go(q, run: true)) } else { r.people.order(id, .stay) }
@@ -229,7 +236,7 @@ extension HandDomain {
     }
 
     func story(_ r: Realm) {
-        for t in r.tidings { if let deed = t.deed { r.inYourName(deed) { hear(t, deed, r) } }
+        for t in r.tidings { if let deed = t.deed { r.inYourName(deed) { hear(t, deed, r) }; blame(t, deed, r) }
             // Two you brought together have a child.
             if t.event == .born, let id = t.who, let s = r.souls[id], let m = s.mother, let f = s.father, let i = stories.firstIndex(where: { $0.kind == .love && $0.isTold && ($0.a == m && $0.b == f || $0.a == f && $0.b == m) }) {
                 let x = stories.remove(at: i); r.inYourName(x.deed) { report("\(x.name) and \(x.other) have a child. You introduced them.", 0xE889B5, at: r.place(id), of: .being(id), r) }
@@ -335,7 +342,7 @@ extension HandDomain {
 
     /// You took it back: whoever was on its knees about it gets up, and there is nothing left to tell.
     func forget(deed: Int, _ r: Realm) {
-        acts.removeAll { $0.deed == deed }; stories.removeAll { $0.deed == deed }
+        acts.removeAll { $0.deed == deed }; stories.removeAll { $0.deed == deed }; unanswer(deed)
         for id in tasks.keys.sorted() where tasks[id]?.deed == deed { tasks[id] = nil; r.cure(id, "ordered"); r.people.order(id, nil); r.renew(id) }
     }
 
@@ -374,7 +381,7 @@ extension HandDomain {
         switch x { case ..<(-0.6): "Runs when the sky moves"; case ..<(-0.15): "Does not trust the sky"; case ..<0.15: "Is not sure what it saw up there"; case ..<0.6: "Thinks somebody up there means well"; default: "Prays to you, and means it" }
     }
     static func few(_ n: Int) -> String { let a = ["no", "one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten", "eleven", "twelve"]; return a.indices.contains(n) ? a[n] : "\(n)" }
-    private static func a(_ species: String) -> String { let n = Words.species(species).lowercased(); return ("aeiou".contains(n.first ?? "x") ? "an " : "a ") + n }
+    static func a(_ species: String) -> String { let n = Words.species(species).lowercased(); return ("aeiou".contains(n.first ?? "x") ? "an " : "a ") + n }
     /// What a place was hit by; nil if it was your bare hand.
     private static func called(_ power: String) -> String? {
         guard power.hasPrefix("ruin.") else { return power == "sky.lightning" || power == "sky.great" ? "lightning" : nil }
