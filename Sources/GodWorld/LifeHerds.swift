@@ -219,7 +219,7 @@ extension LifeDomain {
         // Nobody leads a sheep past its shepherd.
         if d < 9 { var isWatched = false; r.people.near(q, 6) { b in if b.id != v.id, !b.isDead, let o = r.souls[b.id], o[.village] == village, o.isGrown, o.statuses["asleep"] == nil, r.has(b.id, tag: .person) { isWatched = true }; return !isWatched }; if isWatched { return finish(v.id, .failed) } }
         if d > 1.5 { return go(v.id, q, r) ? .going : finish(v.id, .failed) }; rustled(x, by: v, r)
-        let off = v.p - (r.groups[village]?.middle ?? q), l = simd_length(off), away = v.p + (l > 0.1 ? off / l : SIMD2(1, 0)) * 25, home = v.s[.village] != 0 ? r.part(TownsDomain.self).fold(of: v.s[.village], r) : r.structures[v.s.maker]?.middle
+        let off: SIMD2<Float> = v.p - (r.groups[village]?.middle ?? q), l = simd_length(off), way: SIMD2<Float> = l > 0.1 ? off / l : [1, 0], away: SIMD2<Float> = v.p + way * 25, home: SIMD2<Float>? = v.s[.village] != 0 ? r.part(TownsDomain.self).fold(of: v.s[.village], r) : r.structures[v.s.maker]?.middle
         aims[v.id] = Aim(urge: v.urge, until: r.time + 60, at: home ?? away, phase: 3); return go(v.id, home ?? away, r) ? .going : finish(v.id) }
     /// More guards about than it can take on.
     private func isOutdone(_ v: Life, _ r: Realm) -> Bool { guard hasHeart(v) else { return false }; var might: Float = 0
