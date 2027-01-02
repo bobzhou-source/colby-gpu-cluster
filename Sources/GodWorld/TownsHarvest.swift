@@ -108,7 +108,8 @@ extension TownsDomain {
             let asleep = r.has(status: "asleep", id)
             if !asleep, let layer = Lore.urge[s.urge]?.layer, layer == .now || layer == .pressing { continue }
             if asleep {
-                guard reaping || s[.sleep] > 0.5 else { continue }
+                // Ripe wheat can be lost overnight. Seed in the store can wait until morning.
+                guard reaping else { continue }
                 r.cure(id, "asleep")
             }
             leave(id, r)
