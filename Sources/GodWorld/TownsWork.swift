@@ -175,7 +175,7 @@ extension TownsDomain {
         t.rich.remove(i); if r.groups[v]!.goods[.manure, default: 0] > 0, crops { r.groups[v]!.goods[.manure]! -= 1; t.rich.insert(i) }; r.land.edit(i) { $0.cover = .field; $0.depth = 1; $0.char = 0; $0.growth = crops ? .wheat : .none; $0.stage = 0 }; grown[i] = crops && r.hasSeasons ? 0 : nil; release(id, &d); return .going }
     /// Whoever is so hungry that they eat from the ripe field at home brings in the rest of it.
     func glean(_ i: Int, by id: BodyID, _ r: Realm) { guard r.land[i].cover == .field, let v = r.souls[id]?[.village], v != 0, r.land.owner[i] == v, let t = towns[v] else { return }
-        let rest = max(1, sheaves(i, r) - 1); stock(v, .grain, rest, r); cut(rest, t, r); grown[i] = nil; r.tell(Tiding(.harvested, id, at: r.land.middle(i), word: "grain")) }
+        let rest = max(1, sheaves(i, r) - 1), got = t.got; stock(v, .grain, rest, r); if r.hasSeasons { t.got = got }; cut(rest, t, r); grown[i] = nil; r.tell(Tiding(.harvested, id, at: r.land.middle(i), word: "grain")) }
     /// The hammer: what stands half built first, then what has cracks.
     private func hammer(_ id: BodyID, _ p: SIMD2<Float>, _ t: Town, _ d: inout Doing, _ r: Realm) -> Pursuit { if d.thing == 0 { let open = t.builds.filter { r.structures[$0].map { $0.health > 0 && $0.fire == 0 && $0.done < 1 } ?? false }; guard let s = nearest(open, p, r) ?? nearest(t.builds.filter { r.structures[$0].map { $0.health > 0 && $0.fire == 0 && $0.health < 0.85 } ?? false }, p, r) else { return .failed }; d.thing = s }
         guard let x = r.structures[d.thing], x.health > 0, x.fire == 0, x.done < 1 || x.health < 1 else { return .done }; guard walk(id, door(d.thing, r), within: 1.3, r) else { return .going }
