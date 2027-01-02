@@ -29,7 +29,7 @@ struct Doing { var urge: UrgeID, began, seen: Double, tile = -1, thing: Ref = 0,
     /// The step it was last asked about.
     var step: UInt64 = 0
     init(urge: UrgeID, began: Double, seen: Double) { (self.urge, self.began, self.seen) = (urge, began, seen) } }
-struct Load: Codable { var good: Good, count: Int, from: Ref = 0, isHarvest: Bool? }
+struct Load: Codable { var good: Good, count: Int, from: Ref = 0, isHarvest: Bool? = nil }
 
 extension Tile {
     var isIced: Bool { frost > 127 }
