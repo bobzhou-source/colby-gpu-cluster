@@ -286,6 +286,8 @@ extension HandDomain {
             let t = r.land[landed]
             if !r.isAlive(id) { r.part(GoreDomain.self).landed(id, at: p, r); return }
             r.souls[id]?.urge = ""; r.cheer(id, -0.08, "Something large put me here."); r.tell(Tiding(.touched, id, at: p))
+            // An animal put down beside somebody is a present.
+            if !thrown { _ = r.part(LifeDomain.self).present(id, r) }
             guard !t.soil.isSea, !r.isLaw("hand.unhurt") else { return }
             if r.souls[id]?.isEgg == true, thrown || t.growth.isOre || t.isBuilt { r.harm(id, r.stats(id)[.health] * 2, .crush) }
             else if let k = Lore.species[r.souls[id]?.species ?? ""], k.habitat == .water, r.has(id, tag: .machine) { r.harm(id, r.stats(id)[.health] * 0.6, .crush); r.tell(Tiding(.ruined, id, at: p, word: k.id)) }

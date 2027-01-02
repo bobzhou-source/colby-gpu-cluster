@@ -185,7 +185,7 @@ public final class BodyDomain: Domain {
             if r.has(id, tag: .person) { muse(id, "hurt", r) }
         case .died: fell(id, by: t.other, r)
         case .killed: if let by = t.other { slew(by, id, r) }
-        case .stole: if let by = t.other, isBody { muse(id, "robbed", r); r.feel(id, for: by, -0.4) }
+        case .stole: if let by = t.other, isBody { if Lore.species[t.word] == nil { muse(id, "robbed", r) }; r.feel(id, for: by, -0.4) }
         case .gave: if let by = t.other { muse(id, "given", r); r.feel(id, for: by, 0.15) }
         case .healed: if let by = t.other, by != id { muse(id, "mended", r); r.feel(id, for: by, 0.2); learn(by, 0.5, r)
             // From the brink is another matter than a plaster.

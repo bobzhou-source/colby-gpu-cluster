@@ -249,7 +249,7 @@ enum Words {
         case let .law(l): "the law \u{201C}\(Realm.lawBook.first { $0.id == l }?.name ?? plain(l))\u{201D} is on"; case let .age(a): "it is the age of \(a.title)"; case .night: "it is night"; case .indoors: "it is indoors"
         case let .stat(s, x): "its \(stats[s]!) is above \(number(x))"; case let .healthBelow(x): "its health is below \(Int(x * 100))%"; case let .mood(x): "its mood is below \(Int(x * 100))"; case .likesOther: "it likes the other"; case .hatesOther: "it hates the other"
         case let .sameGroup(k): "both share a \(plain("\(k)"))"; case let .belongs(k): "it belongs to a \(plain("\(k)"))"; case let .chance(x): x < 0.01 ? "it is very unlucky" : "chance allows (\(Int((x * 100).rounded()))%)"; case let .not(x): "not: " + text(x)
-        case .single: "it has nobody"; case .paired: "it has somebody and no child on the way"; case .grudge: "it cannot stand somebody"; case .rain: "it rains, or is about to" } }
+        case .single: "it has nobody"; case .paired: "it has somebody and no child on the way"; case .grudge: "it cannot stand somebody"; case .rain: "it rains, or is about to"; case .kept: "it belongs to somebody" } }
     static func text(_ t: Rule.Then) -> String { switch t {
         case let .need(n, x): "\(needs[n]!.name.lowercased()) \(x < 0 ? "falls" : "rises")"; case let .health(x, w): x < 0 ? "it loses \(number(-x)) health (\(plain("\(w)")))" : "it heals \(number(x))"
         case let .afflict(s, x): "it gets \u{201C}\(name(.status, s))\u{201D}" + (x > 0 ? " for \(span(Double(x)))" : ""); case let .cure(s): "\u{201C}\(name(.status, s))\u{201D} ends"; case let .gain(x): "it becomes \(name(.trait, x))"; case let .lose(x): "it is no longer \(name(.trait, x))"

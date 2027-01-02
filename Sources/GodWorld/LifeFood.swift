@@ -68,12 +68,13 @@ extension LifeDomain {
     /// Somebody sowed this and is not far away. Wild or kept, nobody grazes there until hunger is worse than people.
     func keepsOff(_ v: Life, _ t: Tile) -> Bool { t.cover == .field && t.growth == .wheat && v.s[.food] >= 0.25 }
     /// The big ones keep out of villages, until hunger is worse than people. So does whoever only grazes, whatever it is made of.
-    func shuns(_ v: Life, _ i: Int, _ r: Realm) -> Bool { r.land.owner[i] != 0 && v.c.s.rank >= 5 && v.s[.food] >= 0.25 && v.s[.village] == 0 && (v.c.e.tags.contains(.beast) || !v.c.s.isSapient && v.c.s.diet.meets(Creature.browse) && !v.c.s.diet.contains(.meat)) }
+    func shuns(_ v: Life, _ i: Int, _ r: Realm) -> Bool { if v.s.keeper != nil { return strays(v, to: r.land.middle(i), r) }; return r.land.owner[i] != 0 && v.s.owner == nil && v.c.s.rank >= 5 && v.s[.food] >= 0.25 && v.s[.village] == 0 && (v.c.e.tags.contains(.beast) || !v.c.s.isSapient && v.c.s.diet.meets(Creature.browse) && !v.c.s.diet.contains(.meat)) }
     /// Shade or damp: where a mushroom can stand. Rot feeds it, but says nothing about the ground: whoever dies of spores leaves some anywhere.
     static func isDank(_ t: Tile) -> Bool { t.biome == .toadstool || t.growth == .tree || t.growth == .mushroom || t.water > 24 }
 
     /// Smaller, edible, and not a friend.
     func isPrey(_ x: BodyID, _ o: Soul, _ v: Life, _ d: Diet, _ r: Realm) -> Bool { guard !r.held.contains(x), !buried.contains(x), let k = Creature.of[o.species] else { return false }; let isOwn = o.species == v.s.species, hunger = v.s[.food]
+        if isHerded(v.s), isOurs(x, o, to: v.id, v.s, r) { return false }
         if isOwn { return hunger < 0.12 && d.contains(.ownKind) && !(o[.family] != 0 && o[.family] == v.s[.family]) }
         guard (o.isEgg ? 0 : k.s.rank) < v.c.s.rank, !v.c.friends.contains(o.species) else { return false }; let tags = k.e.tags
         if k.s.isSapient { guard hunger < 0.25, !r.isLaw("life.peace"), d.contains(.meat), !tags.contains(.outcast) || v.c.s.rank > 5, (r.people.being(v.id)?.health ?? 1) > 0.5 else { return false }; return true } // People hit back: not with a bad leg.

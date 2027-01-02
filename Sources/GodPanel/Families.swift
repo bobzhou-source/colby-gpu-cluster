@@ -98,7 +98,7 @@ enum Families {
         put(.chosen, ["hand.erase", "hand.kill"], "Remove", "Erase without a trace, or kill and leave the body.")
         put(.chosen, ["hand.send", "hand.gather"], "Call here", "Point to the meeting place for your selection or favourites.")
         one(.chosen, "hand.home")
-        put(.chosen, ["hand.befriend", "hand.love", "hand.fight", "hand.follow", "hand.convert"], "Between two", "Pick one being, then the other. They take it from there.")
+        put(.chosen, ["hand.befriend", "hand.love", "hand.fight", "hand.follow", "hand.convert", "hand.own"], "Between two", "Pick one being, then the other. They take it from there.")
         put(.chosen, ["hand.traits", "hand.statuses", "hand.items", "gifts.teach", "hand.turn", "hand.groups"], "Edit crowd", "Fill a basket, then paint changes onto a crowd.")
         one(.chosen, "life.rise")
         put(.chosen, ["horror.bite", "horror.moonbite", "horror.hollow", "horror.cure"], "Bites", "Turn someone into a vampire or werewolf, give them endless hunger, or cure them.")
@@ -168,7 +168,7 @@ enum Families {
         "city.heal": "Rescue",
         "hand.made": "Custom spawn", "hand.kept": "Saved setup", "hand.magnet": "Magnet", "hand.pack": "Pack", "hand.unpack": "Unpack", "hand.clone": "Clone", "hand.flick": "Sling", "hand.kill": "Kill",
         "hand.erase": "Erase", "hand.heal": "Heal all", "hand.revive": "Revive", "hand.favourite": "Favourite", "hand.traits": "Traits", "hand.statuses": "Statuses", "hand.items": "Gear", "hand.groups": "Membership",
-        "hand.turn": "Change kind", "hand.befriend": "Friends", "hand.love": "Love", "hand.fight": "Fight", "hand.follow": "Follow", "hand.join": "Join village", "hand.send": "Selection", "hand.gather": "Favourites",
+        "hand.turn": "Change kind", "hand.befriend": "Friends", "hand.love": "Love", "hand.fight": "Fight", "hand.follow": "Follow", "hand.join": "Join village", "hand.own": "Give animal", "hand.send": "Selection", "hand.gather": "Favourites",
         "hand.copy": "Copy brush", "hand.stamp": "Stamp brush", "hand.spawn.headlessRider": "Night rider", "hand.spawn.hoppingVampire": "Hop vampire", "hand.spawn.mosquito": "Mosquito", "hand.spawn.plagueDoctor": "Plague doc",
         "hand.spawn.orc": "Orc", "hand.spawn.elf": "Elf", "hand.spawn.dwarf": "Dwarf",
         "hand.spawn.mycel": "Mushroom man", "hand.spawn.fireElemental": "Fire spirit", "hand.spawn.drone": "Drone", "hand.spawn.walkingHouse": "Living house", "hand.spawn.walkingTree": "Living tree", "hand.spawn.antBlue": "Blue ant",

@@ -44,9 +44,9 @@ extension HandDomain {
         for id in b.souls.keys.sorted() {
             guard let old = b.souls[id], let f = feeling(id, old, s, r), let p = r.place(id) else { continue }
             let isNew = r.witness(id, f.amount, f.mine, about: nil, at: p)
-            if f.isRescue { rescued.append(id) }
+            let isAnimal = r.isKept(id); if f.isRescue, !isAnimal { rescued.append(id) }
             guard isNew || !r.has(id, tag: .person) else { continue }
-            if isSeen { react(id, f.amount, from: s.at, r) }
+            if isSeen, !isAnimal { react(id, f.amount, from: s.at, r) }
             touched += 1; if touched <= 12 { spread(f, id, p, isSeen, r) }
         }
         ground(b, r)
@@ -62,7 +62,7 @@ extension HandDomain {
     /// How much better or worse off somebody is than before the stroke, and how it would put that.
     private func feeling(_ id: BodyID, _ old: Realm.Before.Body, _ s: Stroke, _ r: Realm) -> Feeling? {
         guard let now = r.souls[id], r.isAlive(id), let body = r.people.being(id) else { return nil }
-        let was = old.soul; guard r.has(id, tag: .person) || Lore.find(.species, was.species)?.tags.contains(.person) == true else { return nil }
+        let was = old.soul; guard r.has(id, tag: .person) || r.isKept(id) || Lore.find(.species, was.species)?.tags.contains(.person) == true else { return nil }
         if old.health <= 0 { return Feeling(amount: 0.9, mine: "I was dead, and a hand from the sky brought me back", others: "A hand from the sky brought % back from the dead", isRescue: true) }
         if was.species != now.species {
             return now.was == nil ? Feeling(amount: 0.6, mine: "A hand from the sky made me myself again", others: "A hand from the sky turned % back again")
@@ -101,6 +101,9 @@ extension HandDomain {
         add(s.lover, "my beloved \(who)", title(s.lover, "wife", "husband", "beloved"))
         for k in r.members[s[.family]] ?? [] where r.souls[k]?.mother == id || r.souls[k]?.father == id { add(k, s.sex == .female ? "my mother \(who)" : s.sex == .male ? "my father \(who)" : "my parent \(who)", title(k, "daughter", "son", "child")) }
         add(s.friend, "my friend \(who)", "friend")
+        // What is done to an animal is done to whoever feeds it.
+        if let o = s.owner { add(o, "my \(Words.species(s.species).lowercased())\(s.name.isEmpty ? "" : " " + s.name)", "owner") }
+        else if let v = s.keeper { add(r.part(TownsDomain.self).drover(of: v, r), "one of our herd", "shepherd"); add(r.groups[v]?.leader, "one of our herd", "mayor") }
         return out
     }
     private static func whose(_ s: Soul) -> String { s.sex == .female ? "Her" : s.sex == .male ? "His" : "Its" }
@@ -248,6 +251,7 @@ extension HandDomain {
         switch t.event {
         case .died: guard let id = t.who, let s = r.souls[id], let p = t.at ?? r.place(id) else { return }
             guard r.has(id, tag: .person) else {
+                for k in kin(id, s, r) where s.owner != nil || s.keeper != nil { if r.witness(k.id, s.owner == nil ? -0.3 : -0.6, "The hand from the sky took \(k.calls)", about: id, at: p) { react(k.id, -0.6, from: p, isBereaved: true, r) } }
                 guard r.has(id, tag: .monster) else { return }
                 near(p, 8, 0.3, "The sky struck down \(Self.a(s.species))"); harmed(deed, at: p, r) { $0.slain += 1; if $0.slain == 1 { $0.name = Self.a(s.species) } }; return
             }
