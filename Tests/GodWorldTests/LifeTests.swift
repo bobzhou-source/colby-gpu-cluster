@@ -198,4 +198,54 @@ final class LifeTests: XCTestCase {
         for x in sparks + [one] { r.souls[x]!.hushed = still; r.souls[x]!.traits = ["currentfed"]; r.renew(x) }; for x in sparks + [one, man] { r.afflict(x, "wet", for: 600) }
         r.part(SkyDomain.self).strike([10, 10], 1, r); XCTAssertTrue(r.isAlive(one)); r.harm(one, 1000, .shock); XCTAssertFalse(r.isAlive(one))
         XCTAssertTrue(wait(t, 240) { r.lastBlow[man].map { $0.by == sparks[0] || $0.by == sparks[1] } ?? false }); for x in sparks { XCTAssertNil(r.lastBlow[x]?.by) } }
+
+    // MARK: Animals that belong to people
+
+    private var all: Set<UrgeID> { Set(Lore.urges.map(\.id)) }
+    /// A grown animal that only does what it does for its people.
+    private func tame(_ t: Trial, _ kind: String, at p: SIMD2<Float>, only: Set<UrgeID> = []) -> BodyID { t.r.create(kind, at: p) { $0.hushed = self.all.subtracting(only); $0.isGrown = true; $0[.food] = 0.9 }! }
+    /// Four people who stand still, and a fold with room.
+    private func farm(_ t: Trial, at p: SIMD2<Float>, fold: SIMD2<Float>) throws -> (Ref, [BodyID], SIMD2<Float>) { let r = t.r, towns = r.part(TownsDomain.self), people = (0..<4).map { bystander(t, at: p + SIMD2(Float($0), 2)) }
+        let v = try XCTUnwrap(towns.settle(people[0], at: p, r)); for id in people.dropFirst() { r.join(id, .village, v) }; r.groups[v]!.goods[.grain] = 90
+        XCTAssertNotNil(towns.raise("fold", try XCTUnwrap(r.land.index(fold)), v, done: 1, r)); towns.towns[v]?.pens = 8; return (v, people, try XCTUnwrap(towns.fold(of: v, r))) }
+    private func night(_ r: Realm) { while !r.isNight { r.time += 1 } }
+
+    func testWhoseAnAnimalIsSurvivesASave() throws { let a = field(), r = a.r, life = r.part(LifeDomain.self), (v, people, home) = try farm(a, at: [20, 32], fold: [26, 30]), dog = tame(a, "dog", at: [22, 38]), other = tame(a, "dog", at: [24, 38]), sheep = tame(a, "sheep", at: home)
+        r.souls[people[1]]!.name = "Ada"; life.bestow(dog, on: people[1], r); let name = r.souls[dog]!.name; XCTAssertFalse(name.isEmpty); life.keep(sheep, by: v, nil, r)
+        life.waits[other] = .init(at: [24, 38], until: r.time + 9, dead: people[2], name: "Bob", heirs: [people[1]])
+        XCTAssertEqual(r.animals(of: people[1]), [dog]); XCTAssertEqual(r.herd(of: v), [sheep])
+        let (s, l) = try Realm.read(r.saved()), b = Trial(seed: 9); try b.r.open(s, l); let ada = try XCTUnwrap(b.r.souls.first { $0.value.name == "Ada" }?.key), pets = b.r.animals(of: ada)
+        XCTAssertEqual(pets.map { b.r.souls[$0]!.name }, [name]); XCTAssertEqual(b.r.herd(of: v).count, 1); let wait = try XCTUnwrap(b.r.part(LifeDomain.self).waits.first); XCTAssertEqual(wait.value.heirs, [ada]); XCTAssertEqual(b.r.souls[wait.key]?.species, "dog"); XCTAssertTrue(b.r.isKept(wait.key)) }
+    func testPeopleBelongToNobody() { let t = field(), r = t.r, life = r.part(LifeDomain.self), man = bystander(t, at: [30, 32]), folk = bystander(t, at: [34, 32]), corgi = r.create("corgifolk", at: [32, 34])!, dog = tame(t, "dog", at: [32, 30])
+        for x in [folk, corgi] { XCTAssertFalse(life.mayOwn(man, x, r)) }; XCTAssertTrue(life.mayOwn(man, dog, r)); XCTAssertFalse(life.mayOwn(corgi, dog, r), "nobody owns a cousin")
+        life.bestow(dog, on: man, r); XCTAssertTrue(r.isKept(dog)); life.ascend(dog, r); t.run(0.3); XCTAssertFalse(r.isKept(dog), "it can sign for itself now"); XCTAssertTrue(r.animals(of: man).isEmpty) }
+    func testTheHandGivesAnAnimal() { let t = field(), r = t.r, man = bystander(t, at: [30, 32]), woman = bystander(t, at: [36, 32]), dog = tame(t, "dog", at: [33, 32])
+        XCTAssertNotNil(t.wield("hand.own", 30, 32, from: .being(dog), hit: .being(man))); XCTAssertEqual(r.souls[dog]!.owner, man); XCTAssertGreaterThan(r.souls[man]!.awe ?? 0, 0)
+        t.wield("hand.own", 36, 32, from: .being(dog), hit: .being(woman)); XCTAssertEqual(r.souls[dog]!.owner, woman); XCTAssertTrue(r.animals(of: man).isEmpty); XCTAssertEqual(r.animals(of: woman), [dog])
+        t.wield("hand.own", 36, 32, from: .being(man), hit: .being(woman)); XCTAssertNil(r.souls[man]!.owner) }
+    func testADogGoesWhereItsPersonGoes() { let t = field(), r = t.r, man = bystander(t, at: [46, 32]), dog = tame(t, "dog", at: [24, 32], only: ["life.heel"]), stray = tame(t, "dog", at: [24, 36], only: ["life.heel"]); while r.isNight { r.time += 1 }
+        r.part(LifeDomain.self).bestow(dog, on: man, r); XCTAssertTrue(wait(t, 25) { r.souls[dog]![.food] = 0.9; return simd_distance(r.place(dog)!, r.place(man)!) < 4.5 }); XCTAssertLessThan(r.place(stray)!.x, 30) }
+    func testTheHerdIsAtTheFoldByNight() throws { let t = field(), r = t.r, life = r.part(LifeDomain.self), (v, _, home) = try farm(t, at: [20, 32], fold: [26, 30]), sheep = tame(t, "sheep", at: home + SIMD2(18, 0), only: ["life.flock"]); life.keep(sheep, by: v, nil, r); night(r)
+        XCTAssertTrue(wait(t, 20) { simd_distance(r.place(sheep)!, home) < 4.5 }) }
+    func testAKeptSheepJoinsNoWildHerd() throws { let t = field(), r = t.r, life = r.part(LifeDomain.self), (v, _, home) = try farm(t, at: [20, 32], fold: [26, 30]), mine = tame(t, "sheep", at: home), wild = [tame(t, "sheep", at: home + SIMD2(2, 0)), tame(t, "sheep", at: home + SIMD2(3, 0))]; life.keep(mine, by: v, nil, r); t.run(15)
+        XCTAssertEqual(r.souls[mine]![.family], 0); XCTAssertNotEqual(r.souls[wild[0]]![.family], 0); XCTAssertEqual(r.souls[wild[0]]![.family], r.souls[wild[1]]![.family]) }
+    func testADogDoesNotEatTheHensOfTheHouse() { let t = field(), r = t.r, life = r.part(LifeDomain.self), man = bystander(t, at: [30, 32]), dog = tame(t, "dog", at: [32, 32]), hen = tame(t, "hen", at: [34, 32]); r.souls[dog]![.food] = 0.1; life.census["hen"] = 9
+        func hunts() -> Bool { let s = r.souls[dog]!, c = Creature.of["dog"]!; return life.isPrey(hen, r.souls[hen]!, .init(id: dog, p: r.place(dog)!, s: s, c: c, urge: "life.hunt"), c.s.diet, r) }
+        XCTAssertTrue(hunts()); life.bestow(dog, on: man, r); XCTAssertTrue(hunts(), "somebody else's"); life.bestow(hen, on: man, r); XCTAssertFalse(hunts()) }
+    func testABarkWakesTheHouse() { let t = field(), r = t.r, life = r.part(LifeDomain.self), man = bystander(t, at: [30, 32]), dog = tame(t, "dog", at: [31, 33], only: ["life.bark"]); life.bestow(dog, on: man, r); r.afflict(man, "asleep", for: 300); life.listen(dog, r.souls[dog]!, r); XCTAssertNotEqual(r.souls[dog]!.urge, "life.bark", "nobody there")
+        _ = r.create("zombie", at: [37, 33]) { $0.hushed = self.all }!; life.listen(dog, r.souls[dog]!, r); XCTAssertEqual(r.souls[dog]!.urge, "life.bark"); t.run(1)
+        XCTAssertFalse(r.has(status: "asleep", man)); XCTAssertTrue(r.has(status: "onguard", man)) }
+    func testADogWaitsAtTheGraveAndThenGoesWithAFriend() { let t = field(), r = t.r, life = r.part(LifeDomain.self), man = bystander(t, at: [30, 32]), friend = bystander(t, at: [34, 32]), dog = tame(t, "dog", at: [31, 33]); life.bestow(dog, on: man, r); r.souls[man]!.friend = friend
+        r.harm(man, 10_000, .hand); t.run(0.3); XCTAssertEqual(life.waits[dog]?.dead, man); XCTAssertEqual(life.waits[dog]?.heirs, [friend]); XCTAssertNil(r.souls[dog]!.owner); XCTAssertTrue(r.isKept(dog))
+        life.waits[dog]!.until = r.time; life.belongingsByMonth(r); XCTAssertEqual(r.souls[dog]!.owner, friend); XCTAssertNil(life.waits[dog]) }
+    func testAThiefLeadsASheepAway() throws { let t = field(), r = t.r, life = r.part(LifeDomain.self), (v, people, _) = try farm(t, at: [14, 32], fold: [20, 30]), sheep = tame(t, "sheep", at: [40, 32]), fox = r.create("foxfolk", at: [46, 32]) { $0.hushed = self.all; $0.isGrown = true }!; life.keep(sheep, by: v, nil, r)
+        for _ in 0..<60 where r.souls[sheep]!.keeper == v { _ = life.pursue("life.rustle", fox, r); t.run(0.5) }
+        XCTAssertNil(r.souls[sheep]!.keeper); XCTAssertEqual(r.souls[sheep]!.owner, fox); XCTAssertTrue(r.herd(of: v).isEmpty); XCTAssertLessThan(r.regard(try XCTUnwrap(r.groups[v]!.leader), fox), 0); XCTAssertTrue(people.contains(r.groups[v]!.leader!)) }
+    func testNobodyStealsASheepUnderTheShepherdsNose() throws { let t = field(), r = t.r, life = r.part(LifeDomain.self), (v, people, _) = try farm(t, at: [14, 32], fold: [20, 30]), sheep = tame(t, "sheep", at: r.place(people[3])! + SIMD2(2, 0)), fox = r.create("foxfolk", at: [26, 34]) { $0.hushed = self.all; $0.isGrown = true }!; life.keep(sheep, by: v, nil, r)
+        for id in people { r.souls[id]!.isGrown = true }; for _ in 0..<30 { _ = life.pursue("life.rustle", fox, r); t.run(0.5) }; XCTAssertEqual(r.souls[sheep]!.keeper, v) }
+    func testAPuppyGoesToAChild() throws { let t = field(), r = t.r, life = r.part(LifeDomain.self), (_, people, _) = try farm(t, at: [20, 32], fold: [26, 30]), mum = tame(t, "dog", at: [21, 36]), pup = tame(t, "dog", at: [22, 36]), child = people[2]; life.bestow(mum, on: people[1], r)
+        r.souls[pup]!.mother = mum; r.souls[pup]!.born = r.years - 1; life.belongings(Tiding(.born, pup, at: [22, 36]), r); XCTAssertEqual(r.souls[pup]!.owner, people[1])
+        r.souls[child]!.isGrown = false; for x in [0, 2, 3] { r.feel(people[1], for: people[x], 0.5) }; life.belongingsByMonth(r); XCTAssertEqual(r.souls[pup]!.owner, child); XCTAssertEqual(r.animals(of: people[1]), [mum]) }
+    func testKillingADogIsDoneToItsPerson() { let t = field(), r = t.r, man = bystander(t, at: [30, 32]), dog = tame(t, "dog", at: [40, 32]); r.part(LifeDomain.self).bestow(dog, on: man, r); let before = r.souls[man]!.awe ?? 0
+        t.wield("hand.kill", 40, 32, hit: .being(dog)); t.run(0.3); XCTAssertFalse(r.isAlive(dog)); XCTAssertLessThan(r.souls[man]!.awe ?? 0, before) }
 }

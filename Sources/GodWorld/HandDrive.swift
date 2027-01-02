@@ -13,7 +13,9 @@ extension HandDomain {
     /// What somebody was told to do, until when of `Realm.time`.
     struct Task: Codable { enum Kind: String, Codable { case walk, attack, follow, court, befriend, home
             /// Nobody told it to: what it does about something of yours, see `HandStory`.
-            case kneel, hide, curse, offer }
+            case kneel, hide, curse, offer
+            /// On the way to where it will kneel and ask for something, see `Prayers`.
+            case pray }
         var kind: Kind, goal = SIMD2<Float>.zero, other: BodyID? = nil, until: Double, deed: Int? = nil }
     static let urgesOfHand: [Urge] = [
         Urge("hand.heed", "Following a sudden conviction", "Something nice is over there. It is quite sure.", .now, rest: 0, if: [.status("ordered")]),
@@ -286,6 +288,8 @@ extension HandDomain {
             let t = r.land[landed]
             if !r.isAlive(id) { r.part(GoreDomain.self).landed(id, at: p, r); return }
             r.souls[id]?.urge = ""; r.cheer(id, -0.08, "Something large put me here."); r.tell(Tiding(.touched, id, at: p))
+            // An animal put down beside somebody is a present.
+            if !thrown { _ = r.part(LifeDomain.self).present(id, r) }
             guard !t.soil.isSea, !r.isLaw("hand.unhurt") else { return }
             if r.souls[id]?.isEgg == true, thrown || t.growth.isOre || t.isBuilt { r.harm(id, r.stats(id)[.health] * 2, .crush) }
             else if let k = Lore.species[r.souls[id]?.species ?? ""], k.habitat == .water, r.has(id, tag: .machine) { r.harm(id, r.stats(id)[.health] * 0.6, .crush); r.tell(Tiding(.ruined, id, at: p, word: k.id)) }

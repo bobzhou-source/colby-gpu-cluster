@@ -26,6 +26,7 @@ public final class HandDomain: Domain {
         Power("hand.follow", .life, "Orders", "Follow somebody", "The first walks after the second until it forgets why.", .pair),
         Power("hand.convert", .peoples, "Orders", "Convert", "The first takes over the second's faith, tongue and ways.", .pair),
         Power("hand.join", .peoples, "Orders", "Move to a village", "The first gets the papers of wherever the second click lands.", .pair),
+        Power("hand.own", .life, "Orders", "Give an animal", "The animal first, then whoever gets it. It comes with instructions. It has eaten them.", .pair),
         Power("hand.possess", .life, "Orders", "Become", "Take the wheel. The strong-minded write you a ticket.", .click),
         Power("hand.favourite", .life, "Orders", "Porch light", "Marks a favourite with a warm little lamp.", .click, icon: ["...kk...", "..kyyk..", ".kywwyk.", ".kywwyk.", ".kyyyyk.", "..kkkk..", "...kk...", "...kk..."]),
         Power("hand.traits", .gifts, "Baskets", "Basket of traits", "Fill it, then tip it over a crowd.", .basket),
@@ -48,7 +49,8 @@ public final class HandDomain: Domain {
         Law("hand.run.towns", hatch, "Towns work", "Villagers farm and build houses.", true),
         Law("hand.run.states", hatch, "Politics happen", "Rulers make peace and start wars.", true),
         Law("hand.run.ruin", hatch, "Disasters happen", "Disasters run their course.", true),
-        Law("hand.run.gifts", hatch, "Illness and magic run", "Diseases spread and spells take effect.", true)
+        Law("hand.run.gifts", hatch, "Illness and magic run", "Diseases spread and spells take effect.", true),
+        Law("hand.prayers", "Peoples", "Prayers", "People in trouble ask you for help.", true)
     ]
 
     // What the hand holds at the moment, and what is kept with the world.
@@ -59,6 +61,8 @@ public final class HandDomain: Domain {
     var acts: [Act] = [], stories: [Story] = []
     /// What is asked of you, the gravest first.
     var prayers: [Prayer] = []
+    /// In which year a place ("12.hunger") or somebody ("b3.child") last got up from a prayer.
+    var prayed: [String: Double] = [:]
     /// What somebody made to measure could not be given, for the answer.
     var lacking = ""
     struct Kept: Codable { var name: String, value: Value }
@@ -80,7 +84,7 @@ public final class HandDomain: Domain {
     }
 
     func physics(_ r: Realm) { steer(r); if !hung.isEmpty { dangle(r) }; if !falling.isEmpty { fall(r) } }
-    public func step(_ r: Realm) { physics(r); story(r)
+    public func step(_ r: Realm) { physics(r); story(r); attend(r)
         if r.steps % 300 == 0 { tasks = tasks.filter { r.souls[$0.key] != nil && r.time - $0.value.until < 10 }; blows = blows.filter { r.time - $0.value < 60 } } }
 
     public func wield(_ s: Stroke, _ r: Realm) -> String? { let p = s.power.split(separator: ".", omittingEmptySubsequences: false).map(String.init); guard p.count > 1 else { return nil }; let rest = p.dropFirst(2).joined(separator: ".")
@@ -108,7 +112,7 @@ public final class HandDomain: Domain {
         case "revive": let ids = meant(s, r).filter { !r.isAlive($0) }; for id in ids { heal(id, r); r.cheer(id, 0.1, "I had the strangest rest.") }; return ids.isEmpty ? "Nobody here is dead." : ids.count == 1 ? "\(name(ids[0], r)) sits up." : "\(ids.count) sit up."
         case "home": var n = 0; for id in meant(s, r) { if goHome(id, r) { n += 1 } }; return n == 0 ? "Nobody here has a home to go to." : "\(n) on the way home."
         case "gather": var t = s; t.chosen = r.souls.keys.sorted().filter { r.souls[$0]!.isFavourite && r.isAlive($0) }; t.hit = nil; return t.chosen.isEmpty ? "Nobody has a porch light yet." : send(t, r)
-        case "fight", "love", "befriend", "follow", "convert", "join": return couple(p[1], s, r)
+        case "fight", "love", "befriend", "follow", "convert", "join", "own": return couple(p[1], s, r)
         case "favourite": return favour(s, r)
         case "traits", "statuses", "items", "turn", "groups": return tip(p[1], s, r)
         case "poke": guard let id = being(s.hit) ?? s.chosen.first, r.souls[id] != nil else { return nil }; r.heed(.being(id)); return poke(id, r)
@@ -127,6 +131,8 @@ public final class HandDomain: Domain {
         guard let b = being(s.hit), !a.isEmpty, a != [b], r.isAlive(b) else { return "That takes two." }; let x = a.filter { $0 != b && r.isAlive($0) }; guard !x.isEmpty else { return "That takes two." }; r.heed(.being(b))
         if what == "love", !(r.souls[x[0]]?.isGrown ?? false) || !(r.souls[b]?.isGrown ?? false) { return "They are children. Let them build a tree house." }
         switch what {
+        case "own": let life = r.part(LifeDomain.self); guard let pet = x.first(where: { life.mayOwn(b, $0, r) }) else { return x.contains { r.has($0, tag: .beast) } ? "\(name(b, r)) cannot look after that." : "An animal first, then somebody to look after it." }
+            life.bestow(pet, on: b, r); return "\(name(pet, r)) belongs to \(name(b, r)) now. So does the vacuuming."
         case "fight": for id in x { r.feel(id, for: b, -0.6); r.feel(b, for: id, -0.6) }; tell(x, Task(kind: .attack, other: b, until: r.time + 90), r); tell([b], Task(kind: .attack, other: x[0], until: r.time + 90), r); return "\(name(x[0], r)) said something about \(name(b, r))'s hat."
         case "love", "befriend": tell([x[0]], Task(kind: what == "love" ? .court : .befriend, other: b, until: r.time + 90), r); tell([b], Task(kind: .follow, other: x[0], until: r.time + 90), r); return what == "love" ? "\(name(x[0], r)) has noticed \(name(b, r))." : "\(name(x[0], r)) needs to borrow a ladder."
         case "follow": tell(x, Task(kind: .follow, other: b, until: r.time + 240), r); return "\(name(x[0], r)) goes after \(name(b, r))."
@@ -154,11 +160,11 @@ public final class HandDomain: Domain {
     func stamp(_ s: Stroke, _ r: Realm) -> String? { guard let cut else { return "Copy some land first." }; guard let c = r.land.index(s.at) else { return nil }; let w = r.land.width, d = r.land.depth, x = c % w, y = c / w; var n = 0
         for (o, t) in cut.tiles.sorted(by: { ($0.key.y, $0.key.x) < ($1.key.y, $1.key.x) }) { let q = SIMD2(x + Int(o.x), y + Int(o.y)); guard q.x >= 0, q.y >= 0, q.x < w, q.y < d, !r.land[q.y * w + q.x].isBuilt else { continue }; n += 1; r.land.edit(q.y * w + q.x) { $0 = t.stamped } }; return n == 0 ? "The city stands here." : "\(n) tiles laid." }
 
-    struct Saved: Codable { var tasks: [BodyID: Task], basket: [BodyID]?, kept: [Kept], keptIndex: Int, contents: [Cargo]?, drops: [Drop]?, acts: [Act]?, stories: [Story]?, prayers: [Prayer]? }
+    struct Saved: Codable { var tasks: [BodyID: Task], basket: [BodyID]?, kept: [Kept], keptIndex: Int, contents: [Cargo]?, drops: [Drop]?, acts: [Act]?, stories: [Story]?, prayers: [Prayer]?, prayed: [String: Double]? }
     public func save(_ r: Realm) throws -> Data {
         var drops = falling.map(\.drop)
         if !hung.isEmpty { drops.append(Drop(load: hung, from: crane, velocity: .zero, time: r.seconds)) }
-        return try PropertyListEncoder.binary.encode(Saved(tasks: tasks, basket: nil, kept: kept, keptIndex: keptIndex, contents: basket, drops: drops, acts: acts, stories: stories, prayers: prayers))
+        return try PropertyListEncoder.binary.encode(Saved(tasks: tasks, basket: nil, kept: kept, keptIndex: keptIndex, contents: basket, drops: drops, acts: acts, stories: stories, prayers: prayers, prayed: prayed))
     }
     public func load(_ d: Data, _ r: Realm) throws { guard !d.isEmpty else { return }; let s = try PropertyListDecoder().decode(Saved.self, from: d); (kept, keptIndex) = (s.kept, s.keptIndex); tasks = [:]
         basket = (s.contents ?? (s.basket ?? []).map(Cargo.body)).compactMap { $0.reopened(r) }
@@ -166,6 +172,8 @@ public final class HandDomain: Domain {
             var x = x; if x.kind != .harm && x.kind != .thing { guard let a = x.a.flatMap({ r.reborn[$0] }), let b = x.b.flatMap({ r.reborn[$0] }) else { return nil }; (x.a, x.b) = (a, b) }
             return x
         }
+        // Bodies get new numbers on loading, places keep theirs.
+        prayed = (s.prayed ?? [:]).filter { !$0.key.hasPrefix("b") }
         prayers = (s.prayers ?? []).compactMap { x in
             guard let asker = r.reborn[x.asker] else { return nil }
             var x = x; x.asker = asker; x.with = x.with.compactMap { r.reborn[$0] }; x.about = x.about.flatMap { r.reborn[$0] }; return x

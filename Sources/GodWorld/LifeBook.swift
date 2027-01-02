@@ -30,7 +30,10 @@ struct Creature: Sendable { var s: Species, e: Entry
             u["gifts.fight"] = 0
             if diet.meets(Self.browse) { u["life.graze"] = 1 }; if diet.meets([.meat, .fish, .insects, .ownKind]) { u["life.hunt"] = 1 }; if diet.contains(.fish) { u["life.fish"] = 1 }; if diet.contains(.carrion) { u["life.scavenge"] = 1 }
             if diet.contains(.current) { u["life.charge"] = 1 }; if diet.contains(.dreams) { u["life.dream"] = 1 }
-            if [.live, .eggs, .budding, .division, .spores].contains(s.birth) { u["life.mate"] = 1 }; if s.isHerd { u["life.follow"] = 1 }; if !s.biomes.isEmpty { u["life.home"] = 1 }; if s.habitat == .water { u["life.gasp"] = 1 } }
+            if [.live, .eggs, .budding, .division, .spores].contains(s.birth) { u["life.mate"] = 1 }; if s.isHerd { u["life.follow"] = 1 }; if !s.biomes.isEmpty { u["life.home"] = 1 }; if s.habitat == .water { u["life.gasp"] = 1 }
+            // What it does for somebody it belongs to, should it ever belong to somebody.
+            if s.suits(people: e.tags) { u["life.heel"] = 1; if s.isHerd { u["life.flock"] = 1 }; if s.traits.contains("loyal") { u["life.bark"] = 1; u["life.roundup"] = 1 } } }
+        else if s.isSapient, s.habitat == .land, e.tags.contains(.thief) || e.urges["life.raid"] != nil { u["life.rustle"] = 1 }
         e.urges.merge(u) { a, _ in a }; for x in foes.union(friends).sorted() { e.affects.append("species." + x) }; for x in [s.uplifted, s.reborn, s.undead] { if let x { e.affects.append("species." + x) } } }
     var diet: Diet { s.diet }
     static let browse: Diet = [.grass, .leaves, .fruit, .flowers, .grain, .mushrooms, .wood, .minerals, .algae, .solder]
