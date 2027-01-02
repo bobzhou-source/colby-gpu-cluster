@@ -59,7 +59,15 @@ extension SkyDomain {
         default: return [] } }
 
     public func plumes(_ r: Realm) -> (plumes: [Plume], lights: [Light]) { var out: [Plume] = [], lights: [Light] = []
-        for n in r.clouds.keys.sorted() { let c = r.clouds[n]!; out.append(Plume(id: 0x534B_0000_0000 | UInt64(n), kind: .cloud, base: c.at, reach: SIMD3(c.drift, 0), radius: SIMD2(repeating: c.size), strength: min(1, max(0, c.left / 3)), rate: 1, style: Self.shapes[c.kind] ?? .flow)) }
+        for n in r.clouds.keys.sorted() {
+            let c = r.clouds[n]!
+            // Start with a visible wisp even when paused. Shrink the whole silhouette
+            // and its shadow together, never the individual lobes or the rain's reach.
+            let forming = c.born.map { 0.2 + Float(r.time - $0) * 0.5 } ?? 1
+            let phase = max(0, min(1, forming, c.left))
+            let radius = c.size * phase.squareRoot()
+            out.append(Plume(id: 0x534B_0000_0000 | UInt64(n), kind: .cloud, base: c.at, reach: SIMD3(c.drift, 0), radius: SIMD2(repeating: radius), strength: phase, rate: 1, style: Self.shapes[c.kind] ?? .flow))
+        }
         for hit in flashes {
             let s = r.placeArt?.lightning(age: r.seconds - hit.since) ?? 0
             if s > 0 { lights.append(Light(position: hit.at + [0, 0, 2], color: 0xD9E6FF, radius: 12, intensity: 5 * s)) }

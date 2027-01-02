@@ -49,7 +49,9 @@ public final class SkyDomain: Domain {
     // MARK: Clouds
     /// A new cloud. `chasing`: a storm that follows somebody. Known kinds are the entries of kind `.weather` whose names end in "cloud".
     @discardableResult public func send(_ kind: String, at p: SIMD2<Float>, _ r: Realm, seconds: Float = 60, chasing: BodyID? = nil, size: Float? = nil) -> Ref { let n = r.ref(), k = Self.clouds[kind] ?? (3, 0.7), a = kept.wind + r.dice.roll() - 0.5
-        r.clouds[n] = Cloud(id: n, kind: kind, at: SIMD3(p.x, p.y, 7 + r.dice.roll() * 2), drift: SIMD2(cos(a), sin(a) * 0.6) * k.pace * (0.7 + r.dice.roll() * 0.6), size: size ?? k.size * (0.8 + r.dice.roll() * 0.5), left: seconds); if let c = chasing { kept.chase[n] = c }; if let d = r.deed { kept.deeds = (kept.deeds ?? [:]).merging([n: d]) { $1 } }; return n }
+        var cloud = Cloud(id: n, kind: kind, at: SIMD3(p.x, p.y, 7 + r.dice.roll() * 2), drift: SIMD2(cos(a), sin(a) * 0.6) * k.pace * (0.7 + r.dice.roll() * 0.6), size: size ?? k.size * (0.8 + r.dice.roll() * 0.5), left: seconds)
+        cloud.born = r.time; r.clouds[n] = cloud
+        if let c = chasing { kept.chase[n] = c }; if let d = r.deed { kept.deeds = (kept.deeds ?? [:]).merging([n: d]) { $1 } }; return n }
     /// Size in tiles and pace in tiles a calendar unit.
     static let clouds: [String: (size: Float, pace: Float)] = ["seedcloud": (3.5, 0.8), "raincloud": (5, 0.8), "thundercloud": (5, 0.9), "snowcloud": (5, 0.6), "sootcloud": (4.5, 0.5), "straycloud": (2.6, 1.5), "tempercloud": (3.2, 1), "embercloud": (3, 0.9), "etchcloud": (3.2, 0.7), "soldercloud": (2.6, 0.6)]
     /// The age brews its own weather: more of it over a larger world, never more than the sky can hold.
