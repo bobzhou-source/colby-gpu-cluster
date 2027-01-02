@@ -75,9 +75,18 @@ extension TownsDomain {
         // A late field may ripen after the count. That is one harvest, not two.
         guard r.years - (r.groups[v]!.numbers["counted"] ?? -9) > 0.5 else { return }; r.groups[v]!.numbers["counted"] = r.years
         guard let sacks = r.groups[v]!.numbers["harvest"], sacks > 0, years.isFinite, folk.count > 4 else { return }
-        if years >= 1 { for id in folk where r.souls[id]!.isGrown { r.cheer(id, 0.05, "The harvest is in. My back remembers every sack.") }; return }
-        for id in folk where r.souls[id]!.isGrown { r.cheer(id, -0.06, "I counted what we have and I counted the months.") }
-        if years < 0.6 { r.record("The harvest of \(r.groups[v]!.name) is in, and it is too small. It lasts \({ $0 == 1 ? "one month" : "\($0) months" }(max(1, Int(years * 12)))), and the next one is a year away.", 0xD1493F, at: r.groups[v]!.middle, in: .places, of: .group(v), as: .own) } }
+        // Nobody lives on bread alone: what the woods, the water and the herd bring in over a year counts too.
+        let reach = years + besides(v, eaters(folk, r), r)
+        if reach >= 1 { r.groups[v]!.numbers["good harvest"] = 1; for id in folk where r.souls[id]!.isGrown { r.cheer(id, 0.05, "The harvest is in. My back remembers every sack.") }; return }
+        // A month short is made up by eating a little less.
+        guard reach < 0.9 else { return }; for id in folk where r.souls[id]!.isGrown { r.cheer(id, -0.06, "I counted what we have and I counted the months.") }
+        // The first bad one after a good one is news. The next bad one is what everybody expected.
+        guard r.groups[v]!.numbers.removeValue(forKey: "good harvest") != nil else { return }
+        r.record("The harvest of \(r.groups[v]!.name) is in, and it is too small. With everything else they bring home it lasts \({ $0 == 1 ? "one month" : "\($0) months" }(max(1, Int(reach * 12)))), and the next one is a year away.", 0xD1493F, at: r.groups[v]!.middle, in: .places, of: .group(v), as: .own) }
+    /// What a year brings in besides grain, as a share of what everybody here eats in a year: 1 is a village that needs no field.
+    func besides(_ v: Ref, _ eaters: [Diet: Int], _ r: Realm) -> Float { let mouths = eaters.values.reduce(0, +); guard mouths > 0, let g = r.groups[v], let sum = g.numbers["besides"], let months = g.numbers["besides.months"], months > 0 else { return 0 }
+        // The books forget a twelfth each month. A village that has kept them for three months only has not had a whole year yet.
+        return Float(sum / (1 - pow(11.0 / 12, months))) / Float(mouths) }
 
     // MARK: Winter
     /// Whether winter is cold here, in the middle of the village.

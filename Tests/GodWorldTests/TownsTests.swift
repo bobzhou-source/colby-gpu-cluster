@@ -38,7 +38,23 @@ final class TownsTests: XCTestCase {
         live(t, 240) { _ in if d.boats.contains(where: { $0.value.kind == "tradeBoat" && !$0.value.cargo.isEmpty && t.r.land[t.r.land.index(t.r.structures[$0.key]!.middle)!].soil.isSea }) { sawAboard = true } }; tell(t, "trade"); XCTAssertTrue(sawAboard); XCTAssertGreaterThan(t.r.groups[w]!.goods[.honey] ?? 0, 0, "nothing came across"); XCTAssertGreaterThan(t.r.groups[v]!.numbers["trades"] ?? 0, 0); XCTAssertLessThan(t.r.groups[v]!.goods[.honey] ?? 0, 60); dry(t) }
     func testAFerryTakesPeopleAcross() { let (t, v, _) = shores(), d = towns(t); t.r.groups[v]!.goods = [.wood: 60, .grain: 60]; var ids: [BodyID] = []; for _ in 0..<120 where ids.isEmpty { live(t, 1); if d.towns[v]!.boats.contains(where: { t.r.structures[$0]?.kind == "ferryBoat" }) { ids = Array(d.people(v, t.r).prefix(3)); XCTAssertTrue(d.ferry(ids, from: v, to: [50, 12], t.r)) } }; XCTAssertEqual(ids.count, 3); var across = Set<BodyID>(); live(t, 100) { _ in for id in ids where t.r.place(id)!.x >= 36 && !t.r.people.being(id)!.isIndoors { across.insert(id) } }; XCTAssertEqual(across.count, 3, "left on the wrong shore"); for id in ids { XCTAssertFalse(t.r.people.being(id)!.isIndoors && d.inside[id] == nil) } }
 
-    func testARuinedHouseIsBuiltAgain() { let t = country(); band(t, 10, 30, 30); let d = towns(t); live(t, 200); guard let s = t.r.structures.values.filter({ $0.kind == "house" && $0.done >= 1 }).map(\.id).min() else { return XCTFail("no house") }; t.r.batter(s, 9); t.run(1); XCTAssertLessThanOrEqual(t.r.structures[s]!.health, 0); XCTAssertTrue(t.r.structures[s]!.residents.isEmpty); live(t, 400); tell(t, "ruin"); XCTAssertEqual(t.r.structures[s]?.done, 1); XCTAssertGreaterThan(t.r.structures[s]?.numbers["again"] ?? 0, 0); XCTAssertNil(t.r.structures[s]?.numbers["fell"]); _ = d }
+    func testARuinedHouseIsBuiltAgain() { let t = country(); band(t, 10, 30, 30); let d = towns(t); live(t, 200); guard let s = t.r.structures.values.filter({ $0.kind == "house" && $0.done >= 1 }).map(\.id).min() else { return XCTFail("no house") }; t.r.batter(s, 9); t.run(1); XCTAssertLessThanOrEqual(t.r.structures[s]!.health, 0); XCTAssertTrue(t.r.structures[s]!.residents.isEmpty)
+        // Once it stands again it may be enlarged, and people live in it meanwhile.
+        var wasWhole = false; live(t, 400) { _ in if let x = t.r.structures[s], x.health > 0, x.done >= 1 { wasWhole = true } }; tell(t, "ruin"); XCTAssertTrue(wasWhole); XCTAssertTrue(d.works(s, t.r)); XCTAssertGreaterThan(t.r.structures[s]?.numbers["again"] ?? 0, 0); XCTAssertNil(t.r.structures[s]?.numbers["fell"]); _ = d }
+    func testWhatIsBegunIsFinishedUnlessThereIsHunger() throws {
+        let (t, v, _) = shores(), r = t.r, d = towns(t), town = try XCTUnwrap(d.towns[v]); d.survey(town, r); town.beds = 20; r.groups[v]!.numbers["homeless"] = 0; r.groups[v]!.numbers["adults"] = 8
+        fill(v, for: 0.9, t); d.hire(town, r); XCTAssertEqual(town.roofers, 0)
+        let s = try XCTUnwrap(d.raise("house", try XCTUnwrap(r.land.index([12.5, 36.5])), v, done: 0.35, r)); r.structures[s]!.numbers["open"] = 1
+        d.hire(town, r); XCTAssertEqual(town.roofers, 1); XCTAssertTrue(d.people(v, r).contains { r.souls[$0]!.job == "builder" })
+        r.groups[v]!.goods = [:]; d.hire(town, r); XCTAssertEqual(town.roofers, 0)
+    }
+    func testABadHarvestIsToldOnceAfterAGoodOneAndFishCounts() throws {
+        let (t, v, _) = shores(), r = t.r, d = towns(t), town = try XCTUnwrap(d.towns[v]), folk = d.people(v, r); var year = 0.0
+        func harvest(_ years: Float, besides: Double = 0) -> Int { year += 1; r.time = Realm.year * year; town.isReaping = false; town.isCounted = false; r.groups[v]!.numbers["harvest"] = 40; r.groups[v]!.numbers["besides"] = besides * Double(folk.count); r.groups[v]!.numbers["besides.months"] = 120
+            d.judge(town, folk, years, r); return r.history.filter { $0.text.contains("it is too small") }.count }
+        XCTAssertEqual(harvest(1.2), 0); XCTAssertEqual(harvest(0.4, besides: 0.8), 0, "fish feeds them too"); XCTAssertEqual(harvest(0.4), 1); XCTAssertEqual(harvest(0.4), 1, "the second bad one is no news")
+        XCTAssertEqual(harvest(1.2), 1); XCTAssertEqual(harvest(0.4), 2)
+    }
     func testFireCrewFetchesWellWaterOrBeatsSmallFlames() throws {
         for wet in [true, false] {
             let t = country(), r = t.r, d = towns(t), folk = band(t, 8, 30, 30)
