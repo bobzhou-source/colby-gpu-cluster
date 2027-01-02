@@ -26,6 +26,7 @@ public final class HandDomain: Domain {
         Power("hand.follow", .life, "Orders", "Follow somebody", "The first walks after the second until it forgets why.", .pair),
         Power("hand.convert", .peoples, "Orders", "Convert", "The first takes over the second's faith, tongue and ways.", .pair),
         Power("hand.join", .peoples, "Orders", "Move to a village", "The first gets the papers of wherever the second click lands.", .pair),
+        Power("hand.own", .life, "Orders", "Give an animal", "The animal first, then whoever gets it. It comes with instructions. It has eaten them.", .pair),
         Power("hand.possess", .life, "Orders", "Become", "Take the wheel. The strong-minded write you a ticket.", .click),
         Power("hand.favourite", .life, "Orders", "Porch light", "Marks a favourite with a warm little lamp.", .click, icon: ["...kk...", "..kyyk..", ".kywwyk.", ".kywwyk.", ".kyyyyk.", "..kkkk..", "...kk...", "...kk..."]),
         Power("hand.traits", .gifts, "Baskets", "Basket of traits", "Fill it, then tip it over a crowd.", .basket),
@@ -111,7 +112,7 @@ public final class HandDomain: Domain {
         case "revive": let ids = meant(s, r).filter { !r.isAlive($0) }; for id in ids { heal(id, r); r.cheer(id, 0.1, "I had the strangest rest.") }; return ids.isEmpty ? "Nobody here is dead." : ids.count == 1 ? "\(name(ids[0], r)) sits up." : "\(ids.count) sit up."
         case "home": var n = 0; for id in meant(s, r) { if goHome(id, r) { n += 1 } }; return n == 0 ? "Nobody here has a home to go to." : "\(n) on the way home."
         case "gather": var t = s; t.chosen = r.souls.keys.sorted().filter { r.souls[$0]!.isFavourite && r.isAlive($0) }; t.hit = nil; return t.chosen.isEmpty ? "Nobody has a porch light yet." : send(t, r)
-        case "fight", "love", "befriend", "follow", "convert", "join": return couple(p[1], s, r)
+        case "fight", "love", "befriend", "follow", "convert", "join", "own": return couple(p[1], s, r)
         case "favourite": return favour(s, r)
         case "traits", "statuses", "items", "turn", "groups": return tip(p[1], s, r)
         case "poke": guard let id = being(s.hit) ?? s.chosen.first, r.souls[id] != nil else { return nil }; r.heed(.being(id)); return poke(id, r)
@@ -130,6 +131,8 @@ public final class HandDomain: Domain {
         guard let b = being(s.hit), !a.isEmpty, a != [b], r.isAlive(b) else { return "That takes two." }; let x = a.filter { $0 != b && r.isAlive($0) }; guard !x.isEmpty else { return "That takes two." }; r.heed(.being(b))
         if what == "love", !(r.souls[x[0]]?.isGrown ?? false) || !(r.souls[b]?.isGrown ?? false) { return "They are children. Let them build a tree house." }
         switch what {
+        case "own": let life = r.part(LifeDomain.self); guard let pet = x.first(where: { life.mayOwn(b, $0, r) }) else { return x.contains { r.has($0, tag: .beast) } ? "\(name(b, r)) cannot look after that." : "An animal first, then somebody to look after it." }
+            life.bestow(pet, on: b, r); return "\(name(pet, r)) belongs to \(name(b, r)) now. So does the vacuuming."
         case "fight": for id in x { r.feel(id, for: b, -0.6); r.feel(b, for: id, -0.6) }; tell(x, Task(kind: .attack, other: b, until: r.time + 90), r); tell([b], Task(kind: .attack, other: x[0], until: r.time + 90), r); return "\(name(x[0], r)) said something about \(name(b, r))'s hat."
         case "love", "befriend": tell([x[0]], Task(kind: what == "love" ? .court : .befriend, other: b, until: r.time + 90), r); tell([b], Task(kind: .follow, other: x[0], until: r.time + 90), r); return what == "love" ? "\(name(x[0], r)) has noticed \(name(b, r))." : "\(name(x[0], r)) needs to borrow a ladder."
         case "follow": tell(x, Task(kind: .follow, other: b, until: r.time + 240), r); return "\(name(x[0], r)) goes after \(name(b, r))."

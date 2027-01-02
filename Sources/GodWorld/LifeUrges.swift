@@ -15,7 +15,7 @@ extension LifeDomain {
     public static let urges: [Urge] = [
         own("wander", "Strolling", "Nothing in particular, over there.", .idle, 1, rest: 3),
         own("follow", "Keeping up", "Everybody I know is over there.", .idle, 4, rest: 3),
-        own("home", "Heading home", "This is not my kind of ground.", .idle, 2, rest: 25),
+        own("home", "Heading home", "This is not my kind of ground.", .idle, 2, rest: 25, .not(.kept)),
         own("flee", "Running", "Teeth. Those were teeth.", .now, 3, rest: 0, .need(.safety, below: 0.45)),
         own("shun", "Getting off this", "The floor disagrees with me.", .now, 8, rest: 6, .need(.safety, below: 0.25)),
         own("rest", "Licking its wounds", "Nobody look at this leg.", .wish, 4, rest: 10, .healthBelow(0.7), .not(.need(.safety, below: 0.6)), .not(.need(.food, below: 0.45))),
@@ -63,11 +63,17 @@ extension LifeDomain {
         own("deliver", "Delivering", "Sign here.", .wish, 1, rest: 25, .chance(0.3)),
         own("root", "Putting down roots", "Yes. Here.", .wish, 1, rest: 60, .chance(0.05), .not(.ground(.char, above: 0.1))),
         own("pattern", "Drawing itself", "Two, three, survive.", .wish, 1, rest: Float(Realm.month), .not(.night), .not(.need(.sleep, below: 0.4)), .not(.need(.current, below: 0.4))),
-        own("stride", "Going about its size", "Mind your heads.", .idle, 5, rest: 0)]
+        own("stride", "Going about its size", "Mind your heads.", .idle, 5, rest: 0),
+        own("heel", "Staying close", "Wherever you go, I was going there.", .pressing, 2, rest: 3, .kept),
+        own("flock", "Going with the herd", "Where the others are, and the one with the stick.", .pressing, 2, rest: 3, .kept),
+        own("bark", "Barking", "Somebody. Somebody! SOMEBODY!", .now, 6, rest: 30, .kept, .status("onguard")),
+        own("roundup", "Rounding them up", "Thirteen, fourteen. One of you is missing.", .wish, 2, rest: 6, .kept, .not(.night), .not(.need(.food, below: 0.3))),
+        own("rustle", "Leading one away", "It followed me. I only held the rope.", .wish, 1, rest: 60, .chance(0.1))]
 
     public func pursue(_ urge: UrgeID, _ id: BodyID, _ r: Realm) -> Pursuit { guard let p = r.place(id), let s = r.souls[id], let c = Creature.of[s.species] else { return .failed }
         let v = Life(id: id, p: p, s: s, c: c, urge: urge)
-        switch urge { case "life.wander": return wander(v, r); case "life.follow": return follow(v, r); case "life.home": return homeward(v, r)
+        switch urge { case "life.heel": return heel(v, r); case "life.flock": return flock(v, r); case "life.bark": return bark(v, r); case "life.roundup": return roundUp(v, r); case "life.rustle": return rustle(v, r)
+        case "life.wander": return wander(v, r); case "life.follow": return follow(v, r); case "life.home": return homeward(v, r)
         case "life.flee": return flee(v, r); case "life.shun": return shun(v, r); case "life.rest": return den(v, r, for: 12, isHidden: false); case "life.warm": return warm(v, r); case "life.shelter": return shelter(v, r); case "life.burrow": return burrow(v, r); case "life.gasp": return gasp(v, r); case "life.defend": return defend(v, r)
         case "life.mad": guard r.has(status: "mad", id) else { return finish(id) }; return quarrel(v, r, sight: 8) { _, _ in 1 }
         case "life.lured": return lured(v, r)

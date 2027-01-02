@@ -1,0 +1,97 @@
+import Foundation
+import simd
+import VoxelEngine
+import WorldSim
+
+// The farmer's year: sown in spring, one harvest in autumn, and what is on the shelves then has to last.
+// Without the seasons (the law `sky.seasons`) a field is sown again as soon as it is cut, all year round.
+
+extension Realm {
+    /// What a village has put by: the meals somebody there can eat, and how many months they last everybody. Without end where nobody eats.
+    public func stores(_ village: Ref) -> (food: Int, months: Float) { let d = part(TownsDomain.self), mouths = d.eaters(d.people(village, self), self)
+        return (d.meals(village, mouths, self), d.lasts(village, mouths, self) * 12) }
+}
+
+extension TownsDomain {
+    /// From seed to ripe where nothing hurries it or holds it back, in calendar units.
+    static let ripens = 48.0
+    /// What one such crop brings in from a tile.
+    static let sheaf = 4
+    /// How long seed thrown in the middle of spring stands until autumn. A tile that has all of it gives as much as a year of `ripens` would.
+    static let summering = 24.0
+
+    /// Whether seed thrown today still comes to something before the days get short.
+    func sowsNow(_ r: Realm) -> Bool { guard sows(r) else { return false }; guard r.hasSeasons else { return true }
+        return r.season == .spring || r.season == .summer && r.untilSeason(.autumn) >= Self.summering / 3 }
+    /// Whether these people live from one harvest to the next.
+    func hasHarvest(_ t: Town, _ eaters: [Diet: Int], _ r: Realm) -> Bool { r.hasSeasons && sows(r) && Self.share(.grain, eaters) > 0 && !(t.fields.isEmpty && t.tillable.isEmpty) }
+    /// Years until the next harvest is on the shelves.
+    func untilHarvest(_ t: Town, _ r: Realm) -> Float { if t.isReaping { return 0.05 }; return r.season == .autumn ? 1 : Float(r.untilSeason(.autumn) / Realm.year) + 0.1 }
+    /// Whether the shelves are so empty that fetching food cannot wait: not enough for a year, or, where there is a harvest, not enough until then.
+    func isShort(_ v: Ref, _ eaters: [Diet: Int], _ r: Realm) -> Bool { let years = lasts(v, eaters, r); guard let t = towns[v], hasHarvest(t, eaters, r) else { return years < 1 }; return years < min(1, untilHarvest(t, r)) }
+
+    // MARK: The fields
+    /// How much grain the wheat on a tile gives when it is cut.
+    func sheaves(_ i: Int, _ r: Realm) -> Int { guard r.hasSeasons, let g = grown[i] else { return Self.sheaf }; return max(1, Int((Float(Self.sheaf) * g * Float(Realm.year / Self.ripens)).rounded())) }
+    /// How much of its year a tile of wheat gets through in so many units.
+    private func growth(_ i: Int, _ t: Town, _ units: Double, _ r: Realm) -> Float { (t.rich.contains(i) ? 2 : 1) * max(0, r.part(LandDomain.self).yield(i, r)) * Float(units / Self.summering) }
+    /// Every six units. Without seasons: eight steps from seed to ripe in an ordinary year; twice as fast on muck, and slower, faster or not at all as the age and the ground will have it.
+    /// With them all fields turn in autumn, and what a poor spring, dry ground or late seed took away is missing in the sheaves.
+    func grow(_ t: Town, _ r: Realm) { let season = r.hasSeasons ? r.season : nil, left = season == nil ? 0 : r.untilSeason(.autumn); if season == .winter { return }
+        for i in t.fields { let g = r.land[i]; guard g.cover == .field, g.growth == .wheat, g.stage < Tile.ripe, !g.isIced, g.fire == 0, g.heat > -50 else { continue }; let add: Float
+            if season == nil { add = growth(i, t, 6, r) * Float(200 * Self.summering / Self.ripens) } else { let more = growth(i, t, 6, r); guard more > 0 else { continue }
+                grown[i] = (grown[i] ?? Float(g.stage) / Float(Tile.ripe)) + more; add = season == .autumn ? 50 : Float(Tile.ripe - g.stage) * Float(6 / max(6, left)) }
+            let step = UInt8(max(0, min(200, add.rounded(.up)))); if step > 0 { r.land.edit(i) { $0.stage += min(step, Tile.ripe - $0.stage) } } } }
+    /// Notices when the season turns, when the first field is ripe and when the last one is cut, and sends people where they are needed.
+    func turn(_ t: Town, _ r: Realm) { guard r.hasSeasons else { t.season = nil; t.isReaping = false; return }
+        let now = r.season, was = t.season; t.season = now; if now == .spring, was == .winter { plough(t, r) }
+        var ripe = false; if now != .spring { for i in t.fields where r.land[i].cover == .field && r.land[i].growth == .wheat && r.land[i].stage >= Tile.ripe { ripe = true; break } }
+        if ripe, !t.isReaping { ripe = Self.share(.grain, eaters(people(t.id, r), r)) > 0 }
+        let isOver = t.isReaping && !ripe; if isOver, now != .spring { t.isCounted = false }
+        if ripe != t.isReaping || was != nil && was != now { t.isReaping = ripe; hire(t, r) } }
+    /// Spring: what still stands from last year is turned under.
+    private func plough(_ t: Town, _ r: Realm) { let v = t.id; var lost = 0, stood = 0
+        for i in t.fields where r.land[i].growth == .wheat && r.land[i].stage > 0 { if r.land[i].stage >= Tile.ripe { lost += 1 }; stood += 1; r.land.edit(i) { $0.growth = .none; $0.stage = 0 }; grown[i] = nil }
+        r.groups[v]!.numbers["harvest"] = nil
+        if stood > 0, lost >= 6, lost * 3 > t.fields.count { r.record("Much of the wheat of \(r.groups[v]!.name) was never brought in. It stood in the snow until spring.", 0xD1493F, at: r.groups[v]!.middle, in: .places, of: .group(v), as: .own) } }
+    /// Grain that was cut, for the feast and for the books of the year.
+    func cut(_ n: Int, _ t: Town, _ r: Realm) { t.sheaves += n; if r.hasSeasons { r.groups[t.id]!.numbers["harvest", default: 0] += Double(n) } }
+    /// What the wheat outside will feed, in people for a year, if the summer goes on as it is.
+    func standing(_ t: Town, _ eaters: [Diet: Int], _ r: Realm) -> Float { guard hasHarvest(t, eaters, r) else { return 0 }; let left = r.season == .winter ? 0 : r.untilSeason(.autumn); var n: Float = 0
+        for i in t.fields where r.land[i].growth == .wheat { if r.land[i].stage >= Tile.ripe { n += Float(sheaves(i, r)) } else if r.season != .winter { n += Float(Self.sheaf) * Float(Realm.year / Self.ripens) * ((grown[i] ?? 0) + growth(i, t, left, r)) } }
+        return Self.feeds(.grain, Int(n)) * Self.share(.grain, eaters) }
+    /// How many hands the next harvest takes, so that nobody marches them off to war in August.
+    func reapers(_ v: Ref, _ eaters: [Diet: Int], _ r: Realm) -> Int { guard let t = towns[v], hasHarvest(t, eaters, r) else { return 0 }; return (t.fields.count + 3) / 4 }
+
+    // MARK: The shelves
+    /// Once a month: is there enough until the next harvest? If not, grown people wait longer for supper, and the last meals are the children's.
+    func save(_ t: Town, _ folk: [BodyID], _ eaters: [Diet: Int], _ r: Realm) { guard r.hasSeasons else { t.isSaving = false; return }; let years = lasts(t.id, eaters, r)
+        t.isSaving = years < (hasHarvest(t, eaters, r) ? untilHarvest(t, r) : r.season == .autumn || r.season == .winter ? 0.5 : 0.1)
+        t.kids = t.isSaving ? folk.reduce(0) { r.souls[$1].map { !$0.isGrown && !$0.isEgg && $0.needs[Need.food.rawValue] < 0.7 } == true ? $0 + 1 : $0 } : 0 }
+    /// Whether it is this one's turn at the store.
+    func maySup(_ id: BodyID, _ s: Soul, _ t: Town, _ r: Realm) -> Bool { guard t.isSaving, s.isGrown else { return true }; let food = s.needs[Need.food.rawValue]; return food < 0.15 || food < 0.35 && self.food(t.id, r) > t.kids }
+    /// The harvest is in and has been counted once: everybody knows now what kind of winter it will be.
+    func judge(_ t: Town, _ folk: [BodyID], _ years: Float, _ r: Realm) { guard !t.isCounted, !t.isReaping else { return }; t.isCounted = true; let v = t.id
+        // A late field may ripen after the count. That is one harvest, not two.
+        guard r.years - (r.groups[v]!.numbers["counted"] ?? -9) > 0.5 else { return }; r.groups[v]!.numbers["counted"] = r.years
+        guard let sacks = r.groups[v]!.numbers["harvest"], sacks > 0, years.isFinite, folk.count > 4 else { return }
+        if years >= 1 { for id in folk where r.souls[id]!.isGrown { r.cheer(id, 0.05, "The harvest is in. My back remembers every sack.") }; return }
+        for id in folk where r.souls[id]!.isGrown { r.cheer(id, -0.06, "I counted what we have and I counted the months.") }
+        if years < 0.6 { r.record("The harvest of \(r.groups[v]!.name) is in, and it is too small. It lasts \(max(1, Int(years * 12))) months, and the next one is a year away.", 0xD1493F, at: r.groups[v]!.middle, in: .places, of: .group(v), as: .own) } }
+
+    // MARK: Winter
+    /// Whether winter is cold here, in the middle of the village.
+    func isWintry(_ t: Town, _ r: Realm) -> Bool { guard r.hasSeasons, let i = r.groups[t.id].flatMap({ r.land.index($0.middle) }) else { return false }; return r.land[i].chill(r.age.climate.warmth, 1) > 6 }
+    private func logs(_ n: Int) -> Int { 1 + n / 15 }
+    private func blankets(_ n: Int) -> Int { 1 + n / 10 }
+    /// How much wood a village likes to have: enough to build with, and before a cold winter enough to burn.
+    func woodWanted(_ t: Town, _ n: Int, _ r: Realm) -> Int { 40 + (isWintry(t, r) && (r.season == .summer || r.season == .autumn) ? 3 * logs(n) : 0) }
+    /// Wool nobody needs on the beds this winter.
+    func spareWool(_ t: Town, _ r: Realm) -> Int { (r.groups[t.id]?.goods[.wool] ?? 0) - (isWintry(t, r) ? 3 * blankets(people(t.id, r).count) : 0) }
+    /// A winter month indoors: wood goes into the stove as long as a roof's worth is left beside it, and wool onto the beds.
+    func keepWarm(_ t: Town, _ folk: [BodyID], _ r: Realm) { guard r.hasSeasons, r.season == .winter, isWintry(t, r), !folk.isEmpty else { return }; let v = t.id; var heat: Float = 0
+        if r.groups[v]!.goods[.wood, default: 0] >= 12 + logs(folk.count) { r.groups[v]!.goods[.wood]! -= logs(folk.count); heat += 0.25 }
+        if r.groups[v]!.goods[.wool, default: 0] >= blankets(folk.count) { r.groups[v]!.goods[.wool]! -= blankets(folk.count); heat += 0.25 }
+        for id in folk where works(r.souls[id]!.home, r) { if heat == 0 { if r.dice.roll() < 0.1 { r.cheer(id, -0.04, "No log to spare. We sat closer.") }; continue }
+            let warm = r.souls[id]!.needs[Need.warmth.rawValue]; if warm < 1 { r.souls[id]!.needs[Need.warmth.rawValue] = min(1, warm + heat) } } }
+}

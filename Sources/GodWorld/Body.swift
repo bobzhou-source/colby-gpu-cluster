@@ -185,7 +185,7 @@ public final class BodyDomain: Domain {
             if r.has(id, tag: .person) { muse(id, "hurt", r) }
         case .died: fell(id, by: t.other, r)
         case .killed: if let by = t.other { slew(by, id, r) }
-        case .stole: if let by = t.other, isBody { muse(id, "robbed", r); r.feel(id, for: by, -0.4) }
+        case .stole: if let by = t.other, isBody { if Lore.species[t.word] == nil { muse(id, "robbed", r) }; r.feel(id, for: by, -0.4) }
         case .gave: if let by = t.other { muse(id, "given", r); r.feel(id, for: by, 0.15) }
         case .healed: if let by = t.other, by != id { muse(id, "mended", r); r.feel(id, for: by, 0.2); learn(by, 0.5, r)
             // From the brink is another matter than a plaster.
@@ -238,7 +238,7 @@ public final class BodyDomain: Domain {
     static let mastery = 6.0
     private static let lessons: [String: Stat] = ["carter": .diplomacy, "hunter": .warfare, "soldier": .warfare, "healer": .wits, "herbalist": .wits, "cook": .wits, "smith": .wits]
     /// What a trade makes of people who stay with it.
-    static let stamps: [String: TraitID] = ["soldier": "brave", "healer": "kindhearted", "herbalist": "kindhearted", "carter": "wanderer", "hunter": "sharpeyed", "farmer": "content", "fisher": "content", "beekeeper": "content", "smith": "strong", "builder": "strong", "woodcutter": "strong", "roadmaker": "strong", "cook": "secondhelpings", "miner": "tough", "digger": "tough", "gatherer": "quickhands"]
+    static let stamps: [String: TraitID] = ["soldier": "brave", "healer": "kindhearted", "herbalist": "kindhearted", "carter": "wanderer", "hunter": "sharpeyed", "farmer": "content", "fisher": "content", "beekeeper": "content", "shepherd": "kindhearted", "smith": "strong", "builder": "strong", "woodcutter": "strong", "roadmaker": "strong", "cook": "secondhelpings", "miner": "tough", "digger": "tough", "gatherer": "quickhands"]
     static func title(_ trade: String) -> String { (Lore.find(.job, trade)?.name ?? trade).lowercased() }
     /// More time at a trade. Every full year teaches something, and at some point there is nothing left to be taught.
     func practise(_ id: BodyID, _ trade: String, _ years: Double, _ r: Realm) {

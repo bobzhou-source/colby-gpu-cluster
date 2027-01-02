@@ -201,6 +201,8 @@ public struct Soul: Sendable, Codable {
     public var urge: UrgeID = "", nearly: [UrgeID] = [], hushed: Set<UrgeID> = [], rests: [UrgeID: Double] = [:]
     /// The one word for what it does now, for the window about it: "hunting", "plotting".
     public var task = ""
+    /// Whose own animal it is, and which village's herd it goes with. Only for animals, see `LifeKept`.
+    public var owner: BodyID?, keeper: Ref?
     public init(species: String = "human") { self.species = species }
     public subscript(_ n: Need) -> Float { get { needs[n.rawValue] } set { needs[n.rawValue] = min(1, max(0, newValue)) } } }
 extension BodyID: Codable { public init(from d: any Decoder) throws { let c = try d.singleValueContainer().decode([UInt32].self); guard c.count == 2 else { throw CocoaError(.fileReadCorruptFile) }; self.init(index: c[0], generation: c[1]) }

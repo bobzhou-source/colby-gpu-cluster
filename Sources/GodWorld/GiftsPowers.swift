@@ -8,7 +8,7 @@ struct Away: Codable { var ghost: BodyID, was: BodyID?, soul: Soul, kind: UInt8,
     /// Numbers for those who are nowhere: they must not be mistaken for anybody's who is here.
     static func ghost(_ n: Int) -> BodyID { BodyID(index: 0xF000_0000 + UInt32(n), generation: 1) }
     static func isGhost(_ id: BodyID) -> Bool { id.index >= 0xF000_0000 } }
-extension Soul { func naming(_ f: (BodyID) -> BodyID?) -> Soul { var s = self; (s.mother, s.father, s.lover, s.friend) = (mother.flatMap(f), father.flatMap(f), lover.flatMap(f), friend.flatMap(f)); s.feelings = [:]; for (k, v) in feelings { if let n = f(k) { s.feelings[n] = v } }; if let bruises { s.bruises = [:]; for (k, v) in bruises { if let n = f(k) { s.bruises![n] = v } } }; for i in s.memories.indices { s.memories[i].other = s.memories[i].other.flatMap(f) }; return s } }
+extension Soul { func naming(_ f: (BodyID) -> BodyID?) -> Soul { var s = self; (s.mother, s.father, s.lover, s.friend, s.owner) = (mother.flatMap(f), father.flatMap(f), lover.flatMap(f), friend.flatMap(f), owner.flatMap(f)); s.feelings = [:]; for (k, v) in feelings { if let n = f(k) { s.feelings[n] = v } }; if let bruises { s.bruises = [:]; for (k, v) in bruises { if let n = f(k) { s.bruises![n] = v } } }; for i in s.memories.indices { s.memories[i].other = s.memories[i].other.flatMap(f) }; return s } }
 
 /// A power that puts the same on everybody under the brush.
 private struct Boon { let id, group, name, hint: String, icon: [String], thens: [Rule.Then], says: String }

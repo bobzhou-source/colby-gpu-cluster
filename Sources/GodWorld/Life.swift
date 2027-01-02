@@ -22,15 +22,21 @@ public final class LifeDomain: Domain {
     /// Kinds that are gone and not missed yet, and what will be said when they are.
     var quiet: [String: Quiet] = [:]
     struct Quiet: Codable { var text: String, at: SIMD2<Float>? }
+    /// Each person's own animals and each village's herd, counted with the census.
+    var pets: [BodyID: [BodyID]] = [:], flocks: [Ref: [BodyID]] = [:]
+    /// Who is bringing an animal home that does not know the way yet.
+    var led: [BodyID: Led] = [:]
+    /// Who lies waiting for somebody that will not come back.
+    var waits: [BodyID: Wait] = [:]
     public init() {}
 
     public func begin(_ r: Realm) { month = Int(r.time / Realm.month); survey(r); count(r); if r.plan.shape != .blank, r.souls.values.allSatisfy({ Lore.species[$0.species]?.isSapient == true }) { populate(r, r.plan.amounts["wildlife"] ?? 0.5) }; pairs(r) }
     public func step(_ r: Realm) {
-        for t in r.tidings { hear(t, r) }
+        for t in r.tidings { hear(t, r); belongings(t, r) }
         if r.steps % 30 == 0 { count(r) }; if r.steps % 900 == 7 { survey(r); tidy(r) }
         let slot = Int(r.steps % 30), half = r.steps / 30 % 2; for id in r.rota[slot] where UInt64(id.index / 30) % 2 == half { feel(id, r) }
         if r.steps % 6 == 0 { walk(r) }; command(r); if r.steps % 5 == 0 { stir(r) }; advanceGiants(r); landmarks(r); reefs(r)
-        let m = Int(r.time / Realm.month); if m != month { month = m; pairs(r); missed(r); arrivals(r); omens(r) }
+        let m = Int(r.time / Realm.month); if m != month { month = m; pairs(r); missed(r); arrivals(r); omens(r); belongingsByMonth(r) }
         if !glows.isEmpty { glows.removeAll { $0.1 < r.time } } }
 
     // MARK: Small questions
@@ -71,10 +77,12 @@ public final class LifeDomain: Domain {
     func finish(_ id: BodyID, _ how: Pursuit = .done) -> Pursuit { aims[id] = nil; return how }
     /// Old quarrels and friendships by name, on top of what the shared words say.
     func liking(_ a: BodyID, _ b: BodyID, _ r: Realm) -> Float { guard let x = r.souls[a], let y = r.souls[b], let c = Creature.of[x.species] else { return 0 }; var n = r.regard(a, b); if x.species == y.species { n = max(n, 0.2) }; if c.friends.contains(y.species) { n += 0.6 }; if c.foes.contains(y.species) { n -= 0.7 }; return n }
-    func count(_ r: Realm) { census.removeAll(keepingCapacity: true); away.removeAll(keepingCapacity: true); for (id, s) in r.souls where !r.dead.contains(id) { census[s.species, default: 0] += 1; if s.turnsBack != nil, let was = s.was { away[was, default: 0] += 1 }; enrol(id, s, r) } }
+    func count(_ r: Realm) { census.removeAll(keepingCapacity: true); away.removeAll(keepingCapacity: true); pets.removeAll(keepingCapacity: true); flocks.removeAll(keepingCapacity: true)
+        for (id, s) in r.souls where !r.dead.contains(id) { census[s.species, default: 0] += 1; if s.turnsBack != nil, let was = s.was { away[was, default: 0] += 1 }; enrol(id, s, r); if let o = s.owner { pets[o, default: []].append(id) }; if let v = s.keeper { flocks[v, default: []].append(id) } }
+        for o in pets.keys { pets[o]!.sort() }; for v in flocks.keys { flocks[v]!.sort() } }
     /// Where each biome lies: a few hundred tiles of each are enough.
     func survey(_ r: Realm) { grounds.removeAll(keepingCapacity: true); let n = r.land.tiles.count, by = max(1, n / 8000); for i in stride(from: Int(r.steps % UInt64(by)), to: n, by: by) { let t = r.land[i]; if t.biome != .none, !t.isBuilt { grounds[t.biome, default: []].append(i) } } }
-    private func tidy(_ r: Realm) { func here(_ id: BodyID) -> Bool { r.souls[id] != nil }; aims = aims.filter { here($0.key) }; grudges = grudges.filter { here($0.key) && $0.value.until > r.time }; frights = frights.filter { here($0.key) }; lures = lures.filter { here($0.key) }; ready = ready.filter { $0.value > r.time }; banks = banks.filter { $0.value.until > r.time }; buried = buried.filter(here); walks = walks.filter { here($0.key) }; if nectar.count > 2000 { nectar = [:] }
+    private func tidy(_ r: Realm) { func here(_ id: BodyID) -> Bool { r.souls[id] != nil }; aims = aims.filter { here($0.key) }; grudges = grudges.filter { here($0.key) && $0.value.until > r.time }; frights = frights.filter { here($0.key) }; lures = lures.filter { here($0.key) }; ready = ready.filter { $0.value > r.time }; banks = banks.filter { $0.value.until > r.time }; buried = buried.filter(here); walks = walks.filter { here($0.key) }; led = led.filter { here($0.key) }; if nectar.count > 2000 { nectar = [:] }
         for g in herds.sorted() {
             guard let x = r.groups[g] else { herds.remove(g); continue }
             if x.kind == .family && x.ended != nil && !x.isFavourite { r.groups[g] = nil; r.members[g] = nil; herds.remove(g) }
@@ -92,14 +100,15 @@ public final class LifeDomain: Domain {
 
     // MARK: Keeping
 
-    struct Kept: Codable { var beasts: [Pair<Beast>] = [], walks: [Pair<Walk>] = [], herds: [Ref] = [], nectar: [Int: Int] = [:], lures: [Pair<SIMD2<Float>>]?, ready: [Pair<Double>]?, buried: [BodyID]?, thrived: [String]?, lost: [String: Double]?, quiet: [String: Quiet]? }
+    struct Kept: Codable { var beasts: [Pair<Beast>] = [], walks: [Pair<Walk>] = [], herds: [Ref] = [], nectar: [Int: Int] = [:], lures: [Pair<SIMD2<Float>>]?, ready: [Pair<Double>]?, buried: [BodyID]?, thrived: [String]?, lost: [String: Double]?, quiet: [String: Quiet]?, waits: [Pair<Wait>]? }
     struct Pair<T: Codable>: Codable { var id: BodyID, it: T }
-    public func save(_ r: Realm) throws -> Data { try PropertyListEncoder.binary.encode(Kept(beasts: beasts.keys.sorted().map { Pair(id: $0, it: beasts[$0]!) }, walks: walks.keys.sorted().map { Pair(id: $0, it: walks[$0]!) }, herds: herds.sorted(), nectar: nectar, lures: lures.keys.sorted().map { Pair(id: $0, it: lures[$0]!) }, ready: ready.keys.sorted().map { Pair(id: $0, it: ready[$0]!) }, buried: buried.sorted(), thrived: thrived.sorted(), lost: lost, quiet: quiet)) }
+    public func save(_ r: Realm) throws -> Data { try PropertyListEncoder.binary.encode(Kept(beasts: beasts.keys.sorted().map { Pair(id: $0, it: beasts[$0]!) }, walks: walks.keys.sorted().map { Pair(id: $0, it: walks[$0]!) }, herds: herds.sorted(), nectar: nectar, lures: lures.keys.sorted().map { Pair(id: $0, it: lures[$0]!) }, ready: ready.keys.sorted().map { Pair(id: $0, it: ready[$0]!) }, buried: buried.sorted(), thrived: thrived.sorted(), lost: lost, quiet: quiet, waits: waits.keys.sorted().map { Pair(id: $0, it: waits[$0]!) })) }
     public func load(_ d: Data, _ r: Realm) throws { guard !d.isEmpty else { return }; let k = try PropertyListDecoder().decode(Kept.self, from: d); (beasts, walks, aims, grudges, frights, lures, ready, buried) = ([:], [:], [:], [:], [:], [:], [:], [])
         for p in k.beasts { if let id = r.reborn[p.id] { var b = p.it; b.prey = b.prey.flatMap { r.reborn[$0] }; b.away = []; b.due = []
             for (old, due) in zip(p.it.away, p.it.due) { guard let x = r.reborn[old] else { continue }; b.away.append(x); b.due.append(due); r.held.insert(x); r.people.hide(x, true) }; beasts[id] = b } }; for p in k.walks { if let id = r.reborn[p.id] { walks[id] = p.it } }
         for p in k.lures ?? [] { if let id = r.reborn[p.id] { lures[id] = p.it } }
         for p in k.ready ?? [] { if let id = r.reborn[p.id] { ready[id] = p.it } }
         for old in k.buried ?? [] { if let id = r.reborn[old] { buried.insert(id); r.people.hide(id, true) } }
+        led = [:]; waits = [:]; for p in k.waits ?? [] { if let id = r.reborn[p.id] { var w = p.it; w.dead = r.reborn[w.dead] ?? w.dead; w.heirs = w.heirs.compactMap { r.reborn[$0] }; waits[id] = w } }
         glows = []; count(r); herds = Set(k.herds); nectar = k.nectar; thrived = Set(k.thrived ?? []); lost = k.lost ?? [:]; quiet = k.quiet ?? [:]; month = Int(r.time / Realm.month); survey(r); pairs(r) }
 }
