@@ -90,7 +90,6 @@ final class PrayersTests: XCTestCase {
 
     func testAnEmptyCradleIsFilledByTheStork() throws {
         let (t, _, folk) = try village(), r = t.r, a = folk[0], b = folk[1]
-        for id in folk { r.souls[id]!.friend = folk[5] }
         r.souls[a]!.sex = .female; r.souls[b]!.sex = .male; r.souls[a]!.lover = b; r.souls[b]!.lover = a
         for id in [a, b] { var m = r.part(BodyDomain.self).more[id] ?? BodyDomain.More(); m.wed = r.years - 4; r.part(BodyDomain.self).more[id] = m }
         let x = try wait(t, for: .child, atMost: 250), p = try XCTUnwrap(r.place(a)), before = r.souls.count
