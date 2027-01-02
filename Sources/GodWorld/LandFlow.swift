@@ -49,6 +49,8 @@ extension LandDomain {
         let limit: UInt8 = r.age == .greatRain ? 24 : Tile.poolDepth - 1
         // The puddle is gone in a minute. What soaked in lasts a year or two.
         moist[i] = UInt8(clamping: Int(moist[i]) + 20)
+        // The fields of a village ripen with the year; to them rain is only damp ground.
+        let isSown = r.land.owner[i] != 0 && r.land[i].cover == .field && r.hasSeasons
         r.land.edit(i) { t in
             if !t.isBuilt { t.fire -= min(t.fire, 90); if t.heat > -12 { t.heat = max(-12, t.heat - 6) } }
             t.char -= min(t.char, 16); t.taint -= min(t.taint, 4)
@@ -56,7 +58,7 @@ extension LandDomain {
             // in a hollow, makes new standing water with a surface of its own.
             if t.soil.isSea { let room = -t.surface; if room > 0 { t.water += UInt8(min(room, 8, 255 - Int(t.water))) } }
             else if !t.isBuilt, t.water < limit { t.water = min(limit, t.water + 6) }
-            switch t.growth { case .wheat: t.stage = UInt8(min(200, Int(t.stage) + 8)); case .none, .stone, .copper, .silicon, .gold, .cobalt, .moonstone, .bones: break; default: if t.stage < 200 { t.stage = UInt8(min(200, Int(t.stage) + 6)) } }
+            switch t.growth { case .wheat where isSown: break; case .wheat: t.stage = UInt8(min(200, Int(t.stage) + 8)); case .none, .stone, .copper, .silicon, .gold, .cobalt, .moonstone, .bones: break; default: if t.stage < 200 { t.stage = UInt8(min(200, Int(t.stage) + 6)) } }
             switch t.cover { case .tracks: t.water = max(t.water, 48); case .wallHedge: if t.depth < 90 { t.depth = min(90, t.depth + 2) }; case .etchant: if t.depth & 0x7F <= 1 { t.cover = .etched; t.depth = 0 } else { t.depth -= 1 }; case .saltsand: if t.depth < 10 { t.depth += 1 } else { t.cover = .none; t.depth = 0 }; default: break } }
         if t.isOpen, t.growth == .none, t.biome == .toadstool || t.biome == .mosswood, r.dice.roll() < 0.02, r.isLaw("land.fungi") { r.land.plant(i, .mushroom) }
         if t.cover == .wallHedge, t.depth >= 90, r.dice.roll() < 0.004 { var free: [Int] = []; r.land.around(i) { if r.land[$0].isOpen, r.land[$0].cover == .none { free.append($0) } }; if let j = r.dice.pick(free) { r.land.wall(j, .wallHedge); r.land.edit(j) { $0.depth = 20 } } } }
@@ -66,7 +68,7 @@ extension LandDomain {
     private struct Air {
         let damp: Float, wind: SIMD2<Float>, pace: Float
         init(_ r: Realm) {
-            let season: Float = switch r.month { case 5...7: -8; case 11, 0, 1: 12; default: 3 }
+            let season: Float = if r.hasSeasons { switch r.season { case .summer: -8; case .winter: 12; default: 3 } } else { switch r.month { case 5...7: -8; case 11, 0, 1: 12; default: 3 } }
             let climate = r.age.climate, angle = r.part(SkyDomain.self).kept.wind
             damp = season + (r.hour >= 5 && r.hour < 10 ? 9 : 0) - climate.warmth
             pace = climate.fire
